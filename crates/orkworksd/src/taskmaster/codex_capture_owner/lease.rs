@@ -3,12 +3,13 @@
 //!
 //! Dormant during normal sidecar startup. Wraps `CustodyPool` to enforce
 //! four-slot actor accounting (`Booting`, `Idle`, `Bound`, `Busy`, `Draining`,
-//! `CleanupUnconfirmed`, `Retired`), per-slot 16-descriptor reservations
-//! (4 controller + up to 12 resource FDs, no cross-slot borrowing), the global
-//! 256-descriptor ceiling, nonblocking acquisition without queues or eviction,
-//! exact live-worker lease references, checked `u64` sequence exhaustion,
-//! complete close-before-ACK validation, and fail-closed quarantine on stale
-//! ACKs, timeouts, or protocol violations.
+//! `CleanupUnconfirmed`, `Retired`), per-slot 18-descriptor reservations
+//! (4 controller + up to 14 resource FDs under the 2026-11-28 ADR 0122
+//! restoration, no cross-slot borrowing), the global 256-descriptor ceiling,
+//! nonblocking acquisition without queues or eviction, exact live-worker lease
+//! references, checked `u64` sequence exhaustion, complete close-before-ACK
+//! validation, and fail-closed quarantine on stale ACKs, timeouts, or protocol
+//! violations.
 
 use std::ffi::CString;
 use std::io::{self, ErrorKind};
@@ -17,13 +18,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use super::framing::{
-    self, BindStatus, ControlFrame, ProbeCommitment, RevalidateVerdict, RootIdentity,
-    ROOT_ROLE_COUNT,
+    self, BindStatus, ControlFrame, ObservedResourceRecord, ProbeCommitment, RevalidateVerdict,
+    RootIdentity, ROOT_ROLE_COUNT,
 };
+use super::observer::{self, DenialCategory, ResourceTag, FIVE_RESOURCE_COUNT};
 use super::pool::{CustodyPool, ShutdownReport, MAX_SLOTS};
 
-pub(crate) const SLOT_DESCRIPTOR_RESERVATION: usize = 16;
+pub(crate) const SLOT_DESCRIPTOR_RESERVATION: usize = 18;
 pub(crate) const CONTROLLER_DESCRIPTORS_PER_SLOT: usize = 4;
 pub(crate) const MAX_RESOURCE_DESCRIPTORS_PER_SLOT: usize =
     SLOT_DESCRIPTOR_RESERVATION - CONTROLLER_DESCRIPTORS_PER_SLOT;
@@ -35,8 +39,14 @@ pub(crate) const DEFAULT_OP_DEADLINE: Duration = Duration::from_secs(3);
 /// Parent-retained root duplicates (3) + worker copies (3) + peak transient
 /// traversal handle (1) during synthetic probe observation.
 const SYNTHETIC_BIND_PEAK_RESOURCE_FDS: usize = 7;
-/// Steady-state bound charge: parent-retained roots (3) + worker copies (3).
+/// Steady-state bound charge for synthetic leases: parent roots (3) + worker roots (3).
 const SYNTHETIC_BOUND_RESOURCE_FDS: usize = 6;
+/// Peak & steady-state bound charge for five-resource leases:
+/// parent roots (3) + worker retained (3 roots + `home/.orkworks` + 5 files = 9) = 12.
+/// Traversal opens 1 transient directory only while worker-retained <= 7 (11 total);
+/// Revalidate adds +1 transient directory (13 <= 14).
+const FIVE_RESOURCE_BIND_PEAK_RESOURCE_FDS: usize = 12;
+const FIVE_RESOURCE_BOUND_RESOURCE_FDS: usize = 12;
 /// Parent-retained live root descriptors owned by `BoundLease` (closed on drop).
 const PARENT_HELD_ROOT_FDS: usize = ROOT_ROLE_COUNT;
 const QUARANTINE_CLEANUP_WAIT: Duration = Duration::from_millis(250);
@@ -51,11 +61,50 @@ pub(crate) enum LeaseError {
     InvalidHandle,
     Expired,
     ObservationRejected,
+    ObservationDenied(DenialCategory),
     OperationTimedOut,
     StaleReleaseAck,
     SequenceExhausted,
     WorkerExited,
     ProtocolViolation,
+}
+
+/// Ephemeral parent-side five-resource observation returned by
+/// `bind_and_observe_five_resources`. Callers hash or consume leaf bytes and
+/// drop this value immediately; raw bytes are never retained in `LeaseHandle`
+/// or `BoundLease`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FiveResourceObservation {
+    absence_ancestor: RootIdentity,
+    resources: [ObservedResourceRecord; FIVE_RESOURCE_COUNT],
+}
+
+impl FiveResourceObservation {
+    pub(crate) fn absence_ancestor(&self) -> RootIdentity {
+        self.absence_ancestor
+    }
+
+    pub(crate) fn resource(&self, tag: ResourceTag) -> &ObservedResourceRecord {
+        &self.resources[tag.as_u8() as usize]
+    }
+
+    pub(crate) fn leaf_bytes(&self, tag: ResourceTag) -> &[u8] {
+        &self.resource(tag).bytes
+    }
+
+    pub(crate) fn leaf_sha256(&self, tag: ResourceTag) -> [u8; 32] {
+        Sha256::digest(self.leaf_bytes(tag)).into()
+    }
+
+    /// Consumes and drops all ephemeral raw leaf bytes, returning only the
+    /// five ordered SHA-256 digests.
+    pub(crate) fn into_digests(self) -> [[u8; 32]; FIVE_RESOURCE_COUNT] {
+        let mut digests = [[0u8; 32]; FIVE_RESOURCE_COUNT];
+        for (idx, record) in self.resources.iter().enumerate() {
+            digests[idx] = Sha256::digest(&record.bytes).into();
+        }
+        digests
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +128,7 @@ pub(crate) struct PoolAccounting {
     pub total_fds: usize,
 }
 
-/// Tracks per-slot 16-descriptor reservations (4 controller + <= 12 resource,
+/// Tracks per-slot 18-descriptor reservations (4 controller + <= 14 resource,
 /// never borrowing across slots) under the separate 256 global ceiling.
 #[derive(Clone, Debug)]
 pub(crate) struct DescriptorLedger {
@@ -318,6 +367,7 @@ struct BoundLease {
     lease_seq: u64,
     last_op_seq: u64,
     expires_at: Instant,
+    bound_resource_fds: usize,
     /// Parent-retained live root directory descriptors owned for the exact
     /// lifetime of this lease and closed before releasing their ledger charge.
     _roots: LeaseRoots,
@@ -339,6 +389,7 @@ pub(crate) struct LeasePool {
     states: [SlotLeaseState; MAX_SLOTS],
     next_lease_seq: [Option<u64>; MAX_SLOTS],
     ledger: DescriptorLedger,
+    quarantine_cleanup_wait: Duration,
 }
 
 impl LeasePool {
@@ -377,7 +428,12 @@ impl LeasePool {
             states,
             next_lease_seq: [Some(1); MAX_SLOTS],
             ledger,
+            quarantine_cleanup_wait: QUARANTINE_CLEANUP_WAIT,
         }
+    }
+
+    pub(crate) fn set_quarantine_cleanup_wait_for_test(&mut self, wait: Duration) {
+        self.quarantine_cleanup_wait = wait;
     }
 
     pub(crate) fn slot_pid(&self, slot: usize) -> Option<u32> {
@@ -464,7 +520,7 @@ impl LeasePool {
             return Err(LeaseError::Unavailable);
         };
 
-        // Reserve peak synthetic resource descriptors under slot (<=12) and global (<=256)
+        // Reserve peak synthetic resource descriptors under slot (<=14) and global (<=256)
         // caps BEFORE opening any parent root descriptors.
         self.ledger
             .try_charge_slot_resources(slot, SYNTHETIC_BIND_PEAK_RESOURCE_FDS)?;
@@ -556,6 +612,7 @@ impl LeasePool {
                             lease_seq,
                             last_op_seq: op_seq,
                             expires_at,
+                            bound_resource_fds: SYNTHETIC_BOUND_RESOURCE_FDS,
                             _roots: roots,
                         };
                         // Recheck parent-authoritative expiry BEFORE publishing Bound
@@ -589,6 +646,209 @@ impl LeasePool {
                             self.states[slot] = SlotLeaseState::Idle;
                         }
                         Err(LeaseError::ObservationRejected)
+                    }
+                }
+            }
+            _ => {
+                drop(roots);
+                self.quarantine_and_record(slot, true);
+                Err(LeaseError::ProtocolViolation)
+            }
+        }
+    }
+
+    /// Nonblocking acquisition of an `Idle` worker slot for the fixed
+    /// five-resource Codex physical observer and `home/.orkworks/harnesses.json`
+    /// absence witness.
+    ///
+    /// Reserves all `12` bind-peak resource descriptors (`<= 14` per slot, `<= 256`
+    /// global) before opening `LeaseRoots`, validates kernel transfer and
+    /// independent parent-side source/installed byte equality before publishing
+    /// `Bound`, and returns an ephemeral `FiveResourceObservation` (never retained
+    /// in `LeaseHandle` or `BoundLease`).
+    pub(crate) fn bind_and_observe_five_resources(
+        &mut self,
+        workspace: &Path,
+        home: &Path,
+        packaged: &Path,
+        ttl: Duration,
+        op_deadline: Duration,
+    ) -> Result<(LeaseHandle, FiveResourceObservation), LeaseError> {
+        let ttl_ms = u32::try_from(ttl.as_millis())
+            .ok()
+            .filter(|&ms| ms >= 1 && ms <= 30_000)
+            .ok_or(LeaseError::ProtocolViolation)?;
+
+        let mut chosen = None;
+        for slot in 0..MAX_SLOTS {
+            if matches!(self.states[slot], SlotLeaseState::Idle)
+                && self.next_lease_seq[slot].is_some()
+            {
+                chosen = Some(slot);
+                break;
+            }
+        }
+        let Some(slot) = chosen else {
+            return Err(LeaseError::Unavailable);
+        };
+
+        // Reserve peak five-resource descriptors (12 <= 14 per slot, <= 256 global)
+        // BEFORE opening any parent root descriptors.
+        self.ledger
+            .try_charge_slot_resources(slot, FIVE_RESOURCE_BIND_PEAK_RESOURCE_FDS)?;
+
+        let Some((worker_pid, worker_boot_nonce)) = self.custody.slot_identity(slot) else {
+            self.ledger.release_slot_resources(slot);
+            self.states[slot] = SlotLeaseState::Retired;
+            self.ledger.release_controller_slot(slot);
+            return Err(LeaseError::Unavailable);
+        };
+
+        let roots = match LeaseRoots::open(workspace, home, packaged) {
+            Ok(roots) => roots,
+            Err(_) => {
+                self.ledger.release_slot_resources(slot);
+                return Err(LeaseError::RootOpenFailed);
+            }
+        };
+
+        let lease_seq = self.next_lease_seq[slot].expect("checked non-None");
+        self.next_lease_seq[slot] = lease_seq.checked_add(1);
+        let lease_id = *uuid::Uuid::new_v4().as_bytes();
+        let op_seq = 1u64;
+
+        self.states[slot] = SlotLeaseState::Busy;
+        let deadline = Instant::now() + op_deadline;
+        let expires_at = Instant::now() + ttl;
+        let raw_fds = roots.raw_fds();
+
+        let rpc = self
+            .custody
+            .with_ready_worker(slot, |req_tx, res_rx, child| {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    return Err(LeaseError::WorkerExited);
+                }
+                let frame = ControlFrame::BindAndObserveFive {
+                    lease_id,
+                    lease_seq,
+                    op_seq,
+                    ttl_ms,
+                };
+                framing::send_control_frame_with_fds(req_tx.as_fd(), &frame, &raw_fds, deadline)
+                    .map_err(map_io_error)?;
+                let reply =
+                    framing::read_control_frame(res_rx.as_fd(), deadline).map_err(map_io_error)?;
+                framing::ensure_no_trailing_bytes(res_rx.as_fd()).map_err(map_io_error)?;
+                if !matches!(child.try_wait(), Ok(None)) {
+                    return Err(LeaseError::WorkerExited);
+                }
+                Ok(reply)
+            });
+
+        let reply = match rpc {
+            Some(Ok(frame)) => frame,
+            Some(Err(err)) => {
+                drop(roots);
+                self.quarantine_and_record(slot, true);
+                return Err(err);
+            }
+            None => {
+                drop(roots);
+                self.quarantine_and_record(slot, true);
+                return Err(LeaseError::WorkerExited);
+            }
+        };
+
+        match reply {
+            ControlFrame::FiveObserved {
+                lease_id: ack_id,
+                lease_seq: ack_lease_seq,
+                op_seq: ack_op_seq,
+                status,
+                denial,
+                root_identities,
+                absence_ancestor,
+                resources,
+            } if ack_id == lease_id && ack_lease_seq == lease_seq && ack_op_seq == op_seq => {
+                if root_identities != roots.identities() {
+                    drop(roots);
+                    self.quarantine_and_record(slot, true);
+                    return Err(LeaseError::ProtocolViolation);
+                }
+                match status {
+                    BindStatus::Observed => {
+                        let Some(absence_ancestor) = absence_ancestor else {
+                            drop(roots);
+                            self.quarantine_and_record(slot, true);
+                            return Err(LeaseError::ProtocolViolation);
+                        };
+                        if denial != DenialCategory::None
+                            || !observer::verify_parent_five_observed(
+                                &root_identities,
+                                absence_ancestor,
+                                &resources,
+                            )
+                        {
+                            // Worker has already retained 9 FDs; quarantine the slot permanently.
+                            drop(roots);
+                            self.quarantine_and_record(slot, true);
+                            return Err(LeaseError::ProtocolViolation);
+                        }
+                        let Ok(resources): Result<
+                            [ObservedResourceRecord; FIVE_RESOURCE_COUNT],
+                            _,
+                        > = resources.try_into() else {
+                            drop(roots);
+                            self.quarantine_and_record(slot, true);
+                            return Err(LeaseError::ProtocolViolation);
+                        };
+                        self.ledger
+                            .set_slot_resources_down(slot, FIVE_RESOURCE_BOUND_RESOURCE_FDS);
+                        let bound = BoundLease {
+                            worker_boot_nonce,
+                            worker_pid,
+                            lease_id,
+                            lease_seq,
+                            last_op_seq: op_seq,
+                            expires_at,
+                            bound_resource_fds: FIVE_RESOURCE_BOUND_RESOURCE_FDS,
+                            _roots: roots,
+                        };
+                        // Recheck parent-authoritative expiry BEFORE publishing Bound.
+                        if Instant::now() >= expires_at {
+                            self.states[slot] = SlotLeaseState::Draining;
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            let _ = self.execute_release(slot, bound, remaining);
+                            return Err(LeaseError::Expired);
+                        }
+                        self.states[slot] = SlotLeaseState::Bound(bound);
+                        let handle = LeaseHandle {
+                            pool_id: self.pool_id,
+                            slot,
+                            worker_boot_nonce,
+                            worker_pid,
+                            lease_id,
+                            lease_seq,
+                            expires_at,
+                            root_identities,
+                            commitments: [ProbeCommitment::absent(); ROOT_ROLE_COUNT],
+                        };
+                        let observation = FiveResourceObservation {
+                            absence_ancestor,
+                            resources,
+                        };
+                        Ok((handle, observation))
+                    }
+                    BindStatus::Rejected => {
+                        // Close parent root descriptors before releasing their ledger charge.
+                        drop(roots);
+                        self.ledger.release_slot_resources(slot);
+                        if self.next_lease_seq[slot].is_none() {
+                            self.retire_exhausted_slot(slot);
+                        } else {
+                            self.states[slot] = SlotLeaseState::Idle;
+                        }
+                        Err(LeaseError::ObservationDenied(denial))
                     }
                 }
             }
@@ -668,9 +928,6 @@ impl LeasePool {
             }
         };
 
-        self.ledger
-            .set_slot_resources_down(slot, SYNTHETIC_BOUND_RESOURCE_FDS);
-
         match reply {
             ControlFrame::Revalidated {
                 lease_id,
@@ -683,6 +940,8 @@ impl LeasePool {
             {
                 match verdict {
                     RevalidateVerdict::Fresh => {
+                        self.ledger
+                            .set_slot_resources_down(slot, bound.bound_resource_fds);
                         // Recheck parent-authoritative expiry AFTER receiving the response
                         // so a reply arriving past expiry never restores Bound or reports Fresh.
                         if Instant::now() >= bound.expires_at {
@@ -695,6 +954,8 @@ impl LeasePool {
                         Ok(RevalidateOutcome::Fresh)
                     }
                     RevalidateVerdict::Changed => {
+                        self.ledger
+                            .set_slot_resources_down(slot, bound.bound_resource_fds);
                         // Invalidate preview usability first on change, then
                         // drain/release within the remaining operation budget.
                         self.states[slot] = SlotLeaseState::Draining;
@@ -703,6 +964,8 @@ impl LeasePool {
                         Ok(RevalidateOutcome::Changed)
                     }
                     RevalidateVerdict::Expired => {
+                        self.ledger
+                            .set_slot_resources_down(slot, bound.bound_resource_fds);
                         // Invalidate usability immediately, drain worker cleanly
                         // within the remaining operation budget.
                         self.states[slot] = SlotLeaseState::Draining;
@@ -711,6 +974,8 @@ impl LeasePool {
                         Err(LeaseError::Expired)
                     }
                     RevalidateVerdict::Invalid => {
+                        // Keep the conservative peak transient charge (e.g., 10 worker FDs
+                        // for five-resource Revalidate) until reap is confirmed.
                         drop(bound);
                         self.quarantine_and_record(slot, true);
                         Err(LeaseError::ProtocolViolation)
@@ -718,6 +983,7 @@ impl LeasePool {
                 }
             }
             _ => {
+                // Keep the conservative peak transient charge until reap is confirmed.
                 drop(bound);
                 self.quarantine_and_record(slot, true);
                 Err(LeaseError::ProtocolViolation)
@@ -938,7 +1204,11 @@ impl LeasePool {
     }
 
     fn quarantine_and_record(&mut self, slot: usize, dropped_parent_roots: bool) {
-        self.quarantine_and_record_with_wait(slot, dropped_parent_roots, QUARANTINE_CLEANUP_WAIT);
+        self.quarantine_and_record_with_wait(
+            slot,
+            dropped_parent_roots,
+            self.quarantine_cleanup_wait,
+        );
     }
 
     fn quarantine_and_record_with_wait(
@@ -949,8 +1219,9 @@ impl LeasePool {
     ) {
         if dropped_parent_roots {
             // Release only the 3 closed parent root descriptors; any worker-held
-            // root descriptors (3) and possible open probe descriptor (+1 if mid-RPC)
-            // remain charged until worker reap is confirmed.
+            // descriptors (3+1 for synthetic leases, 9 for five-resource Bind/Bound,
+            // or 10 for five-resource Revalidate) remain charged until worker reap
+            // is confirmed.
             self.ledger
                 .release_slot_resources_by(slot, PARENT_HELD_ROOT_FDS);
         }
@@ -1026,5 +1297,29 @@ mod tests {
         ledger.release_slot_resources_by(0, PARENT_HELD_ROOT_FDS);
         assert_eq!(ledger.resource_fds(), 4);
         assert_eq!(ledger.total_fds(), 8);
+    }
+
+    #[test]
+    fn five_resource_unconfirmed_quarantine_retains_9_on_bind_and_10_on_revalidate() {
+        let mut ledger = DescriptorLedger::new();
+        ledger.charge_controller_slot(0).unwrap();
+        // Mid-Bind five-resource peak = 12; closing 3 parent roots leaves 9 worker FDs.
+        ledger
+            .try_charge_slot_resources(0, FIVE_RESOURCE_BIND_PEAK_RESOURCE_FDS)
+            .unwrap();
+        ledger.release_slot_resources_by(0, PARENT_HELD_ROOT_FDS);
+        assert_eq!(ledger.resource_fds(), 9);
+        assert_eq!(ledger.total_fds(), 13);
+
+        // Reset and simulate mid-Revalidate peak = 12 + 1 = 13; closing 3 parent roots leaves 10.
+        ledger.release_slot_resources(0);
+        ledger
+            .try_charge_slot_resources(0, FIVE_RESOURCE_BOUND_RESOURCE_FDS)
+            .unwrap();
+        ledger.try_charge_slot_resources(0, 1).unwrap();
+        assert_eq!(ledger.resource_fds(), 13);
+        ledger.release_slot_resources_by(0, PARENT_HELD_ROOT_FDS);
+        assert_eq!(ledger.resource_fds(), 10);
+        assert_eq!(ledger.total_fds(), 14);
     }
 }

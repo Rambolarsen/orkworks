@@ -22,6 +22,9 @@ use super::framing::{
     self, BindStatus, ControlFrame, ProbeCommitment, RevalidateVerdict, RootIdentity,
     ROOT_ROLE_COUNT,
 };
+use super::observer::{
+    DenialCategory, FiveResourceCustody, FragmentProjector, FIVE_RESOURCE_WORKER_RETAINED_FDS,
+};
 
 pub(crate) const WORKER_ARG: &str = "--codex-custody-worker";
 
@@ -31,7 +34,7 @@ const MAX_FD_INVENTORY_BYTES: usize = 1024 * 1024;
 const MAX_LEASE_TTL_MS: u32 = 30_000;
 const MAX_PROBE_FILE_BYTES: usize = 256 * 1024;
 const BASELINE_FD_COUNT: usize = 5;
-const WORKER_RESOURCE_FD_CAP: usize = 12;
+const WORKER_RESOURCE_FD_CAP: usize = 14;
 const SYNTHETIC_PROBE_CSTR: &std::ffi::CStr = c"custody-probe.txt";
 
 const EXIT_BAD_ARGS: i32 = 64;
@@ -48,7 +51,7 @@ const EXIT_PROTOCOL_ERROR: i32 = 70;
 /// Returns `Some(exit_code)` whenever the private worker selector is present,
 /// ensuring a custody worker never falls through to normal sidecar runtime or
 /// Git helper code.
-pub(crate) fn run_private_worker() -> Option<i32> {
+pub(crate) fn run_private_worker(projector: FragmentProjector) -> Option<i32> {
     let mut args = std::env::args_os();
     let _exe = args.next();
     if args.next().as_deref() != Some(OsStr::new(WORKER_ARG)) {
@@ -61,6 +64,7 @@ pub(crate) fn run_private_worker() -> Option<i32> {
         request_arg.as_deref(),
         response_arg.as_deref(),
         extra_arg.is_some(),
+        projector,
     ) {
         Ok(()) => Some(0),
         Err(code) => Some(code),
@@ -71,6 +75,7 @@ fn run_worker(
     request_arg: Option<&OsStr>,
     response_arg: Option<&OsStr>,
     has_extra_args: bool,
+    projector: FragmentProjector,
 ) -> Result<(), i32> {
     if has_extra_args {
         return Err(EXIT_BAD_ARGS);
@@ -89,7 +94,7 @@ fn run_worker(
     let response_tx = adopt_response_pipe(response_fd).map_err(|_| EXIT_BAD_CHANNEL)?;
 
     perform_handshake(&request_rx, &response_tx).map_err(|_| EXIT_HANDSHAKE_FAILED)?;
-    run_idle_loop(&request_rx, &response_tx).map_err(|_| EXIT_PROTOCOL_ERROR)
+    run_idle_loop(&request_rx, &response_tx, projector).map_err(|_| EXIT_PROTOCOL_ERROR)
 }
 
 fn verify_capability_free_env() -> Result<(), ()> {
@@ -257,13 +262,20 @@ fn perform_handshake(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Resu
     framing::write_bootstrap_frame(response_tx.as_fd(), &ready, deadline)
 }
 
+enum ActiveLeaseMode {
+    Synthetic {
+        roots: [OwnedFd; ROOT_ROLE_COUNT],
+        commitments: [ProbeCommitment; ROOT_ROLE_COUNT],
+    },
+    FiveResource(Box<FiveResourceCustody>),
+}
+
 struct ActiveWorkerLease {
     lease_id: [u8; 16],
     lease_seq: u64,
     last_op_seq: u64,
     expires_at: Instant,
-    roots: [OwnedFd; ROOT_ROLE_COUNT],
-    commitments: [ProbeCommitment; ROOT_ROLE_COUNT],
+    mode: ActiveLeaseMode,
 }
 
 fn list_open_fds() -> io::Result<Vec<RawFd>> {
@@ -416,7 +428,11 @@ fn observe_synthetic_roots(
     Ok(Ok(commitments))
 }
 
-fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<()> {
+fn run_idle_loop(
+    request_rx: &UnixStream,
+    response_tx: &OwnedFd,
+    projector: FragmentProjector,
+) -> io::Result<()> {
     let mut active_lease: Option<ActiveWorkerLease> = None;
     let mut last_completed_lease_seq: u64 = 0;
 
@@ -498,8 +514,7 @@ fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<(
                             lease_seq,
                             last_op_seq: op_seq,
                             expires_at,
-                            roots,
-                            commitments,
+                            mode: ActiveLeaseMode::Synthetic { roots, commitments },
                         });
                         framing::write_control_frame(
                             response_tx.as_fd(),
@@ -537,6 +552,100 @@ fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<(
                     }
                 }
             }
+            ControlFrame::BindAndObserveFive {
+                lease_id,
+                lease_seq,
+                op_seq,
+                ttl_ms,
+            } => {
+                if active_lease.is_some()
+                    || lease_seq == 0
+                    || lease_seq <= last_completed_lease_seq
+                    || op_seq != 1
+                    || ttl_ms == 0
+                    || ttl_ms > MAX_LEASE_TTL_MS
+                    || received_fds.len() != ROOT_ROLE_COUNT
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid BindAndObserveFive request",
+                    ));
+                }
+                let roots: [OwnedFd; ROOT_ROLE_COUNT] = received_fds
+                    .try_into()
+                    .map_err(|_| io::Error::other("root descriptor count mismatch"))?;
+                let mut root_identities = [RootIdentity { dev: 0, ino: 0 }; ROOT_ROLE_COUNT];
+                for (idx, root) in roots.iter().enumerate() {
+                    root_identities[idx] = validate_root_directory(root)?;
+                }
+                if list_open_fds()?.len() > BASELINE_FD_COUNT + WORKER_RESOURCE_FD_CAP {
+                    return Err(io::Error::other("worker resource descriptor cap exceeded"));
+                }
+
+                let deadline = Instant::now() + REPLY_TIMEOUT;
+                match FiveResourceCustody::observe_and_bind(
+                    roots,
+                    root_identities,
+                    projector,
+                    deadline,
+                ) {
+                    Ok((custody, payload)) => {
+                        if list_open_fds()?.len()
+                            != BASELINE_FD_COUNT + FIVE_RESOURCE_WORKER_RETAINED_FDS
+                        {
+                            drop(custody);
+                            return Err(io::Error::other(
+                                "unexpected worker descriptor count after five-resource bind",
+                            ));
+                        }
+                        let expires_at = Instant::now() + Duration::from_millis(u64::from(ttl_ms));
+                        active_lease = Some(ActiveWorkerLease {
+                            lease_id,
+                            lease_seq,
+                            last_op_seq: op_seq,
+                            expires_at,
+                            mode: ActiveLeaseMode::FiveResource(Box::new(custody)),
+                        });
+                        framing::write_control_frame(
+                            response_tx.as_fd(),
+                            &ControlFrame::FiveObserved {
+                                lease_id,
+                                lease_seq,
+                                op_seq,
+                                status: BindStatus::Observed,
+                                denial: DenialCategory::None,
+                                root_identities,
+                                absence_ancestor: Some(payload.absence_ancestor),
+                                resources: payload.resources,
+                            },
+                            deadline,
+                        )?;
+                    }
+                    Err(denial) => {
+                        // All transferred roots and opened handles were dropped on Err;
+                        // confirm exact 5 baseline FDs BEFORE sending the denial frame.
+                        verify_exact_inherited_fds(
+                            request_rx.as_raw_fd(),
+                            response_tx.as_raw_fd(),
+                        )?;
+                        last_completed_lease_seq = lease_seq;
+                        framing::write_control_frame(
+                            response_tx.as_fd(),
+                            &ControlFrame::FiveObserved {
+                                lease_id,
+                                lease_seq,
+                                op_seq,
+                                status: BindStatus::Rejected,
+                                denial,
+                                root_identities,
+                                absence_ancestor: None,
+                                resources: Vec::new(),
+                            },
+                            deadline,
+                        )?;
+                    }
+                }
+            }
             ControlFrame::Revalidate {
                 lease_id,
                 lease_seq,
@@ -561,11 +670,29 @@ fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<(
                         if Instant::now() >= lease.expires_at {
                             RevalidateVerdict::Expired
                         } else {
-                            match observe_synthetic_roots(&lease.roots)? {
-                                Ok(current) if current == lease.commitments => {
-                                    RevalidateVerdict::Fresh
+                            match &lease.mode {
+                                ActiveLeaseMode::Synthetic { roots, commitments } => {
+                                    match observe_synthetic_roots(roots)? {
+                                        Ok(current) if &current == commitments => {
+                                            RevalidateVerdict::Fresh
+                                        }
+                                        _ => RevalidateVerdict::Changed,
+                                    }
                                 }
-                                _ => RevalidateVerdict::Changed,
+                                ActiveLeaseMode::FiveResource(custody) => {
+                                    let res = custody.revalidate(projector, deadline);
+                                    if list_open_fds()?.len()
+                                        != BASELINE_FD_COUNT + FIVE_RESOURCE_WORKER_RETAINED_FDS
+                                    {
+                                        return Err(io::Error::other(
+                                            "unexpected worker descriptor count after five-resource revalidate",
+                                        ));
+                                    }
+                                    match res {
+                                        Ok(()) => RevalidateVerdict::Fresh,
+                                        Err(_) => RevalidateVerdict::Changed,
+                                    }
+                                }
                             }
                         }
                     }
@@ -609,7 +736,7 @@ fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<(
                         "Release identity or sequence mismatch",
                     ));
                 }
-                // Close every lease-owned root descriptor and drop transient state
+                // Close every lease-owned root/resource descriptor and drop transient state
                 // BEFORE confirming via PROC_PIDLISTFDS and sending ReleaseAck.
                 drop(lease);
                 last_completed_lease_seq = lease_seq;
@@ -629,6 +756,7 @@ fn run_idle_loop(request_rx: &UnixStream, response_tx: &OwnedFd) -> io::Result<(
             ControlFrame::Pong(_)
             | ControlFrame::ShutdownAck
             | ControlFrame::BindObserved { .. }
+            | ControlFrame::FiveObserved { .. }
             | ControlFrame::Revalidated { .. }
             | ControlFrame::ReleaseAck { .. } => {
                 return Err(io::Error::new(

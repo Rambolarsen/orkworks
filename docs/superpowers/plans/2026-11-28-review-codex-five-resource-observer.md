@@ -289,10 +289,58 @@ preserving standalone compilation for integration tests that include
 | Reversibility | 1 | Local revert of dormant module and tests; no migration or user-file rollback needed. |
 | Uncertainty | 3 | Exact macOS `openat`/`fstatat`/`pread` + `PROC_PIDLISTFDS` accounting and FIFO/symlink/mutation controls must be proven natively on arm64. |
 
-Total: 10/25 (all five dimensions known). Disposition: **Ready** (independent
-plan review completed on 2026-11-28; all four P2 findings — standalone
-projector-callback compile boundary, complete 6-dir/5-file aliasing plus
-`home/.orkworks` revalidation, parent-side `FiveObserved(Observed)` quarantine /
-`BoundLease` mode reset / `DenialCategory` surfacing, and Bind peak table +
-4 added verification cases — and the payload-cap/ADR cross-reference nit are
-incorporated).
+Total: 10/25 (all five dimensions known). Disposition: **Qualified on macOS
+26.6.2 arm64 (dormant)** — independent plan review completed on 2026-11-28 and
+bounded five-resource physical observer implemented and verified under
+[#2304](https://github.com/Rambolarsen/orkworks/issues/2304).
+
+## Native qualification evidence — 2026-11-28
+
+Executed on macOS 26.6.2 arm64 against the real debug `orkworksd` binary with
+synthetic temporary roots only (normal sidecar startup remains dormant,
+`crates/orkworksd/build.rs` untouched, zero user-file writes or native Codex
+probes):
+
+- `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd codex_capture_owner`
+  and `five_resource_observer_uses_real_1959_projector_callback`: verified
+  `ReadBudget` `2 MiB` exhaustion and `1`-byte EOF-probe charging,
+  `AbsenceWitness` missing-`.orkworks` vs missing-`harnesses.json` (zero
+  directory creation), `read_bounded_file_verified` concurrent mutation
+  detection, `DescriptorLedger` `9`/`10` unconfirmed-quarantine charges, and
+  direct `FiveResourceCustody` integration with the real `#1959`
+  `project_standard_posix_codex_fragment` callback.
+- `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test codex_custody_five_resource`
+  (23 tests passing across 10/10 consecutive runs, alongside unchanged passing
+  runs of `codex_custody_lease`, `codex_custody_worker`, `codex_custody_bootstrap`,
+  and `codex_custody_boundary_race`):
+  - **Positive custody & reuse:** exact 5 leaf bytes matching canonical `#1959`
+    POSIX projection and compiled-in running-build script assets, zero unrelated
+    carrier secret leakage, `absence_ancestor == home/.orkworks`, worker
+    `PROC_PIDLISTFDS == 14` (`5` baseline + `9` lease FDs) while bound, zero
+    worker child processes (`proc_listchildpids == 0`), parent `PROC_PIDLISTFDS`
+    free of all 5 resource file inodes and intermediate dirs, `Revalidate -> Fresh`
+    without expiry renewal resetting ledger to `12`, `Release` returning worker
+    `PROC_PIDLISTFDS` to exact `5` baseline FDs before `ReleaseAck`, and clean
+    same-PID worker reuse (`lease_seq: 1 -> 2`).
+  - **No-follow, hard-link, non-regular, unreadable, and aliasing refusals:**
+    symlinks across all 3 intermediate dirs and all 5 leaf files (`SymlinkRejected`),
+    hard links (`st_nlink == 2`) on all 5 leaf files (`HardLinkRejected`), FIFOs
+    at leaf paths denied immediately without blocking via `O_NONBLOCK`
+    (`NonRegularRejected`), directory-as-leaf (`NonRegularRejected`), unreadable
+    `0o000` dir/file (`IoOrPermissionDenied`), and 6-dir/5-file aliasing across
+    `workspace`/`home`/`packaged`/`.orkworks`/`hook-scripts` (`RootAliased`).
+  - **Absence, projection, source-byte, mutation, and quarantine controls:**
+    empty `{}` / directory / dangling symlink at `harnesses.json`, missing
+    `.orkworks` (zero dir creation), post-bind `harnesses.json` creation
+    invalidating permanently, distinct `MissingCarrier` vs
+    `MissingOwnedFragment`, malformed/partial/custom-matcher/foreign-marker/
+    `> 256 KiB` carriers, `PairwiseByteMismatch`, `SourceByteMismatch`,
+    post-bind edits/renames/dir swaps (`.orkworks`, `.codex`, `hook-scripts`),
+    parent-side quarantine on synthetic-peer tampered/aliased `FiveObserved`,
+    global `256`-FD cap denial on Bind and Revalidate `+1`, and `SIGSTOP`
+    mid-Bind / mid-Revalidate zero-wait quarantine retaining `9`/`10` worker FDs
+    until `reconcile_unconfirmed()` confirms reap.
+
+Shared mutation epoch enrollment, catalog/context/native evidence joins,
+producer publication, physical admission, prepared `Start`, and production
+bootstrap activation remain separate gated slices.
