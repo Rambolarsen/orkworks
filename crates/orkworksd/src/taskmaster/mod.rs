@@ -18,6 +18,7 @@ pub(crate) mod codex_capture_owner;
 pub(crate) mod completion;
 #[cfg(test)]
 pub(crate) mod completion_tests;
+pub(crate) mod configuration_capture_owner;
 pub(crate) mod context;
 pub(crate) mod coordinator;
 pub(crate) mod coordinator_store;

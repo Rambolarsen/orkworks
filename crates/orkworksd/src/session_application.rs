@@ -3623,319 +3623,345 @@ impl SessionApplication {
         identity: WorkspaceIdentity,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
-        // Retired resources outlive projection admission on success and errors.
-        let before;
-        let revocation;
-        let retired;
-        // Harness snapshot publication and all preparation share the same fence
-        // as catalog mutations. The HTTP boundary delegates this single owner.
-        let projection = self.state.projection_lock.lock().map_err(|error| {
-            tracing::error!(%error, "workspace update blocked by poisoned projection lock");
-            SessionError::Internal("application operation failed")
-        })?;
-        let path = identity.canonical_path().to_path_buf();
-        let global_dir =
-            orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
+        let capture_token = self.state.capture_owner.begin_mutation(
+            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceOpenOrReplace,
+        );
+        let mut had_side_effect = false;
+        let mut workspace_adopted = false;
+        let result = (|| -> Result<WorkspaceSnapshot, SessionError> {
+            // Retired resources outlive projection admission on success and errors.
+            let before;
+            let revocation;
+            let retired;
+            // Harness snapshot publication and all preparation share the same fence
+            // as catalog mutations. The HTTP boundary delegates this single owner.
+            let projection = self.state.projection_lock.lock().map_err(|error| {
+                tracing::error!(%error, "workspace update blocked by poisoned projection lock");
+                SessionError::Internal("application operation failed")
+            })?;
+            let path = identity.canonical_path().to_path_buf();
+            let global_dir =
+                orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
 
-        let existing_lease = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|workspace| workspace.path == path)
-            .and_then(|workspace| workspace.lease.clone());
-        identity
-            .revalidate()
-            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
-        let workspace_lease = match existing_lease {
-            Some(lease) => lease,
-            None => {
-                let lease = Arc::new(WorkspaceLease::acquire(&global_dir).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::WouldBlock {
-                        SessionError::Conflict
-                    } else {
-                        tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
-                        SessionError::Internal("failed to acquire workspace sidecar lease")
-                    }
-                })?);
-                identity.revalidate().map_err(|_| {
-                    SessionError::BadRequest("workspace identity changed before adoption")
-                })?;
-                lease
-            }
-        };
-        identity
-            .revalidate()
-            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
-
-        for dir in &["sessions", "events", "capacity", "skills"] {
-            if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
-                tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
-            }
-        }
-        crate::workspace_runtime::write_origin_file_if_absent(&global_dir, &path);
-
-        let store = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|ws| {
-                ws.path == path
-                    && ws.metadata.root_path() == global_dir
-                    && ws
-                        .lease
-                        .as_ref()
-                        .is_some_and(|lease| Arc::ptr_eq(lease, &workspace_lease))
-            })
-            .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
-            .unwrap_or_else(|| metadata::MetadataStore::new(&global_dir));
-        // A same-workspace reopen must not bypass an admitted memory edit.
-        // Acquire before normalization reads, without waiting under projection.
-        let memory_edit = store
-            .edit_workspace_memory()
-            .map_err(workspace_memory_error)?;
-        migration::migrate_if_needed(&path, &global_dir);
-        let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
-            tracing::error!(
-                ?error,
-                "failed to load harness configuration while opening workspace"
-            );
-            SessionError::Internal("failed to load harness configuration")
-        })?;
-        #[cfg(test)]
-        if let Some(observe) = after_harness_snapshot {
-            observe();
-        }
-        *self
-            .state
-            .harness_catalog
-            .write()
-            .expect("harness catalog lock poisoned") = harness_snapshot.registry.clone();
-        self.state.providers.reconcile_harness_provider_settings();
-        let mut memory = memory_edit
-            .read()
-            .map_err(workspace_memory_error)?
-            .unwrap_or_default();
-        let mut normalized_active_harness_ids = Vec::new();
-        let mut seen_active_harness_ids = std::collections::HashSet::new();
-        let mut integration_cleanup_keys = std::collections::BTreeSet::new();
-        for harness in memory
-            .active_harness_ids
-            .iter()
-            .filter_map(|id| harness_snapshot.registry.get(id))
-        {
-            let definition = &harness.definition;
-            if !definition.retired && seen_active_harness_ids.insert(definition.id.as_str()) {
-                normalized_active_harness_ids.push(definition.id.clone());
-                continue;
-            }
-            integration_cleanup_keys.extend(
-                definition
-                    .integration
-                    .as_ref()
-                    .map(crate::harness::integration::integration_key),
-            );
-        }
-        if memory.active_harness_ids != normalized_active_harness_ids {
-            memory.active_harness_ids = normalized_active_harness_ids;
-            memory.active_harness_revision = memory.active_harness_revision.saturating_add(1);
-            memory_edit.write(&memory).map_err(workspace_memory_error)?;
-        }
-        let last_active_session_id = memory.last_active_session_id;
-        let active_harness_ids = memory.active_harness_ids;
-        let active_harness_revision = memory.active_harness_revision;
-        drop(memory_edit);
-
-        // Ordinary store open may recover/rewrite graph files. Keep its existing
-        // writer fence during preflight, then release it BEFORE evaluation
-        // close. Refresh the cached workflow store at final adoption:
-        // writers may accept observations while the evaluation cutoff waits.
-        let preparing_workspace = self.state.workspace.lock().unwrap();
-        crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-        .map_err(|error| {
-            tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
-            SessionError::Internal("failed to open workflow observation store")
-        })?;
-        let recommendation_store = crate::taskmaster::store::RecommendationStore::open(
-            global_dir.clone(),
-        )
-        .map_err(|error| {
-            tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
-            SessionError::Internal("failed to open recommendation store")
-        })?;
-        let retained_session_ids = store
-            .read_all_sessions()
-            .into_iter()
-            .map(|session| session.id)
-            .collect::<std::collections::HashSet<_>>();
-        recommendation_store.scrub_orphans(&retained_session_ids).map_err(|error| {
-            tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
-            SessionError::Internal("failed to scrub orphaned recommendations")
-        })?;
-        drop(preparing_workspace);
-        (before, revocation) = {
-            let workspace = self.state.workspace.lock().unwrap();
-            (
-                workspace
-                    .as_ref()
-                    .map(|ws| (ws.metadata.session_reader(), ws.lease.clone())),
-                workspace
-                    .as_ref()
-                    .and_then(|ws| ws.evaluation_revocation.clone()),
-            )
-        };
-        if let Some(handle) = &revocation {
-            handle.close();
-        }
-        let mut workspace = self.state.workspace.lock().unwrap();
-        let unchanged = match (&before, workspace.as_ref()) {
-            (None, None) => true,
-            (Some((reader, lease)), Some(ws)) => {
-                Arc::ptr_eq(reader, &ws.metadata.session_reader())
-                    && match (lease, &ws.lease) {
-                        (None, None) => true,
-                        (Some(old), Some(current)) => Arc::ptr_eq(old, current),
-                        _ => false,
-                    }
-            }
-            _ => false,
-        };
-        if !unchanged {
-            return Err(SessionError::Conflict);
-        }
-        // The preflight snapshot predates the lock-free evaluation close. Open
-        // again under the writer fence so accepted observations, idempotency
-        // entries and sequence counters cannot be lost at the exchange.
-        let workflow_observations =
-            crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-                .map_err(|error| {
-                    tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
-                    SessionError::Internal("failed to open workflow observation store")
-                })?;
-        retired = workspace.replace(WorkspaceState {
-            evaluation_revocation: None,
-            path: path.clone(),
-            metadata: store,
-            workflow_observations,
-            recommendation_store,
-            lease: Some(workspace_lease),
-        });
-        self.state
-            .git_context_cache
-            .lock()
-            .expect("Git context cache lock poisoned")
-            .clear();
-        self.state.bump_harness_probe_generation();
-
-        {
-            let workspace = workspace.as_ref().expect("workspace was just adopted");
-            let now = iso_now();
-            let reader = workspace.metadata.session_reader();
-            let live_ids: std::collections::HashSet<String> = self
+            let existing_lease = self
                 .state
-                .sessions
+                .workspace
                 .lock()
                 .unwrap()
-                .iter_mut()
-                .filter_map(|(id, handle)| {
-                    handle.runtime.rebind_output_recency_store(&reader);
-                    handle.info.has_live_runtime().then(|| id.clone())
-                })
-                .collect();
-            for session in workspace.metadata.read_all_sessions() {
-                if matches!(session.status.as_str(), "running" | "creating")
-                    && !live_ids.contains(&session.id)
-                {
-                    let _ = workspace.metadata.mutate_session_optional(
-                        &session.id,
-                        WriteScope::ATTENTION,
-                        |current| {
-                            if !matches!(current.status.as_str(), "running" | "creating") {
-                                return Ok(false);
-                            }
-                            *current = metadata::reconcile_orphaned_session(current.clone(), &now);
-                            Ok(true)
-                        },
-                    );
-                }
-            }
-            let protected_deliveries =
-                recommendation_deliveries_in_flight_for_workspace(&workspace.path);
-            workspace.recommendation_store.recover_orphaned_executions(
-                &live_ids,
-                &protected_deliveries,
-                now,
-            ).map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
-                SessionError::Internal("failed to recover orphaned recommendation executions")
+                .as_ref()
+                .filter(|workspace| workspace.path == path)
+                .and_then(|workspace| workspace.lease.clone());
+            identity.revalidate().map_err(|_| {
+                SessionError::BadRequest("workspace identity changed before adoption")
             })?;
-        }
+            let workspace_lease = match existing_lease {
+                Some(lease) => lease,
+                None => {
+                    let lease = Arc::new(WorkspaceLease::acquire(&global_dir).map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::WouldBlock {
+                            SessionError::Conflict
+                        } else {
+                            tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
+                            SessionError::Internal("failed to acquire workspace sidecar lease")
+                        }
+                    })?);
+                    identity.revalidate().map_err(|_| {
+                        SessionError::BadRequest("workspace identity changed before adoption")
+                    })?;
+                    lease
+                }
+            };
+            identity.revalidate().map_err(|_| {
+                SessionError::BadRequest("workspace identity changed before adoption")
+            })?;
 
-        drop(workspace);
-        {
-            let runtime = crate::taskmaster::assessment_access::runtime_for(&self.state);
-            let reconciliation = runtime.with_workspace_settings(&path, |settings| {
-                crate::taskmaster::assessment_access::reconcile_metadata(&global_dir, settings)
+            for dir in &["sessions", "events", "capacity", "skills"] {
+                if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
+                    tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
+                }
+            }
+            crate::workspace_runtime::write_origin_file_if_absent(&global_dir, &path);
+
+            let store = self
+                .state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|ws| {
+                    ws.path == path
+                        && ws.metadata.root_path() == global_dir
+                        && ws
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| Arc::ptr_eq(lease, &workspace_lease))
+                })
+                .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
+                .unwrap_or_else(|| metadata::MetadataStore::new(&global_dir));
+            // A same-workspace reopen must not bypass an admitted memory edit.
+            // Acquire before normalization reads, without waiting under projection.
+            let memory_edit = store
+                .edit_workspace_memory()
+                .map_err(workspace_memory_error)?;
+            had_side_effect = true;
+            migration::migrate_if_needed(&path, &global_dir);
+            let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
+                tracing::error!(
+                    ?error,
+                    "failed to load harness configuration while opening workspace"
+                );
+                SessionError::Internal("failed to load harness configuration")
+            })?;
+            #[cfg(test)]
+            if let Some(observe) = after_harness_snapshot {
+                observe();
+            }
+            *self
+                .state
+                .harness_catalog
+                .write()
+                .expect("harness catalog lock poisoned") = harness_snapshot.registry.clone();
+            self.state.providers.reconcile_harness_provider_settings();
+            let mut memory = memory_edit
+                .read()
+                .map_err(workspace_memory_error)?
+                .unwrap_or_default();
+            let mut normalized_active_harness_ids = Vec::new();
+            let mut seen_active_harness_ids = std::collections::HashSet::new();
+            let mut integration_cleanup_keys = std::collections::BTreeSet::new();
+            for harness in memory
+                .active_harness_ids
+                .iter()
+                .filter_map(|id| harness_snapshot.registry.get(id))
+            {
+                let definition = &harness.definition;
+                if !definition.retired && seen_active_harness_ids.insert(definition.id.as_str()) {
+                    normalized_active_harness_ids.push(definition.id.clone());
+                    continue;
+                }
+                integration_cleanup_keys.extend(
+                    definition
+                        .integration
+                        .as_ref()
+                        .map(crate::harness::integration::integration_key),
+                );
+            }
+            if memory.active_harness_ids != normalized_active_harness_ids {
+                memory.active_harness_ids = normalized_active_harness_ids;
+                memory.active_harness_revision = memory.active_harness_revision.saturating_add(1);
+                memory_edit.write(&memory).map_err(workspace_memory_error)?;
+            }
+            let last_active_session_id = memory.last_active_session_id;
+            let active_harness_ids = memory.active_harness_ids;
+            let active_harness_revision = memory.active_harness_revision;
+            drop(memory_edit);
+
+            // Ordinary store open may recover/rewrite graph files. Keep its existing
+            // writer fence during preflight, then release it BEFORE evaluation
+            // close. Refresh the cached workflow store at final adoption:
+            // writers may accept observations while the evaluation cutoff waits.
+            let preparing_workspace = self.state.workspace.lock().unwrap();
+            crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+            .map_err(|error| {
+                tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
+                SessionError::Internal("failed to open workflow observation store")
+            })?;
+            let recommendation_store = crate::taskmaster::store::RecommendationStore::open(
+                global_dir.clone(),
+            )
+            .map_err(|error| {
+                tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
+                SessionError::Internal("failed to open recommendation store")
+            })?;
+            let retained_session_ids = store
+                .read_all_sessions()
+                .into_iter()
+                .map(|session| session.id)
+                .collect::<std::collections::HashSet<_>>();
+            recommendation_store.scrub_orphans(&retained_session_ids).map_err(|error| {
+                tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
+                SessionError::Internal("failed to scrub orphaned recommendations")
+            })?;
+            drop(preparing_workspace);
+            (before, revocation) = {
+                let workspace = self.state.workspace.lock().unwrap();
+                (
+                    workspace
+                        .as_ref()
+                        .map(|ws| (ws.metadata.session_reader(), ws.lease.clone())),
+                    workspace
+                        .as_ref()
+                        .and_then(|ws| ws.evaluation_revocation.clone()),
+                )
+            };
+            if let Some(handle) = &revocation {
+                handle.close();
+            }
+            let mut workspace = self.state.workspace.lock().unwrap();
+            let unchanged = match (&before, workspace.as_ref()) {
+                (None, None) => true,
+                (Some((reader, lease)), Some(ws)) => {
+                    Arc::ptr_eq(reader, &ws.metadata.session_reader())
+                        && match (lease, &ws.lease) {
+                            (None, None) => true,
+                            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                            _ => false,
+                        }
+                }
+                _ => false,
+            };
+            if !unchanged {
+                return Err(SessionError::Conflict);
+            }
+            // The preflight snapshot predates the lock-free evaluation close. Open
+            // again under the writer fence so accepted observations, idempotency
+            // entries and sequence counters cannot be lost at the exchange.
+            let workflow_observations =
+                crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+                    .map_err(|error| {
+                        tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
+                        SessionError::Internal("failed to open workflow observation store")
+                    })?;
+            retired = workspace.replace(WorkspaceState {
+                evaluation_revocation: None,
+                path: path.clone(),
+                metadata: store,
+                workflow_observations,
+                recommendation_store,
+                lease: Some(workspace_lease),
             });
-            if !matches!(reconciliation, Ok(Ok(()))) {
-                tracing::warn!("Assessment access reconciliation is unavailable; assessment consumers remain fenced");
-            }
-            match runtime.try_analysis_lease() {
-                Ok(Some(lease)) => {
-                    if let Err(error) = runtime.recover_workspace_run(&path, &lease) {
-                        tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
-                    }
-                    if crate::taskmaster::assessment::recover_workspace_record_under_lease(
-                        &self.state,
-                        runtime.root_path(),
-                        &global_dir,
-                        &lease,
-                    )
-                    .is_err()
-                    {
-                        tracing::warn!("Assessment publication recovery is unavailable; pending consumers remain fenced");
-                    }
-                }
-                Ok(None) => tracing::debug!(
-                    "Taskmaster analysis is active; defer assessment and run-status recovery"
-                ),
-                Err(_) => tracing::warn!("Taskmaster recovery lease is unavailable"),
-            }
-        }
-        crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
+            workspace_adopted = true;
+            self.state
+                .git_context_cache
+                .lock()
+                .expect("Git context cache lock poisoned")
+                .clear();
+            // Keep Level-0 fence lock discipline: `capture_token` already
+            // fences this workspace adoption; do not acquire `fence` under
+            // `projection_lock` + `workspace.lock()`.
+            self.state.bump_harness_probe_generation_under_lock();
 
-        {
-            let workspace = self.state.workspace.lock().unwrap();
-            if let Some(ws) = workspace.as_ref() {
-                let recover = || {
-                    let root = ws.metadata.root_path();
-                    #[cfg(all(windows, target_arch = "x86_64"))]
-                    let _namespace =
-                        crate::workspace_runtime::pin_metadata_root(&root, ws.lease.as_deref())?;
-                    crate::image_context::recover(&root, &ws.metadata)
-                };
-                if let Err(error) = recover() {
-                    tracing::warn!(%error, "Image context recovery deferred");
+            {
+                let workspace = workspace.as_ref().expect("workspace was just adopted");
+                let now = iso_now();
+                let reader = workspace.metadata.session_reader();
+                let live_ids: std::collections::HashSet<String> = self
+                    .state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .iter_mut()
+                    .filter_map(|(id, handle)| {
+                        handle.runtime.rebind_output_recency_store(&reader);
+                        handle.info.has_live_runtime().then(|| id.clone())
+                    })
+                    .collect();
+                for session in workspace.metadata.read_all_sessions() {
+                    if matches!(session.status.as_str(), "running" | "creating")
+                        && !live_ids.contains(&session.id)
+                    {
+                        let _ = workspace.metadata.mutate_session_optional(
+                            &session.id,
+                            WriteScope::ATTENTION,
+                            |current| {
+                                if !matches!(current.status.as_str(), "running" | "creating") {
+                                    return Ok(false);
+                                }
+                                *current =
+                                    metadata::reconcile_orphaned_session(current.clone(), &now);
+                                Ok(true)
+                            },
+                        );
+                    }
+                }
+                let protected_deliveries =
+                    recommendation_deliveries_in_flight_for_workspace(&workspace.path);
+                workspace.recommendation_store.recover_orphaned_executions(
+                    &live_ids,
+                    &protected_deliveries,
+                    now,
+                ).map_err(|error| {
+                    tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
+                    SessionError::Internal("failed to recover orphaned recommendation executions")
+                })?;
+            }
+
+            drop(workspace);
+            {
+                let runtime = crate::taskmaster::assessment_access::runtime_for(&self.state);
+                let reconciliation = runtime.with_workspace_settings(&path, |settings| {
+                    crate::taskmaster::assessment_access::reconcile_metadata(&global_dir, settings)
+                });
+                if !matches!(reconciliation, Ok(Ok(()))) {
+                    tracing::warn!("Assessment access reconciliation is unavailable; assessment consumers remain fenced");
+                }
+                match runtime.try_analysis_lease() {
+                    Ok(Some(lease)) => {
+                        if let Err(error) = runtime.recover_workspace_run(&path, &lease) {
+                            tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
+                        }
+                        if crate::taskmaster::assessment::recover_workspace_record_under_lease(
+                            &self.state,
+                            runtime.root_path(),
+                            &global_dir,
+                            &lease,
+                        )
+                        .is_err()
+                        {
+                            tracing::warn!("Assessment publication recovery is unavailable; pending consumers remain fenced");
+                        }
+                    }
+                    Ok(None) => tracing::debug!(
+                        "Taskmaster analysis is active; defer assessment and run-status recovery"
+                    ),
+                    Err(_) => tracing::warn!("Taskmaster recovery lease is unavailable"),
                 }
             }
+            crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
+
+            {
+                let workspace = self.state.workspace.lock().unwrap();
+                if let Some(ws) = workspace.as_ref() {
+                    let recover = || {
+                        let root = ws.metadata.root_path();
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        let _namespace = crate::workspace_runtime::pin_metadata_root(
+                            &root,
+                            ws.lease.as_deref(),
+                        )?;
+                        crate::image_context::recover(&root, &ws.metadata)
+                    };
+                    if let Err(error) = recover() {
+                        tracing::warn!(%error, "Image context recovery deferred");
+                    }
+                }
+            }
+            let git_context = git::detect(&path);
+            // Preserve the former HTTP admission fence through ordinary recovery.
+            drop(projection);
+            drop(retired);
+            Ok(WorkspaceSnapshot {
+                canonical_path: path.display().to_string(),
+                repo_root: git_context.repo_root,
+                branch: git_context.branch,
+                dirty: Some(git_context.dirty),
+                last_active_session_id,
+                active_harness_ids,
+                active_harness_revision,
+                integration_cleanup_keys,
+            })
+        })();
+        match &result {
+            Ok(_) => capture_token.commit_workspace_adopted(),
+            Err(_) if workspace_adopted => capture_token.mark_uncertain_after_workspace_adopted(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceAdoptionOrPartialFailure,
+            ),
+            Err(_) if had_side_effect => capture_token.mark_uncertain(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceAdoptionOrPartialFailure,
+            ),
+            Err(_) => capture_token.abort_before_effect(),
         }
-        let git_context = git::detect(&path);
-        // Preserve the former HTTP admission fence through ordinary recovery.
-        drop(projection);
-        drop(retired);
-        Ok(WorkspaceSnapshot {
-            canonical_path: path.display().to_string(),
-            repo_root: git_context.repo_root,
-            branch: git_context.branch,
-            dirty: Some(git_context.dirty),
-            last_active_session_id,
-            active_harness_ids,
-            active_harness_revision,
-            integration_cleanup_keys,
-        })
+        result
     }
 
     pub(crate) async fn create_session(
@@ -5122,26 +5148,41 @@ impl SessionApplication {
     }
 
     pub(crate) fn set_active_session(&self, session_id: &str) -> Result<(), SessionError> {
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-        let edit = workspace
-            .metadata
-            .edit_workspace_memory()
+        let capture_token = self.state.capture_owner.begin_mutation(
+            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
+        );
+        let mut write_attempted = false;
+        let result = (|| -> Result<(), SessionError> {
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+            let edit = workspace
+                .metadata
+                .edit_workspace_memory()
+                .map_err(workspace_memory_error)?;
+            let existing = edit.read().map_err(workspace_memory_error)?;
+            write_attempted = true;
+            edit.write(&metadata::WorkspaceMemory {
+                last_active_session_id: Some(session_id.to_string()),
+                last_active_at: Some(iso_now()),
+                active_harness_ids: existing
+                    .as_ref()
+                    .map(|memory| memory.active_harness_ids.clone())
+                    .unwrap_or_default(),
+                active_harness_revision: existing
+                    .as_ref()
+                    .map_or(0, |memory| memory.active_harness_revision),
+            })
             .map_err(workspace_memory_error)?;
-        let existing = edit.read().map_err(workspace_memory_error)?;
-        edit.write(&metadata::WorkspaceMemory {
-            last_active_session_id: Some(session_id.to_string()),
-            last_active_at: Some(iso_now()),
-            active_harness_ids: existing
-                .as_ref()
-                .map(|memory| memory.active_harness_ids.clone())
-                .unwrap_or_default(),
-            active_harness_revision: existing
-                .as_ref()
-                .map_or(0, |memory| memory.active_harness_revision),
-        })
-        .map_err(workspace_memory_error)?;
-        Ok(())
+            Ok(())
+        })();
+        match &result {
+            Ok(()) => capture_token.commit_clean(),
+            Err(_) if write_attempted => capture_token.mark_uncertain(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
+            ),
+            Err(_) => capture_token.abort_before_effect(),
+        }
+        result
     }
 
     #[cfg(test)]
@@ -5174,102 +5215,119 @@ impl SessionApplication {
                 "Too many coding tools were selected.",
             ));
         }
-        let projection = self
-            .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
-        // Terminal-input effect callbacks hold `projection_lock` while they
-        // update prompt authority. Keep this order consistent so harness
-        // selection cannot hold the transition lock while waiting for input.
-        let transition = self.state.prompt_transition_lock.lock().unwrap();
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-        let edit = workspace
-            .metadata
-            .edit_workspace_memory()
-            .map_err(workspace_memory_error)?;
-        let existing = edit
-            .read()
-            .map_err(workspace_memory_error)?
-            .unwrap_or_default();
-        if existing.active_harness_revision != expected_active_harness_revision {
-            return Err(SessionError::Conflict);
-        }
-        let registry = self
-            .state
-            .harness_catalog
-            .read()
-            .expect("harness catalog lock poisoned")
-            .clone();
-        let canonical_active_harness_ids = active_harness_ids
-            .iter()
-            .map(|id| match registry.get(id) {
-                Some(harness) if harness.definition.retired => Err(SessionError::BadRequest(
-                    "The selected coding tool is retired and cannot be enabled.",
-                )),
-                Some(harness) => Ok(harness.definition.id.clone()),
-                None => Err(SessionError::BadRequest(
-                    "The selected coding tool is no longer available.",
-                )),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let memory = metadata::WorkspaceMemory {
-            last_active_session_id: existing.last_active_session_id,
-            last_active_at: Some(iso_now()),
-            active_harness_ids: canonical_active_harness_ids,
-            active_harness_revision: existing.active_harness_revision.saturating_add(1),
-        };
-        let mut revocation_persistence_failed = false;
+        let capture_token = self.state.capture_owner.begin_mutation(
+            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceActiveSelection,
+        );
+        let mut had_effect = false;
         let mut retry_ids = Vec::new();
-        for disabled_harness in existing.active_harness_ids.iter().filter(|id| {
-            matches!(id.as_str(), "claude-code" | "copilot")
-                && !memory.active_harness_ids.contains(id)
-        }) {
-            let mut sessions = self.state.sessions.lock().unwrap();
-            for (session_id, handle) in sessions.iter_mut().filter(|(_, handle)| {
-                handle.info.harness_id.as_deref() == Some(disabled_harness)
-                    || handle.info.harness.as_deref() == Some(disabled_harness)
+        let result = (|| -> Result<metadata::WorkspaceMemory, SessionError> {
+            let projection = self
+                .state
+                .projection_lock
+                .lock()
+                .expect("projection lock poisoned");
+            // Terminal-input effect callbacks hold `projection_lock` while they
+            // update prompt authority. Keep this order consistent so harness
+            // selection cannot hold the transition lock while waiting for input.
+            let transition = self.state.prompt_transition_lock.lock().unwrap();
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+            let edit = workspace
+                .metadata
+                .edit_workspace_memory()
+                .map_err(workspace_memory_error)?;
+            let existing = edit
+                .read()
+                .map_err(workspace_memory_error)?
+                .unwrap_or_default();
+            if existing.active_harness_revision != expected_active_harness_revision {
+                return Err(SessionError::Conflict);
+            }
+            let registry = self
+                .state
+                .harness_catalog
+                .read()
+                .expect("harness catalog lock poisoned")
+                .clone();
+            let canonical_active_harness_ids = active_harness_ids
+                .iter()
+                .map(|id| match registry.get(id) {
+                    Some(harness) if harness.definition.retired => Err(SessionError::BadRequest(
+                        "The selected coding tool is retired and cannot be enabled.",
+                    )),
+                    Some(harness) => Ok(harness.definition.id.clone()),
+                    None => Err(SessionError::BadRequest(
+                        "The selected coding tool is no longer available.",
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let memory = metadata::WorkspaceMemory {
+                last_active_session_id: existing.last_active_session_id,
+                last_active_at: Some(iso_now()),
+                active_harness_ids: canonical_active_harness_ids,
+                active_harness_revision: existing.active_harness_revision.saturating_add(1),
+            };
+            let mut revocation_persistence_failed = false;
+            for disabled_harness in existing.active_harness_ids.iter().filter(|id| {
+                matches!(id.as_str(), "claude-code" | "copilot")
+                    && !memory.active_harness_ids.contains(id)
             }) {
-                let Some((_, generation)) =
-                    crate::runtime::prompt_authority::registry().generation_for_launch(session_id)
-                else {
-                    continue;
-                };
-                let active = crate::runtime::prompt_authority::registry().is_active(session_id);
-                let preserve_user_tuple = workspace
-                    .metadata
-                    .read_session(session_id)
-                    .is_some_and(|metadata| metadata.attention_source() == "user");
-                crate::runtime::prompt_authority::registry().revoke(session_id, &generation);
-                if active && !preserve_user_tuple {
-                    let clear_result = workspace.metadata.clear_prompt_authority_tuple(session_id);
-                    if !matches!(
-                        clear_result,
-                        metadata::AttentionMergeResult::Accepted
-                            | metadata::AttentionMergeResult::Ignored
-                    ) {
-                        handle.runtime.prompt_tuple_clear_pending = true;
-                        revocation_persistence_failed = true;
-                        retry_ids.push(session_id.clone());
+                let mut sessions = self.state.sessions.lock().unwrap();
+                for (session_id, handle) in sessions.iter_mut().filter(|(_, handle)| {
+                    handle.info.harness_id.as_deref() == Some(disabled_harness)
+                        || handle.info.harness.as_deref() == Some(disabled_harness)
+                }) {
+                    let Some((_, generation)) = crate::runtime::prompt_authority::registry()
+                        .generation_for_launch(session_id)
+                    else {
+                        continue;
+                    };
+                    let active = crate::runtime::prompt_authority::registry().is_active(session_id);
+                    let preserve_user_tuple = workspace
+                        .metadata
+                        .read_session(session_id)
+                        .is_some_and(|metadata| metadata.attention_source() == "user");
+                    had_effect = true;
+                    crate::runtime::prompt_authority::registry().revoke(session_id, &generation);
+                    if active && !preserve_user_tuple {
+                        let clear_result =
+                            workspace.metadata.clear_prompt_authority_tuple(session_id);
+                        if !matches!(
+                            clear_result,
+                            metadata::AttentionMergeResult::Accepted
+                                | metadata::AttentionMergeResult::Ignored
+                        ) {
+                            handle.runtime.prompt_tuple_clear_pending = true;
+                            revocation_persistence_failed = true;
+                            retry_ids.push(session_id.clone());
+                        }
+                        crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
                     }
-                    crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
                 }
             }
+            had_effect = true;
+            let memory_result = edit.write(&memory).map_err(workspace_memory_error);
+            drop(edit);
+            drop(workspace_guard);
+            drop(transition);
+            drop(projection);
+            memory_result?;
+            if revocation_persistence_failed {
+                return Err(SessionError::Internal("application operation failed"));
+            }
+            Ok(memory)
+        })();
+        match &result {
+            Ok(_) => capture_token.commit_clean(),
+            Err(_) if had_effect => capture_token.mark_uncertain(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::ActiveSelectionPartialFailure,
+            ),
+            Err(_) => capture_token.abort_before_effect(),
         }
-        let memory_result = edit.write(&memory).map_err(workspace_memory_error);
-        drop(edit);
-        drop(workspace_guard);
-        drop(transition);
-        drop(projection);
         for session_id in retry_ids {
             self.schedule_prompt_tuple_clear_retry(&session_id);
         }
-        memory_result?;
-        if revocation_persistence_failed {
-            return Err(SessionError::Internal("application operation failed"));
-        }
-        Ok(memory)
+        result
     }
 
     pub(crate) async fn delete_session(&self, id: &str) -> Result<(), SessionError> {
@@ -5307,79 +5365,95 @@ impl SessionApplication {
     }
 
     pub(crate) async fn forget_session(&self, id: &str) -> Result<(), SessionError> {
-        let _projection = self.state.projection_lock.lock().unwrap();
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let _namespace = crate::workspace_runtime::CleanupNamespace::acquire(
-            &workspace.metadata.root_path(),
-            workspace.lease.as_deref(),
-        )
-        .map_err(|error| {
-            tracing::warn!(%error, "Forget metadata binding failed");
-            SessionError::ConflictWithMessage(
-                "Session metadata unavailable; deletion was not performed",
+        let capture_token = self.state.capture_owner.begin_mutation(
+            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
+        );
+        let mut delete_attempted = false;
+        let result = (|| -> Result<(), SessionError> {
+            let _projection = self.state.projection_lock.lock().unwrap();
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let _namespace = crate::workspace_runtime::CleanupNamespace::acquire(
+                &workspace.metadata.root_path(),
+                workspace.lease.as_deref(),
             )
-        })?;
-        let _reservation = workspace
-            .metadata
-            .organization
-            .reserve(id)
-            .ok_or(SessionError::Conflict)?;
-        {
-            let sessions = self.state.sessions.lock().unwrap();
-            if !session_actions::runtime_closed(
-                sessions.get(id),
-                self.state.session_pids.lock().unwrap().contains_key(id),
-            ) {
-                return Err(SessionError::ConflictWithMessage(
-                    "Close must finish before deleting a session",
-                ));
-            }
-            let record = workspace
-                .metadata
-                .try_read_revisioned_session(id)
-                .map_err(|_| {
-                    SessionError::ConflictWithMessage(
-                        "Session metadata unavailable; deletion was not performed",
-                    )
-                })?
-                .ok_or(SessionError::NotFound)?;
-            if record.metadata.lifecycle_phase != "ended" || record.metadata.lifecycle != "dead" {
-                return Err(SessionError::ConflictWithMessage(
-                    "Close must finish before deleting a session",
-                ));
-            }
-            workspace
+            .map_err(|error| {
+                tracing::warn!(%error, "Forget metadata binding failed");
+                SessionError::ConflictWithMessage(
+                    "Session metadata unavailable; deletion was not performed",
+                )
+            })?;
+            let _reservation = workspace
                 .metadata
                 .organization
-                .state(id, &record.metadata.created_at, true, false)
-                .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
-        }
-        if !workspace.metadata.session_file_exists(id) {
-            return Err(SessionError::NotFound);
-        }
-        if let Err(error) =
-            crate::runtime::retention::delete_session_evidence(workspace, id, |session_id| {
+                .reserve(id)
+                .ok_or(SessionError::Conflict)?;
+            {
+                let sessions = self.state.sessions.lock().unwrap();
+                if !session_actions::runtime_closed(
+                    sessions.get(id),
+                    self.state.session_pids.lock().unwrap().contains_key(id),
+                ) {
+                    return Err(SessionError::ConflictWithMessage(
+                        "Close must finish before deleting a session",
+                    ));
+                }
+                let record = workspace
+                    .metadata
+                    .try_read_revisioned_session(id)
+                    .map_err(|_| {
+                        SessionError::ConflictWithMessage(
+                            "Session metadata unavailable; deletion was not performed",
+                        )
+                    })?
+                    .ok_or(SessionError::NotFound)?;
+                if record.metadata.lifecycle_phase != "ended" || record.metadata.lifecycle != "dead"
+                {
+                    return Err(SessionError::ConflictWithMessage(
+                        "Close must finish before deleting a session",
+                    ));
+                }
                 workspace
-                    .recommendation_store
-                    .delete_referencing_session(session_id)
-                    .map_err(|error| error.to_string())
-            })
-        {
-            tracing::error!(session_id = %id, %error, "failed to delete session evidence");
-            if error.record_removed {
-                drop(workspace_guard);
-                self.state.sessions.lock().unwrap().remove(id);
-                self.clear_forgotten_session_tracking(id);
+                    .metadata
+                    .organization
+                    .state(id, &record.metadata.created_at, true, false)
+                    .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
             }
-            return Err(SessionError::Internal("application operation failed"));
-        }
-        drop(workspace_guard);
+            if !workspace.metadata.session_file_exists(id) {
+                return Err(SessionError::NotFound);
+            }
+            delete_attempted = true;
+            if let Err(error) =
+                crate::runtime::retention::delete_session_evidence(workspace, id, |session_id| {
+                    workspace
+                        .recommendation_store
+                        .delete_referencing_session(session_id)
+                        .map_err(|error| error.to_string())
+                })
+            {
+                tracing::error!(session_id = %id, %error, "failed to delete session evidence");
+                if error.record_removed {
+                    drop(workspace_guard);
+                    self.state.sessions.lock().unwrap().remove(id);
+                    self.clear_forgotten_session_tracking(id);
+                }
+                return Err(SessionError::Internal("application operation failed"));
+            }
+            drop(workspace_guard);
 
-        self.state.sessions.lock().unwrap().remove(id);
-        self.clear_forgotten_session_tracking(id);
-        Ok(())
+            self.state.sessions.lock().unwrap().remove(id);
+            self.clear_forgotten_session_tracking(id);
+            Ok(())
+        })();
+        match &result {
+            Ok(()) => capture_token.commit_clean(),
+            Err(_) if delete_attempted => capture_token.mark_uncertain(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
+            ),
+            Err(_) => capture_token.abort_before_effect(),
+        }
+        result
     }
 }
 

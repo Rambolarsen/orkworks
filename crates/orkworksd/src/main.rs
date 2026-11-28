@@ -241,12 +241,24 @@ struct AppState {
     harness_catalog: HarnessCatalog,
     harness_store: Arc<HarnessStore>,
     integration_probe_cache: VersionProbeCache,
+    capture_owner: Arc<taskmaster::configuration_capture_owner::ConfigurationCaptureOwner>,
     retention_config: tokio::sync::RwLock<RetentionConfig>,
     bound_port: AtomicU16,
 }
 
 impl AppState {
+    /// Lock-free probe-cache and capture-owner invalidation. Call ONLY when no
+    /// legacy application lock (`projection_lock`, `workspace`, store locks) is held.
     fn bump_harness_probe_generation(&self) {
+        self.integration_probe_cache.bump_generation();
+        self.capture_owner.invalidate_external_evidence();
+    }
+
+    /// Bumps only the lock-free `AtomicU64` probe cache generation when the
+    /// caller already holds `projection_lock` / `workspace` under an enrolled
+    /// Level-0 `MutationToken` (never acquiring `capture_owner`'s leaf fence
+    /// while holding legacy locks).
+    fn bump_harness_probe_generation_under_lock(&self) {
         self.integration_probe_cache.bump_generation();
     }
 }
@@ -309,7 +321,7 @@ async fn run_sidecar() {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let (harness_catalog, harness_store, providers) = {
+    let (harness_catalog, harness_store, providers, startup_harness_error) = {
         let builtins =
             Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).expect("embedded harnesses parse"));
         let harness_path = global_harnesses_path();
@@ -328,8 +340,18 @@ async fn run_sidecar() {
         }
         let harness_catalog: HarnessCatalog = Arc::new(StdRwLock::new(loaded_harnesses.registry));
         let providers = providers::ProviderManager::new_with_catalog(harness_catalog.clone());
-        (harness_catalog, harness_store, providers)
+        (
+            harness_catalog,
+            harness_store,
+            providers,
+            startup_error.is_some(),
+        )
     };
+    let capture_owner =
+        taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_startup(
+            taskmaster::configuration_capture_owner::StartupEnvironmentIdentity::current(),
+            startup_harness_error,
+        );
 
     let state = Arc::new(AppState {
         sessions: Mutex::new(HashMap::new()),
@@ -356,6 +378,7 @@ async fn run_sidecar() {
         harness_catalog,
         harness_store,
         integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+        capture_owner,
         retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
         bound_port: AtomicU16::new(0),
     });
@@ -883,6 +906,9 @@ pub(crate) mod test_support {
             harness_catalog: harness_catalog.clone(),
             harness_store,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new_with_catalog(harness_catalog),
@@ -1421,6 +1447,9 @@ mod tests {
             harness_catalog: test_harness_components().0,
             harness_store: test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new(),
