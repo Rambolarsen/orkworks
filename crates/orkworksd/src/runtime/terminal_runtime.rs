@@ -717,6 +717,54 @@ async fn submit_input_with_admission(
     data: String,
     admit: impl FnOnce(&mut dyn FnMut() -> Result<(), ()>) -> Result<(), ()> + Send + 'static,
 ) -> Result<(), TerminalCommandFailure> {
+    #[cfg(test)]
+    struct InputOwnerDiagGuard(Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>);
+    #[cfg(test)]
+    impl Drop for InputOwnerDiagGuard {
+        fn drop(&mut self) {
+            self.0.release_owner();
+        }
+    }
+    #[cfg(test)]
+    struct StageExitGuard {
+        diag: Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+        is_bookkeeping: bool,
+    }
+    #[cfg(test)]
+    impl StageExitGuard {
+        fn enter_preparation(
+            diag: &Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+        ) -> Self {
+            diag.set_stage(crate::runtime::session_runtime::InputOwnerStage::PreparationEntered);
+            Self {
+                diag: diag.clone(),
+                is_bookkeeping: false,
+            }
+        }
+        fn enter_bookkeeping(
+            diag: &Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+        ) -> Self {
+            diag.mark_bookkeeping_entered();
+            Self {
+                diag: diag.clone(),
+                is_bookkeeping: true,
+            }
+        }
+    }
+    #[cfg(test)]
+    impl Drop for StageExitGuard {
+        fn drop(&mut self) {
+            if self.is_bookkeeping {
+                self.diag.mark_bookkeeping_exited();
+            } else {
+                self.diag
+                    .set_stage(crate::runtime::session_runtime::InputOwnerStage::PreparationExited);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    let input_diag;
     let (gate, slots) = {
         let sessions = state.sessions.lock().unwrap();
         let runtime = &sessions
@@ -725,6 +773,10 @@ async fn submit_input_with_admission(
             .runtime;
         if !runtime.matches_identity(identity) || !runtime.control_tx.same_channel(control_tx) {
             return Err(TerminalCommandFailure::Rejected);
+        }
+        #[cfg(test)]
+        {
+            input_diag = runtime.input_owner_diagnostics.clone();
         }
         (runtime.input_gate.clone(), runtime.input_slots.clone())
     };
@@ -740,6 +792,11 @@ async fn submit_input_with_admission(
     tokio::spawn(async move {
         let _slot = slot;
         let _input = gate.lock_owned().await;
+        #[cfg(test)]
+        let _diag_guard = {
+            input_diag.begin_owner();
+            InputOwnerDiagGuard(input_diag.clone())
+        };
         // No reset is reserved while waiting for channel capacity. Preparation,
         // final authority validation and enqueue share one fenced blocking job.
         let permit = control_tx.reserve_owned().await.map_err(|_| ())?;
@@ -747,7 +804,11 @@ async fn submit_input_with_admission(
         let worker_state = state.clone();
         let worker_id = id.clone();
         let worker_identity = identity.clone();
+        #[cfg(test)]
+        let prep_diag = input_diag.clone();
         let preparation = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let _prep_guard = StageExitGuard::enter_preparation(&prep_diag);
             let context = prepare_input_sensitivity(&worker_state, &worker_id);
             with_current_runtime_input(&worker_state, &worker_id, &worker_identity, || {
                 let pending = capture_pending_terminal_input(&worker_state, &worker_id, data.clone(), &context);
@@ -777,13 +838,22 @@ async fn submit_input_with_admission(
                 tracing::warn!(session_id = %id, %error, "input preparation task failed");
                 // A callback could have panicked after enqueue. Its unwind is
                 // not delivery rejection; retain the writer's acknowledgement.
-                return accepted_rx.await.unwrap_or(Err(()));
+                let res = accepted_rx.await.unwrap_or(Err(()));
+                #[cfg(test)]
+                input_diag.mark_writer_ack();
+                return res;
             }
         };
         let result = accepted_rx.await.unwrap_or(Err(()));
+        #[cfg(test)]
+        input_diag.mark_writer_ack();
         let worker_state = state.clone();
         let worker_id = id.clone();
+        #[cfg(test)]
+        let bookkeeping_diag = input_diag.clone();
         if let Err(error) = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let _bookkeeping_guard = StageExitGuard::enter_bookkeeping(&bookkeeping_diag);
             with_current_runtime_input(&worker_state, &worker_id, &identity, || {
                 record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
             });

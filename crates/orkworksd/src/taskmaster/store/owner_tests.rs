@@ -291,6 +291,42 @@ async fn recommendation_owner_busy_application_read_leaves_acknowledged_input_fr
     assert!(app.list_recommendations().is_ok());
 }
 
+async fn wait_for_bookkeeping_release(
+    input_gate: &std::sync::Arc<tokio::sync::Mutex<()>>,
+    input_diag: &std::sync::Arc<crate::runtime::session_runtime::InputOwnerDiagnostics>,
+    timeout: std::time::Duration,
+    delivered: bool,
+    cancel_caller: bool,
+    rec_id: &str,
+    request_finished: impl FnOnce() -> Option<bool>,
+) -> std::result::Result<(), String> {
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(timeout, input_gate.clone().lock_owned()).await {
+        Ok(guard) => {
+            drop(guard);
+            Ok(())
+        }
+        Err(_) => {
+            let snap = input_diag.snapshot();
+            let input_gate_locked = input_gate.try_lock().is_err();
+            let delivery_in_flight =
+                crate::session_application::recommendation_delivery_in_flight_id(rec_id);
+            let request_finished = request_finished();
+            Err(format!(
+                "terminal owner did not release input_gate after writer ACK (delivered={delivered} cancel_caller={cancel_caller} elapsed={:?} stage={:?} writer_ack_received={} bookkeeping_entered={} bookkeeping_exited={} input_gate_locked={} input_gate_holder={:?} delivery_in_flight={} request_finished={request_finished:?})",
+                started.elapsed(),
+                snap.stage,
+                snap.writer_ack_received,
+                snap.bookkeeping_entered,
+                snap.bookkeeping_exited,
+                input_gate_locked,
+                snap.holder,
+                delivery_in_flight,
+            ))
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn recommendation_owner_delivery_settlement_waits_for_contention_without_resending() {
     use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
@@ -321,6 +357,7 @@ async fn recommendation_owner_delivery_settlement_waits_for_contention_without_r
         };
         let (runtime, mut commands) = SessionRuntime::live(24, 80);
         let input_gate = runtime.input_gate.clone();
+        let input_diag = runtime.input_owner_diagnostics.clone();
         let mut info = crate::test_support::test_session_info(
             id,
             "Delivery",
@@ -370,11 +407,17 @@ async fn recommendation_owner_delivery_settlement_waits_for_contention_without_r
         // The terminal owner performs blocking bookkeeping after writer ACK.
         // Wait for that legitimate lock user before probing settlement's await;
         // a fixed delay alone can sample the bookkeeping critical section.
-        let bookkeeping =
-            tokio::time::timeout(std::time::Duration::from_secs(1), input_gate.lock_owned())
-                .await
-                .unwrap();
-        drop(bookkeeping);
+        wait_for_bookkeeping_release(
+            &input_gate,
+            &input_diag,
+            std::time::Duration::from_secs(1),
+            delivered,
+            cancel_caller,
+            rec_id,
+            || request.as_ref().map(|handle| handle.is_finished()),
+        )
+        .await
+        .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
         let waiting = if let Some(request) = request.as_mut() {
             tokio::time::timeout(std::time::Duration::from_millis(30), request)
                 .await
@@ -429,6 +472,179 @@ async fn recommendation_owner_delivery_settlement_waits_for_contention_without_r
             usize::from(delivered)
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_without_payloads() {
+    use crate::runtime::session_runtime::{
+        InputGateHolder, InputOwnerStage, RuntimeCommand, SessionRuntime,
+    };
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::test_support::test_app_state_with_workspace(dir.path());
+    let id = "settlement-diag-target";
+    let rec_id = "settlement-diag-rec";
+    let canary_payload = "CANARY-SECRET-PAYLOAD-NEVER-LOG";
+    let store = {
+        let ws = state.workspace.lock().unwrap();
+        let ws = ws.as_ref().unwrap();
+        let mut metadata = crate::test_support::test_session_metadata(
+            id,
+            "Delivery",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        metadata.lifecycle = "alive".into();
+        metadata.lifecycle_phase = "active".into();
+        ws.metadata.try_write_session(&metadata).unwrap();
+        let mut rec = super::tests::recommendation(rec_id, "source");
+        rec.title = canary_payload.into();
+        rec.workflow_improvement.proposed_improvement = canary_payload.into();
+        ws.recommendation_store.put(&rec).unwrap();
+        ws.recommendation_store.clone()
+    };
+    let (runtime, mut commands) = SessionRuntime::live(24, 80);
+    let input_gate = runtime.input_gate.clone();
+    let input_diag = runtime.input_owner_diagnostics.clone();
+    let mut info = crate::test_support::test_session_info(
+        id,
+        "Delivery",
+        dir.path().display().to_string(),
+        "running",
+        "now",
+    );
+    info.lifecycle = "alive".into();
+    info.lifecycle_phase = "active".into();
+    state.sessions.lock().unwrap().insert(
+        id.into(),
+        crate::SessionHandle {
+            info,
+            runtime,
+            kill_tx: tokio::sync::watch::channel(false).0,
+            output_buffer: crate::peon::RingBuffer::new(200),
+            scan_buf: String::new(),
+            pending_work_signal: None,
+            terminal_attached: false,
+            resume_in_progress: false,
+            capacity: Default::default(),
+            active_work_hook: false,
+        },
+    );
+    let request_state = state.clone();
+    let request = tokio::spawn(async move {
+        crate::session_application::SessionApplication::new(request_state)
+            .accept_recommendation_with_packet(rec_id, id, None, None)
+            .await
+    });
+    let RuntimeCommand::Input {
+        accepted: Some(accepted),
+        ..
+    } = commands.recv().await.unwrap()
+    else {
+        panic!("expected input")
+    };
+    // Wait for preparation to exit so the blocker holds `projection_lock`
+    // specifically during post-ACK bookkeeping.
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while input_diag.snapshot().stage != InputOwnerStage::PreparationExited {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("preparation did not exit before controlled bookkeeping stall");
+
+    let operation = store.try_operation().unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker_state = state.clone();
+    let blocker = std::thread::spawn(move || {
+        let _held = blocker_state.projection_lock.lock().unwrap();
+        entered_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+    });
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap();
+
+    accepted.send(Ok(())).unwrap();
+    // Wait until the blocking bookkeeping task has actually entered before
+    // probing timeout diagnostics so slow blocking-pool scheduling cannot
+    // race the short negative-control timeout.
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while input_diag.snapshot().stage != InputOwnerStage::BookkeepingEntered {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bookkeeping task did not enter under controlled projection_lock stall");
+
+    let diagnostic = wait_for_bookkeeping_release(
+        &input_gate,
+        &input_diag,
+        std::time::Duration::from_millis(80),
+        true,
+        false,
+        rec_id,
+        || Some(request.is_finished()),
+    )
+    .await
+    .expect_err("held projection_lock must stall post-ACK bookkeeping");
+
+    let _ = release_tx.send(());
+    blocker.join().unwrap();
+
+    assert!(
+        diagnostic.contains("writer_ack_received=true")
+            && diagnostic.contains("bookkeeping_entered=true")
+            && diagnostic.contains("bookkeeping_exited=false")
+            && diagnostic.contains("stage=BookkeepingEntered")
+            && diagnostic.contains("input_gate_locked=true")
+            && diagnostic.contains("input_gate_holder=TerminalInputOwner")
+            && diagnostic.contains("request_finished=Some(false)")
+            && diagnostic.contains("elapsed="),
+        "unexpected bookkeeping timeout diagnostic: {diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains(canary_payload),
+        "diagnostic leaked recommendation payload: {diagnostic}"
+    );
+
+    // Once unblocked, bookkeeping releases input_gate cleanly and settlement
+    // completes without resending terminal input.
+    wait_for_bookkeeping_release(
+        &input_gate,
+        &input_diag,
+        std::time::Duration::from_secs(1),
+        true,
+        false,
+        rec_id,
+        || Some(request.is_finished()),
+    )
+    .await
+    .unwrap();
+    let final_snap = input_diag.snapshot();
+    assert!(final_snap.writer_ack_received);
+    assert!(final_snap.bookkeeping_entered);
+    assert!(final_snap.bookkeeping_exited);
+    assert_eq!(final_snap.holder, InputGateHolder::None);
+    assert_eq!(final_snap.stage, InputOwnerStage::InputGateReleased);
+
+    drop(operation);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_ok());
+    assert_eq!(
+        store.get(rec_id).unwrap().unwrap().status,
+        RecommendationStatus::Accepted
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "settlement must never resend terminal input"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
