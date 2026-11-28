@@ -1144,7 +1144,7 @@ pub(crate) fn allowlisted_cache_dir_prefix(rel_path: &str) -> Option<String> {
     }
     if !is_dir_entry {
         if let Some(file_name) = segments.last() {
-            if *file_name == ".env" || file_name.starts_with(".env.") {
+            if is_protected_secret_filename(file_name) {
                 return None;
             }
         }
@@ -1176,6 +1176,48 @@ pub(crate) fn allowlisted_cache_dir_prefix(rel_path: &str) -> Option<String> {
     None
 }
 
+/// Returns `true` for explicitly protected local secret filenames (`.env` and
+/// `.env.*`, case-insensitive for macOS/Windows filesystems) that must never be
+/// silently deleted even when located inside an allowlisted disposable cache
+/// directory.
+fn is_protected_secret_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == ".env" || lower.starts_with(".env.")
+}
+
+/// Scans a verified ignored disposable cache directory on disk (without
+/// following symlinks) for explicitly protected secret filenames (`.env` /
+/// `.env.*`). Fails closed (`true`) on unreadable directories so cleanup never
+/// deletes a cache tree it could not inspect.
+fn cache_dir_contains_protected_secret_file(cache_dir_abs: &Path) -> bool {
+    let mut stack = vec![cache_dir_abs.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let name = entry.file_name();
+            if is_protected_secret_filename(&name.to_string_lossy()) {
+                return true;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                return true;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    false
+}
+
 /// Checks whether `dir_rel` ends with the leading component of a paired
 /// disposable cache directory (e.g. `.vitepress` for `.vitepress/cache`).
 fn is_pair_cache_parent(dir_rel: &str) -> bool {
@@ -1190,9 +1232,10 @@ fn is_pair_cache_parent(dir_rel: &str) -> bool {
 
 /// Verifies on disk and against Git's ignore rules + index that `cache_dir_rel`
 /// is an actual non-symlink directory that is itself gitignored (including
-/// wildcard rules like `node_modules/*`) and contains no tracked files in the
+/// wildcard rules like `node_modules/*`), contains no tracked files in the
 /// index (so ignored files inside a tracked `src/target/` directory are NEVER
-/// treated as a disposable cache).
+/// treated as a disposable cache), and contains no protected `.env` / `.env.*`
+/// secret files.
 fn is_verified_ignored_cache_dir(
     canonical_root: &Path,
     repo: &git2::Repository,
@@ -1224,6 +1267,73 @@ fn is_verified_ignored_cache_dir(
     for entry in index.iter() {
         if let Ok(path_str) = std::str::from_utf8(&entry.path) {
             if path_str == cache_dir_rel || path_str.starts_with(&tracked_prefix) {
+                return false;
+            }
+        }
+    }
+    if cache_dir_contains_protected_secret_file(&abs) {
+        return false;
+    }
+    true
+}
+
+/// Walks an untracked directory reported as `?? <dir>/` by
+/// `--untracked-files=normal` to verify that every entry inside it is
+/// exclusively a verified exact-matching managed hook file (never allowing
+/// arbitrary untracked files or non-ignored cache directories).
+fn untracked_dir_only_contains_verified_hooks(
+    canonical_root: &Path,
+    dir_rel: &str,
+    verified_hooks: &HashSet<String>,
+) -> bool {
+    let dir_rel_trimmed = dir_rel.trim_end_matches('/');
+    if !verified_hooks
+        .iter()
+        .any(|hook| hook.starts_with(&format!("{dir_rel_trimmed}/")))
+    {
+        return false;
+    }
+    let mut stack = vec![dir_rel_trimmed.to_owned()];
+    while let Some(current_rel) = stack.pop() {
+        let current_abs = canonical_root.join(&current_rel);
+        let Ok(meta) = fs::symlink_metadata(&current_abs) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(&current_abs) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                return false;
+            };
+            let child_rel = format!("{current_rel}/{name_str}");
+            let Ok(child_meta) = fs::symlink_metadata(entry.path()) else {
+                return false;
+            };
+            if child_meta.file_type().is_symlink() {
+                return false;
+            }
+            if child_meta.is_dir() {
+                if verified_hooks
+                    .iter()
+                    .any(|hook| hook.starts_with(&format!("{child_rel}/")))
+                {
+                    stack.push(child_rel);
+                } else {
+                    return false;
+                }
+            } else if child_meta.is_file() {
+                if !verified_hooks.contains(&child_rel) {
+                    return false;
+                }
+            } else {
                 return false;
             }
         }
@@ -1343,6 +1453,11 @@ fn restore_removed_managed_hooks(
     canonical_root: &Path,
     removed_hooks: &[(PathBuf, Vec<u8>, fs::Permissions)],
 ) -> Result<(), String> {
+    if !fs::symlink_metadata(canonical_root)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+    {
+        return Ok(());
+    }
     for (hook_path, bytes, permissions) in removed_hooks {
         let rel = hook_path
             .strip_prefix(canonical_root)
@@ -1749,6 +1864,15 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
             let path = raw_path.replace('\\', "/");
             if xy == "??" {
                 if classify_hooks.contains(&path) {
+                    continue;
+                }
+                if path.ends_with('/')
+                    && untracked_dir_only_contains_verified_hooks(
+                        &classify_root,
+                        &path,
+                        &classify_hooks,
+                    )
+                {
                     continue;
                 }
                 dirty_count += 1;
@@ -3191,6 +3315,23 @@ mod tests {
             "test fixture must exceed MAX_GIT_OUTPUT_BYTES ({expanded_bytes} <= {MAX_GIT_OUTPUT_BYTES})"
         );
 
+        // Ensure protected `.env` / `.env.*` secret files inside a collapsed
+        // allowlisted cache directory STILL retain the worktree as dirty.
+        let secret_in_cache = wt.join("node_modules/private-package/.env.local");
+        fs::create_dir_all(secret_in_cache.parent().unwrap()).unwrap();
+        fs::write(&secret_in_cache, "API_KEY=secret\n").unwrap();
+        assert!(matches!(
+            inspect_and_remove_managed_worktree_in(
+                &worktrees_root,
+                &workspace,
+                &provisioned.record,
+            )
+            .await,
+            CleanupOutcome::RetainedDirty { .. }
+        ));
+        assert!(secret_in_cache.is_file());
+        fs::remove_file(&secret_in_cache).unwrap();
+
         // Also ensure an extra non-cache file inside `.vitepress/` alongside
         // `.vitepress/cache/` still causes RetainedDirty, and removing it
         // allows clean removal.
@@ -3215,6 +3356,51 @@ mod tests {
                 &provisioned.record,
             )
             .await,
+            CleanupOutcome::Removed
+        );
+        assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_handles_collapsed_untracked_directory_containing_only_verified_managed_hooks()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        init_git_repo_with_commit(&workspace, "main");
+
+        let provisioned =
+            provision_managed_worktree_in(&worktrees_root, &workspace, "main", Some("untracked"))
+                .await
+                .unwrap();
+        let wt = PathBuf::from(&provisioned.record.root);
+
+        // Simulate a verified managed hook file whose directory is now
+        // untracked (`?? .claude/` under `--untracked-files=normal`).
+        fs::create_dir_all(wt.join(".claude")).unwrap();
+        let hook_bytes = br#"{"hooks":{"managed":true}}"#;
+        let hook_path = wt.join(".claude/settings.local.json");
+        fs::write(&hook_path, hook_bytes).unwrap();
+        let hook_sha = hex::encode(Sha256::digest(hook_bytes));
+
+        let mut record = provisioned.record.clone();
+        record.managed_hook_files = vec![ManagedHookFileRecord {
+            relative_path: ".claude/settings.local.json".into(),
+            sha256: hook_sha,
+        }];
+
+        // With an extra untracked file alongside the hook, MUST retain dirty.
+        fs::write(wt.join(".claude/notes.txt"), "user note\n").unwrap();
+        assert!(matches!(
+            inspect_and_remove_managed_worktree_in(&worktrees_root, &workspace, &record).await,
+            CleanupOutcome::RetainedDirty { .. }
+        ));
+        fs::remove_file(wt.join(".claude/notes.txt")).unwrap();
+
+        // With ONLY the verified managed hook file in `?? .claude/`, MUST remove cleanly.
+        assert_eq!(
+            inspect_and_remove_managed_worktree_in(&worktrees_root, &workspace, &record).await,
             CleanupOutcome::Removed
         );
         assert!(!wt.exists());
