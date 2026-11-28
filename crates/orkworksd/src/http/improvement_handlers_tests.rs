@@ -168,3 +168,19 @@ async fn improvement_router_rejects_oversized_start_and_cancel_before_dispatch()
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn improvement_cancel_handler_rejects_oversized_body_before_deserializing() {
+    let _token = crate::test_support::open_plan_token::set("improvement-direct-limit-token").await;
+    let directory = tempfile::tempdir().unwrap();
+    let state = crate::test_support::test_app_state_with_workspace(directory.path());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-orkworks-open-plan-token",
+        "improvement-direct-limit-token".parse().unwrap(),
+    );
+    headers.insert("X-OrkWorks-Advice-Protocol", "3".parse().unwrap());
+    let oversized = format!(r#"{{"runId":"{}"}}"#, "a".repeat(1025));
+    let response = cancel(State(state), headers, Bytes::from(oversized)).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}

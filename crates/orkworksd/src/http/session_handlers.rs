@@ -80,20 +80,33 @@ pub(crate) struct AttentionReportRequest {
     pub(crate) hook_fingerprint: Option<String>,
 }
 
+pub(crate) const MAX_RESUME_BODY_BYTES: usize = 1024;
+pub(crate) const MAX_RESUME_ROUTE_BODY_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_ATTENTION_BODY_BYTES: usize = 64 * 1024;
+
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PromptAttentionReportRequest {
+struct RawAttentionRouteRequest {
     status: String,
-    source: String,
-    event: String,
     #[serde(default)]
-    notification_type: Option<String>,
-    harness_session_id: String,
-    prompt_hook_generation: String,
-    #[serde(default)]
+    message: Option<String>,
+    #[serde(rename = "planPath", default)]
+    plan_path: metadata::PlanPathUpdate,
+    #[serde(rename = "observedAt", default)]
     observed_at: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(rename = "hookFingerprint", default)]
+    hook_fingerprint: Option<String>,
+    #[serde(rename = "notificationType", default)]
+    notification_type: Option<String>,
+    #[serde(rename = "harnessSessionId", default)]
+    harness_session_id: Option<String>,
+    #[serde(rename = "promptHookGeneration", default)]
+    prompt_hook_generation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -403,17 +416,18 @@ pub(crate) async fn resume_session(
     let requested_strategy = if body.is_empty() {
         None
     } else {
-        if body.len() > 1024 {
-            return application_error_response(SessionError::BadRequest(
-                "Resume request is too large",
-            ));
-        }
-        let request = match serde_json::from_slice::<ResumeRequest>(&body) {
+        let request = match super::parse_bounded_json::<ResumeRequest>(&body, MAX_RESUME_BODY_BYTES)
+        {
             Ok(request) if request.strategy != harness::ResumeStrategy::None => request,
+            Err(super::BoundedJsonError::TooLarge) => {
+                return application_error_response(SessionError::BadRequest(
+                    "Resume request is too large",
+                ));
+            }
             _ => {
                 return application_error_response(SessionError::BadRequest(
                     "Choose exact, latest_cwd or latest_repo resume",
-                ))
+                ));
             }
         };
         Some(request.strategy)
@@ -462,27 +476,41 @@ pub(crate) async fn report_attention_route(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(value): Json<serde_json::Value>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if matches!(
-        value.get("source").and_then(serde_json::Value::as_str),
-        Some("claude_hook" | "copilot_hook")
+    let raw = match super::parse_bounded_json::<RawAttentionRouteRequest>(
+        &body,
+        MAX_ATTENTION_BODY_BYTES,
     ) {
-        let Ok(request) = serde_json::from_value::<PromptAttentionReportRequest>(value) else {
+        Ok(raw) => raw,
+        Err(super::BoundedJsonError::TooLarge) => {
+            return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(super::BoundedJsonError::InvalidJson) => {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+    if matches!(raw.source.as_deref(), Some("claude_hook" | "copilot_hook")) {
+        let (Some(source), Some(event), Some(harness_session_id), Some(prompt_hook_generation)) = (
+            raw.source,
+            raw.event,
+            raw.harness_session_id,
+            raw.prompt_hook_generation,
+        ) else {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         };
         let application = SessionApplication::new(state.clone());
         return application
             .report_prompt_attention(crate::session_application::PromptAttentionRequest {
                 id: &id,
-                source: &request.source,
-                event: Some(&request.event),
-                notification_type: request.notification_type.as_deref(),
-                native_session_id: &request.harness_session_id,
-                status: &request.status,
-                generation: Some(&request.prompt_hook_generation),
-                observed_at: request.observed_at.as_deref(),
-                cwd: request.cwd.as_deref(),
+                source: &source,
+                event: Some(&event),
+                notification_type: raw.notification_type.as_deref(),
+                native_session_id: &harness_session_id,
+                status: &raw.status,
+                generation: Some(&prompt_hook_generation),
+                observed_at: raw.observed_at.as_deref(),
+                cwd: raw.cwd.as_deref(),
                 token: bearer_token(&headers),
             })
             .map(|_| axum::http::StatusCode::OK.into_response())
@@ -497,8 +525,15 @@ pub(crate) async fn report_attention_route(
             })
             .unwrap_or_else(application_error_response);
     }
-    let Ok(request) = serde_json::from_value::<AttentionReportRequest>(value) else {
-        return axum::http::StatusCode::BAD_REQUEST.into_response();
+    let request = AttentionReportRequest {
+        status: raw.status,
+        message: raw.message,
+        plan_path: raw.plan_path,
+        observed_at: raw.observed_at,
+        cwd: raw.cwd,
+        source: raw.source,
+        event: raw.event,
+        hook_fingerprint: raw.hook_fingerprint,
     };
     report_attention_with_headers(State(state), Path(id), headers, Json(request)).await
 }
@@ -2211,15 +2246,18 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-after-clear",
-                "promptHookGeneration":generation,
-                "cwd":"/harness-reported/after-clear"
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-after-clear",
+                    "promptHookGeneration":generation,
+                    "cwd":"/harness-reported/after-clear"
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(queued_prompt.status(), axum::http::StatusCode::ACCEPTED);
@@ -2428,15 +2466,18 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"copilot_hook",
-                "event":"notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"copilot-after-new",
-                "promptHookGeneration":generation,
-                "observedAt":event_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"copilot_hook",
+                    "event":"notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"copilot-after-new",
+                    "promptHookGeneration":generation,
+                    "observedAt":event_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(prompt.status(), axum::http::StatusCode::ACCEPTED);
@@ -4627,15 +4668,18 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-attention-native",
-                "promptHookGeneration":generation,
-                "cwd":"/harness-reported/claude"
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-attention-native",
+                    "promptHookGeneration":generation,
+                    "cwd":"/harness-reported/claude"
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
@@ -4690,14 +4734,17 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-attention-native",
-                "promptHookGeneration":generation
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-attention-native",
+                    "promptHookGeneration":generation
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
@@ -4710,14 +4757,17 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-attention-native-after-clear",
-                "promptHookGeneration":generation
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-attention-native-after-clear",
+                    "promptHookGeneration":generation
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
@@ -4750,14 +4800,17 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-attention-native-after-clear",
-                "promptHookGeneration":generation
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-attention-native-after-clear",
+                    "promptHookGeneration":generation
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
@@ -4787,14 +4840,17 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"claude-attention-native",
-                "promptHookGeneration":generation
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"claude-attention-native",
+                    "promptHookGeneration":generation
+                }))
+                .unwrap(),
+            ),
         )
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
@@ -4881,14 +4937,17 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"claude_hook",
-                "event":"Notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"replacement-native",
-                "promptHookGeneration":generation
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"claude_hook",
+                    "event":"Notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"replacement-native",
+                    "promptHookGeneration":generation
+                }))
+                .unwrap(),
+            ),
         )
         .await;
 
@@ -4982,15 +5041,18 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             headers,
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "source":"copilot_hook",
-                "event":"notification",
-                "notificationType":"permission_prompt",
-                "harnessSessionId":"copilot-raw-input-native",
-                "promptHookGeneration":generation,
-                "observedAt":event_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "source":"copilot_hook",
+                    "event":"notification",
+                    "notificationType":"permission_prompt",
+                    "harnessSessionId":"copilot-raw-input-native",
+                    "promptHookGeneration":generation,
+                    "observedAt":event_time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+                }))
+                .unwrap(),
+            ),
         )
         .await;
 
@@ -5380,10 +5442,13 @@ mod tests {
             State(state.clone()),
             Path(session_id.clone()),
             HeaderMap::new(),
-            Json(serde_json::json!({
-                "status":"waiting_for_input",
-                "message":"forged generic update"
-            })),
+            axum::body::Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status":"waiting_for_input",
+                    "message":"forged generic update"
+                }))
+                .unwrap(),
+            ),
         )
         .await;
 
@@ -10105,6 +10170,36 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn attention_route_rejects_oversized_payload_before_deserializing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let router = axum::Router::new()
+            .route(
+                "/sessions/:id/attention",
+                axum::routing::post(report_attention_route),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let oversized = format!(
+            r#"{{"status":"working","message":"{}"}}"#,
+            "x".repeat(64 * 1024 + 1)
+        );
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/sessions/missing/attention"))
+            .header("content-type", "application/json")
+            .body(oversized)
+            .send()
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     }
 }
 

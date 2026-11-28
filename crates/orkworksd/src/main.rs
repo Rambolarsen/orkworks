@@ -566,12 +566,22 @@ pub(crate) fn build_router_with_access(
             "/sessions/:id/managed-worktree/remove",
             post(remove_managed_worktree),
         )
-        .route("/sessions/:id/resume", post(resume_session))
+        .route(
+            "/sessions/:id/resume",
+            post(resume_session).layer(DefaultBodyLimit::max(
+                http::session_handlers::MAX_RESUME_ROUTE_BODY_BYTES,
+            )),
+        )
         .route(
             "/sessions/:id/harness-session",
             post(report_harness_session_envelope_with_headers),
         )
-        .route("/sessions/:id/attention", post(report_attention_route))
+        .route(
+            "/sessions/:id/attention",
+            post(report_attention_route).layer(DefaultBodyLimit::max(
+                http::session_handlers::MAX_ATTENTION_BODY_BYTES,
+            )),
+        )
         .route("/sessions/:id/plan-path", post(report_session_plan_path))
         .route(
             "/sessions/:id/select-terminal-plan",
@@ -625,11 +635,15 @@ pub(crate) fn build_router_with_access(
             "/taskmaster/improvement",
             get(http::improvement_handlers::status)
                 .post(http::improvement_handlers::start)
-                .layer(DefaultBodyLimit::max(1024)),
+                .layer(DefaultBodyLimit::max(
+                    http::improvement_handlers::MAX_IMPROVEMENT_BODY_BYTES,
+                )),
         )
         .route(
             "/taskmaster/improvement/cancel",
-            post(http::improvement_handlers::cancel).layer(DefaultBodyLimit::max(1024)),
+            post(http::improvement_handlers::cancel).layer(DefaultBodyLimit::max(
+                http::improvement_handlers::MAX_IMPROVEMENT_BODY_BYTES,
+            )),
         )
         .route(
             "/taskmaster/audit/recommendations",
@@ -647,11 +661,15 @@ pub(crate) fn build_router_with_access(
         )
         .route(
             "/taskmaster/recommendations/:id/complete",
-            post(complete_recommendation),
+            post(complete_recommendation).layer(DefaultBodyLimit::max(
+                http::taskmaster_handlers::MAX_COMPLETE_BODY_BYTES,
+            )),
         )
         .route(
             "/taskmaster/recommendations/:id/completion-packet",
-            post(report_completion_packet),
+            post(report_completion_packet).layer(DefaultBodyLimit::max(
+                http::taskmaster_handlers::MAX_COMPLETION_PACKET_BODY_BYTES,
+            )),
         )
         .route("/harnesses", get(list_harnesses).post(create_harness))
         .route("/harnesses/:source_id/duplicate", post(duplicate_harness))
@@ -676,7 +694,9 @@ pub(crate) fn build_router_with_access(
                     "/sessions/:id/workflow-observations",
                     post(report_workflow_observation),
                 )
-                .layer(DefaultBodyLimit::max(8 * 1024)),
+                .layer(DefaultBodyLimit::max(
+                    http::workflow_observation_handlers::MAX_WORKFLOW_OBSERVATION_BODY_BYTES,
+                )),
         )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
