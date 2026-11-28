@@ -50,6 +50,7 @@ pub(crate) fn resolve_effective_locations(
         .filter_map(|s| session_pids.get(&s.id).copied())
         .collect();
     let resolved = live_cwds(&pids);
+    let mut canonicalized: HashMap<String, String> = HashMap::new();
     sessions
         .iter()
         .map(|s| {
@@ -63,12 +64,23 @@ pub(crate) fn resolve_effective_locations(
             } else {
                 (s.cwd.clone(), Source::Launch)
             };
-            (s.id.clone(), (best_effort_canonicalize(&cwd), source))
+            let canonical = canonicalized
+                .entry(cwd)
+                .or_insert_with_key(|raw| best_effort_canonicalize(raw))
+                .clone();
+            (s.id.clone(), (canonical, source))
         })
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn best_effort_canonicalize(cwd: &str) -> String {
+    #[cfg(test)]
+    CANONICALIZE_CALLS.with(|count| count.set(count.get() + 1));
     match std::fs::canonicalize(cwd)
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
@@ -460,6 +472,39 @@ pub(crate) fn derive_memory_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_effective_locations_deduplicates_canonicalize_for_shared_cwds() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let sessions: Vec<_> = (0..20)
+            .map(|i| {
+                let cwd = if i % 2 == 0 { &a } else { &b };
+                crate::test_support::test_session_info(
+                    format!("s-{i}"),
+                    format!("S {i}"),
+                    cwd.to_string_lossy(),
+                    "ended",
+                    "2026-11-28T00:00:00Z",
+                )
+            })
+            .collect();
+
+        CANONICALIZE_CALLS.with(|count| count.set(0));
+        let resolved =
+            resolve_effective_locations(&sessions, &HashMap::new(), &HashMap::new(), |_| {
+                HashMap::new()
+            });
+        assert_eq!(resolved.len(), 20);
+        assert_eq!(
+            CANONICALIZE_CALLS.with(|count| count.get()),
+            2,
+            "resolve_effective_locations should canonicalize each unique CWD once per call"
+        );
+    }
 
     fn registry() -> ResolvedHarnessRegistry {
         let builtins = crate::harness::definition::BuiltinDocument::parse(

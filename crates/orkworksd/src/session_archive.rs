@@ -1,16 +1,19 @@
 //! Sidecar-owned session organization, independent of producer metadata snapshots.
 use crate::durable_file::{replace as publish_staged_file, sync_directory};
+use crate::session_projection::SessionFileStamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 const MAX_RECORD_BYTES: u64 = 4096;
+const MAX_CACHED_ACTION_TOKENS: usize = 4096;
 const RECORD_VERSION_V1: u8 = 1;
 const RECORD_VERSION_V2: u8 = 2;
 
@@ -170,10 +173,42 @@ impl OrganizationStateDetails {
     }
 }
 
+struct CachedOrganizationRecord {
+    stamp: SessionFileStamp,
+    record: OrganizationRecord,
+}
+
+struct CachedActionToken {
+    created_at: String,
+    revision: u64,
+    state: SessionState,
+    runtime_key: String,
+    cleanup_status: Option<ManagedWorktreeCleanupStatus>,
+    token: String,
+}
+
+#[derive(Default)]
+struct OrganizationCache {
+    records: HashMap<String, CachedOrganizationRecord>,
+    tokens: HashMap<String, CachedActionToken>,
+}
+
+impl OrganizationCache {
+    fn invalidate(&mut self, id: &str) {
+        self.records.remove(id);
+        self.tokens.remove(id);
+    }
+}
+
+pub(crate) struct OrganizationDirectorySnapshot {
+    existing: Option<HashSet<String>>,
+}
+
 pub(crate) struct OrganizationStore {
     root: PathBuf,
     pub(crate) instance_id: String,
     pending: Mutex<HashSet<String>>,
+    cache: Mutex<OrganizationCache>,
 }
 
 /// Whether any durable organization record under `root` (the
@@ -344,12 +379,58 @@ impl Drop for Reservation {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ORG_FILE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl OrganizationStore {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.join("session-state"),
             instance_id: uuid::Uuid::new_v4().to_string(),
             pending: Mutex::new(HashSet::new()),
+            cache: Mutex::new(OrganizationCache::default()),
+        }
+    }
+    pub(crate) fn snapshot_directory(&self) -> OrganizationDirectorySnapshot {
+        match fs::read_dir(&self.root) {
+            Ok(entries) => {
+                let mut existing = HashSet::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        // Fail safe on directory read errors: fall back to per-file opens.
+                        return OrganizationDirectorySnapshot { existing: None };
+                    };
+                    if let Some(name) = entry.file_name().to_str() {
+                        // Case-fold ASCII stems and `.json` suffix so macOS/Windows
+                        // case-insensitive filesystems never skip a case-variant file.
+                        // Check the suffix on bytes first so non-ASCII filenames never
+                        // slice `&str` off a UTF-8 character boundary.
+                        let bytes = name.as_bytes();
+                        if bytes.len() > 5
+                            && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".json")
+                        {
+                            existing.insert(name[..bytes.len() - 5].to_ascii_lowercase());
+                        }
+                    }
+                }
+                self.cache
+                    .lock()
+                    .unwrap()
+                    .records
+                    .retain(|id, _| existing.contains(&id.to_ascii_lowercase()));
+                OrganizationDirectorySnapshot {
+                    existing: Some(existing),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.cache.lock().unwrap().records.clear();
+                OrganizationDirectorySnapshot {
+                    existing: Some(HashSet::new()),
+                }
+            }
+            Err(_) => OrganizationDirectorySnapshot { existing: None },
         }
     }
     fn path(&self, id: &str) -> io::Result<PathBuf> {
@@ -366,12 +447,88 @@ impl OrganizationStore {
         id: &str,
         created_at: &str,
     ) -> io::Result<Option<OrganizationRecord>> {
-        let file = match crate::durable_file::open_metadata_file(&self.path(id)?) {
+        self.read_cached(id, created_at, None)
+    }
+    fn read_cached(
+        &self,
+        id: &str,
+        created_at: &str,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+    ) -> io::Result<Option<OrganizationRecord>> {
+        let path = self.path(id)?;
+        if snapshot
+            .and_then(|snap| snap.existing.as_ref())
+            .is_some_and(|existing| !existing.contains(&id.to_ascii_lowercase()))
+        {
+            return Ok(None);
+        }
+        let now = SystemTime::now();
+        let before = fs::symlink_metadata(&path);
+        match &before {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.cache.lock().unwrap().records.remove(id);
+                return Ok(None);
+            }
+            Ok(before_meta) if SessionFileStamp::is_cache_eligible(before_meta, now) => {
+                let stamp = SessionFileStamp::from_metadata(before_meta);
+                let cached = self
+                    .cache
+                    .lock()
+                    .unwrap()
+                    .records
+                    .get(id)
+                    .filter(|entry| entry.stamp == stamp)
+                    .map(|entry| entry.record.clone());
+                if let Some(record) = cached {
+                    // An orphan from a deleted session must never attach to a reused ID.
+                    return Ok((record.created_at == created_at).then_some(record));
+                }
+            }
+            _ => {}
+        }
+        #[cfg(test)]
+        ORG_FILE_OPENS.with(|count| count.set(count.get() + 1));
+        let file = match crate::durable_file::open_metadata_file(&path) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.cache.lock().unwrap().records.remove(id);
+                return Ok(None);
+            }
+            Err(e) => {
+                self.cache.lock().unwrap().records.remove(id);
+                return Err(e);
+            }
         };
-        let record = decode_record_from_reader(file, id)?;
+        let record = match decode_record_from_reader(file, id) {
+            Ok(record) => record,
+            Err(e) => {
+                self.cache.lock().unwrap().records.remove(id);
+                return Err(e);
+            }
+        };
+        let after = fs::symlink_metadata(&path);
+        if let (Ok(before_meta), Ok(after_meta)) = (&before, &after) {
+            if SessionFileStamp::is_cache_eligible(before_meta, now)
+                && SessionFileStamp::is_cache_eligible(after_meta, now)
+            {
+                let before_stamp = SessionFileStamp::from_metadata(before_meta);
+                if before_stamp == SessionFileStamp::from_metadata(after_meta) {
+                    self.cache.lock().unwrap().records.insert(
+                        id.to_owned(),
+                        CachedOrganizationRecord {
+                            stamp: before_stamp,
+                            record: record.clone(),
+                        },
+                    );
+                } else {
+                    self.cache.lock().unwrap().records.remove(id);
+                }
+            } else {
+                self.cache.lock().unwrap().records.remove(id);
+            }
+        } else {
+            self.cache.lock().unwrap().records.remove(id);
+        }
         // An orphan from a deleted session must never attach to a reused ID.
         Ok((record.created_at == created_at).then_some(record))
     }
@@ -382,7 +539,17 @@ impl OrganizationStore {
         closed: bool,
         runtime_active: bool,
     ) -> io::Result<OrganizationStateDetails> {
-        let record = self.read(id, created_at)?;
+        self.read_details_cached(id, created_at, closed, runtime_active, None)
+    }
+    fn read_details_cached(
+        &self,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+    ) -> io::Result<OrganizationStateDetails> {
+        let record = self.read_cached(id, created_at, snapshot)?;
         let revision = record.as_ref().map_or(0, |r| r.revision);
         let stored_state = record.as_ref().map(|r| r.state);
         let state = if stored_state == Some(SessionState::Archived) && !runtime_active {
@@ -636,15 +803,21 @@ impl OrganizationStore {
         if bytes.len() as u64 > MAX_RECORD_BYTES {
             return Err(io::Error::other("Session identity exceeds limit"));
         }
-        publish_record(&self.root, &self.path(id)?, &bytes, sync_directory)
+        let target = self.path(id)?;
+        let result = publish_record(&self.root, &target, &bytes, sync_directory);
+        self.cache.lock().unwrap().invalidate(id);
+        result
     }
 
     pub(crate) fn remove(&self, id: &str) -> io::Result<()> {
-        match fs::remove_file(self.path(id)?) {
+        let target = self.path(id)?;
+        let result = match fs::remove_file(target) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
-        }
+        };
+        self.cache.lock().unwrap().invalidate(id);
+        result
     }
     pub(crate) fn pending(&self, id: &str) -> bool {
         self.pending.lock().unwrap().contains(id)
@@ -659,6 +832,58 @@ impl OrganizationStore {
                 id: id.into(),
             })
     }
+    fn action_token(
+        &self,
+        id: &str,
+        created_at: &str,
+        revision: u64,
+        state: SessionState,
+        runtime_key: &str,
+        cleanup_status: Option<ManagedWorktreeCleanupStatus>,
+    ) -> String {
+        {
+            let cache = self.cache.lock().unwrap();
+            if let Some(entry) = cache.tokens.get(id) {
+                if entry.created_at == created_at
+                    && entry.revision == revision
+                    && entry.state == state
+                    && entry.runtime_key == runtime_key
+                    && entry.cleanup_status == cleanup_status
+                {
+                    return entry.token.clone();
+                }
+            }
+        }
+        // Length-delimited JSON avoids ambiguous concatenations. This is
+        // a stale-action precondition, never a credential.
+        let payload = serde_json::to_vec(&(
+            &self.instance_id,
+            id,
+            created_at,
+            revision,
+            state,
+            runtime_key,
+            cleanup_status,
+        ))
+        .unwrap();
+        let token = hex::encode(Sha256::digest(payload));
+        let mut cache = self.cache.lock().unwrap();
+        if cache.tokens.len() >= MAX_CACHED_ACTION_TOKENS && !cache.tokens.contains_key(id) {
+            cache.tokens.clear();
+        }
+        cache.tokens.insert(
+            id.to_owned(),
+            CachedActionToken {
+                created_at: created_at.to_owned(),
+                revision,
+                state,
+                runtime_key: runtime_key.to_owned(),
+                cleanup_status,
+                token: token.clone(),
+            },
+        );
+        token
+    }
     pub(crate) fn project(
         &self,
         id: &str,
@@ -667,27 +892,34 @@ impl OrganizationStore {
         runtime_active: bool,
         runtime_key: &str,
     ) -> OrganizationProjection {
-        match self.read_details(id, created_at, closed, runtime_active) {
+        self.project_with_snapshot(id, created_at, closed, runtime_active, runtime_key, None)
+    }
+    pub(crate) fn project_with_snapshot(
+        &self,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        runtime_key: &str,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+    ) -> OrganizationProjection {
+        match self.read_details_cached(id, created_at, closed, runtime_active, snapshot) {
             Ok(details) => {
-                // Length-delimited JSON avoids ambiguous concatenations. This is
-                // a stale-action precondition, never a credential.
                 let cleanup_status = details
                     .managed_worktree
                     .as_ref()
                     .map(|wt| wt.cleanup_status);
-                let token = serde_json::to_vec(&(
-                    &self.instance_id,
+                let token = self.action_token(
                     id,
                     created_at,
                     details.revision,
                     details.state,
                     runtime_key,
                     cleanup_status,
-                ))
-                .unwrap();
+                );
                 OrganizationProjection {
                     session_state: Some(details.state),
-                    session_action_token: Some(hex::encode(Sha256::digest(token))),
+                    session_action_token: Some(token),
                     session_state_error: None,
                     favorited: details.favorited,
                     archived_at: details.archived_at,
@@ -1059,5 +1291,141 @@ mod tests {
             .set_favorited("future", "2026-01-01T00:00:00Z", true)
             .is_err());
         assert_eq!(fs::read(store.path("future").unwrap()).unwrap(), future);
+    }
+
+    #[test]
+    fn organization_store_caches_aged_records_and_avoids_rereading_unchanged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = OrganizationStore::new(dir.path());
+        store
+            .write_at(
+                "aged-archived",
+                "2026-01-01T00:00:00Z",
+                SessionState::Archived,
+                "2026-01-02T00:00:00Z",
+            )
+            .unwrap();
+        store
+            .write_at(
+                "fresh-archived",
+                "2026-01-01T00:00:00Z",
+                SessionState::Archived,
+                "2026-01-02T00:00:00Z",
+            )
+            .unwrap();
+        // Age only the first record outside the 2-second racy-stat window.
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(store.path("aged-archived").unwrap())
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+
+        // Warm pass reads both files.
+        let warm_aged = store.project(
+            "aged-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        let warm_fresh = store.project(
+            "fresh-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert_eq!(warm_aged.session_state, Some(SessionState::Archived));
+        assert_eq!(warm_fresh.session_state, Some(SessionState::Archived));
+
+        // Second pass should not reopen the aged record, while the fresh record
+        // inside the racy-stat window must still be re-read from disk.
+        ORG_FILE_OPENS.with(|count| count.set(0));
+        let second_aged = store.project(
+            "aged-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert_eq!(second_aged, warm_aged);
+        assert_eq!(
+            ORG_FILE_OPENS.with(|count| count.get()),
+            0,
+            "unchanged aged organization record must hit the stat cache"
+        );
+
+        ORG_FILE_OPENS.with(|count| count.set(0));
+        let second_fresh = store.project(
+            "fresh-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert_eq!(second_fresh, warm_fresh);
+        assert_eq!(
+            ORG_FILE_OPENS.with(|count| count.get()),
+            1,
+            "fresh organization record inside racy-stat window must still re-read"
+        );
+
+        // Mutations invalidate the cache immediately.
+        store
+            .set_favorited_at(
+                "aged-archived",
+                "2026-01-01T00:00:00Z",
+                true,
+                "2026-01-03T00:00:00Z",
+            )
+            .unwrap();
+        let favorited = store.project(
+            "aged-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert!(favorited.favorited);
+        assert_ne!(
+            favorited.session_action_token,
+            warm_aged.session_action_token
+        );
+
+        // Directory snapshots skip missing files with zero opens, ignore non-ASCII
+        // stray filenames without panicking, and deleting a cached file on disk is
+        // observed immediately.
+        fs::write(store.root.join("a日本語"), b"stray").unwrap();
+        let snapshot = store.snapshot_directory();
+        ORG_FILE_OPENS.with(|count| count.set(0));
+        for missing in 0..5 {
+            let projected = store.project_with_snapshot(
+                &format!("missing-{missing}"),
+                "2026-01-01T00:00:00Z",
+                true,
+                false,
+                "remembered",
+                Some(&snapshot),
+            );
+            assert_eq!(projected.session_state, Some(SessionState::Closed));
+        }
+        assert_eq!(
+            ORG_FILE_OPENS.with(|count| count.get()),
+            0,
+            "directory snapshot must skip missing organization files without opening them"
+        );
+
+        fs::remove_file(store.path("aged-archived").unwrap()).unwrap();
+        let after_delete = store.project(
+            "aged-archived",
+            "2026-01-01T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert_eq!(after_delete.session_state, Some(SessionState::Closed));
+        assert!(!after_delete.favorited);
     }
 }
