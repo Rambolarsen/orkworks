@@ -173,11 +173,13 @@ struct CachedGitContext {
 #[derive(Default)]
 pub(crate) struct GitContextCache {
     entries: HashMap<PathBuf, CachedGitContext>,
+    generation: u64,
     pub(crate) changes: Arc<std::sync::Mutex<crate::git_changes::CaptureStore>>,
     pub(crate) changes_busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GitContextCache {
+    #[cfg(test)]
     fn get_or_detect(
         &mut self,
         cwd: &Path,
@@ -194,7 +196,47 @@ impl GitContextCache {
         self.entries
             .retain(|_, entry| now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL);
         let context = detect(cwd);
-        if self.entries.len() >= MAX_GIT_CONTEXT_ENTRIES {
+        self.insert_entry(cwd, now, context.clone());
+        context
+    }
+
+    fn get_or_detect_with_mutex(
+        cache: &std::sync::Mutex<Self>,
+        cwd: &Path,
+        now: Instant,
+        detect: impl FnOnce(&Path) -> git::GitContext,
+    ) -> git::GitContext {
+        let generation = {
+            let mut guard = cache.lock().expect("Git context cache lock poisoned");
+            if let Some(entry) = guard.entries.get(cwd) {
+                if now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL {
+                    return entry.context.clone();
+                }
+            }
+            guard.entries.retain(|_, entry| {
+                now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL
+            });
+            guard.generation
+        };
+        // Release the shared cache mutex while spawning/waiting on the Git
+        // scanner subprocess so concurrent projections do not serialize.
+        let context = detect(cwd);
+        let mut guard = cache.lock().expect("Git context cache lock poisoned");
+        if guard.generation == generation {
+            guard.insert_entry(cwd, now, context.clone());
+        }
+        context
+    }
+
+    fn insert_entry(&mut self, cwd: &Path, now: Instant, context: git::GitContext) {
+        if self
+            .entries
+            .get(cwd)
+            .is_some_and(|existing| existing.scanned_at >= now)
+        {
+            return;
+        }
+        if !self.entries.contains_key(cwd) && self.entries.len() >= MAX_GIT_CONTEXT_ENTRIES {
             if let Some(oldest) = self
                 .entries
                 .iter()
@@ -208,14 +250,14 @@ impl GitContextCache {
             cwd.to_path_buf(),
             CachedGitContext {
                 scanned_at: now,
-                context: context.clone(),
+                context,
             },
         );
-        context
     }
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.generation = self.generation.wrapping_add(1);
         self.changes = Default::default();
         self.changes_busy = Default::default();
     }
@@ -299,6 +341,7 @@ struct ProjectionSnapshot {
     infos: Vec<SessionInfo>,
     live_ids: HashSet<String>,
     plans: HashMap<String, Option<metadata::PlanReference>>,
+    codex_resume_states: HashMap<String, crate::harness::ResumeState>,
 }
 
 /// Only location-relevant state participates in optimistic validation. Output,
@@ -558,21 +601,88 @@ impl LocationInputs {
     }
 }
 
+#[derive(Clone)]
+struct InspectedWorktree {
+    workdir: PathBuf,
+    canonical: PathBuf,
+    common_dir: PathBuf,
+}
+
 /// Fresh for each validation pass: coalesce shared worktrees, but never reuse
 /// pre-discovery Git or binding validation during the final pass.
 #[derive(Default)]
 struct DocumentLocations {
-    roots: HashMap<PathBuf, Option<PathBuf>>,
+    roots: HashMap<PathBuf, Option<InspectedWorktree>>,
     bindings: HashMap<(String, String), Option<PathBuf>>,
     branches: HashMap<PathBuf, Option<crate::branch_documents::Identity>>,
+    common_dirs: HashMap<PathBuf, Option<PathBuf>>,
 }
 
 impl DocumentLocations {
+    fn inspect_cwd(&mut self, cwd: &Path) -> Option<InspectedWorktree> {
+        if let Some(cached) = self.roots.get(cwd) {
+            return cached.clone();
+        }
+        let inspected = git2::Repository::discover(cwd).ok().and_then(|repo| {
+            if repo.is_bare() {
+                return None;
+            }
+            let workdir = repo.workdir()?.to_path_buf();
+            let canonical = workdir.canonicalize().ok()?;
+            let common_dir = crate::session_location::canonical_git_path(repo.commondir()).ok()?;
+            let branch = crate::branch_documents::identity_in_repository(&repo).ok();
+            self.branches.entry(canonical.clone()).or_insert(branch);
+            self.common_dirs
+                .entry(canonical.clone())
+                .or_insert_with(|| Some(common_dir.clone()));
+            Some(InspectedWorktree {
+                workdir,
+                canonical,
+                common_dir,
+            })
+        });
+        self.roots.insert(cwd.to_path_buf(), inspected.clone());
+        inspected
+    }
+
     fn root(&mut self, cwd: &Path) -> Option<PathBuf> {
-        self.roots
-            .entry(cwd.to_path_buf())
-            .or_insert_with(|| git::worktree_root(cwd).and_then(|root| root.canonicalize().ok()))
-            .clone()
+        self.inspect_cwd(cwd).map(|inspected| inspected.canonical)
+    }
+
+    fn workdir(&mut self, cwd: &Path) -> Option<PathBuf> {
+        self.inspect_cwd(cwd).map(|inspected| inspected.workdir)
+    }
+
+    fn common_dir_for_root(&mut self, root: &Path) -> Option<PathBuf> {
+        if let Some(cached) = self.common_dirs.get(root) {
+            return cached.clone();
+        }
+        let common = self.inspect_cwd(root).map(|inspected| inspected.common_dir);
+        self.common_dirs.insert(root.to_path_buf(), common.clone());
+        common
+    }
+
+    fn same_repository(&mut self, launch_cwd: &str, root: &Path) -> bool {
+        let Some(root_str) = root.to_str() else {
+            return false;
+        };
+        if root_str.len() > 4096
+            || root_str.chars().any(char::is_control)
+            || !root.is_absolute()
+            || !root.is_dir()
+        {
+            return false;
+        }
+        let Some(root_common) = self.common_dir_for_root(root) else {
+            return false;
+        };
+        let Some(launch_common) = self
+            .inspect_cwd(Path::new(launch_cwd))
+            .map(|inspected| inspected.common_dir)
+        else {
+            return false;
+        };
+        launch_common == root_common
     }
 
     fn branch(&mut self, root: &Path) -> Option<crate::branch_documents::Identity> {
@@ -586,10 +696,19 @@ impl DocumentLocations {
         &mut self,
         binding: &crate::session_location::WorktreeBinding,
     ) -> Option<PathBuf> {
-        self.bindings
-            .entry((binding.root.clone(), binding.common_dir.clone()))
-            .or_insert_with(|| binding.validate().ok())
-            .clone()
+        let key = (binding.root.clone(), binding.common_dir.clone());
+        if let Some(cached) = self.bindings.get(&key) {
+            return cached.clone();
+        }
+        let validated = binding.validate_with_identity().ok().map(|(root, branch)| {
+            self.branches.entry(root.clone()).or_insert(branch);
+            self.common_dirs
+                .entry(root.clone())
+                .or_insert_with(|| Some(PathBuf::from(&binding.common_dir)));
+            root
+        });
+        self.bindings.insert(key, validated.clone());
+        validated
     }
 
     fn location_root(&mut self, inputs: &LocationInputs) -> Option<PathBuf> {
@@ -744,9 +863,18 @@ impl SessionProjection {
         })
     }
 
+    #[cfg(test)]
     fn snapshot_with_plan_resolver(
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
+    ) -> io::Result<ProjectionSnapshot> {
+        self.snapshot_with_plan_resolver_mode(resolve, true)
+    }
+
+    fn snapshot_with_plan_resolver_mode(
+        &self,
+        resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
+        resolve_codex_saved: bool,
     ) -> io::Result<ProjectionSnapshot> {
         let registry = self
             .state
@@ -794,37 +922,71 @@ impl SessionProjection {
             })
             .transpose()?
             .unwrap_or_default();
-        let mut codex_native_session_ids = live_sessions
-            .iter()
-            .filter_map(|info| {
+        let live_ids: HashSet<String> = live_sessions.iter().map(|info| info.id.clone()).collect();
+        let saved_codex_session_ids = if resolve_codex_saved {
+            let mut codex_native_session_ids = live_sessions
+                .iter()
+                .filter_map(|info| {
+                    let meta = metadata_map.get(&info.id);
+                    let harness_id = meta
+                        .and_then(|meta| {
+                            (!meta.harness.is_empty()).then_some(meta.harness.as_str())
+                        })
+                        .or(info.harness_id.as_deref());
+                    (harness_id == Some("codex"))
+                        .then(|| {
+                            meta.and_then(|meta| meta.resume.as_ref())
+                                .or(info.resume.as_ref())
+                        })
+                        .flatten()
+                        .and_then(|resume| resume.harness_session_id.clone())
+                })
+                .collect::<Vec<_>>();
+            codex_native_session_ids.extend(
+                remembered_sessions
+                    .iter()
+                    .filter(|meta| !live_ids.contains(&meta.id) && meta.harness == "codex")
+                    .filter_map(|meta| {
+                        meta.resume
+                            .as_ref()
+                            .and_then(|resume| resume.harness_session_id.clone())
+                    }),
+            );
+            codex_native_session_ids.sort_unstable();
+            codex_native_session_ids.dedup();
+            crate::codex_session_store::saved_sessions(&codex_native_session_ids)
+        } else {
+            HashSet::new()
+        };
+        let mut codex_resume_states = HashMap::new();
+        if !resolve_codex_saved {
+            for info in &live_sessions {
                 let meta = metadata_map.get(&info.id);
                 let harness_id = meta
                     .and_then(|meta| (!meta.harness.is_empty()).then_some(meta.harness.as_str()))
                     .or(info.harness_id.as_deref());
-                (harness_id == Some("codex"))
-                    .then(|| {
-                        meta.and_then(|meta| meta.resume.as_ref())
-                            .or(info.resume.as_ref())
-                    })
-                    .flatten()
-                    .and_then(|resume| resume.harness_session_id.clone())
-            })
-            .collect::<Vec<_>>();
-        codex_native_session_ids.extend(
-            remembered_sessions
-                .iter()
-                .filter(|meta| meta.harness == "codex")
-                .filter_map(|meta| {
-                    meta.resume
-                        .as_ref()
-                        .and_then(|resume| resume.harness_session_id.clone())
-                }),
-        );
-        codex_native_session_ids.sort_unstable();
-        codex_native_session_ids.dedup();
-        let saved_codex_session_ids =
-            crate::codex_session_store::saved_sessions(&codex_native_session_ids);
-        let live_ids: HashSet<String> = live_sessions.iter().map(|info| info.id.clone()).collect();
+                if harness_id == Some("codex") {
+                    if let Some(resume) = meta
+                        .and_then(|meta| meta.resume.as_ref())
+                        .or(info.resume.as_ref())
+                    {
+                        codex_resume_states.insert(info.id.clone(), resume.state.clone());
+                    }
+                }
+            }
+            for meta in &remembered_sessions {
+                if live_ids.contains(&meta.id) {
+                    continue;
+                }
+                if meta.harness == "codex" {
+                    if let Some(resume) = meta.resume.as_ref() {
+                        codex_resume_states
+                            .entry(meta.id.clone())
+                            .or_insert_with(|| resume.state.clone());
+                    }
+                }
+            }
+        }
         // PTY output also writes this map. Capture only live-session values
         // and release its guard before any filesystem/Git plan validation.
         let peon_last_inference: HashMap<_, _> = {
@@ -886,7 +1048,93 @@ impl SessionProjection {
             infos,
             live_ids,
             plans,
+            codex_resume_states,
         })
+    }
+
+    fn apply_codex_resume_diagnostics(
+        &self,
+        infos: &mut [SessionInfo],
+        codex_resume_states: &HashMap<String, crate::harness::ResumeState>,
+    ) {
+        if codex_resume_states.is_empty() {
+            return;
+        }
+        let mut native_ids = Vec::new();
+        for info in infos.iter_mut() {
+            let Some(original_state) = codex_resume_states.get(&info.id) else {
+                continue;
+            };
+            if info.organization.session_state
+                == Some(crate::session_archive::SessionState::Archived)
+            {
+                // Deferred snapshot projection passed an empty saved-session set,
+                // which marked Codex resume state Unavailable before organization
+                // marked the row archived; restore the persisted resume state.
+                if let Some(resume) = info.resume.as_mut() {
+                    resume.state = original_state.clone();
+                }
+                continue;
+            }
+            if info.memory_state == crate::session_types::MemoryState::Live {
+                continue;
+            }
+            if let Some(native_id) = crate::resume_diagnostics::valid_native_session_id(
+                info.resume
+                    .as_ref()
+                    .and_then(|resume| resume.harness_session_id.as_deref()),
+            ) {
+                native_ids.push(native_id.to_owned());
+            }
+        }
+        if native_ids.is_empty() {
+            return;
+        }
+        native_ids.sort_unstable();
+        native_ids.dedup();
+        let saved_codex_session_ids = crate::codex_session_store::saved_sessions(&native_ids);
+        let registry = self
+            .state
+            .harness_catalog
+            .read()
+            .expect("harness catalog lock poisoned")
+            .clone();
+        for info in infos.iter_mut() {
+            if info.memory_state == crate::session_types::MemoryState::Live
+                || info.organization.session_state
+                    == Some(crate::session_archive::SessionState::Archived)
+            {
+                continue;
+            }
+            let Some(original_state) = codex_resume_states.get(&info.id) else {
+                continue;
+            };
+            if let Some(resume) = info.resume.as_mut() {
+                resume.state = original_state.clone();
+            }
+            let harness_id = info.harness_id.as_deref().or(info.harness.as_deref());
+            let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
+            let assessment = crate::resume_diagnostics::derive_assessment(
+                &crate::resume_diagnostics::ResumeContext::for_projection(
+                    false,
+                    false,
+                    resolved_harness,
+                    harness_id,
+                    info.resume.as_ref(),
+                    &saved_codex_session_ids,
+                ),
+            );
+            info.memory_state = assessment.memory_state;
+            info.resume_strategy = assessment.preferred_strategy;
+            info.resume_options = assessment.options;
+            if info.memory_state == crate::session_types::MemoryState::Unsupported
+                && resolved_harness.is_some_and(|harness| harness.definition.id == "codex")
+            {
+                if let Some(resume) = info.resume.as_mut() {
+                    resume.state = crate::harness::ResumeState::Unavailable;
+                }
+            }
+        }
     }
 
     pub(crate) fn list(&self) -> Result<Vec<SessionInfo>, ProjectionError> {
@@ -979,7 +1227,9 @@ impl SessionProjection {
             infos,
             live_ids,
             plans,
-        } = self.snapshot_with_plan_resolver(&mut |_, _| Err("not inspected".into()))?;
+            codex_resume_states,
+        } =
+            self.snapshot_with_plan_resolver_mode(&mut |_, _| Err("not inspected".into()), false)?;
         let mut infos = self.project_capacity(infos, &prepared)?;
         self.project_organization(&mut infos);
         let documents = self
@@ -1003,6 +1253,7 @@ impl SessionProjection {
             .collect();
         if !enrich {
             drop(_fence);
+            self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
             project_live_peon_diagnostics_batch(&self.state, &mut infos);
             return Ok(StreamProjection {
                 infos,
@@ -1063,6 +1314,7 @@ impl SessionProjection {
         }
         drop(_fence);
         let mut infos = infos;
+        self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
         project_live_peon_diagnostics_batch(&self.state, &mut infos);
         Ok(StreamProjection {
             infos,
@@ -1239,14 +1491,21 @@ impl SessionProjection {
             info.git_context_source = locations.get(&info.id).map(|(_, source)| *source);
         }
         {
-            let mut cache = self
-                .state
-                .git_context_cache
-                .lock()
-                .expect("Git context cache lock poisoned");
-            enrich_sessions_with_git_context(&mut infos, &effective_cwds, |cwd| {
-                cache.get_or_detect(cwd, Instant::now(), git::detect)
-            });
+            let locations_ref = std::cell::RefCell::new(&mut *document_locations);
+            enrich_sessions_with_git_context_using(
+                &mut infos,
+                &effective_cwds,
+                |binding| locations_ref.borrow_mut().binding_root(binding).is_some(),
+                |cwd| locations_ref.borrow_mut().workdir(cwd),
+                |cwd| {
+                    GitContextCache::get_or_detect_with_mutex(
+                        &self.state.git_context_cache,
+                        cwd,
+                        Instant::now(),
+                        git::detect,
+                    )
+                },
+            );
         }
 
         let conflict_warnings = detect_conflicts(&infos, &effective_cwds);
@@ -1258,6 +1517,7 @@ impl SessionProjection {
             // rather than multiplying discovery and selection reads by history.
             let mut projections = HashMap::<PathBuf, crate::branch_documents::Projection>::new();
             let mut memberships = HashMap::<(String, PathBuf), bool>::new();
+            let mut resolved_roots = HashMap::<String, PathBuf>::new();
             for info in &mut infos {
                 let root = if let Some(binding) = &info.worktree_binding {
                     document_locations.binding_root(binding)
@@ -1266,6 +1526,9 @@ impl SessionProjection {
                         .get(&info.id)
                         .and_then(|cwd| document_locations.root(Path::new(cwd)))
                 };
+                if let Some(resolved_root) = &root {
+                    resolved_roots.insert(info.id.clone(), resolved_root.clone());
+                }
                 let projection = root
                     .as_deref()
                     .filter(|root| {
@@ -1273,26 +1536,14 @@ impl SessionProjection {
                             || *memberships
                                 .entry((info.cwd.clone(), root.to_path_buf()))
                                 .or_insert_with(|| {
-                                    root.to_str().is_some_and(|root| {
-                                        crate::session_location::WorktreeBinding::resolve(
-                                            &info.cwd, root,
-                                        )
-                                        .is_ok()
-                                    })
+                                    document_locations.same_repository(&info.cwd, root)
                                 })
                     })
                     .and_then(|root| {
                         if let Some(projection) = projections.get(root) {
-                            // Shared rows still validate their own current input
-                            // tuple; only repository/document inspection is shared.
-                            if let Some(captured) = captured {
-                                let _fence = self.state.projection_lock.lock().unwrap();
-                                if LocationInputs::capture_cached(&self.state, &info.id)
-                                    != captured[&info.id]
-                                {
-                                    return None;
-                                }
-                            }
+                            // No store mutation happens on a request-local hit;
+                            // `prepare_projection` validates all sessions in one
+                            // fenced batch via `LocationInputs::matches_captured`.
                             return Some(projection.clone());
                         }
                         let scan = store.scan(root, false);
@@ -1382,17 +1633,24 @@ impl SessionProjection {
                 .iter()
                 .filter_map(|info| {
                     info.plan_documents.as_ref()?.branch.as_ref()?;
-                    let root = effective_cwds.get(&info.id)?;
-                    let key = document_locations.branch(Path::new(root))?;
+                    let root = resolved_roots
+                        .get(&info.id)
+                        .map(PathBuf::as_path)
+                        .or_else(|| effective_cwds.get(&info.id).map(Path::new))?;
+                    let key = document_locations.branch(root)?;
                     Some((info.id.clone(), key))
                 })
                 .collect();
+            let mut shared_counts: HashMap<&crate::branch_documents::Identity, usize> =
+                HashMap::new();
+            for key in keys.values() {
+                *shared_counts.entry(key).or_default() += 1;
+            }
             for info in &mut infos {
                 if let (Some(projection), Some(key)) =
                     (&mut info.plan_documents, keys.get(&info.id))
                 {
-                    projection.shared_sessions =
-                        keys.values().filter(|other| *other == key).count();
+                    projection.shared_sessions = shared_counts.get(key).copied().unwrap_or(1);
                 }
             }
         }
@@ -1821,6 +2079,7 @@ fn read_remembered_sessions(
     Ok(sessions)
 }
 
+#[cfg(test)]
 pub(crate) fn enrich_sessions_with_git_context<F>(
     infos: &mut [SessionInfo],
     effective_cwds: &HashMap<String, String>,
@@ -3184,10 +3443,284 @@ mod tests {
                 .is_some_and(|documents| documents.shared_sessions == 10)));
             assert_eq!(
                 BINDING_VALIDATIONS.with(|count| count.get()),
-                8,
-                "each worktree needs an initial, Git-status, pre-publication, and final check"
+                6,
+                "each worktree needs an initial (shared with Git-status), pre-publication, and final check"
             );
         }
+    }
+
+    #[test]
+    fn git_context_cache_does_not_block_concurrent_readers_during_detect() {
+        use super::GitContextCache;
+        use crate::git;
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        let cache = std::sync::Arc::new(std::sync::Mutex::new(GitContextCache::default()));
+        let now = Instant::now();
+        let warm_path = PathBuf::from("/tmp/warm-repo");
+        let cold_path = PathBuf::from("/tmp/cold-repo");
+        {
+            let mut guard = cache.lock().unwrap();
+            guard.get_or_detect(&warm_path, now, |_| git::GitContext {
+                branch: Some("main".into()),
+                ..git::GitContext::default()
+            });
+        }
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker_cache = cache.clone();
+        let worker_cold = cold_path.clone();
+        let worker = std::thread::spawn(move || {
+            GitContextCache::get_or_detect_with_mutex(&worker_cache, &worker_cold, now, |_| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                git::GitContext {
+                    branch: Some("stale-before-clear".into()),
+                    ..git::GitContext::default()
+                }
+            })
+        });
+
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        // Concurrent cache lookup must proceed without waiting on the in-flight detect.
+        let warm = GitContextCache::get_or_detect_with_mutex(&cache, &warm_path, now, |_| {
+            panic!("warm cache hit should not re-detect")
+        });
+        assert_eq!(warm.branch.as_deref(), Some("main"));
+
+        // Clearing the cache while a scan is in flight must prevent stale insertion.
+        cache.lock().unwrap().clear();
+        release_tx.send(()).unwrap();
+        let returned = worker.join().unwrap();
+        assert_eq!(returned.branch.as_deref(), Some("stale-before-clear"));
+        let post_clear = GitContextCache::get_or_detect_with_mutex(&cache, &cold_path, now, |_| {
+            git::GitContext {
+                branch: Some("fresh-after-clear".into()),
+                ..git::GitContext::default()
+            }
+        });
+        assert_eq!(post_clear.branch.as_deref(), Some("fresh-after-clear"));
+
+        // An older scan finishing after a newer scan must not overwrite the newer entry.
+        let newer_time = now + std::time::Duration::from_millis(50);
+        let newer =
+            GitContextCache::get_or_detect_with_mutex(&cache, &cold_path, newer_time, |_| {
+                git::GitContext {
+                    branch: Some("newer-scan".into()),
+                    ..git::GitContext::default()
+                }
+            });
+        assert_eq!(newer.branch.as_deref(), Some("fresh-after-clear"));
+        cache.lock().unwrap().insert_entry(
+            &cold_path,
+            newer_time,
+            git::GitContext {
+                branch: Some("newer-scan".into()),
+                ..git::GitContext::default()
+            },
+        );
+        cache.lock().unwrap().insert_entry(
+            &cold_path,
+            now,
+            git::GitContext {
+                branch: Some("older-scan".into()),
+                ..git::GitContext::default()
+            },
+        );
+        let preserved =
+            GitContextCache::get_or_detect_with_mutex(&cache, &cold_path, newer_time, |_| {
+                panic!("newer cache entry should have been preserved")
+            });
+        assert_eq!(preserved.branch.as_deref(), Some("newer-scan"));
+    }
+
+    #[test]
+    fn full_projection_minimizes_branch_document_repository_opens() {
+        use crate::branch_documents::REPOSITORY_OPENS;
+        use crate::session_location::{WorktreeBinding, BINDING_VALIDATIONS};
+
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let linked = dir.path().join("linked");
+        let repo = warning_repo(&main);
+        repo.worktree("feature", &linked, None).unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(&main);
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let metadata = &workspace.as_ref().unwrap().metadata;
+            for (i, root) in [&main, &linked].into_iter().cycle().take(10).enumerate() {
+                let mut bound = test_session_metadata(
+                    format!("bound-{i}"),
+                    "claude",
+                    "bound",
+                    "ended",
+                    "2026-11-10T10:00:00Z",
+                    "2026-11-10T10:00:00Z",
+                );
+                bound.cwd = main.display().to_string();
+                bound.worktree_binding =
+                    Some(WorktreeBinding::resolve(&bound.cwd, root.to_str().unwrap()).unwrap());
+                metadata.write_session(&bound);
+
+                let mut unbound = test_session_metadata(
+                    format!("unbound-{i}"),
+                    "claude",
+                    "unbound",
+                    "ended",
+                    "2026-11-10T10:01:00Z",
+                    "2026-11-10T10:01:00Z",
+                );
+                unbound.cwd = root.display().to_string();
+                metadata.write_session(&unbound);
+            }
+        }
+
+        let projection = SessionProjection::new(state);
+        // Warm the branch-documents scan cache before counting steady-state opens.
+        let warm = projection.list().unwrap();
+        assert_eq!(warm.len(), 20);
+
+        REPOSITORY_OPENS.with(|count| count.set(0));
+        BINDING_VALIDATIONS.with(|count| count.set(0));
+        let rows = projection.list().unwrap();
+        assert_eq!(rows.len(), 20);
+        assert!(rows.iter().all(|row| row
+            .plan_documents
+            .as_ref()
+            .is_some_and(|documents| documents.shared_sessions == 10)));
+        assert!(
+            REPOSITORY_OPENS.with(|count| count.get()) <= 2,
+            "steady-state warm projection should only open branch_documents repos during Store::scan (1 per worktree), got {}",
+            REPOSITORY_OPENS.with(|count| count.get())
+        );
+        assert!(
+            BINDING_VALIDATIONS.with(|count| count.get()) <= 6,
+            "initial document location check should be reused for git-status enrichment (at most 3 checks per worktree), got {}",
+            BINDING_VALIDATIONS.with(|count| count.get())
+        );
+    }
+
+    #[test]
+    fn codex_saved_session_lookup_runs_outside_projection_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let metadata = &workspace.as_ref().unwrap().metadata;
+
+            let mut closed_codex = test_session_metadata(
+                "closed-codex",
+                "Closed Codex",
+                dir.path().to_string_lossy(),
+                "ended",
+                "2026-11-10T10:00:00Z",
+                "2026-11-10T10:00:00Z",
+            );
+            closed_codex.harness = "codex".into();
+            closed_codex.lifecycle = "dead".into();
+            closed_codex.lifecycle_phase = "ended".into();
+            closed_codex.resume = Some(crate::harness::ResumeMemory {
+                harness_session_id: Some("native-closed-codex".into()),
+                state: crate::harness::ResumeState::Available,
+                preferred_strategy: crate::harness::ResumeStrategy::Exact,
+                latest_fallback: true,
+                last_seen_at: Some("2026-11-10T10:00:00Z".into()),
+            });
+            metadata.write_session(&closed_codex);
+
+            let mut archived_codex = test_session_metadata(
+                "archived-codex",
+                "Archived Codex",
+                dir.path().to_string_lossy(),
+                "ended",
+                "2026-11-10T09:00:00Z",
+                "2026-11-10T09:00:00Z",
+            );
+            archived_codex.harness = "codex".into();
+            archived_codex.lifecycle = "dead".into();
+            archived_codex.lifecycle_phase = "ended".into();
+            archived_codex.resume = Some(crate::harness::ResumeMemory {
+                harness_session_id: Some("native-archived-codex".into()),
+                state: crate::harness::ResumeState::Available,
+                preferred_strategy: crate::harness::ResumeStrategy::Exact,
+                latest_fallback: true,
+                last_seen_at: Some("2026-11-10T09:00:00Z".into()),
+            });
+            metadata.write_session(&archived_codex);
+            metadata
+                .organization
+                .write(
+                    "archived-codex",
+                    "2026-11-10T09:00:00Z",
+                    crate::session_archive::SessionState::Archived,
+                )
+                .unwrap();
+        }
+
+        let probe_state = state.clone();
+        let seen_ids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_ids_hook = seen_ids.clone();
+        let fence_was_free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fence_was_free_hook = fence_was_free.clone();
+        crate::codex_session_store::BEFORE_SAVED_SESSIONS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |ids: &[String]| {
+                seen_ids_hook.lock().unwrap().extend(ids.iter().cloned());
+                if probe_state.projection_lock.try_lock().is_ok() {
+                    fence_was_free_hook.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }));
+        });
+        struct ResetHook;
+        impl Drop for ResetHook {
+            fn drop(&mut self) {
+                crate::codex_session_store::BEFORE_SAVED_SESSIONS.with(|hook| {
+                    *hook.borrow_mut() = None;
+                });
+            }
+        }
+        let _reset = ResetHook;
+
+        let prepared = SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap();
+        assert!(
+            fence_was_free.load(std::sync::atomic::Ordering::Acquire),
+            "codex saved-session SQLite/stat lookup must run outside projection_lock"
+        );
+        let queried = seen_ids.lock().unwrap();
+        assert!(queried.contains(&"native-closed-codex".to_string()));
+        assert!(
+            !queried.contains(&"native-archived-codex".to_string()),
+            "archived Codex sessions should not trigger rollout stat checks: {queried:?}"
+        );
+        let archived = prepared
+            .infos
+            .iter()
+            .find(|info| info.id == "archived-codex")
+            .unwrap();
+        assert_eq!(
+            archived.organization.session_state,
+            Some(crate::session_archive::SessionState::Archived)
+        );
+        assert_eq!(
+            archived.memory_state,
+            crate::session_types::MemoryState::Unsupported
+        );
+        assert_eq!(
+            archived.resume_strategy,
+            crate::harness::ResumeStrategy::None
+        );
+        assert_eq!(
+            archived.resume.as_ref().map(|resume| &resume.state),
+            Some(&crate::harness::ResumeState::Available),
+            "deferred Codex lookup must not clobber persisted resume state on archived rows"
+        );
     }
 
     #[tokio::test]

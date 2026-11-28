@@ -1213,9 +1213,55 @@ pub struct MetadataStore {
     root: PathBuf,
     session_writes: Mutex<HashMap<String, crate::runtime::observed_status::AttentionOwner>>,
     session_write_locks: session_reader::SessionWriteLocks,
+    terminal_output_locks: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     summary_checkpoints: Arc<Mutex<HashMap<String, SummaryCheckpointCacheEntry>>>,
     #[cfg(test)]
     after_event_write: Mutex<Option<Box<dyn Fn(&Path) + Send>>>,
+    #[cfg(test)]
+    pub(crate) before_terminal_output_write: Arc<Mutex<Option<Box<dyn Fn(&str) + Send>>>>,
+}
+
+/// Lightweight per-session handle for terminal output persistence so callers can
+/// release `AppState.workspace` before performing file I/O while still serializing
+/// appends, trims, reads, and event deletion for the same session ID and keeping
+/// the workspace lease alive for the duration of the I/O.
+pub(crate) struct TerminalOutputHandle {
+    root: PathBuf,
+    session_lock: Arc<Mutex<()>>,
+    _lease: Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
+    #[cfg(test)]
+    before_terminal_output_write: Arc<Mutex<Option<Box<dyn Fn(&str) + Send>>>>,
+}
+
+impl TerminalOutputHandle {
+    pub(crate) fn append_records(&self, id: &str, records: &[TerminalOutputRecord]) {
+        if records.is_empty() {
+            return;
+        }
+        let _guard = self.session_lock.lock().unwrap();
+        #[cfg(test)]
+        if let Some(hook) = self.before_terminal_output_write.lock().unwrap().as_ref() {
+            hook(id);
+        }
+        append_terminal_output_records_unlocked(&self.root, id, records);
+    }
+
+    pub(crate) fn trim(&self, id: &str, max_lines: usize) {
+        let _guard = self.session_lock.lock().unwrap();
+        trim_terminal_output_unlocked(&self.root, id, max_lines);
+    }
+
+    pub(crate) fn read_output_and_size(
+        &self,
+        id: &str,
+        max_lines: usize,
+    ) -> (Vec<TerminalOutputRecord>, Option<(u16, u16)>) {
+        let _guard = self.session_lock.lock().unwrap();
+        (
+            read_terminal_output_unlocked(&self.root, id, max_lines),
+            read_terminal_size_unlocked(&self.root, id),
+        )
+    }
 }
 
 impl MetadataStore {
@@ -1230,9 +1276,12 @@ impl MetadataStore {
             organization: Arc::new(crate::session_archive::OrganizationStore::new(root)),
             session_writes: Mutex::new(HashMap::new()),
             session_write_locks,
+            terminal_output_locks: Arc::new(Mutex::new(HashMap::new())),
             summary_checkpoints: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             after_event_write: Mutex::new(None),
+            #[cfg(test)]
+            before_terminal_output_write: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1241,7 +1290,33 @@ impl MetadataStore {
     pub(crate) fn reopen_with_shared_workspace_memory(&self) -> Self {
         let mut reopened = Self::new(&self.root);
         reopened.workspace_memory = self.workspace_memory.clone();
+        reopened.terminal_output_locks = self.terminal_output_locks.clone();
         reopened
+    }
+
+    fn terminal_output_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.terminal_output_locks.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(crate) fn terminal_output_handle(
+        &self,
+        id: &str,
+        lease: Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
+    ) -> TerminalOutputHandle {
+        TerminalOutputHandle {
+            root: self.root.clone(),
+            session_lock: self.terminal_output_lock(id),
+            _lease: lease,
+            #[cfg(test)]
+            before_terminal_output_write: self.before_terminal_output_write.clone(),
+        }
     }
 
     pub(crate) fn integration_metadata(&self) -> IntegrationMetadata {
@@ -1644,6 +1719,8 @@ impl MetadataStore {
     }
 
     pub fn delete_events(&self, id: &str) -> std::io::Result<()> {
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
         let ndjson_path = self.events_dir().join(format!("{}.ndjson", id));
         let terminal_path = self.terminal_output_path(id);
         let terminal_size_path = self.terminal_size_path(id);
@@ -2424,117 +2501,36 @@ impl MetadataStore {
         self.events_dir().join(format!("{}.terminal", id))
     }
 
+    #[cfg(test)]
     pub fn append_terminal_output_records(&self, id: &str, records: &[TerminalOutputRecord]) {
         if records.is_empty() {
             return;
         }
-        if let Err(e) = fs::create_dir_all(&self.events_dir()) {
-            warn!("failed to create events dir for terminal output: {e}");
-            return;
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
+        #[cfg(test)]
+        if let Some(hook) = self.before_terminal_output_write.lock().unwrap().as_ref() {
+            hook(id);
         }
-        let path = self.terminal_output_path(id);
-        let existing_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        let versioned = existing_len > 0 && terminal_output_is_versioned(&path);
-        let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("failed to open terminal output file for {id}: {e}");
-                return;
-            }
-        };
-        // Coalesce the per-record text and delimiter writes, but publish the
-        // batch before checking retention or allowing another workspace user.
-        let mut file = BufWriter::new(file);
-        if existing_len == 0 {
-            if file
-                .write_all(format!("{TERMINAL_OUTPUT_FILE_MARKER}\n").as_bytes())
-                .is_err()
-            {
-                warn!("failed to write terminal output marker for {id}");
-                return;
-            }
-        }
-        for record in records {
-            let encoded = if versioned || existing_len == 0 {
-                encode_terminal_output_record(record)
-            } else {
-                record.text().to_string()
-            };
-            if let Err(e) = file
-                .write_all(encoded.as_bytes())
-                .and_then(|_| file.write_all(b"\n"))
-            {
-                warn!("failed to append terminal output for {id}: {e}");
-                return;
-            }
-        }
-        if let Err(e) = file.flush() {
-            warn!("failed to flush terminal output for {id}: {e}");
-            return;
-        }
-        // Inline trim once the file exceeds either budget. Bytes are checked
-        // directly because a fixed bytes-per-line estimate cannot bound large
-        // records; lines are counted with a bounded streaming read.
-        let len_hint = file.get_ref().metadata().map(|m| m.len()).unwrap_or(0);
-        drop(file);
-        let content_len_hint = if versioned || existing_len == 0 {
-            len_hint.saturating_sub(format!("{TERMINAL_OUTPUT_FILE_MARKER}\n").len() as u64)
-        } else {
-            len_hint
-        };
-        if content_len_hint > TERMINAL_OUTPUT_MAX_BYTES
-            || terminal_output_exceeds_line_limit(&path, TERMINAL_OUTPUT_MAX_LINES)
-        {
-            let _ = self.trim_terminal_output(id, TERMINAL_OUTPUT_TRIM_TARGET_LINES);
-        }
+        append_terminal_output_records_unlocked(&self.root, id, records);
     }
 
+    #[cfg(test)]
     pub fn read_terminal_output(&self, id: &str, max_lines: usize) -> Vec<TerminalOutputRecord> {
-        let path = self.terminal_output_path(id);
-        read_terminal_output_tail(&path, max_lines, TERMINAL_OUTPUT_MAX_BYTES)
-            .map(|tail| {
-                let versioned = tail.versioned;
-                tail.lines
-                    .into_iter()
-                    .map(|line| {
-                        if versioned {
-                            decode_terminal_output_record(&line)
-                        } else {
-                            TerminalOutputRecord::legacy(line)
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
+        read_terminal_output_unlocked(&self.root, id, max_lines)
     }
 
+    #[cfg(test)]
     pub fn trim_terminal_output(&self, id: &str, max_lines: usize) {
-        let path = self.terminal_output_path(id);
-        let Ok(tail) =
-            read_terminal_output_tail(&path, max_lines, TERMINAL_OUTPUT_TRIM_TARGET_BYTES)
-        else {
-            return;
-        };
-        if !tail.discarded {
-            return;
-        }
-        let content = tail
-            .marker
-            .into_iter()
-            .chain(tail.physical)
-            .flatten()
-            .collect::<Vec<_>>();
-        // Atomic replace, not an in-place rewrite: `fs::write` on the live
-        // transcript would truncate it before the trimmed bytes land, so a
-        // kill or ENOSPC mid-write would lose the session's replay history.
-        match write_atomic_bytes(&path, &content) {
-            Ok(_) => {}
-            Err(e) => warn!("failed to trim terminal output for {id}: {e}"),
-        }
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
+        trim_terminal_output_unlocked(&self.root, id, max_lines);
     }
 
     fn terminal_size_path(&self, id: &str) -> PathBuf {
-        self.events_dir().join(format!("{}.terminal-size", id))
+        terminal_size_path_for(&self.root, id)
     }
 
     /// Records the PTY's last known size for a session. Written at the
@@ -2556,6 +2552,8 @@ impl MetadataStore {
         cols: u16,
         rows: u16,
     ) -> std::io::Result<()> {
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
         fs::create_dir_all(self.events_dir())?;
         fs::write(self.terminal_size_path(id), format!("{cols}x{rows}"))
     }
@@ -2565,15 +2563,9 @@ impl MetadataStore {
     /// existed) and for any malformed or zero-valued content, so callers can
     /// treat both cases identically as "size unknown".
     pub fn read_terminal_size(&self, id: &str) -> Option<(u16, u16)> {
-        let path = self.terminal_size_path(id);
-        let content = fs::read_to_string(&path).ok()?;
-        let (cols_str, rows_str) = content.trim().split_once('x')?;
-        let cols: u16 = cols_str.parse().ok()?;
-        let rows: u16 = rows_str.parse().ok()?;
-        if cols == 0 || rows == 0 {
-            return None;
-        }
-        Some((cols, rows))
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
+        read_terminal_size_unlocked(&self.root, id)
     }
 
     /// Removes the recorded terminal-size sidecar for a session, if present.
@@ -2584,12 +2576,155 @@ impl MetadataStore {
     /// an error. Only the `.terminal-size` file is removed — `.terminal` and
     /// `.ndjson` are untouched (use `delete_events` for full event cleanup).
     pub fn clear_terminal_size(&self, id: &str) {
+        let lock = self.terminal_output_lock(id);
+        let _guard = lock.lock().unwrap();
         if let Err(e) = fs::remove_file(self.terminal_size_path(id)) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 warn!("failed to clear terminal size for {id}: {e}");
             }
         }
     }
+}
+
+fn terminal_output_path_for(root: &Path, id: &str) -> PathBuf {
+    root.join("events").join(format!("{}.terminal", id))
+}
+
+fn terminal_size_path_for(root: &Path, id: &str) -> PathBuf {
+    root.join("events").join(format!("{}.terminal-size", id))
+}
+
+fn append_terminal_output_records_unlocked(
+    root: &Path,
+    id: &str,
+    records: &[TerminalOutputRecord],
+) {
+    if records.is_empty() {
+        return;
+    }
+    let events_dir = root.join("events");
+    if let Err(e) = fs::create_dir_all(&events_dir) {
+        warn!("failed to create events dir for terminal output: {e}");
+        return;
+    }
+    let path = terminal_output_path_for(root, id);
+    let existing_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    let versioned = existing_len > 0 && terminal_output_is_versioned(&path);
+    let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            warn!("failed to open terminal output file for {id}: {e}");
+            return;
+        }
+    };
+    // Coalesce the per-record text and delimiter writes, but publish the
+    // batch before checking retention or allowing another session writer.
+    let mut file = BufWriter::new(file);
+    if existing_len == 0 {
+        if file
+            .write_all(format!("{TERMINAL_OUTPUT_FILE_MARKER}\n").as_bytes())
+            .is_err()
+        {
+            warn!("failed to write terminal output marker for {id}");
+            return;
+        }
+    }
+    for record in records {
+        let encoded = if versioned || existing_len == 0 {
+            encode_terminal_output_record(record)
+        } else {
+            record.text().to_string()
+        };
+        if let Err(e) = file
+            .write_all(encoded.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+        {
+            warn!("failed to append terminal output for {id}: {e}");
+            return;
+        }
+    }
+    if let Err(e) = file.flush() {
+        warn!("failed to flush terminal output for {id}: {e}");
+        return;
+    }
+    // Inline trim once the file exceeds either budget. Bytes are checked
+    // directly because a fixed bytes-per-line estimate cannot bound large
+    // records; lines are counted with a bounded streaming read only once the
+    // byte count is large enough to possibly hold > TERMINAL_OUTPUT_MAX_LINES.
+    let len_hint = file.get_ref().metadata().ok().map(|m| m.len());
+    drop(file);
+    let content_len_hint = len_hint.map(|len| {
+        if versioned || existing_len == 0 {
+            len.saturating_sub(format!("{TERMINAL_OUTPUT_FILE_MARKER}\n").len() as u64)
+        } else {
+            len
+        }
+    });
+    if content_len_hint.is_some_and(|len| len > TERMINAL_OUTPUT_MAX_BYTES)
+        || (content_len_hint.is_none_or(|len| len > TERMINAL_OUTPUT_MAX_LINES as u64)
+            && terminal_output_exceeds_line_limit(&path, TERMINAL_OUTPUT_MAX_LINES))
+    {
+        trim_terminal_output_unlocked(root, id, TERMINAL_OUTPUT_TRIM_TARGET_LINES);
+    }
+}
+
+fn read_terminal_output_unlocked(
+    root: &Path,
+    id: &str,
+    max_lines: usize,
+) -> Vec<TerminalOutputRecord> {
+    let path = terminal_output_path_for(root, id);
+    read_terminal_output_tail(&path, max_lines, TERMINAL_OUTPUT_MAX_BYTES)
+        .map(|tail| {
+            let versioned = tail.versioned;
+            tail.lines
+                .into_iter()
+                .map(|line| {
+                    if versioned {
+                        decode_terminal_output_record(&line)
+                    } else {
+                        TerminalOutputRecord::legacy(line)
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn trim_terminal_output_unlocked(root: &Path, id: &str, max_lines: usize) {
+    let path = terminal_output_path_for(root, id);
+    let Ok(tail) = read_terminal_output_tail(&path, max_lines, TERMINAL_OUTPUT_TRIM_TARGET_BYTES)
+    else {
+        return;
+    };
+    if !tail.discarded {
+        return;
+    }
+    let content = tail
+        .marker
+        .into_iter()
+        .chain(tail.physical)
+        .flatten()
+        .collect::<Vec<_>>();
+    // Atomic replace, not an in-place rewrite: `fs::write` on the live
+    // transcript would truncate it before the trimmed bytes land, so a
+    // kill or ENOSPC mid-write would lose the session's replay history.
+    match write_atomic_bytes(&path, &content) {
+        Ok(_) => {}
+        Err(e) => warn!("failed to trim terminal output for {id}: {e}"),
+    }
+}
+
+fn read_terminal_size_unlocked(root: &Path, id: &str) -> Option<(u16, u16)> {
+    let path = terminal_size_path_for(root, id);
+    let content = fs::read_to_string(&path).ok()?;
+    let (cols_str, rows_str) = content.trim().split_once('x')?;
+    let cols: u16 = cols_str.parse().ok()?;
+    let rows: u16 = rows_str.parse().ok()?;
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    Some((cols, rows))
 }
 
 struct TerminalOutputTail {

@@ -2525,46 +2525,62 @@ impl SessionApplication {
             .run_generation()
     }
 
-    /// Appends one already-parsed terminal-output batch under the workspace
-    /// lock. Runtime owns batching, backpressure, and blocking-task scheduling.
+    /// Appends one already-parsed terminal-output batch without holding the
+    /// global workspace mutex across disk I/O. Per-session locking in
+    /// `TerminalOutputHandle` still serializes appends, trims, reads, and
+    /// event deletion for the same session ID.
     pub(crate) fn append_terminal_output_batch(
         &self,
         session_id: &str,
         records: &[metadata::TerminalOutputRecord],
     ) {
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        if let Some(workspace) = workspace_guard.as_ref() {
-            workspace
-                .metadata
-                .append_terminal_output_records(session_id, records);
+        let handle = {
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            workspace_guard.as_ref().map(|workspace| {
+                workspace
+                    .metadata
+                    .terminal_output_handle(session_id, workspace.lease.clone())
+            })
+        };
+        if let Some(handle) = handle {
+            handle.append_records(session_id, records);
         }
     }
 
     /// Trims persisted terminal output after runtime has drained all pending
     /// output batches and the persistence writer has completed.
     pub(crate) fn trim_terminal_output(&self, session_id: &str) {
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        if let Some(workspace) = workspace_guard.as_ref() {
-            workspace
-                .metadata
-                .trim_terminal_output(session_id, metadata::TERMINAL_OUTPUT_MAX_LINES);
+        let handle = {
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            workspace_guard.as_ref().map(|workspace| {
+                workspace
+                    .metadata
+                    .terminal_output_handle(session_id, workspace.lease.clone())
+            })
+        };
+        if let Some(handle) = handle {
+            handle.trim(session_id, metadata::TERMINAL_OUTPUT_MAX_LINES);
         }
     }
 
     pub(crate) fn get_terminal_output(&self, session_id: &str) -> TerminalOutputQuery {
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let Some(workspace) = workspace_guard.as_ref() else {
+        let handle = {
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            workspace_guard.as_ref().map(|workspace| {
+                workspace
+                    .metadata
+                    .terminal_output_handle(session_id, workspace.lease.clone())
+            })
+        };
+        let Some(handle) = handle else {
             return TerminalOutputQuery {
                 lines: Vec::new(),
                 size: None,
             };
         };
-        TerminalOutputQuery {
-            lines: workspace
-                .metadata
-                .read_terminal_output(session_id, metadata::TERMINAL_OUTPUT_MAX_LINES),
-            size: workspace.metadata.read_terminal_size(session_id),
-        }
+        let (lines, size) =
+            handle.read_output_and_size(session_id, metadata::TERMINAL_OUTPUT_MAX_LINES);
+        TerminalOutputQuery { lines, size }
     }
 
     pub(crate) fn get_summary_log(&self, session_id: &str) -> Vec<SummaryLogQueryEntry> {
@@ -11775,6 +11791,40 @@ mod tests {
             .metadata
             .read_terminal_output(id, 10);
         assert_eq!(stored, records);
+    }
+
+    #[test]
+    fn append_terminal_output_batch_releases_workspace_lock_before_disk_io() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let workspace_free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let workspace_free_hook = workspace_free.clone();
+        let probe_state = state.clone();
+        {
+            let workspace = state.workspace.lock().unwrap();
+            *workspace
+                .as_ref()
+                .unwrap()
+                .metadata
+                .before_terminal_output_write
+                .lock()
+                .unwrap() = Some(Box::new(move |_| {
+                if probe_state.workspace.try_lock().is_ok() {
+                    workspace_free_hook.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }));
+        }
+
+        let application = SessionApplication::new(state.clone());
+        let records = vec![crate::metadata::TerminalOutputRecord::raw("line-1", "\n")];
+        application.append_terminal_output_batch("lock-free-output", &records);
+
+        assert!(
+            workspace_free.load(std::sync::atomic::Ordering::Acquire),
+            "append_terminal_output_batch must not hold AppState.workspace lock during disk I/O"
+        );
+        let stored = application.get_terminal_output("lock-free-output");
+        assert_eq!(stored.lines, records);
     }
 
     #[test]

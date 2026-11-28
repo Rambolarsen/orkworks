@@ -280,7 +280,22 @@ pub(crate) fn has_saved_session(native_session_id: &str) -> bool {
     is_saved_thread_at(&path, native_session_id)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_SAVED_SESSIONS: std::cell::RefCell<Option<Box<dyn FnMut(&[String])>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn saved_sessions(native_session_ids: &[String]) -> std::collections::HashSet<String> {
+    if native_session_ids.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    #[cfg(test)]
+    BEFORE_SAVED_SESSIONS.with(|hook| {
+        if let Some(callback) = hook.borrow_mut().as_mut() {
+            callback(native_session_ids);
+        }
+    });
     let Some(path) = codex_store_path() else {
         return std::collections::HashSet::new();
     };

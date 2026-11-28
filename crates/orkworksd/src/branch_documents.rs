@@ -24,7 +24,7 @@ impl DocumentKind {
     pub(crate) const ALL: [Self; 2] = [Self::Design, Self::Implementation];
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Identity {
     pub common_dir: String,
@@ -223,10 +223,10 @@ pub(crate) fn prepare_projection(
     root: &Path,
     scan: Result<Scan, String>,
 ) -> Result<PreparedProjection, String> {
-    let id = identity(root)?;
-    if scan.as_ref().is_ok_and(|scan| scan.identity != id) {
-        return Err("Branch changed during document inspection.".into());
-    }
+    let id = match &scan {
+        Ok(scan) => scan.identity.clone(),
+        Err(_) => identity(root)?,
+    };
     let reconciliation = store.prepare_reconciliation(&id, scan.as_ref().ok())?;
     let notice = match scan {
         Ok(scan) => scan.notice,
