@@ -164,9 +164,19 @@ impl SessionApplication {
                 "invalid hook fingerprint",
             )));
         }
+        // Level-0 enrollment before acquiring projection_lock / workspace / sessions.
+        let token = self.state.capture_owner.begin_mutation(
+            crate::taskmaster::configuration_capture_owner::MutationKind::HookObservation,
+        );
         // This is the existing synchronous validation cutoff. Only short memory
         // claims escape it; no external observation-file wait occurs here.
-        let (claim, lease) = {
+        let admitted: Result<
+            Option<(
+                crate::metadata::hook_observation::Claim,
+                Arc<crate::workspace_runtime::WorkspaceLease>,
+            )>,
+            Error,
+        > = (|| {
             let _projection = self.state.projection_lock.lock().unwrap();
             let workspace = self.state.workspace.lock().unwrap();
             let ws = workspace
@@ -177,7 +187,7 @@ impl SessionApplication {
                     .stamp
                     .belongs_to(&ws.metadata.hook_observation_owner())
             {
-                return Ok(());
+                return Ok(None);
             }
             // Ordinary JSON identity validation retains its current owner. This
             // slice moves the external observation write, not all metadata reads.
@@ -186,7 +196,7 @@ impl SessionApplication {
                 .read_session(id)
                 .ok_or(Error::Session(SessionError::NotFound))?;
             if meta.created_at != capture.created || meta.harness != "codex" {
-                return Ok(());
+                return Ok(None);
             }
             let sessions = self.state.sessions.lock().unwrap();
             let current = sessions.get(id);
@@ -204,16 +214,27 @@ impl SessionApplication {
                     !crate::runtime::terminal_runtime::verify_workflow_report_token(id, token)
                 })
             {
-                return Ok(());
+                return Ok(None);
             }
             let lease = ws
                 .lease
                 .clone()
                 .ok_or(Error::Session(SessionError::Conflict))?;
             match capture.stamp.try_claim() {
-                Admission::Claimed(claim) => (claim, lease),
-                Admission::Obsolete => return Ok(()),
-                Admission::Busy => return Err(Error::Busy),
+                Admission::Claimed(claim) => Ok(Some((claim, lease))),
+                Admission::Obsolete => Ok(None),
+                Admission::Busy => Err(Error::Busy),
+            }
+        })();
+        let (claim, lease) = match admitted {
+            Ok(Some(pair)) => pair,
+            Ok(None) => {
+                token.abort_before_effect();
+                return Ok(());
+            }
+            Err(error) => {
+                token.abort_before_effect();
+                return Err(error);
             }
         };
         let observation = metadata::CodexHookObservation {
@@ -222,11 +243,14 @@ impl SessionApplication {
         };
         // Once claimed, the blocking task retains definitive completion and the
         // original workspace lease even when its HTTP waiter disappears.
+        // Bind `token` first so reverse local drop order drops `claim` and `_lease` first.
         let dispatcher = tracing::dispatcher::get_default(Clone::clone);
         let session_id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            tracing::dispatcher::with_default(&dispatcher, || {
+            let token = token;
+            let result = tracing::dispatcher::with_default(&dispatcher, || {
                 let _lease = lease;
+                let claim = claim;
                 let result = claim.write(&observation);
                 if let Err(error) = &result {
                     // This owner outlives a cancelled waiter; report the definitive
@@ -234,7 +258,14 @@ impl SessionApplication {
                     tracing::warn!(%session_id, %error, "failed to record Codex hook observation");
                 }
                 result
-            })
+            });
+            match &result {
+                Ok(()) => token.commit_clean(),
+                Err(_) => token.mark_uncertain(
+                    crate::taskmaster::configuration_capture_owner::UncertaintyReason::HookObservationWriteFailure,
+                ),
+            }
+            result
         })
         .await
         .map_err(|_| Error::Unavailable)?
@@ -286,5 +317,19 @@ pub(crate) mod testing {
             let _ = entered.send(());
             let _ = released.recv();
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn capture_for_json_test(state: &Arc<AppState>, id: &str) -> Capture {
+    let ws = state.workspace.lock().unwrap();
+    let ws = ws.as_ref().expect("test workspace");
+    let meta = ws.metadata.read_session(id).expect("test session metadata");
+    Capture {
+        workspace: RecommendationDeliveryWorkspace::capture(ws),
+        stamp: ws.metadata.hook_observation_owner().stamp(),
+        created: meta.created_at,
+        runtime: None,
+        token: None,
     }
 }

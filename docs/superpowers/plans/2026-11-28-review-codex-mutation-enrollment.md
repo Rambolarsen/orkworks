@@ -4,7 +4,7 @@ title: Qualify controlled mutation coverage and shared capture-epoch enrollment
 description: Six-surface caller audit, zero-inversion lock-order proof, and bounded dormant enrollment plan for Stage 2 of Codex capture qualification.
 tags: [orkworks, review, codex, capture, mutation, qualification]
 status: stable
-workflow_status: active
+workflow_status: completed
 ---
 
 # Qualify controlled mutation coverage and shared capture-epoch enrollment
@@ -168,3 +168,28 @@ and `retention_cleanup_once_with_close_wait` `workspace.json` writers, fixing
 `OwnedAction` struct field drop order so `token` is the last field dropped after
 `_lease`/`_claim`, and keeping `open_workspace_inner:3832` from acquiring
 `fence` under locks — plus all 3 P2 findings and 3 nits are incorporated).
+
+## Verification evidence (`2026-11-28`, macOS 26.6.2 arm64, Rust 1.96.0)
+
+- **Dormant implementation:** Added cross-platform
+  `crates/orkworksd/src/taskmaster/configuration_capture_owner.rs` wired as
+  `AppState::capture_owner` (strict leaf-lock `fence` with out-degree 0,
+  checked `u64` `epoch` and `workspace_generation`, fail-closed RAII
+  `MutationToken`, `StartupEnvironmentIdentity`, and `recover_qualified`) and
+  enrolled all six audited production mutation surfaces at Level 0 without
+  altering manual flows or touching `crates/orkworksd/build.rs`.
+- **Stage 2 qualification suite (`5/5` consecutive passes, `0` failures):**
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd configuration_capture_owner`: `15/15` passed (`7` core unit/state-machine tests + `8` real-caller six-surface enrollment, fault-injection, and 8-thread lock-order stress tests, including `HarnessStore` injected `AtomicWriter` `WriterInFlight`/I/O failure, startup invalid document fallback, `set_active_harnesses_at` identical-ID / `A -> B -> A` / `revocation_persistence_failed`, `open_workspace` same-path reopen + partial failure, `set_active_session`, `forget_session`, `retention_cleanup_once` Stage 2, `CapturedDeletion::clear_settings` clean + `WouldBlock` failure, Codex `OwnedAction` + non-Codex `hook-scripts/*` + post-reconcile failure, JSON + SQL `codex-hook-observation.json` `hold_next_write` drain + write failure, and lock-free `bump_harness_probe_generation`).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd owned_action_drops_claim_and_lease_before_capture_token_and_latches_uncertain`: `1/1` passed.
+- **Full `orkworksd` verification:**
+  - `cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check`: clean.
+  - `cargo build --locked --manifest-path crates/orkworksd/Cargo.toml`: clean (zero warnings in touched files).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test '*'`: all integration test targets passed (including macOS Stage 1 `codex_custody_five_resource`).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd`: `3852/3854` passed with zero deadlocks or Rust regressions (the only 2 local failures were Node-bridged xterm/knowledge tests requiring `apps/desktop/node_modules`, absent in the fresh worktree and verified by CI).
+- **Independent current-code review (`/code-review medium`):** Completed with
+  disposition **Approve** after resolving 1 P1 (Unix-gating `clear_settings` /
+  `FakeHome` tests and Unix-only test imports for Windows CI), 3 P2s
+  (`OwnedAction::capture` taking `&mut Option<MutationToken>` so panic unwind
+  never drops `token` under legacy locks, expanded real-caller fault-injection
+  and 8-thread stress coverage, and `retention.rs` `stage2_config` ordering
+  comment), and 3 nits.

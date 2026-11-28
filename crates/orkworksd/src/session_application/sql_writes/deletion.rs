@@ -316,7 +316,16 @@ impl CapturedDeletion {
         let job_claim = claim.clone();
         let (sent, mut received) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
+            // Level-0 RAII token declared first so reverse drop order releases
+            // `_lane`, `_reservation`, `_lease`, and `_cleanup_guards` before
+            // the token resolves or unwinds.
+            let capture_token = matches!(stage, Stage::Settings).then(|| {
+                self.owner.state.capture_owner.begin_mutation(
+                    crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
+                )
+            });
             let _capacity = self.capacity;
+            let mut settings_remove_attempted = false;
             let result = (|| {
                 let _lane = handle
                     .block_on(tokio::time::timeout_at(
@@ -392,6 +401,9 @@ impl CapturedDeletion {
                     .ok_or(StoreError::Conflict)??;
                 #[cfg(test)]
                 enter_replay_gate(&self.owner.replay_admitted);
+                if matches!(stage, Stage::Settings) {
+                    settings_remove_attempted = true;
+                }
                 let (files, _cleanup_guards) = files.remove(&self.id, &record.identity);
                 #[cfg(test)]
                 enter_replay_gate(&self.owner.replay_removed);
@@ -428,6 +440,17 @@ impl CapturedDeletion {
                     detached,
                 })
             })();
+            if let Some(token) = capture_token {
+                if !settings_remove_attempted {
+                    token.abort_before_effect();
+                } else if matches!(&result, Ok(receipt) if receipt.files.is_ok()) {
+                    token.commit_clean();
+                } else {
+                    token.mark_uncertain(
+                        crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
+                    );
+                }
+            }
             if let Ok(receipt) = &result {
                 if let Err(error) = &receipt.files {
                     tracing::warn!(session_id=%self.id,created=%self.created, cleanup_stage=stage.name(),%error,"external cleanup incomplete; job remains pending");

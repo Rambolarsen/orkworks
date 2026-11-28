@@ -135,6 +135,12 @@ pub(crate) struct HarnessIntegrationApplication {
     probe_revalidation_hook: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
+enum CaptureTokenOutcome {
+    CommitClean,
+    AbortBeforeEffect,
+    Uncertain(crate::taskmaster::configuration_capture_owner::UncertaintyReason),
+}
+
 impl HarnessIntegrationApplication {
     pub(crate) fn new(state: Arc<AppState>) -> Self {
         Self {
@@ -248,39 +254,49 @@ impl HarnessIntegrationApplication {
     ) -> Result<IntegrationStatus, IntegrationApplicationError> {
         let mut snapshot = None;
         let result = self
-            .with_revalidated_harness(harness_id, |harness, workspace, ctx| {
-                let ready_before = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
-                    });
-                if matches!(harness_id, "claude-code" | "copilot") && !ready_before {
-                    snapshot = Some(
-                        self.session_app()
-                            .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
-                    );
-                }
-                let result = harness.integration_status(&ctx);
-                let ready_after = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
-                    });
-                if matches!(harness_id, "claude-code" | "copilot")
-                    && !ready_after
-                    && snapshot.is_none()
-                {
-                    snapshot = Some(
-                        self.session_app()
-                            .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
-                    );
-                }
-                result.map_err(IntegrationApplicationError::Configuration)
-            })
+            .with_revalidated_harness(
+                harness_id,
+                false,
+                |harness, workspace, ctx, _token, _outcome| {
+                    let ready_before =
+                        harness
+                            .definition
+                            .integration
+                            .as_ref()
+                            .is_some_and(|binding| {
+                                crate::harness::integration::prompt_attention_hook_ready(
+                                    binding, &ctx,
+                                )
+                            });
+                    if matches!(harness_id, "claude-code" | "copilot") && !ready_before {
+                        snapshot = Some(
+                            self.session_app()
+                                .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
+                        );
+                    }
+                    let result = harness.integration_status(&ctx);
+                    let ready_after =
+                        harness
+                            .definition
+                            .integration
+                            .as_ref()
+                            .is_some_and(|binding| {
+                                crate::harness::integration::prompt_attention_hook_ready(
+                                    binding, &ctx,
+                                )
+                            });
+                    if matches!(harness_id, "claude-code" | "copilot")
+                        && !ready_after
+                        && snapshot.is_none()
+                    {
+                        snapshot = Some(
+                            self.session_app()
+                                .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
+                        );
+                    }
+                    result.map_err(IntegrationApplicationError::Configuration)
+                },
+            )
             .await;
         self.finalize_snapshot(snapshot)?;
         result
@@ -293,49 +309,61 @@ impl HarnessIntegrationApplication {
     ) -> Result<IntegrationStatus, IntegrationApplicationError> {
         let mut snapshot = None;
         let result = self
-            .with_revalidated_harness(harness_id, |harness, workspace, ctx| {
-                if codex::is_codex(harness) {
-                    return codex::OwnedAction::capture(
-                        harness,
-                        workspace,
-                        ctx,
-                        codex::Action::Mutate(mutation),
-                    )
-                    .map(codex::Execution::Codex)
-                    .map_err(IntegrationApplicationError::Configuration);
-                }
-                let ready_before = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
-                    });
-                if matches!(harness_id, "claude-code" | "copilot") && !ready_before {
-                    snapshot = Some(
-                        self.session_app()
-                            .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
-                    );
-                }
-                let result = apply_mutation(harness, &ctx, mutation);
-                let ready_after = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
-                    });
-                if matches!(harness_id, "claude-code" | "copilot")
-                    && !ready_after
-                    && snapshot.is_none()
-                {
-                    snapshot = Some(
-                        self.session_app()
-                            .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
-                    );
-                }
-                Ok(codex::Execution::Completed(result))
-            })
+            .with_revalidated_harness(
+                harness_id,
+                true,
+                |harness, workspace, ctx, token, outcome| {
+                    if codex::is_codex(harness) {
+                        return codex::OwnedAction::capture(
+                            harness,
+                            workspace,
+                            ctx,
+                            codex::Action::Mutate(mutation),
+                            token,
+                        )
+                        .map(codex::Execution::Codex)
+                        .map_err(IntegrationApplicationError::Configuration);
+                    }
+                    let ready_before = harness
+                        .definition
+                        .integration
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
+                        });
+                    if matches!(harness_id, "claude-code" | "copilot") && !ready_before {
+                        snapshot = Some(
+                            self.session_app()
+                                .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
+                        );
+                    }
+                    let result = apply_mutation(harness, &ctx, mutation);
+                    *outcome = if result.is_ok() {
+                        CaptureTokenOutcome::CommitClean
+                    } else {
+                        CaptureTokenOutcome::Uncertain(
+                            crate::taskmaster::configuration_capture_owner::UncertaintyReason::IntegrationPartialFailure,
+                        )
+                    };
+                    let ready_after = harness
+                        .definition
+                        .integration
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            crate::harness::integration::prompt_attention_hook_ready(binding, &ctx)
+                        });
+                    if matches!(harness_id, "claude-code" | "copilot")
+                        && !ready_after
+                        && snapshot.is_none()
+                    {
+                        snapshot = Some(
+                            self.session_app()
+                                .snapshot_prompt_authority_for_harness(harness_id, &workspace.path),
+                        );
+                    }
+                    Ok(codex::Execution::Completed(result))
+                },
+            )
             .await;
         self.finalize_snapshot(snapshot)?;
         result?
@@ -384,10 +412,13 @@ impl HarnessIntegrationApplication {
     async fn with_revalidated_harness<R>(
         &self,
         harness_id: &str,
+        mutates: bool,
         action: impl FnOnce(
             &ResolvedHarness,
             &WorkspaceState,
             &IntegrationContext<'_>,
+            &mut Option<crate::taskmaster::configuration_capture_owner::MutationToken>,
+            &mut CaptureTokenOutcome,
         ) -> Result<R, IntegrationApplicationError>,
     ) -> Result<R, IntegrationApplicationError> {
         let (workspace_path_at_start, workspace_origin_at_start) = self
@@ -417,46 +448,70 @@ impl HarnessIntegrationApplication {
         if let Some(hook) = &self.probe_revalidation_hook {
             hook(harness_id);
         }
-        let _projection = self
-            .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
-        {
-            let registry = self
+        let mut capture_token = mutates.then(|| {
+            self.state.capture_owner.begin_mutation(
+                crate::taskmaster::configuration_capture_owner::MutationKind::IntegrationMutation,
+            )
+        });
+        let mut token_outcome = CaptureTokenOutcome::AbortBeforeEffect;
+        let result = (|| {
+            let _projection = self
                 .state
-                .harness_catalog
-                .read()
-                .expect("harness catalog lock poisoned");
-            match registry.get(harness_id) {
-                Some(current) if current.definition == harness.definition => {}
-                _ => return Err(IntegrationApplicationError::DefinitionChanged),
+                .projection_lock
+                .lock()
+                .expect("projection lock poisoned");
+            {
+                let registry = self
+                    .state
+                    .harness_catalog
+                    .read()
+                    .expect("harness catalog lock poisoned");
+                match registry.get(harness_id) {
+                    Some(current) if current.definition == harness.definition => {}
+                    _ => return Err(IntegrationApplicationError::DefinitionChanged),
+                }
+            }
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            let workspace = workspace_guard
+                .as_ref()
+                .ok_or(IntegrationApplicationError::NoWorkspace)?;
+            if workspace.path != workspace_path_at_start
+                || (codex::is_codex(&harness) && !workspace_origin_at_start.matches(workspace))
+            {
+                return Err(IntegrationApplicationError::WorkspaceChanged);
+            }
+            let reporter_assets =
+                reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
+            let home = dirs::home_dir().ok_or_else(|| {
+                IntegrationApplicationError::Infrastructure(
+                    "couldn't resolve home directory".into(),
+                )
+            })?;
+            let orkworks_root = home.join(".orkworks");
+            let ctx = IntegrationContext {
+                workspace: &workspace.path,
+                workspace_metadata: Some(workspace.metadata.integration_metadata()),
+                orkworks_root: &orkworks_root,
+                enabled: workspace_harness_enabled(workspace, &harness.definition.id),
+                detected_tool: detected.as_ref(),
+                reporter_assets: &reporter_assets,
+            };
+            action(
+                &harness,
+                workspace,
+                &ctx,
+                &mut capture_token,
+                &mut token_outcome,
+            )
+        })();
+        if let Some(token) = capture_token {
+            match token_outcome {
+                CaptureTokenOutcome::CommitClean => token.commit_clean(),
+                CaptureTokenOutcome::AbortBeforeEffect => token.abort_before_effect(),
+                CaptureTokenOutcome::Uncertain(reason) => token.mark_uncertain(reason),
             }
         }
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let workspace = workspace_guard
-            .as_ref()
-            .ok_or(IntegrationApplicationError::NoWorkspace)?;
-        if workspace.path != workspace_path_at_start
-            || (codex::is_codex(&harness) && !workspace_origin_at_start.matches(workspace))
-        {
-            return Err(IntegrationApplicationError::WorkspaceChanged);
-        }
-        let reporter_assets =
-            reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
-        let home = dirs::home_dir().ok_or_else(|| {
-            IntegrationApplicationError::Infrastructure("couldn't resolve home directory".into())
-        })?;
-        let orkworks_root = home.join(".orkworks");
-        let ctx = IntegrationContext {
-            workspace: &workspace.path,
-            workspace_metadata: Some(workspace.metadata.integration_metadata()),
-            orkworks_root: &orkworks_root,
-            enabled: workspace_harness_enabled(workspace, &harness.definition.id),
-            detected_tool: detected.as_ref(),
-            reporter_assets: &reporter_assets,
-        };
-        action(&harness, workspace, &ctx)
+        result
     }
 
     async fn run_group_action(
@@ -468,48 +523,63 @@ impl HarnessIntegrationApplication {
     ) -> Result<GroupedIntegrationStatus, IntegrationApplicationError> {
         let mut snapshot = None;
         let result = self
-            .with_revalidated_key(key, expected.as_ref(), |group, harness, workspace, ctx| {
-                if codex::is_codex(harness) && action.mutates() {
-                    let owned = codex::OwnedAction::capture(harness, workspace, ctx, action)?;
-                    return Ok((group.clone(), codex::Execution::Codex(owned)));
-                }
-                let ready_before = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, ctx)
-                    });
-                if !ready_before {
-                    if let Some(harness_id) =
-                        prompt_harness_for_integration_adapter(&key.adapter_id)
-                    {
-                        snapshot = Some(
-                            self.session_app()
-                                .snapshot_prompt_authority_for_harness(harness_id, ctx.workspace),
-                        );
+            .with_revalidated_key(
+                key,
+                expected.as_ref(),
+                action.mutates(),
+                |group, harness, workspace, ctx, token, outcome| {
+                    if codex::is_codex(harness) && action.mutates() {
+                        let owned =
+                            codex::OwnedAction::capture(harness, workspace, ctx, action, token)?;
+                        return Ok((group.clone(), codex::Execution::Codex(owned)));
                     }
-                }
-                let result = codex::apply(harness, ctx, action);
-                let ready_after = harness
-                    .definition
-                    .integration
-                    .as_ref()
-                    .is_some_and(|binding| {
-                        crate::harness::integration::prompt_attention_hook_ready(binding, ctx)
-                    });
-                if !ready_after && snapshot.is_none() {
-                    if let Some(harness_id) =
-                        prompt_harness_for_integration_adapter(&key.adapter_id)
-                    {
-                        snapshot = Some(
-                            self.session_app()
-                                .snapshot_prompt_authority_for_harness(harness_id, ctx.workspace),
-                        );
+                    let ready_before = harness
+                        .definition
+                        .integration
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            crate::harness::integration::prompt_attention_hook_ready(binding, ctx)
+                        });
+                    if !ready_before {
+                        if let Some(harness_id) =
+                            prompt_harness_for_integration_adapter(&key.adapter_id)
+                        {
+                            snapshot = Some(
+                                self.session_app()
+                                    .snapshot_prompt_authority_for_harness(harness_id, ctx.workspace),
+                            );
+                        }
                     }
-                }
-                Ok((group.clone(), codex::Execution::Completed(result)))
-            })
+                    let result = codex::apply(harness, ctx, action);
+                    if action.mutates() {
+                        *outcome = if result.is_ok() {
+                            CaptureTokenOutcome::CommitClean
+                        } else {
+                            CaptureTokenOutcome::Uncertain(
+                                crate::taskmaster::configuration_capture_owner::UncertaintyReason::IntegrationPartialFailure,
+                            )
+                        };
+                    }
+                    let ready_after = harness
+                        .definition
+                        .integration
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            crate::harness::integration::prompt_attention_hook_ready(binding, ctx)
+                        });
+                    if !ready_after && snapshot.is_none() {
+                        if let Some(harness_id) =
+                            prompt_harness_for_integration_adapter(&key.adapter_id)
+                        {
+                            snapshot = Some(
+                                self.session_app()
+                                    .snapshot_prompt_authority_for_harness(harness_id, ctx.workspace),
+                            );
+                        }
+                    }
+                    Ok((group.clone(), codex::Execution::Completed(result)))
+                },
+            )
             .await;
         let result = match result {
             Ok((group, execution)) => execution.finish().await.map(|status| (group, status)),
@@ -536,11 +606,14 @@ impl HarnessIntegrationApplication {
         &self,
         key: &IntegrationKey,
         expected: Option<&IntegrationRevisionExpectation>,
+        mutates: bool,
         action: impl FnOnce(
             &ResolvedIntegrationGroup,
             &ResolvedHarness,
             &WorkspaceState,
             &IntegrationContext<'_>,
+            &mut Option<crate::taskmaster::configuration_capture_owner::MutationToken>,
+            &mut CaptureTokenOutcome,
         ) -> Result<R, IntegrationError>,
     ) -> Result<R, IntegrationApplicationError> {
         let (workspace_path_at_start, workspace_origin_at_start) = self
@@ -588,59 +661,84 @@ impl HarnessIntegrationApplication {
         if let Some(hook) = &self.probe_revalidation_hook {
             hook(&harness.definition.id);
         }
-        let _projection = self
-            .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
-        let current_document_revision = self.document_revision_snapshot()?;
-        let (current_active_ids, current_active_revision) = self.active_workspace_snapshot()?;
-        if current_document_revision != initial_document_revision
-            || current_active_revision != initial_active_revision
-            || expected.is_some_and(|e| {
-                e.document_revision != current_document_revision
-                    || e.active_harness_revision != current_active_revision
-            })
-        {
-            return Err(self.revision_conflict());
-        }
-        let registry = self
-            .state
-            .harness_catalog
-            .read()
-            .expect("harness catalog lock poisoned");
-        match registry.integration_group_for_key(key, &current_active_ids) {
-            Some(current) if current.representative.definition == harness.definition => {}
-            _ => return Err(self.revision_conflict()),
-        }
-        drop(registry);
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let workspace = workspace_guard
-            .as_ref()
-            .ok_or(IntegrationApplicationError::NoWorkspace)?;
-        if workspace.path != workspace_path_at_start
-            || (codex::is_codex(&harness) && !workspace_origin_at_start.matches(workspace))
-            || expected
-                .and_then(|e| e.workspace_path.as_deref())
-                .is_some_and(|p| p != workspace.path)
-        {
-            return Err(IntegrationApplicationError::WorkspaceChanged);
-        }
-        let reporter_assets =
-            reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
-        let home = dirs::home_dir().ok_or_else(|| {
-            IntegrationApplicationError::Infrastructure("couldn't resolve home directory".into())
-        })?;
-        let ctx = IntegrationContext {
-            workspace: &workspace.path,
-            workspace_metadata: Some(workspace.metadata.integration_metadata()),
-            orkworks_root: &home.join(".orkworks"),
-            enabled,
-            detected_tool: detected.as_ref(),
-            reporter_assets: &reporter_assets,
-        };
-        action(&group, &harness, workspace, &ctx)
+        let mut capture_token = mutates.then(|| {
+            self.state.capture_owner.begin_mutation(
+                crate::taskmaster::configuration_capture_owner::MutationKind::IntegrationMutation,
+            )
+        });
+        let mut token_outcome = CaptureTokenOutcome::AbortBeforeEffect;
+        let result = (|| {
+            let _projection = self
+                .state
+                .projection_lock
+                .lock()
+                .expect("projection lock poisoned");
+            let current_document_revision = self.document_revision_snapshot()?;
+            let (current_active_ids, current_active_revision) = self.active_workspace_snapshot()?;
+            if current_document_revision != initial_document_revision
+                || current_active_revision != initial_active_revision
+                || expected.is_some_and(|e| {
+                    e.document_revision != current_document_revision
+                        || e.active_harness_revision != current_active_revision
+                })
+            {
+                return Err(self.revision_conflict());
+            }
+            let registry = self
+                .state
+                .harness_catalog
+                .read()
+                .expect("harness catalog lock poisoned");
+            match registry.integration_group_for_key(key, &current_active_ids) {
+                Some(current) if current.representative.definition == harness.definition => {}
+                _ => return Err(self.revision_conflict()),
+            }
+            drop(registry);
+            let workspace_guard = self.state.workspace.lock().unwrap();
+            let workspace = workspace_guard
+                .as_ref()
+                .ok_or(IntegrationApplicationError::NoWorkspace)?;
+            if workspace.path != workspace_path_at_start
+                || (codex::is_codex(&harness) && !workspace_origin_at_start.matches(workspace))
+                || expected
+                    .and_then(|e| e.workspace_path.as_deref())
+                    .is_some_and(|p| p != workspace.path)
+            {
+                return Err(IntegrationApplicationError::WorkspaceChanged);
+            }
+            let reporter_assets =
+                reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
+            let home = dirs::home_dir().ok_or_else(|| {
+                IntegrationApplicationError::Infrastructure(
+                    "couldn't resolve home directory".into(),
+                )
+            })?;
+            let ctx = IntegrationContext {
+                workspace: &workspace.path,
+                workspace_metadata: Some(workspace.metadata.integration_metadata()),
+                orkworks_root: &home.join(".orkworks"),
+                enabled,
+                detected_tool: detected.as_ref(),
+                reporter_assets: &reporter_assets,
+            };
+            action(
+                &group,
+                &harness,
+                workspace,
+                &ctx,
+                &mut capture_token,
+                &mut token_outcome,
+            )
             .map_err(IntegrationApplicationError::Configuration)
+        })();
+        if let Some(token) = capture_token {
+            match token_outcome {
+                CaptureTokenOutcome::CommitClean => token.commit_clean(),
+                CaptureTokenOutcome::AbortBeforeEffect => token.abort_before_effect(),
+                CaptureTokenOutcome::Uncertain(reason) => token.mark_uncertain(reason),
+            }
+        }
+        result
     }
 
     fn active_workspace_snapshot(&self) -> Result<(Vec<String>, u64), IntegrationApplicationError> {
@@ -713,28 +811,36 @@ impl HarnessIntegrationApplication {
             let key = group.key.clone();
             let mut snapshot = None;
             let operation = self
-                .with_revalidated_key(&key, None, |group, harness, _workspace, ctx| {
-                    let status = harness.integration_status(ctx);
-                    let ready = harness
-                        .definition
-                        .integration
-                        .as_ref()
-                        .is_some_and(|binding| {
-                            crate::harness::integration::prompt_attention_hook_ready(binding, ctx)
-                        });
-                    if !ready {
-                        if let Some(harness_id) =
-                            prompt_harness_for_integration_adapter(&key.adapter_id)
-                        {
-                            snapshot =
-                                Some(self.session_app().snapshot_prompt_authority_for_harness(
-                                    harness_id,
-                                    ctx.workspace,
-                                ));
+                .with_revalidated_key(
+                    &key,
+                    None,
+                    false,
+                    |group, harness, _workspace, ctx, _token, _outcome| {
+                        let status = harness.integration_status(ctx);
+                        let ready =
+                            harness
+                                .definition
+                                .integration
+                                .as_ref()
+                                .is_some_and(|binding| {
+                                    crate::harness::integration::prompt_attention_hook_ready(
+                                        binding, ctx,
+                                    )
+                                });
+                        if !ready {
+                            if let Some(harness_id) =
+                                prompt_harness_for_integration_adapter(&key.adapter_id)
+                            {
+                                snapshot =
+                                    Some(self.session_app().snapshot_prompt_authority_for_harness(
+                                        harness_id,
+                                        ctx.workspace,
+                                    ));
+                            }
                         }
-                    }
-                    Ok((group.clone(), status))
-                })
+                        Ok((group.clone(), status))
+                    },
+                )
                 .await;
             let (group, status) = match operation {
                 Ok(pair) => pair,
@@ -791,23 +897,33 @@ impl HarnessIntegrationApplication {
         let mut errors = Vec::new();
         for key in keys {
             let result = self
-                .with_revalidated_key(&key, expected.as_ref(), |group, harness, workspace, ctx| {
-                    let execution = if codex::is_codex(harness) {
-                        codex::Execution::Codex(codex::OwnedAction::capture(
-                            harness,
-                            workspace,
-                            ctx,
-                            codex::Action::Cleanup,
-                        )?)
-                    } else {
-                        codex::Execution::Completed(codex::apply(
-                            harness,
-                            ctx,
-                            codex::Action::Cleanup,
-                        ))
-                    };
-                    Ok((group.clone(), execution))
-                })
+                .with_revalidated_key(
+                    &key,
+                    expected.as_ref(),
+                    true,
+                    |group, harness, workspace, ctx, token, outcome| {
+                        let execution = if codex::is_codex(harness) {
+                            codex::Execution::Codex(codex::OwnedAction::capture(
+                                harness,
+                                workspace,
+                                ctx,
+                                codex::Action::Cleanup,
+                                token,
+                            )?)
+                        } else {
+                            let res = codex::apply(harness, ctx, codex::Action::Cleanup);
+                            *outcome = if res.is_ok() {
+                                CaptureTokenOutcome::CommitClean
+                            } else {
+                                CaptureTokenOutcome::Uncertain(
+                                    crate::taskmaster::configuration_capture_owner::UncertaintyReason::IntegrationPartialFailure,
+                                )
+                            };
+                            codex::Execution::Completed(res)
+                        };
+                        Ok((group.clone(), execution))
+                    },
+                )
                 .await;
             let result = match result {
                 Ok((group, execution)) => execution.finish().await.map(|status| (group, status)),
@@ -892,6 +1008,10 @@ fn scripts_source_dir() -> PathBuf {
             .and_then(|p| p.parent().map(Path::to_path_buf)),
         Path::new(env!("CARGO_MANIFEST_DIR")),
     )
+}
+
+pub(crate) fn scripts_source_dir_opt() -> Option<PathBuf> {
+    Some(scripts_source_dir())
 }
 
 fn stable_hook_scripts_dir() -> Option<PathBuf> {
