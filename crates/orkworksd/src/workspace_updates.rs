@@ -197,6 +197,41 @@ fn session_delta(old: &[Value], next: &[Value]) -> Option<Value> {
     Some(delta)
 }
 
+fn session_delta_arcs(old: &[Arc<Value>], next: &[Arc<Value>]) -> Option<Value> {
+    let previous: HashMap<&str, &Arc<Value>> = old
+        .iter()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect();
+    let current: HashMap<&str, &Arc<Value>> = next
+        .iter()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect();
+    let changed: Vec<&Value> = next
+        .iter()
+        .filter(|row| {
+            !previous
+                .get(row["id"].as_str().unwrap_or(""))
+                .is_some_and(|prev| Arc::ptr_eq(prev, row) || prev.as_ref() == row.as_ref())
+        })
+        .map(Arc::as_ref)
+        .collect();
+    let removed: Vec<&Value> = old
+        .iter()
+        .filter(|row| !current.contains_key(row["id"].as_str().unwrap_or("")))
+        .map(|row| &row["id"])
+        .collect();
+    let order: Vec<&Value> = next.iter().map(|row| &row["id"]).collect();
+    let reordered = old.iter().map(|row| &row["id"]).ne(order.iter().copied());
+    if changed.is_empty() && removed.is_empty() && !reordered {
+        return None;
+    }
+    let mut delta = json!({"changed": changed, "removed": removed});
+    if reordered {
+        delta["order"] = json!(order);
+    }
+    Some(delta)
+}
+
 fn metadata_event(event: notify::Event, root: &Path, global: &Path, hub: &UpdateHub) {
     if matches!(event.kind, EventKind::Access(_)) {
         return;

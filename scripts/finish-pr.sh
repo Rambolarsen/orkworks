@@ -130,6 +130,9 @@ if [ "$local_branch_exists" = true ]; then
     echo "finish-pr: local branch $head_branch changed during cleanup; nothing changed" >&2
     exit 1
   fi
+  # Unlike `git branch -D`, `update-ref -d` preserves `[branch "<name>"]`
+  # config sections; prune the matching section so `.git/config` does not bloat.
+  git -C "$repo_root" config --local --remove-section "branch.$head_branch" 2>/dev/null || true
   branch_removed=true
 elif git -C "$repo_root" show-ref --verify --quiet "refs/heads/$head_branch"; then
   echo "finish-pr: local branch $head_branch appeared during cleanup; nothing changed" >&2
