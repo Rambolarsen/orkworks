@@ -36,7 +36,7 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
     : state === "archived"
       ? [{ action: "restore", label: "Restore to Closed" }, favoriteItem, { action: "delete", label: "Delete…" }]
       : state === "closed"
-        ? [...(resumeChoices(session).some(choice => !choice.unavailable) ? [{ action: "resume" as const, label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" }] : []), { action: "archive", label: "Archive" }, favoriteItem, { action: "delete", label: "Delete…" }]
+        ? [...(session.managedWorktree?.cleanupStatus !== "removed" && resumeChoices(session).some(choice => !choice.unavailable) ? [{ action: "resume" as const, label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" }] : []), { action: "archive", label: "Archive" }, favoriteItem, { action: "delete", label: "Delete…" }]
         : [];
   useLayoutEffect(() => {
     const element = ref.current;

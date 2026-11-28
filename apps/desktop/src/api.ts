@@ -78,6 +78,42 @@ export interface ResumeOption {
 export type SessionState = "active" | "closed" | "archived";
 export type SessionAction = "close" | "archive" | "restore" | "delete" | "favorite" | "unfavorite";
 
+export type ManagedWorktreeCleanupStatus = "active" | "removed" | "retained_dirty" | "removal_failed";
+
+export interface ManagedWorktreeInfo {
+  root: string;
+  branch: string;
+  baseRef: string;
+  cleanupStatus: ManagedWorktreeCleanupStatus;
+  cleanupNote?: string | null;
+  hookNote?: string | null;
+}
+
+export type WorkspaceGitBranchKind = "local" | "remote" | "detached_head";
+
+export interface WorkspaceGitBranchOption {
+  name: string;
+  kind: WorkspaceGitBranchKind;
+}
+
+export type WorkspaceGitBranchIneligibleReason = "non_git" | "bare" | "unborn";
+
+export interface WorkspaceGitBranchesResponse {
+  eligible: boolean;
+  reason?: WorkspaceGitBranchIneligibleReason | null;
+  defaultRef?: string | null;
+  refs: WorkspaceGitBranchOption[];
+}
+
+export interface ManagedWorktreeRemoveResult {
+  managedWorktree?: ManagedWorktreeInfo | null;
+}
+
+export interface PreservedWorktreeNotice {
+  preservedWorktreePath: string;
+  reason: string;
+}
+
 export interface AutoArchiveWarning {
   warnedAt: string;
   scheduledAt: string;
@@ -93,6 +129,7 @@ export interface SessionInfo {
   favorited?: boolean;
   archivedAt?: string | null;
   autoArchiveWarning?: AutoArchiveWarning | null;
+  managedWorktree?: ManagedWorktreeInfo | null;
   id: string;
   label: string;
   harnessId?: string;
@@ -191,6 +228,7 @@ export async function createSession(
   baseUrl: string,
   opts?: import("./harnessTypes").CreateSessionOptions,
 ): Promise<SessionInfo> {
+  if (opts?.worktreeMode === "new") return window.orkworks.createManagedWorktreeSession(baseUrl, opts);
   if (opts?.initialImages?.length) return window.orkworks.createSessionWithImages(baseUrl, opts);
   const resp = await backendFetch(`${baseUrl}/sessions`, {
     method: "POST",
@@ -199,6 +237,40 @@ export async function createSession(
   });
   if (!resp.ok) throw new Error(`create session failed: ${resp.status}`);
   return resp.json();
+}
+
+export async function getWorkspaceGitBranches(
+  baseUrl: string,
+): Promise<WorkspaceGitBranchesResponse> {
+  const resp = await backendFetch(`${baseUrl}/workspace/git/branches`);
+  if (!resp.ok) throw new Error(`list workspace git branches failed: ${resp.status}`);
+  const body = await resp.json() as Partial<WorkspaceGitBranchesResponse>;
+  return {
+    eligible: body.eligible === true,
+    reason: body.reason ?? null,
+    defaultRef: typeof body.defaultRef === "string" ? body.defaultRef : null,
+    refs: Array.isArray(body.refs)
+      ? body.refs.filter(
+        (entry): entry is WorkspaceGitBranchOption =>
+          !!entry
+          && typeof entry === "object"
+          && typeof entry.name === "string"
+          && (entry.kind === "local" || entry.kind === "remote" || entry.kind === "detached_head"),
+      )
+      : [],
+  };
+}
+
+export async function removeManagedWorktree(
+  workspaceIdentity: string,
+  id: string,
+  token: string,
+): Promise<ManagedWorktreeRemoveResult> {
+  const result = await window.orkworks.removeManagedWorktree(workspaceIdentity, id, token);
+  if (result && typeof result === "object") {
+    return result as ManagedWorktreeRemoveResult;
+  }
+  return {};
 }
 
 export async function listHarnesses(baseUrl: string): Promise<HarnessListResponse> {
@@ -443,7 +515,12 @@ export async function listSessions(
   return resp.json();
 }
 
-export async function sessionAction(baseUrl: string, id: string, action: SessionAction, token: string): Promise<void> {
+export async function sessionAction(
+  baseUrl: string,
+  id: string,
+  action: SessionAction,
+  token: string,
+): Promise<PreservedWorktreeNotice | void> {
   const resp = await backendFetch(`${baseUrl}/sessions/${encodeURIComponent(id)}/state`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -458,6 +535,15 @@ export async function sessionAction(baseUrl: string, id: string, action: Session
       message = typeof body?.error === "string" ? body.error : fallback;
     } catch { /* The sidecar's application errors use plain text. */ }
     throw new Error(message);
+  }
+  if (action === "delete" && resp.status !== 204) {
+    const body = await resp.json().catch(() => null) as Partial<PreservedWorktreeNotice> | null;
+    if (body && typeof body.preservedWorktreePath === "string" && typeof body.reason === "string") {
+      return {
+        preservedWorktreePath: body.preservedWorktreePath,
+        reason: body.reason,
+      };
+    }
   }
 }
 

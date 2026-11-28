@@ -136,22 +136,31 @@ refresh and one bounded contextual Peon refinement follow [ADR 0098](../adr/0098
 
 The accepted [archive design](../superpowers/specs/2026-10-18-session-archive.md),
 [staged retention design](../superpowers/specs/2026-11-28-auto-archive-favorites-retention-design.md),
-[ADR 0088](../adr/0088-session-archive-state.md), and
-[ADR 0124](../adr/0124-staged-session-retention-and-favorites.md) define Active,
-Closed, and Archived as organization states plus an orthogonal `favorited` flag,
-independently of runtime status and attention. The sidecar owns bounded
-identity-bound `session-state/<id>.json` version-2 records (`favorited`,
-`archivedAt`, `restoredAt`, and reserved optional `managedWorktree`). Missing
-legacy records derive Active or Closed; `version: 1` `archived` records
-auto-promote on read to `favorited: true` with `archivedAt = changedAt`;
-unreadable state disables mutations and protects retention. Active Archive and
-Delete close the exact captured runtime and await cleanup plus persisted ending
-first. Restore returns to Closed and stamps `restoredAt` without rewriting
-`last_activity`; unfavoriting an Archived session resets `archivedAt = now`.
-Sidecar automatic retention fails closed (`retention_applied = false`) until
-Electron pushes authoritative v2 retention settings via `POST /settings/retention`.
-Favorited sessions, non-removed managed worktrees, and unreadable records remain
-exempt from automatic retention. This is OrkWorks organization only; native
+[opt-in worktree launch design](../superpowers/specs/2026-11-28-new-session-worktree-design.md),
+[ADR 0088](../adr/0088-session-archive-state.md),
+[ADR 0124](../adr/0124-staged-session-retention-and-favorites.md), and
+[ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md) define Active,
+Closed, and Archived as organization states plus an orthogonal `favorited` flag
+and optional `managedWorktree` lifecycle ownership, independently of runtime
+status and attention. The sidecar owns bounded identity-bound
+`session-state/<id>.json` version-2 records (`favorited`, `archivedAt`,
+`restoredAt`, and `managedWorktree`). Missing legacy records derive Active or
+Closed; `version: 1` `archived` records auto-promote on read to `favorited: true`
+with `archivedAt = changedAt`; unreadable state disables mutations and protects
+retention. Active Archive and Delete close the exact captured runtime and await
+cleanup plus persisted ending first. Restore returns to Closed and stamps
+`restoredAt` without rewriting `last_activity`; unfavoriting an Archived session
+resets `archivedAt = now`. Sidecar automatic retention fails closed
+(`retention_applied = false`) until Electron pushes authoritative v2 retention
+settings via `POST /settings/retention`. Favorited sessions, non-removed managed
+worktrees (`active`, `retained_dirty`, `removal_failed`), and unreadable records
+remain exempt from automatic Stage 2 deletion and workspace GC. Opt-in
+managed-worktree creation (`POST /sessions` with `worktreeMode: "new"`) and
+retry removal (`POST /sessions/:id/managed-worktree/remove`) require the
+Electron desktop token; managed worktrees live under
+`~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/`, run clean-only removal
+without `--force` on Archive/Delete (preserving the branch), and fail closed on
+Resume/Changes/Review once removed. This is OrkWorks organization only; native
 archive synchronization is outside this increment.
 
 ## Explicit task-worktree reporting
@@ -159,11 +168,16 @@ archive synchronization is outside this increment.
 The owner-approved [worktree binding](../adr/0094-explicit-session-worktree-binding.md)
 extends the authenticated revisioned metadata API with `agentMetadata.worktreePath`
 (absolute same-repository directory or null to clear). The sidecar persists the
-canonical binding and preserves it across legacy snapshot replacements. Invalid
-or missing bound worktrees are unavailable; launch `cwd` never changes. The
-narrow `session-metadata.py worktree` command and worktree-only startup context
-for Codex, Claude Code and Copilot are independent of the general API-only marker. This does not enable
-general metadata commands, native observers, or completion authority.
+canonical binding and preserves it across legacy snapshot replacements. While a
+session owns an active OrkWorks-managed worktree ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)),
+`worktreeBinding` is pinned to the managed worktree (agent `worktreePath` patches
+are rejected with `409 Conflict`, `ORKWORKS_MANAGED_WORKTREE=1` and
+`ORKWORKS_MANAGED_WORKTREE_ROOT` are exported to the PTY, and the sibling-worktree
+instruction prompt is suppressed). Invalid or missing bound worktrees are
+unavailable; launch `cwd` never changes. The narrow `session-metadata.py worktree`
+command and worktree-only startup context for Codex, Claude Code and Copilot are
+independent of the general API-only marker. This does not enable general metadata
+commands, native observers, or completion authority.
 
 ### Launch-scoped instruction delivery (qualified source)
 

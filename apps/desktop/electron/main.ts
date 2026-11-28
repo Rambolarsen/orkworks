@@ -12,6 +12,12 @@ import { spawn, execFile } from "child_process";
 import { stat } from "node:fs/promises";
 import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
 import { normalizeImageCreation, submitImageSession } from "./sessionImages";
+import {
+  normalizeManagedWorktreeCreation,
+  normalizeRemoveManagedWorktree,
+  submitManagedWorktreeSession,
+  submitRemoveManagedWorktree,
+} from "./managedWorktree";
 import { randomBytes } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { KnowledgeUpdates, synchronizeKnowledge } from "./knowledgeUpdates";
@@ -590,6 +596,27 @@ app.whenReady().then(async () => {
       {
         expectedWorkspaceIdentity: request.expectedWorkspacePath,
         expectedBackendUrl: typeof expectedBackendUrl === "string" ? expectedBackendUrl : "",
+      },
+    );
+  });
+
+  ipcMain.handle("create-managed-worktree-session", async (_event, expectedBackendUrl: unknown, value: unknown) => {
+    const request = normalizeManagedWorktreeCreation(value);
+    return runtime.runReady(
+      ({ port, token, signal }) => submitManagedWorktreeSession(port, token, request, signal),
+      {
+        expectedWorkspaceIdentity: request.expectedWorkspacePath,
+        expectedBackendUrl: typeof expectedBackendUrl === "string" ? expectedBackendUrl : "",
+      },
+    );
+  });
+
+  ipcMain.handle("remove-managed-worktree", async (_event, expectedWorkspace: unknown, sessionId: unknown, actionToken: unknown) => {
+    const request = normalizeRemoveManagedWorktree(expectedWorkspace, sessionId, actionToken);
+    return runtime.runReady(
+      ({ port, token, signal }) => submitRemoveManagedWorktree(port, token, request, signal),
+      {
+        expectedWorkspaceIdentity: request.expectedWorkspacePath,
       },
     );
   });

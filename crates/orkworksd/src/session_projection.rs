@@ -1194,6 +1194,16 @@ impl SessionProjection {
                         &mut info.resume_strategy,
                         &mut info.resume_options,
                     );
+                } else if let Some(wt) = info.organization.managed_worktree.as_ref().filter(|wt| {
+                    wt.cleanup_status
+                        == crate::session_archive::ManagedWorktreeCleanupStatus::Removed
+                }) {
+                    crate::resume_diagnostics::mark_worktree_removed(
+                        &mut info.memory_state,
+                        &mut info.resume_strategy,
+                        &mut info.resume_options,
+                        &wt.branch,
+                    );
                 }
             }
         }

@@ -280,6 +280,12 @@ impl AgentPatch {
             .is_some_and(|agent| !matches!(agent.summary, FieldUpdate::Omitted))
     }
 
+    pub(crate) fn touches_worktree_binding(&self) -> bool {
+        self.agent_metadata
+            .as_ref()
+            .is_some_and(|agent| !matches!(agent.worktree_path, FieldUpdate::Omitted))
+    }
+
     fn validate_current(
         &self,
         meta: &SessionMetadata,
@@ -520,6 +526,14 @@ impl MetadataStore {
             }
             require_live(&record.metadata)
                 .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
+            if patch.touches_worktree_binding()
+                && self
+                    .organization
+                    .has_active_managed_worktree(id, &record.metadata.created_at)
+                    .unwrap_or(true)
+            {
+                return Err(AgentPatchError::Conflict);
+            }
             patch
                 .validate_current(&record.metadata, false, Some(&self.branch_documents))
                 .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
@@ -536,6 +550,14 @@ impl MetadataStore {
         let mut reported = None;
         let updated = self
             .try_update_session_scoped(id, expected, patch.scope(), |meta| {
+                if patch.touches_worktree_binding()
+                    && self
+                        .organization
+                        .has_active_managed_worktree(id, &meta.created_at)
+                        .unwrap_or(true)
+                {
+                    return Err(semantic_error(PatchSemanticError::Conflict));
+                }
                 reported = patch.apply(meta, Some(&self.branch_documents))?;
                 Ok(())
             })

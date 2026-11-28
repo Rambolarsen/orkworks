@@ -2,11 +2,21 @@
 //! runtime shutdown is awaited without holding application/store locks.
 use super::{SessionApplication, SessionError};
 use crate::{
-    session_archive::{OrganizationProjection, OrganizationStore, SessionState},
+    managed_worktree::{
+        inspect_and_remove_managed_worktree, other_live_session_uses_worktree, CleanupOutcome,
+    },
+    session_archive::{
+        ManagedWorktreeCleanupStatus, ManagedWorktreeRecord, OrganizationProjection,
+        OrganizationStore, SessionState,
+    },
     SessionHandle,
 };
-use serde::Deserialize;
-use std::{sync::Arc, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +34,20 @@ pub(crate) enum SessionAction {
 pub(crate) struct SessionActionRequest {
     pub(crate) action: SessionAction,
     pub(crate) token: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreservedWorktreeNotice {
+    pub(crate) preserved_worktree_path: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionActionOutcome {
+    Empty,
+    Projection(OrganizationProjection),
+    PreservedWorktree(PreservedWorktreeNotice),
 }
 
 pub(crate) fn runtime_key(handle: Option<&SessionHandle>) -> String {
@@ -65,9 +89,142 @@ impl SessionApplication {
         &self,
         id: &str,
         request: SessionActionRequest,
-    ) -> Result<Option<OrganizationProjection>, SessionError> {
+    ) -> Result<SessionActionOutcome, SessionError> {
         self.session_action_with_timeout(id, request, Duration::from_secs(15))
             .await
+    }
+
+    pub(crate) async fn remove_managed_worktree(
+        &self,
+        id: &str,
+        token: &str,
+    ) -> Result<OrganizationProjection, SessionError> {
+        let (store, workspace_path, created_at, expected_revision, wt_record, _reservation) =
+            {
+                let _projection = self.state.projection_lock.lock().unwrap();
+                let workspace = self.state.workspace.lock().unwrap();
+                let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+                let meta = ws
+                    .metadata
+                    .try_read_revisioned_session(id)
+                    .map_err(|_| SessionError::ConflictWithMessage("Session metadata unavailable"))?
+                    .ok_or(SessionError::NotFound)?
+                    .metadata;
+                let sessions = self.state.sessions.lock().unwrap();
+                let handle = sessions.get(id);
+                let session_pids = self.state.session_pids.lock().unwrap();
+                let has_pid = session_pids.contains_key(id);
+                let is_closed = meta.lifecycle_phase == "ended"
+                    && meta.lifecycle == "dead"
+                    && runtime_closed(handle, has_pid);
+                let runtime_active = !runtime_closed(handle, has_pid);
+                let key = runtime_key(handle);
+                let projected = ws.metadata.organization.project(
+                    id,
+                    &meta.created_at,
+                    is_closed,
+                    runtime_active,
+                    &key,
+                );
+                if projected.session_action_token.as_deref() != Some(token) {
+                    return Err(SessionError::ConflictWithMessage(
+                        "Session changed; refresh and try again",
+                    ));
+                }
+                if !is_closed {
+                    return Err(SessionError::ConflictWithMessage(
+                        "Close this session before removing its managed worktree.",
+                    ));
+                }
+                let details = ws
+                    .metadata
+                    .organization
+                    .read_details(id, &meta.created_at, true, false)
+                    .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
+                let Some(wt) = details.managed_worktree else {
+                    return Err(SessionError::ConflictWithMessage(
+                        "This session does not have a managed worktree.",
+                    ));
+                };
+                if wt.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
+                    return Ok(projected);
+                }
+                let reported_cwds = self.state.peon.reported_cwd.read().unwrap();
+                if other_live_session_uses_worktree(
+                    id,
+                    Path::new(&wt.root),
+                    &sessions,
+                    &session_pids,
+                    &reported_cwds,
+                ) {
+                    return Err(SessionError::ConflictWithMessage(
+                        "Another active session is currently using this managed worktree.",
+                    ));
+                }
+                let reservation = ws.metadata.organization.reserve(id).ok_or(
+                    SessionError::ConflictWithMessage("A session action is already running"),
+                )?;
+                (
+                    ws.metadata.organization.clone(),
+                    ws.path.clone(),
+                    meta.created_at,
+                    details.revision,
+                    wt,
+                    reservation,
+                )
+            };
+
+        let outcome = inspect_and_remove_managed_worktree(&workspace_path, &wt_record).await;
+
+        let projection = {
+            let _projection = self.state.projection_lock.lock().unwrap();
+            let workspace = self.state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+            if !Arc::ptr_eq(&store, &ws.metadata.organization) {
+                return Err(SessionError::Conflict);
+            }
+            let meta = ws
+                .metadata
+                .try_read_revisioned_session(id)
+                .map_err(|_| SessionError::ConflictWithMessage("Session metadata unavailable"))?
+                .ok_or(SessionError::NotFound)?
+                .metadata;
+            if meta.created_at != created_at {
+                return Err(SessionError::Conflict);
+            }
+            let sessions = self.state.sessions.lock().unwrap();
+            let handle = sessions.get(id);
+            let has_pid = self.state.session_pids.lock().unwrap().contains_key(id);
+            if meta.lifecycle_phase != "ended"
+                || meta.lifecycle != "dead"
+                || !runtime_closed(handle, has_pid)
+            {
+                return Err(SessionError::Conflict);
+            }
+            let (_, revision) = ws
+                .metadata
+                .organization
+                .state(id, &meta.created_at, true, false)
+                .map_err(|_| SessionError::Conflict)?;
+            if revision != expected_revision {
+                return Err(SessionError::Conflict);
+            }
+            ws.metadata
+                .organization
+                .update_managed_worktree_cleanup(
+                    id,
+                    &meta.created_at,
+                    outcome.status(),
+                    outcome.note(),
+                )
+                .map_err(|_| SessionError::Internal("Could not save managed worktree state"))?;
+            let key = runtime_key(handle);
+            ws.metadata
+                .organization
+                .project(id, &meta.created_at, true, false, &key)
+        };
+        self.state.updates.sessions_changed();
+        Ok(projection)
     }
 
     async fn session_action_with_timeout(
@@ -75,14 +232,14 @@ impl SessionApplication {
         id: &str,
         request: SessionActionRequest,
         wait: Duration,
-    ) -> Result<Option<OrganizationProjection>, SessionError> {
+    ) -> Result<SessionActionOutcome, SessionError> {
         if matches!(
             request.action,
             SessionAction::Favorite | SessionAction::Unfavorite
         ) {
             let projection = self.apply_favorite_action(id, request)?;
             self.state.updates.sessions_changed();
-            return Ok(Some(projection));
+            return Ok(SessionActionOutcome::Projection(projection));
         }
 
         let (captured, _reservation, kill) = {
@@ -178,9 +335,12 @@ impl SessionApplication {
                         "Close is still finishing; refresh and try again",
                     ));
                 }
-                if self.finish_session_action(id, &captured, request.action, Some(deadline))? {
+                if let Some(outcome) = self
+                    .try_finish_session_action(id, &captured, request.action, Some(deadline))
+                    .await?
+                {
                     self.state.updates.sessions_changed();
-                    return Ok(None);
+                    return Ok(outcome);
                 }
                 if tokio::time::Instant::now() >= deadline {
                     return Err(SessionError::ConflictWithMessage(
@@ -196,9 +356,12 @@ impl SessionApplication {
                 .await;
             }
         }
-        if self.finish_session_action(id, &captured, request.action, None)? {
+        if let Some(outcome) = self
+            .try_finish_session_action(id, &captured, request.action, None)
+            .await?
+        {
             self.state.updates.sessions_changed();
-            Ok(None)
+            Ok(outcome)
         } else {
             Err(SessionError::ConflictWithMessage(
                 "Session is still closing",
@@ -269,12 +432,138 @@ impl SessionApplication {
             .project(id, &meta.created_at, closed, runtime_active, &key))
     }
 
+    async fn try_finish_session_action(
+        &self,
+        id: &str,
+        captured: &CapturedAction,
+        action: SessionAction,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Option<SessionActionOutcome>, SessionError> {
+        enum WorktreeCleanupStep {
+            NotReady,
+            None,
+            BlockedByLiveSession(ManagedWorktreeRecord),
+            RunOffLock {
+                workspace_path: PathBuf,
+                record: ManagedWorktreeRecord,
+            },
+        }
+
+        let worktree_step = if matches!(action, SessionAction::Archive | SessionAction::Delete) {
+            let _projection = self.state.projection_lock.lock().unwrap();
+            let workspace = self.state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+            if !Arc::ptr_eq(&captured.store, &ws.metadata.organization) {
+                return Err(SessionError::Conflict);
+            }
+            let meta = ws
+                .metadata
+                .try_read_revisioned_session(id)
+                .map_err(|_| SessionError::ConflictWithMessage("Session metadata unavailable"))?
+                .ok_or(SessionError::NotFound)?
+                .metadata;
+            if meta.created_at != captured.created_at {
+                return Err(SessionError::Conflict);
+            }
+            let sessions = self.state.sessions.lock().unwrap();
+            let handle = sessions.get(id);
+            if handle.map(|h| h.runtime.run_generation()) != captured.generation {
+                return Err(SessionError::Conflict);
+            }
+            let details = ws
+                .metadata
+                .organization
+                .read_details(id, &meta.created_at, true, false)
+                .map_err(|_| SessionError::Conflict)?;
+            if details.revision != captured.revision {
+                return Err(SessionError::Conflict);
+            }
+            let session_pids = self.state.session_pids.lock().unwrap();
+            if meta.lifecycle_phase != "ended"
+                || meta.lifecycle != "dead"
+                || !runtime_closed(handle, session_pids.contains_key(id))
+            {
+                WorktreeCleanupStep::NotReady
+            } else if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+                return Err(SessionError::ConflictWithMessage(
+                    "Close is still finishing; refresh and try again",
+                ));
+            } else if let Some(wt) = details
+                .managed_worktree
+                .filter(|wt| wt.cleanup_status != ManagedWorktreeCleanupStatus::Removed)
+            {
+                let reported_cwds = self.state.peon.reported_cwd.read().unwrap();
+                if other_live_session_uses_worktree(
+                    id,
+                    Path::new(&wt.root),
+                    &sessions,
+                    &session_pids,
+                    &reported_cwds,
+                ) {
+                    WorktreeCleanupStep::BlockedByLiveSession(wt)
+                } else {
+                    WorktreeCleanupStep::RunOffLock {
+                        workspace_path: ws.path.clone(),
+                        record: wt,
+                    }
+                }
+            } else {
+                WorktreeCleanupStep::None
+            }
+        } else {
+            WorktreeCleanupStep::None
+        };
+
+        let cleanup_result: Option<(ManagedWorktreeRecord, CleanupOutcome)> = match worktree_step {
+            WorktreeCleanupStep::NotReady => return Ok(None),
+            WorktreeCleanupStep::None => None,
+            WorktreeCleanupStep::BlockedByLiveSession(wt) => Some((
+                wt,
+                CleanupOutcome::RemovalFailed {
+                    note: "Another active session is currently using this managed worktree.".into(),
+                },
+            )),
+            WorktreeCleanupStep::RunOffLock {
+                workspace_path,
+                record,
+            } => {
+                // Run Git status/remove strictly off locks (reservation prevents
+                // concurrent organization mutations on this session).
+                let outcome = inspect_and_remove_managed_worktree(&workspace_path, &record).await;
+                Some((record, outcome))
+            }
+        };
+
+        let cleanup_for_commit = cleanup_result
+            .as_ref()
+            .map(|(_, outcome)| (outcome.status(), outcome.note()));
+        let committed =
+            self.finish_session_action(id, captured, action, deadline, cleanup_for_commit)?;
+        if !committed {
+            return Ok(None);
+        }
+        if action == SessionAction::Delete {
+            if let Some((wt, outcome)) = cleanup_result {
+                if let Some(reason) = outcome.note() {
+                    return Ok(Some(SessionActionOutcome::PreservedWorktree(
+                        PreservedWorktreeNotice {
+                            preserved_worktree_path: wt.root,
+                            reason,
+                        },
+                    )));
+                }
+            }
+        }
+        Ok(Some(SessionActionOutcome::Empty))
+    }
+
     fn finish_session_action(
         &self,
         id: &str,
         captured: &CapturedAction,
         action: SessionAction,
         deadline: Option<tokio::time::Instant>,
+        managed_worktree_cleanup: Option<(ManagedWorktreeCleanupStatus, Option<String>)>,
     ) -> Result<bool, SessionError> {
         let _projection = self.state.projection_lock.lock().unwrap();
         let workspace = self.state.workspace.lock().unwrap();
@@ -314,8 +603,11 @@ impl SessionApplication {
             return Ok(false);
         }
         // Recheck after acquiring locks and reading state: waiting for either
-        // may have exhausted the close-first budget.
-        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        // may have exhausted the close-first budget (unless managed worktree
+        // cleanup already ran after close completed).
+        if managed_worktree_cleanup.is_none()
+            && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
             return Err(SessionError::ConflictWithMessage(
                 "Close is still finishing; refresh and try again",
             ));
@@ -324,18 +616,21 @@ impl SessionApplication {
         let mut deletion_failed = false;
         match action {
             SessionAction::Close | SessionAction::Favorite | SessionAction::Unfavorite => {}
-            SessionAction::Archive | SessionAction::Restore => ws
+            SessionAction::Archive => ws
                 .metadata
                 .organization
-                .write(
+                .write_with_managed_worktree_at(
                     id,
                     &meta.created_at,
-                    if action == SessionAction::Archive {
-                        SessionState::Archived
-                    } else {
-                        SessionState::Closed
-                    },
+                    SessionState::Archived,
+                    &crate::workspace_runtime::iso_now(),
+                    managed_worktree_cleanup,
                 )
+                .map_err(|_| SessionError::Internal("Could not save session state"))?,
+            SessionAction::Restore => ws
+                .metadata
+                .organization
+                .write(id, &meta.created_at, SessionState::Closed)
                 .map_err(|_| SessionError::Internal("Could not save session state"))?,
             SessionAction::Delete => {
                 let result = crate::runtime::retention::delete_session_evidence(ws, id, |id| {
@@ -625,7 +920,7 @@ mod tests {
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let thread = std::thread::spawn(move || {
                 started_tx.send(()).unwrap();
-                app.finish_session_action("one", &captured, action, Some(deadline))
+                app.finish_session_action("one", &captured, action, Some(deadline), None)
             });
             started_rx.recv().unwrap();
             std::thread::sleep(Duration::from_millis(40));
@@ -863,7 +1158,11 @@ mod tests {
             action: SessionAction::Favorite,
             token: fav_req.token.clone(),
         };
-        let updated = app.session_action("one", fav_req).await.unwrap().unwrap();
+        let SessionActionOutcome::Projection(updated) =
+            app.session_action("one", fav_req).await.unwrap()
+        else {
+            panic!("expected projection");
+        };
         assert!(updated.favorited);
         assert_eq!(updated.session_state, Some(SessionState::Active));
         assert!(
@@ -884,7 +1183,11 @@ mod tests {
 
         // Unfavorite while still Active works with fresh token.
         let unfav_req = request(&state, SessionAction::Unfavorite);
-        let updated = app.session_action("one", unfav_req).await.unwrap().unwrap();
+        let SessionActionOutcome::Projection(updated) =
+            app.session_action("one", unfav_req).await.unwrap()
+        else {
+            panic!("expected projection");
+        };
         assert!(!updated.favorited);
         assert_eq!(updated.session_state, Some(SessionState::Active));
     }
@@ -917,7 +1220,11 @@ mod tests {
 
         let app = SessionApplication::new(state.clone());
         let unfav = request(&state, SessionAction::Unfavorite);
-        let updated = app.session_action("one", unfav).await.unwrap().unwrap();
+        let SessionActionOutcome::Projection(updated) =
+            app.session_action("one", unfav).await.unwrap()
+        else {
+            panic!("expected projection");
+        };
         assert_eq!(updated.session_state, Some(SessionState::Archived));
         assert!(!updated.favorited);
         let new_archived_at = updated

@@ -1,9 +1,9 @@
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
+import { ArrowUpRight, ChevronDown, GitBranch, Paperclip } from "lucide-react";
 import type { HarnessConfig, CreateSessionOptions, IntegrationStatusResult } from "../harnessTypes";
 import type { ProviderModelsResponse } from "../providerTypes";
-import type { ProviderRuntimeResponse } from "../api";
+import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
 import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
 
@@ -72,6 +72,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   );
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
   const [initialPrompt, setInitialPrompt] = useState("");
+  const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
+  const [branchCatalog, setBranchCatalog] = useState<WorkspaceGitBranchesResponse | null>(null);
+  const [baseRef, setBaseRef] = useState("");
   const [images, setImages] = useState<DraftImage[]>([]);
   const imagesRef = useRef<DraftImage[]>([]);
   const [imageBusy, setImageBusy] = useState(false);
@@ -112,6 +115,24 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       .catch(() => {});
     return () => { cancelled = true; confirmationGeneration.current += 1; releaseImages(imagesRef.current); imagesRef.current = []; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Always default to Current workspace; never persist worktree mode across opens.
+    setWorktreeMode("current");
+    setBranchCatalog(null);
+    setBaseRef("");
+    if (!workspacePath) return () => { cancelled = true; };
+    window.orkworks.getBackendUrl()
+      .then((url) => getWorkspaceGitBranches(url))
+      .then((catalog) => {
+        if (cancelled) return;
+        setBranchCatalog(catalog);
+        setBaseRef(catalog.defaultRef ?? catalog.refs[0]?.name ?? "");
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [workspacePath]);
 
   async function addImages(files: File[]) {
     if (!files.length || imageBusyRef.current || confirmBusy) return;
@@ -235,15 +256,26 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       if (modelChoice.custom && model) localStorage.setItem(LS_MODEL_CUSTOM_KEY, "1");
       else localStorage.removeItem(LS_MODEL_CUSTOM_KEY);
       setImageError("");
-      await onConfirm({ harnessId, model, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}), initialPrompt: initialPrompt.trim() || undefined,
-        ...(imagesRef.current.length ? {imageWorkspacePath: workspacePath, initialImages: imagesRef.current.map(({name,mimeType,dataBase64}) => ({name,mimeType,dataBase64}))} : {}),
+      await onConfirm({
+        harnessId,
+        model,
+        ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}),
+        initialPrompt: initialPrompt.trim() || undefined,
+        ...(worktreeMode === "new" && branchCatalog?.eligible
+          ? {
+            worktreeMode: "new" as const,
+            ...(baseRef ? { baseRef } : {}),
+            expectedWorkspacePath: workspacePath,
+          }
+          : {}),
+        ...(imagesRef.current.length ? { imageWorkspacePath: workspacePath, initialImages: imagesRef.current.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })) } : {}),
       });
     } catch (error) {
       if (generation === confirmationGeneration.current) setImageError(error instanceof Error ? error.message : "Could not start this session.");
     } finally {
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath]);
+  }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, worktreeMode, branchCatalog?.eligible, baseRef]);
 
   function handleKeyDown(e: React.KeyboardEvent) {
     // Buttons own Enter so keyboard attachment/removal/cancellation cannot submit.
@@ -365,6 +397,81 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
         </header>
 
         <div className="new-session-body">
+          {branchCatalog?.eligible && (
+            <div className="new-session-worktree" data-worktree-controls>
+              <div
+                className="new-session-worktree-toggle"
+                role="radiogroup"
+                aria-label="Session workspace location"
+                onKeyDown={(event) => {
+                  if (confirmBusy) return;
+                  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    setWorktreeMode("new");
+                    event.currentTarget.querySelector<HTMLButtonElement>('[data-worktree-mode="new"]')?.focus();
+                  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setWorktreeMode("current");
+                    event.currentTarget.querySelector<HTMLButtonElement>('[data-worktree-mode="current"]')?.focus();
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={worktreeMode === "current"}
+                  tabIndex={worktreeMode === "current" ? 0 : -1}
+                  className={`new-session-worktree-option${worktreeMode === "current" ? " new-session-worktree-option--active" : ""}`}
+                  data-worktree-mode="current"
+                  disabled={confirmBusy}
+                  onClick={() => setWorktreeMode("current")}
+                >
+                  Current workspace
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={worktreeMode === "new"}
+                  tabIndex={worktreeMode === "new" ? 0 : -1}
+                  className={`new-session-worktree-option${worktreeMode === "new" ? " new-session-worktree-option--active" : ""}`}
+                  data-worktree-mode="new"
+                  disabled={confirmBusy}
+                  onClick={() => setWorktreeMode("new")}
+                >
+                  <GitBranch size={13} aria-hidden="true" />
+                  New worktree
+                </button>
+              </div>
+              {worktreeMode === "new" && (
+                <label className="new-session-base-ref" htmlFor="nsd-base-ref">
+                  <span>Base branch</span>
+                  <select
+                    id="nsd-base-ref"
+                    className="new-session-base-ref-select"
+                    aria-label="Base branch"
+                    value={baseRef}
+                    disabled={confirmBusy || branchCatalog.refs.length === 0}
+                    onChange={(event) => setBaseRef(event.target.value)}
+                  >
+                    {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
+                      <option key={`${branch.kind}:${branch.name}`} value={branch.name}>
+                        {branch.kind === "detached_head"
+                          ? `${branch.name} (detached)`
+                          : branch.kind === "remote"
+                            ? `${branch.name} (remote)`
+                            : branch.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+          {branchCatalog && !branchCatalog.eligible && branchCatalog.reason === "unborn" && (
+            <p className="new-session-worktree-hint" data-worktree-ineligible="unborn">
+              Create an initial commit before starting a session in a new worktree.
+            </p>
+          )}
           <div className="new-session-row new-session-row--prompt">
             <textarea
               ref={promptRef}

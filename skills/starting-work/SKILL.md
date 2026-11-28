@@ -50,6 +50,17 @@ verify the user-started remote Codex review as described above.
 
 ## Preflight: establish checkout ownership
 
+### OrkWorks-managed worktree check
+
+Before checking the primary checkout for residue or creating a sibling worktree, check whether OrkWorks already provisioned an isolated managed worktree for this session:
+
+- If `ORKWORKS_MANAGED_WORKTREE=1` is set and `$(pwd -P)` matches (or sits inside) `ORKWORKS_MANAGED_WORKTREE_ROOT` in a linked worktree on a non-`main` branch:
+  1. **Skip primary-checkout residue checks and worktree creation.** This session already owns an isolated worktree on its own branch; do not create a second nested or sibling worktree.
+  2. **Keep repo-specific bootstrapping.** Run offline skill sync (`node scripts/sync-repo-skills.mjs`) and scoped dependency installs (`pnpm install --frozen-lockfile`) as needed for the task.
+  3. **Skip worktree self-removal at close-out.** After the PR merges, do not run `scripts/finish-pr.sh` or `git worktree remove` against the managed worktree (which `finish-pr.sh` already refuses for the current worktree). OrkWorks owns removing the worktree cleanly when the session is archived.
+  4. **Branch naming:** You may rename the auto-generated `orkworks/...` branch (e.g. `git branch -m <descriptive-slug>`) before pushing; OrkWorks tracks the worktree by path, not branch name.
+- When `ORKWORKS_MANAGED_WORKTREE` is absent, continue with the standard agent-owned workflow below.
+
 Run `git worktree list --porcelain` before selecting a checkout. The local `main` branch may be checked out only in the primary checkout; linked worktrees must be attached to an explicitly agent-owned or owner-authorized feature or fix branch.
 
 If the primary checkout is detached, do not check out `origin/main`. If another worktree holds `main`, ask its owner to restore the owner branch or remove the worktree. Only if that worktree is clean and you are explicitly authorized may you perform the recovery; never detach it or use force operations. Stop for direction if recovery would affect an active owner or uncommitted changes.

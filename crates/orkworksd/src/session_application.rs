@@ -221,10 +221,12 @@ pub(crate) fn recommendation_deliveries_in_flight_for_workspace(
 pub(crate) enum SessionError {
     StartupFailed(crate::startup_failure::StartupFailure),
     BadRequest(&'static str),
+    BadRequestOwned(String),
     EmptyBadRequest,
     Accepted,
     Conflict,
     ConflictWithMessage(&'static str),
+    ConflictOwned(String),
     NotFound,
     Internal(&'static str),
 }
@@ -324,6 +326,14 @@ fn ensure_recommendation_handoff_contract(
     format!("{prompt}\r")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorktreeMode {
+    Current,
+    New,
+}
+
+#[derive(Default)]
 pub(crate) struct CreateSessionCommand {
     pub(crate) initial_images: Vec<crate::image_context::ImageInput>,
     pub(crate) expected_workspace_path: Option<String>,
@@ -331,6 +341,8 @@ pub(crate) struct CreateSessionCommand {
     pub(crate) model: Option<String>,
     pub(crate) reasoning_effort: Option<String>,
     pub(crate) initial_prompt: Option<String>,
+    pub(crate) worktree_mode: Option<WorktreeMode>,
+    pub(crate) base_ref: Option<String>,
 }
 
 pub(crate) struct AttentionSignal {
@@ -6512,6 +6524,7 @@ struct PreparedResumeLaunch {
     capacity_check_pending: bool,
     active_work_hook: bool,
     resume_root: std::path::PathBuf,
+    managed_worktree_root: Option<String>,
 }
 
 enum ResumePreparation {
@@ -6572,6 +6585,30 @@ fn prepare_resume_launch(
     requested_strategy: Option<harness::ResumeStrategy>,
     codex_saved_session_exists: Option<bool>,
 ) -> Result<PreparedResumeLaunch, SessionError> {
+    let managed_worktree = ws
+        .metadata
+        .organization
+        .read(&meta.id, &meta.created_at)
+        .map_err(|_| SessionError::Conflict)?
+        .and_then(|record| record.managed_worktree);
+    let managed_worktree_root = if let Some(wt) = managed_worktree {
+        if wt.cleanup_status == crate::session_archive::ManagedWorktreeCleanupStatus::Removed {
+            return Err(SessionError::ConflictOwned(format!(
+                "This session's managed worktree was removed on archive. Its Git branch \"{}\" is still preserved in the repository.",
+                wt.branch
+            )));
+        }
+        if !Path::new(&wt.root).is_dir() {
+            return Err(SessionError::ConflictOwned(format!(
+                "This session's managed worktree directory is missing on disk. Its Git branch \"{}\" is still preserved in the repository.",
+                wt.branch
+            )));
+        }
+        Some(wt.root)
+    } else {
+        None
+    };
+
     let session_harness_id = (!meta.harness.is_empty()).then_some(meta.harness.as_str());
     let harness = session_harness_id
         .and_then(|id| registry.get(id))
@@ -6587,10 +6624,11 @@ fn prepare_resume_launch(
         codex_saved_session_exists,
     );
     let strategy = crate::resume_diagnostics::validate_launch(&ctx, requested_strategy)?;
+    let resume_cwd = managed_worktree_root.as_deref().unwrap_or(&meta.cwd);
     let command = harness
         .build_resume(
             strategy.clone(),
-            &meta.cwd,
+            resume_cwd,
             meta.resume
                 .as_ref()
                 .and_then(|resume| resume.harness_session_id.as_deref()),
@@ -6607,6 +6645,7 @@ fn prepare_resume_launch(
         capacity_check_pending: !harness.capacity_patterns().is_empty(),
         active_work_hook,
         resume_root: ws.metadata.root_path(),
+        managed_worktree_root,
     })
 }
 
@@ -6674,6 +6713,7 @@ async fn resume_session_workflow(
             capacity_check_pending,
             active_work_hook,
             resume_root,
+            managed_worktree_root,
         },
     ) = match preparation {
         ResumePreparation::Ready {
@@ -6851,6 +6891,7 @@ async fn resume_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
+    runtime.managed_worktree_root = managed_worktree_root.clone();
     if let (Some(native_id), Some(harness)) = (
         resume_native_session_id.as_ref(),
         registry.get(&meta.harness),
@@ -6866,16 +6907,18 @@ async fn resume_session_workflow(
                 Some(native_id),
                 None,
             );
-        runtime.worktree_instruction_request =
-            crate::runtime::worktree_instructions::LaunchRequest::new(
-                harness,
-                crate::runtime::worktree_instructions::InstructionIntent::ExactResume(
-                    native_id.clone(),
-                ),
-                enabled,
-                &command,
-                (!meta.model.is_empty()).then_some(meta.model.as_str()),
-            );
+        if managed_worktree_root.is_none() {
+            runtime.worktree_instruction_request =
+                crate::runtime::worktree_instructions::LaunchRequest::new(
+                    harness,
+                    crate::runtime::worktree_instructions::InstructionIntent::ExactResume(
+                        native_id.clone(),
+                    ),
+                    enabled,
+                    &command,
+                    (!meta.model.is_empty()).then_some(meta.model.as_str()),
+                );
+        }
     }
     let output_tx = runtime.output_tx.clone();
 
@@ -6960,6 +7003,7 @@ async fn resume_session_workflow(
     let startup_id = id.clone();
     let startup_harness_id = meta.harness.clone();
     let startup_executable = command.program.clone();
+    let startup_managed_root = managed_worktree_root.clone();
     let runtime_future = crate::runtime::session_runtime::start_session_runtime(
         startup_state.clone(),
         startup_id.clone(),
@@ -6985,6 +7029,7 @@ async fn resume_session_workflow(
                 Some(&startup_harness_id),
                 &startup_executable,
                 resume_native_session_id.as_deref(),
+                startup_managed_root.as_deref().map(Path::new),
             ) {
                 Ok(()) => runtime_future.await,
                 Err(error) => {
@@ -7084,6 +7129,7 @@ fn prepare_prompt_authority_generation(
     harness_id: Option<&str>,
     executable: &str,
     resume_native_session_id: Option<&str>,
+    target_dir: Option<&Path>,
 ) -> Result<(), String> {
     let Some(harness_id) = harness_id.filter(|id| matches!(*id, "claude-code" | "copilot")) else {
         crate::runtime::prompt_authority::registry().remove(session_id);
@@ -7097,9 +7143,13 @@ fn prepare_prompt_authority_generation(
     let _transition = crate::runtime::prompt_authority::transition_lock()
         .lock()
         .unwrap();
-    if !crate::harness_integration_application::HarnessIntegrationApplication::new(state.clone())
-        .prompt_attention_launch_ready(harness_id, executable)
-    {
+    let app =
+        crate::harness_integration_application::HarnessIntegrationApplication::new(state.clone());
+    let ready = match target_dir {
+        Some(dir) => app.prompt_attention_launch_ready_in(harness_id, executable, dir),
+        None => app.prompt_attention_launch_ready(harness_id, executable),
+    };
+    if !ready {
         crate::runtime::prompt_authority::registry().remove(session_id);
         return Ok(());
     }
@@ -7188,7 +7238,33 @@ async fn create_session_workflow(
             )
         })
         .unzip();
-    let cwd = workspace_cwd
+    let wants_new_worktree = req.worktree_mode == Some(WorktreeMode::New);
+    if !wants_new_worktree && req.base_ref.is_some() {
+        return Err(SessionError::BadRequest(
+            "baseRef is only valid when worktreeMode is \"new\".",
+        ));
+    }
+    let managed_worktree_base_ref = if wants_new_worktree {
+        let Some(ws_cwd) = workspace_cwd.as_deref() else {
+            return Err(SessionError::Conflict);
+        };
+        if req.expected_workspace_path.as_deref() != Some(ws_cwd) {
+            return Err(SessionError::Conflict);
+        }
+        let base_ref = req
+            .base_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or(SessionError::BadRequest(
+                "Select a base branch for the new worktree.",
+            ))?;
+        Some(base_ref.to_owned())
+    } else {
+        None
+    };
+    let parent_workspace_path = workspace_cwd.as_deref().map(PathBuf::from);
+    let mut cwd = workspace_cwd
         .or_else(|| {
             std::env::current_dir()
                 .ok()
@@ -7313,6 +7389,96 @@ async fn create_session_workflow(
         false
     };
 
+    let mut provisioned_worktree: Option<crate::managed_worktree::ProvisionedWorktree> = None;
+    if let (Some(base_ref), Some(parent_ws)) = (
+        managed_worktree_base_ref.as_deref(),
+        parent_workspace_path.as_deref(),
+    ) {
+        let mut provisioned = crate::managed_worktree::provision_managed_worktree(
+            parent_ws,
+            base_ref,
+            req.initial_prompt.as_deref(),
+        )
+        .await
+        .map_err(|err| SessionError::BadRequestOwned(err.to_string()))?;
+
+        let harness_binding = session_harness.and_then(|h| h.definition.integration.clone());
+        let harness_id_for_hooks = resolved_launch.session_harness_id.clone();
+        if let (Some(binding), Some(harness_id_str)) = (harness_binding, harness_id_for_hooks) {
+            let enabled_in_parent = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|ws| ws.path == parent_ws)
+                .and_then(|ws| ws.metadata.read_workspace_memory())
+                .is_some_and(|memory| {
+                    memory
+                        .active_harness_ids
+                        .iter()
+                        .any(|id| id == &harness_id_str)
+                });
+            if enabled_in_parent {
+                if let (Some(home), Ok(reporter_assets)) = (
+                    dirs::home_dir(),
+                    crate::harness_integration_application::reporter_assets(),
+                ) {
+                    let parent_ws_owned = parent_ws.to_path_buf();
+                    let wt_path_owned = PathBuf::from(&provisioned.record.root);
+                    let orkworks_root = home.join(".orkworks");
+                    let reconciled = tokio::task::spawn_blocking(move || {
+                        crate::managed_worktree::reconcile_worktree_hooks(
+                            &parent_ws_owned,
+                            &wt_path_owned,
+                            &binding,
+                            true,
+                            &orkworks_root,
+                            &reporter_assets,
+                        )
+                    })
+                    .await
+                    .map_err(|_| SessionError::Internal("Hook reconciliation task failed"));
+                    match reconciled {
+                        Ok(Ok(outcome)) => {
+                            provisioned.record.managed_hook_files = outcome.managed_hook_files;
+                            provisioned.record.hook_note = outcome.hook_note;
+                        }
+                        Ok(Err(err)) => {
+                            let _ = crate::managed_worktree::rollback_unused_worktree(
+                                parent_ws,
+                                &provisioned.record,
+                                &provisioned.base_oid,
+                            )
+                            .await;
+                            return Err(SessionError::BadRequestOwned(err.to_string()));
+                        }
+                        Err(err) => {
+                            let _ = crate::managed_worktree::rollback_unused_worktree(
+                                parent_ws,
+                                &provisioned.record,
+                                &provisioned.base_oid,
+                            )
+                            .await;
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+
+        cwd = provisioned.record.root.clone();
+        resolved_launch.command.cwd = provisioned.record.root.clone();
+        provisioned_worktree = Some(provisioned);
+    }
+
+    let initial_worktree_binding =
+        provisioned_worktree
+            .as_ref()
+            .map(|provisioned| crate::session_location::WorktreeBinding {
+                root: provisioned.record.root.clone(),
+                common_dir: provisioned.record.common_dir.clone(),
+            });
+
     let (kill_tx, _kill_rx) = tokio::sync::watch::channel(false);
 
     let detect_git = Arc::new(detect_git);
@@ -7327,10 +7493,26 @@ async fn create_session_workflow(
                 })
         }
     };
-    let git_ctx = scan_git(PathBuf::from(&cwd)).await?;
+    let git_ctx = match scan_git(PathBuf::from(&cwd)).await {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            if let (Some(parent_ws), Some(provisioned)) = (
+                parent_workspace_path.as_deref(),
+                provisioned_worktree.as_ref(),
+            ) {
+                let _ = crate::managed_worktree::rollback_unused_worktree(
+                    parent_ws,
+                    &provisioned.record,
+                    &provisioned.base_oid,
+                )
+                .await;
+            }
+            return Err(err);
+        }
+    };
     let now = iso_now();
     let mut info = SessionInfo {
-        worktree_binding: None,
+        worktree_binding: initial_worktree_binding.clone(),
         git_context_source: None,
         organization: Default::default(),
         provenance: Default::default(),
@@ -7411,19 +7593,43 @@ async fn create_session_workflow(
     // its creating record, even if the metadata path changed on disk.
     #[cfg(all(windows, target_arch = "x86_64"))]
     let image_namespace = if image_route.is_some() {
-        let workspace = state.workspace.lock().unwrap();
-        let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
-        let root = ws.metadata.root_path();
-        if workspace_metadata_root.as_deref() != Some(root.as_path()) {
-            return Err(SessionError::Conflict);
+        let pinned = {
+            let workspace = state.workspace.lock().unwrap();
+            match workspace.as_ref() {
+                Some(ws)
+                    if workspace_metadata_root.as_deref()
+                        == Some(ws.metadata.root_path().as_path()) =>
+                {
+                    let root = ws.metadata.root_path();
+                    let lease = ws.lease.clone();
+                    match crate::workspace_runtime::pin_metadata_root(&root, lease.as_deref()) {
+                        Ok(namespace) => Ok(Some((namespace, lease))),
+                        Err(error) => {
+                            tracing::warn!(%error, "Image context admission lost its workspace binding");
+                            Err(SessionError::Conflict)
+                        }
+                    }
+                }
+                _ => Err(SessionError::Conflict),
+            }
+        };
+        match pinned {
+            Ok(ns) => ns,
+            Err(err) => {
+                if let (Some(parent_ws), Some(provisioned)) = (
+                    parent_workspace_path.as_deref(),
+                    provisioned_worktree.as_ref(),
+                ) {
+                    let _ = crate::managed_worktree::rollback_unused_worktree(
+                        parent_ws,
+                        &provisioned.record,
+                        &provisioned.base_oid,
+                    )
+                    .await;
+                }
+                return Err(err);
+            }
         }
-        let lease = ws.lease.clone();
-        let namespace = crate::workspace_runtime::pin_metadata_root(&root, lease.as_deref())
-            .map_err(|error| {
-                tracing::warn!(%error, "Image context admission lost its workspace binding");
-                SessionError::Conflict
-            })?;
-        Some((namespace, lease))
     } else {
         None
     };
@@ -7431,37 +7637,95 @@ async fn create_session_workflow(
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     let image_namespace = ();
     let (bundle, _image_namespace) = if image_route.is_some() {
-        let root = workspace_metadata_root
-            .clone()
-            .ok_or(SessionError::BadRequest(
+        let Some(root) = workspace_metadata_root.clone() else {
+            if let (Some(parent_ws), Some(provisioned)) = (
+                parent_workspace_path.as_deref(),
+                provisioned_worktree.as_ref(),
+            ) {
+                let _ = crate::managed_worktree::rollback_unused_worktree(
+                    parent_ws,
+                    &provisioned.record,
+                    &provisioned.base_oid,
+                )
+                .await;
+            }
+            return Err(SessionError::BadRequest(
                 "Open a workspace before attaching images.",
-            ))?;
+            ));
+        };
         let image_id = id.clone();
-        let (bundle, namespace) = tokio::task::spawn_blocking(move || {
+        let published = tokio::task::spawn_blocking(move || {
             let bundle =
                 crate::image_context::ImageBundle::publish(&root, &image_id, validated_images)?;
             // A canceled request drops the unaccepted bundle before its lease.
             Ok::<_, std::io::Error>((bundle, image_namespace))
         })
-        .await
-        .map_err(|_| SessionError::Internal("Image storage failed"))?
-        .map_err(|_| SessionError::Internal("Cannot store private image context. Please retry."))?;
-        (Some(bundle), namespace)
+        .await;
+        match published {
+            Ok(Ok((bundle, namespace))) => (Some(bundle), namespace),
+            Ok(Err(_)) => {
+                if let (Some(parent_ws), Some(provisioned)) = (
+                    parent_workspace_path.as_deref(),
+                    provisioned_worktree.as_ref(),
+                ) {
+                    let _ = crate::managed_worktree::rollback_unused_worktree(
+                        parent_ws,
+                        &provisioned.record,
+                        &provisioned.base_oid,
+                    )
+                    .await;
+                }
+                return Err(SessionError::Internal(
+                    "Cannot store private image context. Please retry.",
+                ));
+            }
+            Err(_) => {
+                if let (Some(parent_ws), Some(provisioned)) = (
+                    parent_workspace_path.as_deref(),
+                    provisioned_worktree.as_ref(),
+                ) {
+                    let _ = crate::managed_worktree::rollback_unused_worktree(
+                        parent_ws,
+                        &provisioned.record,
+                        &provisioned.base_oid,
+                    )
+                    .await;
+                }
+                return Err(SessionError::Internal("Image storage failed"));
+            }
+        }
     } else {
         (None, image_namespace)
     };
     let mut image_bundle = bundle;
     #[cfg(all(windows, target_arch = "x86_64"))]
     let image_record_directory = if image_bundle.is_some() {
-        let root = workspace_metadata_root
+        let pinned = workspace_metadata_root
             .as_deref()
-            .ok_or(SessionError::Conflict)?;
-        Some(
-            crate::workspace_runtime::pin_sessions_for_create(root).map_err(|error| {
-                tracing::warn!(%error, "Image context session record directory unavailable");
-                SessionError::Conflict
-            })?,
-        )
+            .ok_or(SessionError::Conflict)
+            .and_then(|root| {
+                crate::workspace_runtime::pin_sessions_for_create(root).map_err(|error| {
+                    tracing::warn!(%error, "Image context session record directory unavailable");
+                    SessionError::Conflict
+                })
+            });
+        match pinned {
+            Ok(dir) => Some(dir),
+            Err(err) => {
+                if let (Some(parent_ws), Some(provisioned)) = (
+                    parent_workspace_path.as_deref(),
+                    provisioned_worktree.as_ref(),
+                ) {
+                    let _ = crate::managed_worktree::rollback_unused_worktree(
+                        parent_ws,
+                        &provisioned.record,
+                        &provisioned.base_oid,
+                    )
+                    .await;
+                }
+                return Err(err);
+            }
+        }
     } else {
         None
     };
@@ -7511,6 +7775,9 @@ async fn create_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
+    runtime.managed_worktree_root = provisioned_worktree
+        .as_ref()
+        .map(|provisioned| provisioned.record.root.clone());
     if let Some(harness) = session_harness {
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
@@ -7520,14 +7787,16 @@ async fn create_session_workflow(
                 None,
                 initial_prompt.as_deref(),
             );
-        runtime.worktree_instruction_request =
-            crate::runtime::worktree_instructions::LaunchRequest::new(
-                harness,
-                crate::runtime::worktree_instructions::InstructionIntent::NewSession,
-                integration_enabled,
-                &resolved_launch.command,
-                resolved_launch.model.as_deref(),
-            );
+        if provisioned_worktree.is_none() {
+            runtime.worktree_instruction_request =
+                crate::runtime::worktree_instructions::LaunchRequest::new(
+                    harness,
+                    crate::runtime::worktree_instructions::InstructionIntent::NewSession,
+                    integration_enabled,
+                    &resolved_launch.command,
+                    resolved_launch.model.as_deref(),
+                );
+        }
     }
     let run_generation = runtime.run_generation();
     let output_tx = runtime.output_tx.clone();
@@ -7535,165 +7804,232 @@ async fn create_session_workflow(
     // response and durable record share one snapshot. Preserve the existing
     // persistence destination if the workspace changed during detection,
     // rescanning that path and revalidating it before any session side effects.
-    let mut metadata_git_cwd = PathBuf::from(&info.cwd);
+    let mut metadata_git_cwd = if provisioned_worktree.is_some() {
+        parent_workspace_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&info.cwd))
+    } else {
+        PathBuf::from(&info.cwd)
+    };
     let mut meta_git_ctx = git_ctx;
-    let creation_workspace = loop {
-        let next_cwd = {
-            let workspace = state.workspace.lock().unwrap();
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            if let Some((_, lease)) = _image_namespace.as_ref() {
-                if workspace.as_ref().is_none_or(|ws| {
-                    ws.lease.as_ref().map(Arc::as_ptr) != lease.as_ref().map(Arc::as_ptr)
-                        || workspace_metadata_root.as_deref()
-                            != Some(ws.metadata.root_path().as_path())
-                }) {
-                    return Err(SessionError::Conflict);
+    let created_at = info.created_at.clone();
+    let mut startup_managed_rollback = None;
+    let (workspace_conflict, persist_error): (bool, Option<&'static str>) = {
+        let mut workspace_conflict = false;
+        let creation_workspace = loop {
+            let next_cwd = {
+                let workspace = state.workspace.lock().unwrap();
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if let Some((_, lease)) = _image_namespace.as_ref() {
+                    if workspace.as_ref().is_none_or(|ws| {
+                        ws.lease.as_ref().map(Arc::as_ptr) != lease.as_ref().map(Arc::as_ptr)
+                            || workspace_metadata_root.as_deref()
+                                != Some(ws.metadata.root_path().as_path())
+                    }) {
+                        workspace_conflict = true;
+                        break None;
+                    }
                 }
+                match workspace.as_ref() {
+                    Some(ws) if ws.path == metadata_git_cwd => break Some(workspace),
+                    _ if image_bundle.is_some() || provisioned_worktree.is_some() => {
+                        workspace_conflict = true;
+                        break None;
+                    }
+                    Some(ws) => ws.path.clone(),
+                    None => break Some(workspace),
+                }
+            };
+            meta_git_ctx = scan_git(next_cwd.clone()).await?;
+            metadata_git_cwd = next_cwd;
+        };
+        if workspace_conflict {
+            (true, None)
+        } else {
+            let creation_workspace = creation_workspace.expect("workspace guard present");
+            if let Some(ws) = creation_workspace.as_ref() {
+                runtime.bind_output_recency_store(ws.metadata.session_reader());
             }
-            match workspace.as_ref() {
-                Some(ws) if ws.path == metadata_git_cwd => break workspace,
-                _ if image_bundle.is_some() => return Err(SessionError::Conflict),
-                Some(ws) => ws.path.clone(),
-                None => break workspace,
+            state.sessions.lock().unwrap().insert(
+                id.clone(),
+                SessionHandle {
+                    info: info.clone(),
+                    active_work_hook: resolved_launch.active_work_hook,
+                    kill_tx: kill_tx.clone(),
+                    output_buffer: peon::RingBuffer::new(state.peon.config.max_lines),
+                    scan_buf: String::new(),
+                    pending_work_signal,
+                    runtime,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: crate::capacity_state::CapacityState::default(),
+                },
+            );
+
+            #[cfg(test)]
+            evaluation_close_tests::attach_creation(&state, &id);
+
+            let persist_error = if let Some(ref ws) = *creation_workspace {
+                let mut failed_message = None;
+                if let Some(provisioned) = provisioned_worktree.as_ref() {
+                    if let Err(error) = ws.metadata.organization.set_managed_worktree(
+                        &id,
+                        &created_at,
+                        provisioned.record.clone(),
+                    ) {
+                        tracing::error!(session_id = %id, %error, "managed worktree ownership persistence failed");
+                        failed_message = Some(
+                            "Cannot save managed worktree state. Check storage access and retry.",
+                        );
+                    } else {
+                        startup_managed_rollback = Some((
+                            ws.path.clone(),
+                            provisioned.record.clone(),
+                            provisioned.base_oid.clone(),
+                            ws.metadata.organization.clone(),
+                            created_at.clone(),
+                        ));
+                    }
+                }
+                if failed_message.is_none() {
+                    let record = metadata::SessionMetadata {
+                        worktree_binding: initial_worktree_binding.clone(),
+                        provenance: Default::default(),
+                        id: id.clone(),
+                        label: info.label.clone(),
+                        label_source: if initial_prompt_label.is_some() {
+                            metadata::LabelSource::InitialPrompt
+                        } else {
+                            metadata::LabelSource::Placeholder
+                        },
+                        label_from_initial_prompt: initial_prompt_label.is_some(),
+                        label_context_refined: false,
+                        workspace: ws.path.display().to_string(),
+                        task: String::new(),
+                        harness: resolved_launch
+                            .session_harness_id
+                            .clone()
+                            .unwrap_or_default(),
+                        model: resolved_launch.model.clone().unwrap_or_default(),
+                        cwd: info.cwd.clone(),
+                        status: "creating".into(),
+                        work_phase: "unknown".into(),
+                        lifecycle_phase: "creating".into(),
+                        lifecycle: "creating".into(),
+                        attention: None,
+                        plan_path: None,
+                        connectivity: "online".into(),
+                        terminal_outcome: None,
+                        startup_failure: None,
+                        pending_terminal_status: None,
+                        observed_status: None,
+                        ending_observed_status_snapshot: None,
+                        final_observed_status_snapshot: None,
+                        summary: None,
+                        next_action: None,
+                        needs_user_input: None,
+                        detected_question: None,
+                        suggested_options: None,
+                        blocker_description: None,
+                        failed_command: None,
+                        failed_test: None,
+                        capacity_hints: None,
+                        peon_last_inference: None,
+                        provider_id: resolved_launch.provider_id.clone(),
+                        provider_label: resolved_launch.provider_label.clone(),
+                        provider_model: None,
+                        provider_state: None,
+                        created_at: created_at.clone(),
+                        last_activity: created_at.clone(),
+                        last_output_at: None,
+                        metadata_source: "process".into(),
+                        metadata_confidence: 1.0,
+                        repo_root: meta_git_ctx.repo_root.clone(),
+                        branch: meta_git_ctx.branch.clone(),
+                        dirty: meta_git_ctx
+                            .unavailable_reason
+                            .is_none()
+                            .then_some(meta_git_ctx.dirty),
+                        changed_files: meta_git_ctx
+                            .unavailable_reason
+                            .is_none()
+                            .then_some(meta_git_ctx.changed_files),
+                        is_worktree: Some(meta_git_ctx.is_worktree),
+                        last_user_input: None,
+                        resume: info.resume.clone(),
+                        resume_options: vec![],
+                        harness_session_id_source: None,
+                        harness_session_id_confidence: None,
+                        harness_session_id_captured_at: None,
+                        resumed_from: info.resumed_from.clone(),
+                    };
+                    if let Err(error) = ws.metadata.try_write_session(&record) {
+                        tracing::error!(session_id = %id, %error, "new session persistence failed");
+                        if provisioned_worktree.is_some() {
+                            let _ = ws.metadata.organization.remove(&id);
+                        }
+                        failed_message =
+                            Some("Cannot save the new session. Check storage access and retry.");
+                    } else if let Some(bundle) = image_bundle.as_mut() {
+                        bundle.accept();
+                    }
+                }
+                failed_message
+            } else {
+                None
+            };
+            (false, persist_error)
+        }
+    };
+    if workspace_conflict {
+        if let (Some(parent_ws), Some(provisioned)) = (
+            parent_workspace_path.as_deref(),
+            provisioned_worktree.as_ref(),
+        ) {
+            let _ = crate::managed_worktree::rollback_unused_worktree(
+                parent_ws,
+                &provisioned.record,
+                &provisioned.base_oid,
+            )
+            .await;
+        }
+        return Err(SessionError::Conflict);
+    }
+    if let Some(error_message) = persist_error {
+        crate::runtime::session_runtime::close_runtime_generation(
+            &state,
+            &id,
+            Some(run_generation),
+        );
+        let retired = {
+            let mut sessions = state.sessions.lock().unwrap();
+            if sessions
+                .get(&id)
+                .is_some_and(|h| h.runtime.run_generation() == run_generation)
+            {
+                sessions.remove(&id)
+            } else {
+                None
             }
         };
-        meta_git_ctx = scan_git(next_cwd.clone()).await?;
-        metadata_git_cwd = next_cwd;
-    };
-    if let Some(ws) = creation_workspace.as_ref() {
-        runtime.bind_output_recency_store(ws.metadata.session_reader());
-    }
-    state.sessions.lock().unwrap().insert(
-        id.clone(),
-        SessionHandle {
-            info: info.clone(),
-            active_work_hook: resolved_launch.active_work_hook,
-            kill_tx: kill_tx.clone(),
-            output_buffer: peon::RingBuffer::new(state.peon.config.max_lines),
-            scan_buf: String::new(),
-            pending_work_signal,
-            runtime,
-            terminal_attached: false,
-            resume_in_progress: false,
-            capacity: crate::capacity_state::CapacityState::default(),
-        },
-    );
-
-    #[cfg(test)]
-    evaluation_close_tests::attach_creation(&state, &id);
-
-    // Persist the creating record before the PTY reader exists. The runtime
-    // promotes it to alive immediately after spawn, before it can classify
-    // output, so the first output cannot be lost between memory and metadata.
-    let created_at = info.created_at.clone();
-    {
-        if let Some(ref ws) = *creation_workspace {
-            let record = metadata::SessionMetadata {
-                worktree_binding: None,
-                provenance: Default::default(),
-                id: id.clone(),
-                label: info.label.clone(),
-                label_source: if initial_prompt_label.is_some() {
-                    metadata::LabelSource::InitialPrompt
-                } else {
-                    metadata::LabelSource::Placeholder
-                },
-                label_from_initial_prompt: initial_prompt_label.is_some(),
-                label_context_refined: false,
-                workspace: ws.path.display().to_string(),
-                task: String::new(),
-                harness: resolved_launch
-                    .session_harness_id
-                    .clone()
-                    .unwrap_or_default(),
-                model: resolved_launch.model.clone().unwrap_or_default(),
-                cwd: info.cwd.clone(),
-                status: "creating".into(),
-                work_phase: "unknown".into(),
-                lifecycle_phase: "creating".into(),
-                lifecycle: "creating".into(),
-                attention: None,
-                plan_path: None,
-                connectivity: "online".into(),
-                terminal_outcome: None,
-                startup_failure: None,
-                pending_terminal_status: None,
-                observed_status: None,
-                ending_observed_status_snapshot: None,
-                final_observed_status_snapshot: None,
-                summary: None,
-                next_action: None,
-                needs_user_input: None,
-                detected_question: None,
-                suggested_options: None,
-                blocker_description: None,
-                failed_command: None,
-                failed_test: None,
-                capacity_hints: None,
-                peon_last_inference: None,
-                provider_id: resolved_launch.provider_id.clone(),
-                provider_label: resolved_launch.provider_label.clone(),
-                provider_model: None,
-                provider_state: None,
-                created_at: created_at.clone(),
-                last_activity: created_at.clone(),
-                last_output_at: None,
-                metadata_source: "process".into(),
-                metadata_confidence: 1.0,
-                repo_root: meta_git_ctx.repo_root.clone(),
-                branch: meta_git_ctx.branch.clone(),
-                dirty: meta_git_ctx
-                    .unavailable_reason
-                    .is_none()
-                    .then_some(meta_git_ctx.dirty),
-                changed_files: meta_git_ctx
-                    .unavailable_reason
-                    .is_none()
-                    .then_some(meta_git_ctx.changed_files),
-                is_worktree: Some(meta_git_ctx.is_worktree),
-                last_user_input: None,
-                resume: info.resume.clone(),
-                resume_options: vec![],
-                harness_session_id_source: None,
-                harness_session_id_confidence: None,
-                harness_session_id_captured_at: None,
-                resumed_from: info.resumed_from.clone(),
-            };
-            if let Err(error) = ws.metadata.try_write_session(&record) {
-                tracing::error!(session_id = %id, %error, "new session persistence failed");
-                drop(creation_workspace);
-                crate::runtime::session_runtime::close_runtime_generation(
-                    &state,
-                    &id,
-                    Some(run_generation),
-                );
-                let retired = {
-                    let mut sessions = state.sessions.lock().unwrap();
-                    if sessions
-                        .get(&id)
-                        .is_some_and(|h| h.runtime.run_generation() == run_generation)
-                    {
-                        sessions.remove(&id)
-                    } else {
-                        None
-                    }
-                };
-                drop(retired);
-                return Err(SessionError::Internal(
-                    "Cannot save the new session. Check storage access and retry.",
-                ));
-            }
-            if let Some(bundle) = image_bundle.as_mut() {
-                bundle.accept();
-            }
+        drop(retired);
+        if let (Some(parent_ws), Some(provisioned)) = (
+            parent_workspace_path.as_deref(),
+            provisioned_worktree.as_ref(),
+        ) {
+            let _ = crate::managed_worktree::rollback_unused_worktree(
+                parent_ws,
+                &provisioned.record,
+                &provisioned.base_oid,
+            )
+            .await;
         }
+        return Err(SessionError::Internal(error_message));
     }
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     let image_fixture = crate::image_context::capture_windows_image_fixture();
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     drop(image_bundle);
-
-    drop(creation_workspace);
     #[cfg(all(windows, target_arch = "x86_64"))]
     drop((image_record_directory, _image_namespace));
     crate::session_projection::SessionProjection::new(state.clone())
@@ -7716,6 +8052,9 @@ async fn create_session_workflow(
     let startup_id = id.clone();
     let startup_harness_id = resolved_launch.session_harness_id.clone();
     let startup_executable = command.program.clone();
+    let startup_managed_root = provisioned_worktree
+        .as_ref()
+        .map(|provisioned| provisioned.record.root.clone());
     let runtime_future = crate::runtime::session_runtime::start_session_runtime(
         startup_state.clone(),
         startup_id.clone(),
@@ -7741,6 +8080,7 @@ async fn create_session_workflow(
                 startup_harness_id.as_deref(),
                 &startup_executable,
                 None,
+                startup_managed_root.as_deref().map(Path::new),
             ) {
                 Ok(()) => {
                     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -7796,14 +8136,71 @@ async fn create_session_workflow(
             }
             Err(error) => {
                 tracing::error!(session_id = %startup_id, %error, "failed to start session runtime");
-                let _ = publish_startup_failure(
-                    startup_state,
-                    startup_id,
+                let failure_result = publish_startup_failure(
+                    startup_state.clone(),
+                    startup_id.clone(),
                     run_generation,
                     error,
                     crate::startup_failure::StartupOperation::Launch,
                 )
                 .await;
+                if matches!(failure_result, SessionError::StartupFailed(_)) {
+                    if let Some((parent_ws, wt_record, base_oid, org_store, created_at)) =
+                        startup_managed_rollback
+                    {
+                        if let Some(_reservation) = org_store.reserve(&startup_id) {
+                            let peer_in_use = {
+                                let _projection = startup_state.projection_lock.lock().unwrap();
+                                let sessions = startup_state.sessions.lock().unwrap();
+                                let session_pids = startup_state.session_pids.lock().unwrap();
+                                let reported_cwds = startup_state.peon.reported_cwd.read().unwrap();
+                                crate::managed_worktree::other_live_session_uses_worktree(
+                                    &startup_id,
+                                    Path::new(&wt_record.root),
+                                    &sessions,
+                                    &session_pids,
+                                    &reported_cwds,
+                                )
+                            };
+                            if !peer_in_use {
+                                let outcome = crate::managed_worktree::rollback_unused_worktree(
+                                    &parent_ws, &wt_record, &base_oid,
+                                )
+                                .await;
+                                let _projection = startup_state.projection_lock.lock().unwrap();
+                                let still_owned = {
+                                    let ws_guard = startup_state.workspace.lock().unwrap();
+                                    ws_guard.as_ref().is_some_and(|ws| {
+                                        Arc::ptr_eq(&ws.metadata.organization, &org_store)
+                                            && ws
+                                                .metadata
+                                                .try_read_revisioned_session(&startup_id)
+                                                .ok()
+                                                .flatten()
+                                                .is_some_and(|r| {
+                                                    r.metadata.created_at == created_at
+                                                })
+                                    })
+                                };
+                                if still_owned {
+                                    if let Err(err) = org_store.update_managed_worktree_cleanup(
+                                        &startup_id,
+                                        &created_at,
+                                        outcome.status(),
+                                        outcome.note(),
+                                    ) {
+                                        tracing::warn!(
+                                            session_id = %startup_id,
+                                            %err,
+                                            "failed to persist managed worktree rollback state after startup failure"
+                                        );
+                                    }
+                                    startup_state.updates.sessions_changed();
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     });
@@ -7875,6 +8272,7 @@ mod tests {
             harness_id: Some("antigravity".into()),
             model: None,
             initial_prompt: None,
+            ..Default::default()
         };
         let prompt = "--Explain why \"quoted text\" works.\nThen show an example.";
         let mut launch = resolve_session_launch(&registry, &request, "/repo".into());
@@ -7898,6 +8296,7 @@ mod tests {
             harness_id: Some("antigravity".into()),
             model: Some("gemini-4-neon-high".into()),
             initial_prompt: None,
+            ..Default::default()
         };
         let mut launch_with_model = resolve_session_launch(&registry, &with_model, "/repo".into());
         assert_eq!(
@@ -7951,6 +8350,7 @@ mod tests {
             harness_id: Some("codex".into()),
             model: Some("gpt-test".into()),
             initial_prompt: None,
+            ..Default::default()
         };
         let mut launch = resolve_session_launch(&registry, &request, "/tmp".into());
         let options = vec![crate::providers::ProviderModelOption {
@@ -8001,6 +8401,7 @@ mod tests {
             harness_id: Some("opencode".into()),
             model: None,
             initial_prompt: Some("Investigate Git scan responsiveness".into()),
+            ..Default::default()
         }
     }
 
@@ -12242,6 +12643,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             })
             .await
             .unwrap();

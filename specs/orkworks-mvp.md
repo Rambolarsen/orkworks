@@ -67,17 +67,16 @@ OrkWorks should not own by default:
 
 - git workflow
 - branch strategy
-- worktree creation
 - merging
 - rebasing
 - resetting
 - stashing
-- cleanup of branches/worktrees
+- branch deletion or force-discarding uncommitted worktree changes
 - task decomposition
 - automatic terminal input, except the explicit user-approved session-plan review prompt defined in `specs/session-plan-review.md`
 - automatic command approval
 
-Workflow actions may be added later as explicit opt-in conveniences, but they are not part of the initial MVP.
+Workflow actions may be added later as explicit opt-in conveniences, such as the opt-in launch-time managed worktree convenience accepted in [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md) ([#2306](https://github.com/Rambolarsen/orkworks/issues/2306)).
 
 ## Git and Worktree Context
 
@@ -138,18 +137,34 @@ This looks like a risky implementation task. A separate worktree may be safer.
 
 The user, repo skill, harness, or existing workflow decides whether to create a worktree.
 
-OrkWorks should not create, delete, merge, rebase, reset, or clean up worktrees in the MVP.
-The proposed [ordinary-child orchestration extension](taskmaster.md#proposed-ordinary-child-orchestration-extension)
-is a narrow opt-in exception, tracked by
-[#610](https://github.com/Rambolarsen/orkworks/issues/610). Its scope alignment
-was accepted in PR #747; detailed contract review, capability evidence and
-scoped implementation approval remain required before runtime work. One UI-created
-parent run coordinates separate exactly approved research/execution plans;
-completion of research permits synthesis, not execution launches. An exact
-immutable plan approval is required before provisioning branches/worktrees or
-launching declared children through the existing sidecar. Independent chains
-use separate worktrees; sequential reuse within one plan requires an ended
-predecessor and the user's explicit quiescence acknowledgement.
+By default, OrkWorks observes Git context without mutating the repository or
+switching branches in the primary checkout. Two narrow opt-in exceptions exist:
+
+1. **Opt-in launch-time managed worktree for new agent sessions**
+   ([ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md),
+   tracked by [#2306](https://github.com/Rambolarsen/orkworks/issues/2306),
+   owner-approved on 2026-11-28): in a non-bare Git workspace with at least one
+   commit, the user may explicitly opt into **New worktree** (always defaulting
+   to **Current workspace**) from the New Agent Session composer, choosing a
+   strictly local or remote-tracking base branch without running `git fetch`.
+   OrkWorks provisions the worktree strictly under
+   `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/`, reconciles enabled
+   workspace hooks safely without editing tracked files or writing unignored
+   files, exports `ORKWORKS_MANAGED_WORKTREE=1` with a pinned `worktreeBinding`,
+   and performs fail-closed clean-only worktree removal (never `--force`, never
+   deleting branches) on Archive or Delete while preserving and flagging dirty
+   worktrees for revisit.
+2. The proposed [ordinary-child orchestration extension](taskmaster.md#proposed-ordinary-child-orchestration-extension)
+   is a separate opt-in exception, tracked by
+   [#610](https://github.com/Rambolarsen/orkworks/issues/610). Its scope alignment
+   was accepted in PR #747; detailed contract review, capability evidence and
+   scoped implementation approval remain required before runtime work. One UI-created
+   parent run coordinates separate exactly approved research/execution plans;
+   completion of research permits synthesis, not execution launches. An exact
+   immutable plan approval is required before provisioning branches/worktrees or
+   launching declared children through the existing sidecar. Independent chains
+   use separate worktrees; sequential reuse within one plan requires an ended
+   predecessor and the user's explicit quiescence acknowledgement.
 
 Each child task has one attempt. OrkWorks does not transfer code, commit, merge,
 rebase, push, change existing branches or delete branches. Child edits remain

@@ -21,6 +21,22 @@ automatically; no session starts until you choose **Start session**. **Cancel** 
 to the previous view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
 
+In current source builds, Git workspaces with at least one commit also show a
+**Current workspace** / **New worktree** toggle in the composer. It always
+defaults to **Current workspace** (never remembered across opens) and is hidden
+for non-Git or bare workspaces (unborn repositories explain that an initial
+commit is needed first). Choosing **New worktree** reveals a local **Base
+branch** selector (pre-selected to the repository's default branch such as
+`origin/HEAD`, `origin/main`, or `main`, falling back to the current branch;
+OrkWorks never runs `git fetch` or switches branches in your primary
+checkout). Starting the session creates an isolated Git worktree under
+`~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
+`orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
+worktree, and reconciles gitignored workspace hook files when safe (degrading
+with a non-fatal notice rather than editing tracked hook files or creating
+unignored files). Published installers may not include opt-in worktree launch
+yet.
+
 In current source builds, Claude Code's model dropdown shows the main model
 aliases first. Choose **More options…** to reveal explicit versions, long-context
 variants and special modes, or **Custom model…** to enter a model ID. A saved
@@ -142,6 +158,18 @@ are automatically marked as Favorites on upgrade) and archived sessions with
 dirty managed worktrees are protected from automatic warnings, auto-archive,
 and auto-delete. Unfavoriting an already-Archived session resets its archive
 timestamp so it receives a fresh full deletion grace window.
+
+In current source builds, archiving or deleting a session created with **New
+worktree** removes its managed worktree only when the worktree is clean and no
+other live session is using it; its Git branch is always preserved in the
+repository. If the managed worktree has uncommitted changes (including untracked
+files, `.env` files, or edited hook files) or removal fails, OrkWorks keeps the
+worktree on disk, flags the session row as **Dirty worktree** or **Worktree
+cleanup failed**, and offers **Open in VS Code**, **Changes**, **Restore to
+Closed**, and **Remove worktree** retry actions in Details (for Delete, a toast
+reports the preserved worktree path). Once a managed worktree is removed on
+archive, Resume, Changes, and Review fail closed while noting the preserved Git
+branch. Published installers may not include managed-worktree cleanup yet.
 
 Choose **Restore to Closed** before resuming an Archived session. Restoring
 does not start a process; it moves the session back to Closed with a fresh

@@ -347,6 +347,26 @@ impl ProbeService {
         policy: ProbePolicy,
         timeout: Duration,
     ) -> Result<CapturedOutput, ProbeError> {
+        let (output, _) = self.run_inner(command, policy, timeout, false).await?;
+        Ok(output)
+    }
+
+    pub(crate) async fn run_allowing_failure(
+        &self,
+        command: &mut Command,
+        policy: ProbePolicy,
+        timeout: Duration,
+    ) -> Result<(CapturedOutput, bool), ProbeError> {
+        self.run_inner(command, policy, timeout, true).await
+    }
+
+    async fn run_inner(
+        &self,
+        command: &mut Command,
+        policy: ProbePolicy,
+        timeout: Duration,
+        capture_exit_status: bool,
+    ) -> Result<(CapturedOutput, bool), ProbeError> {
         let deadline = tokio::time::Instant::now() + timeout;
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(ProbeError::Closed);
@@ -459,7 +479,8 @@ impl ProbeService {
                 capture_stream(&mut stdout, policy),
                 capture_stream(&mut stderr, policy)
             )?;
-            if policy.require_success {
+            let mut exited_ok = true;
+            if policy.require_success || capture_exit_status {
                 loop {
                     let exited = owner
                         .lock()
@@ -467,16 +488,28 @@ impl ProbeService {
                         .peek_exit()
                         .map_err(|_| ProbeError::CleanupUnconfirmed)?;
                     match exited {
-                        Some(true) => break,
-                        Some(false) => return Err(ProbeError::Unsuccessful),
+                        Some(true) => {
+                            exited_ok = true;
+                            break;
+                        }
+                        Some(false) => {
+                            if capture_exit_status {
+                                exited_ok = false;
+                                break;
+                            }
+                            return Err(ProbeError::Unsuccessful);
+                        }
                         None => tokio::time::sleep(POLL).await,
                     }
                 }
             }
-            Ok(CapturedOutput {
-                stdout: out,
-                stderr: err,
-            })
+            Ok((
+                CapturedOutput {
+                    stdout: out,
+                    stderr: err,
+                },
+                exited_ok,
+            ))
         };
         let result = tokio::select! {
             biased;
@@ -579,6 +612,19 @@ pub(crate) async fn run(
         .as_ref()
         .map_err(|_| ProbeError::Setup)?
         .run(command, policy, timeout)
+        .await
+}
+
+pub(crate) async fn run_allowing_failure(
+    command: &mut Command,
+    policy: ProbePolicy,
+    timeout: Duration,
+) -> Result<(CapturedOutput, bool), ProbeError> {
+    SERVICE
+        .get_or_init(|| ProbeService::new().map_err(|_| ()))
+        .as_ref()
+        .map_err(|_| ProbeError::Setup)?
+        .run_allowing_failure(command, policy, timeout)
         .await
 }
 pub(crate) async fn shutdown() {

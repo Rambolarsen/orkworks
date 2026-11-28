@@ -284,6 +284,31 @@ pub(crate) async fn set_active_session(
     }
 }
 
+pub(crate) async fn get_workspace_git_branches(
+    State(state): State<Arc<AppState>>,
+) -> axum::response::Response {
+    let workspace_path = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|ws| ws.path.clone());
+    let Some(workspace_path) = workspace_path else {
+        return axum::http::StatusCode::CONFLICT.into_response();
+    };
+    match tokio::task::spawn_blocking(move || {
+        crate::managed_worktree::list_workspace_branches(&workspace_path)
+    })
+    .await
+    {
+        Ok(branches) => Json(branches).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "workspace git branch listing task failed");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 pub(crate) async fn set_active_harnesses(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActiveHarnessesRequest>,
@@ -334,7 +359,9 @@ pub(crate) async fn create_session(
     headers: HeaderMap,
     Json(req): Json<CreateSessionRequest>,
 ) -> axum::response::Response {
-    if !req.initial_images.is_empty() {
+    if !req.initial_images.is_empty()
+        || req.worktree_mode == Some(crate::session_application::WorktreeMode::New)
+    {
         if let Err(status) = authorize_plan_request(&headers) {
             return status.into_response();
         }
@@ -348,6 +375,8 @@ pub(crate) async fn create_session(
             harness_id: req.harness_id,
             model: req.model,
             initial_prompt: req.initial_prompt,
+            worktree_mode: req.worktree_mode,
+            base_ref: req.base_ref,
         })
         .await
         .map(|mut info| {
@@ -515,6 +544,30 @@ pub(crate) async fn delete_session(
         .unwrap_or_else(application_error_response)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RemoveManagedWorktreeRequest {
+    pub(crate) token: String,
+}
+
+pub(crate) async fn remove_managed_worktree(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<RemoveManagedWorktreeRequest>,
+) -> Response {
+    if let Err(status) = authorize_plan_request(&headers) {
+        return status.into_response();
+    }
+    match SessionApplication::new(state)
+        .remove_managed_worktree(&id, &request.token)
+        .await
+    {
+        Ok(projection) => Json(projection).into_response(),
+        Err(error) => application_error_response(error),
+    }
+}
+
 pub(crate) async fn session_action(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -524,8 +577,17 @@ pub(crate) async fn session_action(
         .session_action(&id, request)
         .await
     {
-        Ok(Some(projection)) => Json(projection).into_response(),
-        Ok(None) => axum::http::StatusCode::OK.into_response(),
+        Ok(crate::session_application::session_actions::SessionActionOutcome::Projection(
+            projection,
+        )) => Json(projection).into_response(),
+        Ok(
+            crate::session_application::session_actions::SessionActionOutcome::PreservedWorktree(
+                notice,
+            ),
+        ) => Json(notice).into_response(),
+        Ok(crate::session_application::session_actions::SessionActionOutcome::Empty) => {
+            axum::http::StatusCode::OK.into_response()
+        }
         Err(error) => application_error_response(error),
     }
 }
@@ -553,6 +615,9 @@ pub(super) fn application_error_response(
         crate::session_application::SessionError::BadRequest(message) => {
             (axum::http::StatusCode::BAD_REQUEST, message).into_response()
         }
+        crate::session_application::SessionError::BadRequestOwned(message) => {
+            (axum::http::StatusCode::BAD_REQUEST, message).into_response()
+        }
         crate::session_application::SessionError::EmptyBadRequest => {
             axum::http::StatusCode::BAD_REQUEST.into_response()
         }
@@ -563,6 +628,9 @@ pub(super) fn application_error_response(
             axum::http::StatusCode::CONFLICT.into_response()
         }
         crate::session_application::SessionError::ConflictWithMessage(message) => {
+            (axum::http::StatusCode::CONFLICT, message).into_response()
+        }
+        crate::session_application::SessionError::ConflictOwned(message) => {
             (axum::http::StatusCode::CONFLICT, message).into_response()
         }
         crate::session_application::SessionError::NotFound => {
@@ -713,6 +781,10 @@ pub(crate) struct CreateSessionRequest {
     pub(crate) reasoning_effort: Option<String>,
     #[serde(rename = "initialPrompt", default)]
     pub(crate) initial_prompt: Option<String>,
+    #[serde(rename = "worktreeMode", default)]
+    pub(crate) worktree_mode: Option<crate::session_application::WorktreeMode>,
+    #[serde(rename = "baseRef", default)]
+    pub(crate) base_ref: Option<String>,
 }
 
 #[cfg(test)]
@@ -6560,6 +6632,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -6704,6 +6777,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -6773,6 +6847,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -6862,6 +6937,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -6929,6 +7005,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -6991,6 +7068,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: Some("fix the login redirect bug".into()),
+                ..Default::default()
             }),
         )
         .await
@@ -7046,6 +7124,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: Some("shared startup context".into()),
+                ..Default::default()
             }),
         )
         .await
@@ -7113,6 +7192,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: Some(prompt.clone()),
+                ..Default::default()
             }),
         )
         .await
@@ -7152,6 +7232,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: Some("y".into()),
+                ..Default::default()
             }),
         )
         .await
@@ -9388,6 +9469,7 @@ mod tests {
                 harness_id: Some("codex".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             },
             "/repo".into(),
         );
@@ -9410,6 +9492,7 @@ mod tests {
                 harness_id: Some("gemini".into()),
                 model: None,
                 initial_prompt: Some("do not send this to a shell".into()),
+                ..Default::default()
             }),
         )
         .await
@@ -9469,6 +9552,7 @@ mod tests {
                 harness_id: Some("generic-shell".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -9523,6 +9607,7 @@ mod tests {
                 harness_id: Some("opencode".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             }),
         )
         .await
@@ -9554,6 +9639,7 @@ mod tests {
                 harness_id: Some("opencode".into()),
                 model: None,
                 initial_prompt: None,
+                ..Default::default()
             },
             "/repo".into(),
         );
@@ -9579,6 +9665,7 @@ mod tests {
                 harness_id: Some("opencode".into()),
                 model: Some("qwen2.5-coder:latest".into()),
                 initial_prompt: None,
+                ..Default::default()
             },
             "/repo".into(),
         );
@@ -9600,6 +9687,7 @@ mod tests {
                 harness_id: Some("codex".into()),
                 model: Some("gpt-5".into()),
                 initial_prompt: None,
+                ..Default::default()
             },
             "/repo".into(),
         );

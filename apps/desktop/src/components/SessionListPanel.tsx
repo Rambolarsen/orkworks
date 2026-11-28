@@ -91,6 +91,8 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     a.lifecycle === b.lifecycle &&
     a.sessionState === b.sessionState &&
     a.favorited === b.favorited &&
+    a.managedWorktree?.cleanupStatus === b.managedWorktree?.cleanupStatus &&
+    a.managedWorktree?.cleanupNote === b.managedWorktree?.cleanupNote &&
     a.terminalOutcome === b.terminalOutcome &&
     a.attention === b.attention &&
     a.usageLimitInherited === b.usageLimitInherited &&
@@ -188,6 +190,24 @@ const SessionListRow = memo(function SessionListRow({
             >
               <Clock size={11} aria-hidden="true" />
               {archiveCountdown}
+            </span>
+          )}
+          {s.managedWorktree?.cleanupStatus === "retained_dirty" && (
+            <span
+              className="session-row-worktree-warning"
+              data-managed-worktree-badge="retained_dirty"
+              title={s.managedWorktree.cleanupNote || `Managed worktree at ${s.managedWorktree.root} has uncommitted changes`}
+            >
+              Dirty worktree
+            </span>
+          )}
+          {s.managedWorktree?.cleanupStatus === "removal_failed" && (
+            <span
+              className="session-row-worktree-warning session-row-worktree-warning--error"
+              data-managed-worktree-badge="removal_failed"
+              title={s.managedWorktree.cleanupNote || `Could not remove managed worktree at ${s.managedWorktree.root}`}
+            >
+              Worktree cleanup failed
             </span>
           )}
           <span className="session-row-meta">
@@ -300,7 +320,12 @@ function SessionListPanel({
     actionInvoker.current = menu?.invoker ?? null;
     dismissMenu();
     if (action === "resume") { onResumeSession?.(target.id); return; }
-    if (action === "delete" && !window.confirm(`Permanently delete ${target.favorited ? "favorited session " : ""}“${target.label}”? ${target.favorited ? "This session is marked as a Favorite. " : ""}${target.sessionState === "active" ? "The session will be closed first. " : ""}The session record, events, and saved terminal scrollback cannot be restored. The coding tool's native saved session is retained. The Git worktree is retained.`)) return;
+    if (action === "delete") {
+      const worktreeNote = target.managedWorktree && target.managedWorktree.cleanupStatus !== "removed"
+        ? `If the managed worktree at ${target.managedWorktree.root} is clean, OrkWorks will remove it while preserving branch ${target.managedWorktree.branch}. Any uncommitted changes in that managed worktree will not be deleted and will remain on disk.`
+        : "The Git worktree is retained.";
+      if (!window.confirm(`Permanently delete ${target.favorited ? "favorited session " : ""}“${target.label}”? ${target.favorited ? "This session is marked as a Favorite. " : ""}${target.sessionState === "active" ? "The session will be closed first. " : ""}The session record, events, and saved terminal scrollback cannot be restored. The coding tool's native saved session is retained. ${worktreeNote}`)) return;
+    }
     const generation = workspaceGeneration.current;
     setPending(current => new Map(current).set(target.id, action));
     try { await onSessionAction?.(target.id, action, target.sessionActionToken); }

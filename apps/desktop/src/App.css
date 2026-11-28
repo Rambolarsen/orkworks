@@ -3763,3 +3763,158 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.new-session-worktree {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.new-session-worktree-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+
+.new-session-worktree-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.new-session-worktree-option--active {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.new-session-worktree-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.new-session-base-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.new-session-base-ref-select {
+  max-width: 240px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.new-session-worktree-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.session-row-worktree-warning {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--state-warn);
+  background: var(--state-warn-bg);
+}
+
+.session-row-worktree-warning--error {
+  color: var(--state-error);
+  background: color-mix(in srgb, var(--state-error) 12%, transparent);
+}
+
+.managed-worktree-banner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.managed-worktree-banner--warning {
+  border-color: color-mix(in srgb, var(--state-warn) 45%, var(--border-default));
+  background: color-mix(in srgb, var(--state-warn) 8%, var(--surface-1));
+}
+
+.managed-worktree-banner--error {
+  border-color: color-mix(in srgb, var(--state-error) 45%, var(--border-default));
+  background: color-mix(in srgb, var(--state-error) 8%, var(--surface-1));
+}
+
+.managed-worktree-banner--removed {
+  background: var(--surface-2);
+}
+
+.managed-worktree-banner-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+}
+
+.managed-worktree-banner-copy,
+.managed-worktree-banner-meta {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.managed-worktree-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.managed-worktree-banner-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.managed-worktree-banner-actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.managed-worktree-hook-note {
+  padding: 8px 10px;
+  border-left: 2px solid var(--state-warn);
+  border-radius: 4px;
+  background: var(--state-warn-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
