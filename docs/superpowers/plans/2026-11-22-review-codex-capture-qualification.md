@@ -34,7 +34,7 @@ needs its bounded executable plan and issue when its prerequisites are proven.
 
 ## Qualification sequence after approval
 
-1. **Bounded resource observation proof.** Own a focused private observer slice
+1. **Bounded resource observation proof.** *(Qualified on macOS 26.6.2 arm64 — dormant: [#1981](https://github.com/Rambolarsen/orkworks/issues/1981) closed via [ADR 0122](../../adr/0122-startup-sealed-codex-custody.md) and [#2301](https://github.com/Rambolarsen/orkworks/pull/2301); [#2304](https://github.com/Rambolarsen/orkworks/issues/2304) closed via [the five-resource observer plan](2026-11-28-review-codex-five-resource-observer.md) and [#2310](https://github.com/Rambolarsen/orkworks/pull/2310).)* Own a focused private observer slice
    adjacent to the integration source, with Unix/macOS private worker transport
    and synthetic temporary roots. Before implementation, finalize the fixed
    descriptor/result contract and lifecycle under a bounded plan. First close
@@ -48,7 +48,7 @@ needs its bounded executable plan and issue when its prerequisites are proven.
    cleanup. Exercise real macOS arm64 file/descriptor/stall behavior; no installed
    user hooks/native Codex invocation. Keep producer imports disabled. Synthetic
    logical receipts alone cannot pass the physical gate.
-2. **Controlled mutation coverage.** Audit actual callers of HarnessStore
+2. **Controlled mutation coverage.** *(Governed by [the Stage 2 mutation-enrollment plan](2026-11-28-review-codex-mutation-enrollment.md) under [#2317](https://github.com/Rambolarsen/orkworks/issues/2317).)* Audit actual callers of HarnessStore
    mutation/startup/recovery, workspace active selection, Codex OwnedAction,
    reporter-asset writers and hook observation writes/clears, plus owner/build/
    home/native-evidence replacement. Name each first effect and existing lane,
