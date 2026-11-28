@@ -75,6 +75,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     prev.menuOpen !== next.menuOpen ||
     prev.harnesses !== next.harnesses ||
     prev.activityTime !== next.activityTime ||
+    prev.archiveCountdown !== next.archiveCountdown ||
     prev.itemRefs !== next.itemRefs ||
     prev.onSelect !== next.onSelect ||
     prev.onOpenMenu !== next.onOpenMenu
@@ -89,6 +90,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     a.label === b.label &&
     a.lifecycle === b.lifecycle &&
     a.sessionState === b.sessionState &&
+    a.favorited === b.favorited &&
     a.terminalOutcome === b.terminalOutcome &&
     a.attention === b.attention &&
     a.usageLimitInherited === b.usageLimitInherited &&
