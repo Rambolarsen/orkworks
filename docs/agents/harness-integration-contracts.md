@@ -206,8 +206,11 @@ runtime emits a valid Codex state, its terminal status replaces hook attention;
 the hook mappings below then apply only to legacy non-emitting runtimes.
 Working, blocked permission/question/auth, idle/done and error map to Working,
 Needs You, Idle and Failed. Clear/unknown withdraws only this source's own
-attention. The bounded parser supports chunked ST/BEL frames and ignores
-foreign/malformed output. It does not consume replayed history.
+attention. Blocked `kind=permission` and `kind=question` additionally project
+live-only `attentionReason` (`"approval"` / `"question"`), while `kind=auth` and
+legacy non-OSC Codex hooks retain generic Needs You. The bounded parser supports
+chunked ST/BEL frames and ignores foreign/malformed output. It does not consume
+replayed history.
 
 This is best-effort UI evidence at `backend_inference` priority with
 `codex_terminal` origin. Explicit user/agent attention is never overwritten;
@@ -220,7 +223,9 @@ for the live evidence and accepted missed/spoofed-frame limitations.
 ### Antigravity terminal status
 
 Current source enables a separate Antigravity OSC 7501 profile for exactly
-**CLI 1.5.16, 1.5.17 and 1.5.18 on macOS arm64**, using the shared bounded live-PTY parser.
+**CLI 1.5.16, 1.5.17 and 1.5.18 on macOS arm64**, using the shared bounded live-PTY parser
+(and projecting the same live-only `attentionReason` `"approval"` / `"question"` values for
+blocked `kind=permission` / `kind=question`, while keeping `kind=auth` generic).
 The owner accepted narrowed coverage for 1.5.16/1.5.17 on 2026-11-26 and 1.5.18
 on 2026-11-27. The [native evidence and acceptance record](../validation/antigravity-native-status.md#owner-accepted-1518-source-activation-2026-11-27)
 retains question answering/cancellation, explicit native No rejection and one

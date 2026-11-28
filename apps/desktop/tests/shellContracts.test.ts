@@ -311,7 +311,7 @@ test("SessionDetailPanel keeps the normal status variant", () => {
     "utf8",
   );
 
-  assert.match(source, /<StatusIndicator tone=\{tone\} label=\{attentionLabel\(attn\)\} \/>/);
+  assert.match(source, /<StatusIndicator tone=\{tone\} label=\{attentionAccessibleLabel\(attn, waitReason\)\} \/>/);
   assert.doesNotMatch(source, /<StatusIndicator[^>]*variant=/);
 });
 
@@ -399,7 +399,8 @@ test("session list routes attention through the labels module instead of raw enu
     "utf8",
   );
 
-  assert.match(source, /attentionLabel/);
+  assert.match(source, /attentionRowLabel/);
+  assert.match(source, /attentionAccessibleLabel/);
   assert.match(source, /attentionTone/);
   assert.match(source, /import StatusIndicator from "\.\/StatusIndicator"/);
   // The row uses data-attention to drive border/icon color, never inline hex.

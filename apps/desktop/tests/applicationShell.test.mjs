@@ -652,6 +652,54 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-bug-report-copy-error]")?.textContent.includes("Could not copy automatically")');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'session-attention-reason') {
+        await evaluate(`
+          fixture.setSessionOverrides({
+            coding: { attention: "needs_you", attentionReason: "approval" },
+            other: { attention: "needs_you", attentionReason: "question" },
+          });
+        `);
+        await waitFor('document.querySelector("[data-session-id=coding] .session-row-attention")?.textContent === "Needs approval"');
+        await waitFor('document.querySelector("[data-session-id=other] .session-row-attention")?.textContent === "Question"');
+        assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .status-indicator").getAttribute("aria-label")'), 'Needs you — approval');
+        assert.equal(await evaluate('document.querySelector("[data-session-id=other] .status-indicator").getAttribute("aria-label")'), 'Needs you — question');
+        assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .session-row-attention").getAttribute("title")'), 'Needs you — awaiting approval');
+        assert.equal(await evaluate('document.querySelector("[data-session-id=other] .session-row-attention").getAttribute("title")'), 'Needs you — awaiting answer');
+
+        // Open Actions, distinguish both waits, and navigate directly to other's live terminal without writing to PTY.
+        await click('actions');
+        await waitFor('document.querySelector("[data-action-key=\\"session:other\\"]")');
+        assert.match(await evaluate('document.querySelector("[data-action-key=\\"session:coding\\"] .actions-row-source").textContent'), /Session · Needs approval/);
+        assert.match(await evaluate('document.querySelector("[data-action-key=\\"session:other\\"] .actions-row-source").textContent'), /Session · Question/);
+        await evaluate('document.querySelector("[data-action-key=\\"session:other\\"]").click()');
+        await waitFor('document.querySelector("[data-open-live-terminal]")');
+        assert.equal(await evaluate('document.querySelector(".actions-detail-source").textContent'), 'Session · Needs you · Question');
+        await evaluate('document.querySelector("[data-open-live-terminal]").click()');
+        await waitFor('fixture.activeSessionId === "other"');
+        await waitFor('document.querySelector("[data-shell-region=terminal]")');
+        assert.deepEqual(await evaluate('fixture.input'), [], 'navigating to a waiting session must never send PTY input');
+
+        // Inspect Details for other -> Question badge and contextual cue; then resolve and replace waits on the same session.
+        await click('details');
+        await waitFor('document.querySelector(".session-info summary")');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.includes("Needs you · Question")');
+        assert.match(await evaluate('document.querySelector(".session-detail").textContent'), /Answer in the terminal to continue\./);
+
+        await evaluate('fixture.setSessionOverrides({ coding: { attention: "working" }, other: { attention: "working" } })');
+        await waitFor('!document.querySelector("[data-session-id=other] .session-row-attention")');
+        await evaluate('fixture.setSessionOverrides({ coding: { attention: "working" }, other: { attention: "needs_you", attentionReason: "approval" } })');
+        await waitFor('document.querySelector("[data-session-id=other] .session-row-attention")?.textContent === "Needs approval"');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.includes("Needs you · Approval")');
+        assert.match(await evaluate('document.querySelector(".session-detail").textContent'), /Approve or reject in the terminal to continue\./);
+
+        // Generic wait on the same session clears prior reason cleanly.
+        await evaluate('fixture.setSessionOverrides({ coding: { attention: "working" }, other: { attention: "needs_you" } })');
+        await waitFor('document.querySelector("[data-session-id=other] .session-row-attention")?.textContent === "Needs you"');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.trim() === "Needs you"');
+        assert.deepEqual(await evaluate('fixture.input'), []);
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'session-title') {
         await click('details');
         await evaluate('document.querySelector(".session-info summary").click()');
@@ -3463,7 +3511,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -3839,7 +3887,7 @@ if (process.versions.electron) {
           function Preferences() {const prefs=useShellPreferences();return <ShellPreferencesNotice {...prefs} onCommand={command=>{fixture.noticeCommands.push(command);void prefs.reset()}}/>;}
           function PreferencesHarness() {const [generation,setGeneration]=useState(0);fixture.remountPreferences=()=>setGeneration(n=>n+1);return <Preferences key={generation}/>;}
           function Harness() {
-            const [sessionState,setSessionState]=useState({});fixture.setSessionState=next=>{fixture.nativeHarness=next.harnessId;setSessionState(next)};fixture.resumed??=[];const [resumingSessionIds,setResumingSessionIds]=useState(new Set());fixture.setResuming=ids=>setResumingSessionIds(new Set(ids));
+            const [sessionState,setSessionState]=useState({});fixture.setSessionState=next=>{fixture.nativeHarness=next.harnessId;setSessionState(next)};const [sessionOverrides,setSessionOverrides]=useState({});fixture.setSessionOverrides=setSessionOverrides;fixture.resumed??=[];const [resumingSessionIds,setResumingSessionIds]=useState(new Set());fixture.setResuming=ids=>setResumingSessionIds(new Set(ids));
             const [sessionsSourceStatus,setSessionSourceStatus]=useState('ready');fixture.setSessionSourceStatus=setSessionSourceStatus;
             const [inspector,setInspector]=useState(null);
             const [reviewing,setReviewing]=useState(false);fixture.openReview=()=>setReviewing(true);
@@ -3868,7 +3916,7 @@ if (process.versions.electron) {
                 onRetryBackend:()=>{},
               }}
               sessions={{
-                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z'}))),
+                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z'}))),
                 sourceStatus:sessionsSourceStatus,
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),
@@ -3885,7 +3933,7 @@ if (process.versions.electron) {
               navigation={{
                 centralSurface:reviewing ? {kind:"review",sessionId:activeSessionId,artifactId:"plan"} : {kind:"terminal",sessionId:activeSessionId},
                 inspector,
-                visibleSubjectId:['resume-session','session-title','session-menu','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
+                visibleSubjectId:['resume-session','session-title','session-menu','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
                 onInspect:setInspector,
                 onRegisterCommand,
               }}
@@ -3927,7 +3975,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 

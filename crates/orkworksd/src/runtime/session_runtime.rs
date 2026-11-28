@@ -725,6 +725,17 @@ impl RuntimePromptKind {
         !matches!(self, Self::Permission)
     }
 
+    pub(crate) fn attention_reason(self) -> Option<crate::session_types::AttentionReason> {
+        match self {
+            Self::Permission => Some(crate::session_types::AttentionReason::Approval),
+            Self::Elicitation
+            | Self::ClaudeElicitation(ClaudeElicitation::Dialog | ClaudeElicitation::Url) => {
+                Some(crate::session_types::AttentionReason::Question)
+            }
+            Self::ClaudeElicitation(ClaudeElicitation::Ambiguous) => None,
+        }
+    }
+
     pub(crate) fn for_notification(
         harness: &str,
         previous: Option<Self>,

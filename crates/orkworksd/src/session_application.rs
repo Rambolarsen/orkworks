@@ -445,6 +445,7 @@ pub(crate) struct OpenCodeReportAuthority {
     harness: &'static str,
     token: String,
     runtime_identity: crate::runtime::session_runtime::RuntimeIdentity,
+    attention_reason: Option<crate::session_types::AttentionReason>,
 }
 
 pub(crate) struct PlanSelection {
@@ -4428,7 +4429,7 @@ impl SessionApplication {
         }
         let observed = match status {
             Status::Working => Some("working"),
-            Status::Blocked => Some("waiting_for_input"),
+            Status::Blocked(_) => Some("waiting_for_input"),
             Status::Idle => Some("idle"),
             Status::Failed => Some("failed"),
             Status::Unknown => None,
@@ -4472,7 +4473,9 @@ impl SessionApplication {
         crate::runtime::observed_status::mirror_committed_attention(
             handle,
             &stored,
-            crate::runtime::observed_status::AttentionMirrorOptions::native_terminal_status(),
+            crate::runtime::observed_status::AttentionMirrorOptions::native_terminal_status(
+                status.attention_reason(),
+            ),
         );
         self.state.updates.output_changed();
         true
@@ -6095,6 +6098,13 @@ fn bind_accepted_attention(
         &signal.source,
         signal.confidence,
     );
+    crate::runtime::observed_status::set_live_attention_reason(
+        &mut handle.info,
+        signal
+            .opencode_authority
+            .as_ref()
+            .and_then(|authority| authority.attention_reason),
+    );
     if let Some(stored) = workspace.metadata.read_session(&signal.session_id) {
         if signal.opencode_authority.is_some() {
             handle.info.summary = stored.summary;
@@ -6263,11 +6273,42 @@ fn opencode_report_authority(
     if signal.observed_at.is_none() || !hook_event_allows_status(harness, event, &signal.status) {
         return Err(SessionError::EmptyBadRequest);
     }
+    let attention_reason =
+        opencode_attention_reason(harness, event, &signal.status, signal.message.as_deref());
     Ok(Some(OpenCodeReportAuthority {
         harness,
         token: token.to_owned(),
         runtime_identity,
+        attention_reason,
     }))
+}
+
+fn opencode_attention_reason(
+    harness: &str,
+    event: &str,
+    status: &str,
+    message: Option<&str>,
+) -> Option<crate::session_types::AttentionReason> {
+    if harness != "opencode" || status != "waiting_for_input" {
+        return None;
+    }
+    match message {
+        Some("OpenCode is asking for a permission decision") => {
+            Some(crate::session_types::AttentionReason::Approval)
+        }
+        Some("OpenCode is asking for an answer") => {
+            Some(crate::session_types::AttentionReason::Question)
+        }
+        Some("OpenCode needs an answer or permission decision") => None,
+        None => match event {
+            "permission.asked" => Some(crate::session_types::AttentionReason::Approval),
+            "question.asked" | "form.created" => {
+                Some(crate::session_types::AttentionReason::Question)
+            }
+            _ => None,
+        },
+        Some(_) => None,
+    }
 }
 
 /// Whether the source identifies a report-token-checked hook (OpenCode or Antigravity).
@@ -6895,6 +6936,7 @@ async fn resume_session_workflow(
         lifecycle_phase: "creating".into(),
         lifecycle: "creating".into(),
         attention: None,
+        attention_reason: None,
         status: "creating".into(),
         connectivity: Some(connectivity_for_status("creating").into()),
         terminal_outcome: terminal_outcome_for_status("creating"),
@@ -7607,6 +7649,7 @@ async fn create_session_workflow(
         lifecycle_phase: "creating".into(),
         lifecycle: "creating".into(),
         attention: None,
+        attention_reason: None,
         status: "creating".into(),
         connectivity: Some(connectivity_for_status("creating").into()),
         terminal_outcome: terminal_outcome_for_status("creating"),
@@ -9936,6 +9979,7 @@ mod tests {
                     harness: "opencode",
                     token: "opencode-test-token".into(),
                     runtime_identity,
+                    attention_reason: None,
                 }),
                 debug_hint_mutation: None,
             });
@@ -9996,6 +10040,7 @@ mod tests {
                         harness: "opencode",
                         token: "opencode-test-token".into(),
                         runtime_identity: original_identity,
+                        attention_reason: None,
                     }),
                     debug_hint_mutation: None,
                 },
@@ -13479,15 +13524,19 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
     #[test]
     fn antigravity_terminal_status_persists_question_answer_and_completion() {
-        use crate::runtime::terminal_status::Status;
+        use crate::runtime::terminal_status::{BlockedKind, Status};
         let id = "antigravity-native-attention";
         let (_root, state, generation) = antigravity_terminal_fixture(id);
         let app = SessionApplication::new(state.clone());
-        for (status, expected) in [
-            (Status::Working, "working"),
-            (Status::Blocked, "needs_you"),
-            (Status::Working, "working"),
-            (Status::Idle, "idle"),
+        for (status, expected, expected_reason) in [
+            (Status::Working, "working", None),
+            (
+                Status::Blocked(BlockedKind::Question),
+                "needs_you",
+                Some(crate::session_types::AttentionReason::Question),
+            ),
+            (Status::Working, "working", None),
+            (Status::Idle, "idle", None),
         ] {
             assert!(app.apply_terminal_status(id, generation, status));
             let workspace = state.workspace.lock().unwrap();
@@ -13500,17 +13549,20 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             assert_eq!(saved.attention.as_deref(), Some(expected));
             assert_eq!(saved.attention_source(), "backend_inference");
             assert_eq!(saved.attention_origin(), "antigravity_terminal");
-            assert_eq!(
-                state.sessions.lock().unwrap()[id].info.attention.as_deref(),
-                Some(expected)
-            );
+            let live = &state.sessions.lock().unwrap()[id].info;
+            assert_eq!(live.attention.as_deref(), Some(expected));
+            assert_eq!(live.attention_reason, expected_reason);
         }
-        assert!(!app.apply_terminal_status(id, generation + 1, Status::Blocked));
+        assert!(!app.apply_terminal_status(
+            id,
+            generation + 1,
+            Status::Blocked(BlockedKind::Permission)
+        ));
     }
 
     #[tokio::test]
     async fn antigravity_native_activation_suppresses_only_authenticated_late_hooks() {
-        use crate::runtime::terminal_status::Status;
+        use crate::runtime::terminal_status::{BlockedKind, Status};
         let id = "antigravity-late-hook";
         let (_root, state, generation) = antigravity_terminal_fixture(id);
         crate::runtime::terminal_runtime::set_workflow_report_token(
@@ -13526,7 +13578,11 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             Some("working")
         );
         assert!(state.sessions.lock().unwrap()[id].active_work_hook);
-        assert!(app.apply_terminal_status(id, generation, Status::Blocked));
+        assert!(app.apply_terminal_status(
+            id,
+            generation,
+            Status::Blocked(BlockedKind::Permission)
+        ));
         let mut late_stop = antigravity_attention_signal("Stop", "idle");
         late_stop.observed_at = Some("2026-11-20T12:00:01.123456Z".into());
         app.report_attention(id, late_stop).await.unwrap();
@@ -13548,7 +13604,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
     #[test]
     fn antigravity_fresh_runtime_cannot_reuse_activation_or_old_generation() {
-        use crate::runtime::terminal_status::Status;
+        use crate::runtime::terminal_status::{BlockedKind, Status};
         let id = "antigravity-replacement";
         let (_root, state, generation) = antigravity_terminal_fixture(id);
         let app = SessionApplication::new(state.clone());
@@ -13556,8 +13612,16 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         let fresh = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
         let new_generation = fresh.run_generation();
         state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = fresh;
-        assert!(!app.apply_terminal_status(id, generation, Status::Blocked));
-        assert!(!app.apply_terminal_status(id, new_generation, Status::Blocked));
+        assert!(!app.apply_terminal_status(
+            id,
+            generation,
+            Status::Blocked(BlockedKind::Permission)
+        ));
+        assert!(!app.apply_terminal_status(
+            id,
+            new_generation,
+            Status::Blocked(BlockedKind::Permission)
+        ));
         assert_eq!(
             stored_observed_status(&state, id).as_deref(),
             Some("working")
@@ -13650,28 +13714,38 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
     #[test]
     fn terminal_status_persists_manual_and_automatic_traces() {
-        use crate::runtime::terminal_status::{Reader, Status};
+        use crate::runtime::terminal_status::{BlockedKind, Reader, Status};
         let id = "terminal-status";
         let (_root, state, generation) = terminal_status_fixture(id);
         let app = SessionApplication::new(state.clone());
         let mut reader = Reader::default();
-        for (frame, expected) in [
-            ("state=idle:app=codex", Some("idle")),
-            ("state=working:app=codex", Some("working")),
-            ("state=blocked:app=codex:kind=permission", Some("needs_you")),
-            ("state=working:app=codex", Some("working")),
-            ("state=done:app=codex", Some("idle")),
-            ("state=working:app=codex", Some("working")),
-            ("state=done:app=codex", Some("idle")),
-            ("state=clear", None),
+        for (frame, expected, expected_reason) in [
+            ("state=idle:app=codex", Some("idle"), None),
+            ("state=working:app=codex", Some("working"), None),
+            (
+                "state=blocked:app=codex:kind=permission",
+                Some("needs_you"),
+                Some(crate::session_types::AttentionReason::Approval),
+            ),
+            ("state=working:app=codex", Some("working"), None),
+            (
+                "state=blocked:app=codex:kind=question",
+                Some("needs_you"),
+                Some(crate::session_types::AttentionReason::Question),
+            ),
+            ("state=blocked:app=codex:kind=auth", Some("needs_you"), None),
+            ("state=working:app=codex", Some("working"), None),
+            ("state=done:app=codex", Some("idle"), None),
+            ("state=working:app=codex", Some("working"), None),
+            ("state=done:app=codex", Some("idle"), None),
+            ("state=clear", None, None),
         ] {
             for status in reader.feed(format!("\x1b]7501;{frame}\x07").as_bytes()) {
                 assert!(app.apply_terminal_status(id, generation, status));
             }
-            assert_eq!(
-                state.sessions.lock().unwrap()[id].info.attention.as_deref(),
-                expected
-            );
+            let live = &state.sessions.lock().unwrap()[id].info;
+            assert_eq!(live.attention.as_deref(), expected);
+            assert_eq!(live.attention_reason, expected_reason);
             let saved = state
                 .workspace
                 .lock()
@@ -13683,14 +13757,22 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .unwrap();
             assert_eq!(saved.attention.as_deref(), expected);
         }
-        assert!(!app.apply_terminal_status(id, generation + 1, Status::Blocked));
+        assert!(!app.apply_terminal_status(
+            id,
+            generation + 1,
+            Status::Blocked(BlockedKind::Permission)
+        ));
         assert!(state.sessions.lock().unwrap()[id].info.attention.is_none());
+        assert!(state.sessions.lock().unwrap()[id]
+            .info
+            .attention_reason
+            .is_none());
     }
 
     #[test]
     fn terminal_status_never_replaces_explicit_attention_in_either_store() {
         for fixture in [terminal_status_fixture, antigravity_terminal_fixture] {
-            use crate::runtime::terminal_status::Status;
+            use crate::runtime::terminal_status::{BlockedKind, Status};
             for (source, origin) in [
                 ("agent", "direct_agent"),
                 ("agent", "native_codex"),
@@ -13702,7 +13784,11 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     let id = "terminal-preserves-explicit";
                     let (_root, state, generation) = fixture(id);
                     let app = SessionApplication::new(state.clone());
-                    assert!(app.apply_terminal_status(id, generation, Status::Blocked));
+                    assert!(app.apply_terminal_status(
+                        id,
+                        generation,
+                        Status::Blocked(BlockedKind::Permission)
+                    ));
                     if live {
                         let mut sessions = state.sessions.lock().unwrap();
                         let info = &mut sessions.get_mut(id).unwrap().info;
@@ -13761,11 +13847,15 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
     #[test]
     fn terminal_status_clear_respects_explicit_source_with_retained_origin() {
-        use crate::runtime::terminal_status::Status;
+        use crate::runtime::terminal_status::{BlockedKind, Status};
         let id = "terminal-retained-origin";
         let (_root, state, generation) = terminal_status_fixture(id);
         let app = SessionApplication::new(state.clone());
-        assert!(app.apply_terminal_status(id, generation, Status::Blocked));
+        assert!(app.apply_terminal_status(
+            id,
+            generation,
+            Status::Blocked(BlockedKind::Permission)
+        ));
         for source in ["agent", "user"] {
             // Legacy writers may change only the source and retain the old origin.
             state
@@ -13834,6 +13924,160 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert!(state.sessions.lock().unwrap()[id].info.attention.is_none());
     }
 
+    #[tokio::test]
+    async fn attention_reason_distinguishes_verified_opencode_and_omits_legacy_or_historical() {
+        use crate::session_types::AttentionReason;
+
+        let root = tempfile::tempdir().unwrap();
+        let id = "opencode-reason-lifecycle";
+        let state = opencode_attention_state(root.path(), id);
+        let app = SessionApplication::new(state.clone());
+
+        // Permission-only wait -> Approval
+        let mut perm = opencode_attention_signal("permission.asked", "waiting_for_input");
+        perm.message = Some("OpenCode is asking for a permission decision".into());
+        perm.observed_at = Some("2026-09-26T12:00:01.000000Z".into());
+        app.report_attention(id, perm).await.unwrap();
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+
+        // Mixed permission + question wait on same session -> generic (None)
+        let mut mixed = opencode_attention_signal("question.asked", "waiting_for_input");
+        mixed.message = Some("OpenCode needs an answer or permission decision".into());
+        mixed.observed_at = Some("2026-09-26T12:00:02.000000Z".into());
+        app.report_attention(id, mixed).await.unwrap();
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_reason,
+            None
+        );
+
+        // Permission resolved, question remains -> Question
+        let mut question = opencode_attention_signal("permission.replied", "waiting_for_input");
+        question.message = Some("OpenCode is asking for an answer".into());
+        question.observed_at = Some("2026-09-26T12:00:03.000000Z".into());
+        app.report_attention(id, question).await.unwrap();
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_reason,
+            Some(AttentionReason::Question)
+        );
+
+        // Projection preserves reason for matching live metadata, omits when external metadata overwrites or session is dead.
+        let (live_info, stored_meta) = {
+            let live = state.sessions.lock().unwrap()[id].info.clone();
+            let stored = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            (live, stored)
+        };
+        let empty_codex_ids = std::collections::HashSet::new();
+        let projected_live = crate::session_view::project_session_info(
+            live_info.clone(),
+            Some(&stored_meta),
+            true,
+            None,
+            None,
+            &empty_codex_ids,
+        );
+        assert_eq!(
+            projected_live.attention_reason,
+            Some(AttentionReason::Question)
+        );
+
+        let mut external_meta = stored_meta.clone();
+        external_meta.provenance.attention_updated_at = Some("2026-09-26T12:05:00Z".into());
+        let projected_external = crate::session_view::project_session_info(
+            live_info.clone(),
+            Some(&external_meta),
+            true,
+            None,
+            None,
+            &empty_codex_ids,
+        );
+        assert_eq!(projected_external.attention_reason, None);
+
+        let mut external_source_meta = stored_meta.clone();
+        external_source_meta.provenance.attention_source = Some("peon".into());
+        assert_ne!(
+            external_source_meta.provenance.attention_source,
+            stored_meta.provenance.attention_source
+        );
+        let projected_external_source = crate::session_view::project_session_info(
+            live_info.clone(),
+            Some(&external_source_meta),
+            true,
+            None,
+            None,
+            &empty_codex_ids,
+        );
+        assert_eq!(projected_external_source.attention_reason, None);
+
+        let mut external_origin_meta = stored_meta.clone();
+        external_origin_meta.provenance.attention_origin = Some("metadata_patch".into());
+        assert_ne!(
+            external_origin_meta.provenance.attention_origin,
+            stored_meta.provenance.attention_origin
+        );
+        let projected_external_origin = crate::session_view::project_session_info(
+            live_info.clone(),
+            Some(&external_origin_meta),
+            true,
+            None,
+            None,
+            &empty_codex_ids,
+        );
+        assert_eq!(projected_external_origin.attention_reason, None);
+
+        let mut dead_info = live_info;
+        dead_info.lifecycle = "dead".into();
+        dead_info.status = "ended".into();
+        let mut dead_meta = stored_meta.clone();
+        dead_meta.lifecycle = "dead".into();
+        dead_meta.status = "ended".into();
+        let projected_dead = crate::session_view::project_session_info(
+            dead_info,
+            Some(&dead_meta),
+            false,
+            None,
+            None,
+            &empty_codex_ids,
+        );
+        assert_eq!(projected_dead.attention_reason, None);
+
+        // Wait resolved -> None
+        let mut resolved = opencode_attention_signal("question.replied", "working");
+        resolved.message = None;
+        resolved.observed_at = Some("2026-09-26T12:00:04.000000Z".into());
+        app.report_attention(id, resolved).await.unwrap();
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_reason,
+            None
+        );
+
+        // Debug needs_you stays generic (None)
+        app.apply_debug_attention(
+            id,
+            DebugAttentionSignal {
+                attention: "needs_you".into(),
+                message: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_reason,
+            None
+        );
+        crate::runtime::terminal_runtime::clear_workflow_report_token(id);
+    }
+
     #[test]
     fn terminal_status_rejects_ended_foreign_and_failed_persistence() {
         use crate::runtime::terminal_status::Status;
@@ -13873,12 +14117,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     #[test]
     fn terminal_status_preserves_attention_during_peon_and_input_inference() {
         for fixture in [terminal_status_fixture, antigravity_terminal_fixture] {
-            use crate::runtime::terminal_status::Status;
+            use crate::runtime::terminal_status::{BlockedKind, Status};
             let id = "terminal-inference";
             let (_root, state, generation) = fixture(id);
             let app = SessionApplication::new(state.clone());
             for (status, expected) in [
-                (Status::Blocked, Some("needs_you")),
+                (Status::Blocked(BlockedKind::Permission), Some("needs_you")),
                 (Status::Working, Some("working")),
                 (Status::Unknown, None),
                 (Status::Failed, Some("failed")),

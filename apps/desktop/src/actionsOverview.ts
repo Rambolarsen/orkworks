@@ -1,6 +1,7 @@
 import { adviceIsSupported, isUnverifiedAdvice } from './advice.ts';
 import { isHistoricalSession } from "./sessionRuntimeState.ts";
-import type { SessionInfo, WorkflowRecommendation } from "./api.ts";
+import type { AttentionReason, SessionInfo, WorkflowRecommendation } from "./api.ts";
+import { liveAttentionReason } from "./labels.ts";
 import { sessionAttentionStatus } from "./sessionSort.ts";
 import { filterPanelRecommendations } from "./taskmaster.ts";
 
@@ -12,6 +13,7 @@ export interface ActionRow {
   group: string;
   title: string;
   summary: string;
+  attentionReason?: AttentionReason;
   revision: string;
   unavailable: boolean;
   unverifiedAdvice?: boolean;
@@ -37,12 +39,15 @@ export function buildActionsOverview(
     // Remembered attention is historical; usage limits remain on session surfaces.
     if (isHistoricalSession(session) || seen.has(session.id)) continue;
     seen.add(session.id);
-    const group = GROUPS[sessionAttentionStatus(session)];
+    const status = sessionAttentionStatus(session);
+    const group = GROUPS[status];
     if (!group) continue;
+    const attentionReason = liveAttentionReason(session, status);
     const summary = session.detectedQuestion || session.blockerDescription || session.summary || session.nextAction || "";
     sessionRows.push({
       key: `session:${session.id}`, source: "session", id: session.id, group, title: session.label, summary,
-      revision: JSON.stringify([session.lifecycle, session.attention, session.status, session.label, summary, session.lastActivityAt]),
+      ...(attentionReason ? { attentionReason } : {}),
+      revision: JSON.stringify([session.lifecycle, session.attention, attentionReason ?? null, session.status, session.label, summary, session.lastActivityAt]),
       unavailable: sessionsStatus === "loading" || sessionsStatus === "unavailable",
     });
   }

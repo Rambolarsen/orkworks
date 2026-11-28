@@ -11,10 +11,13 @@ import { nativeVoicePresentation } from "../nativeVoicePresentation";
 import { sessionCodingTool, sessionProviderContext } from "../sessionProviderContext";
 import { sessionAttentionStatus } from "../sessionSort";
 import {
+  attentionAccessibleLabel,
+  attentionDetailLabel,
   attentionLabel,
   attentionTone,
   detailActionZone,
   lifecyclePhaseLabel,
+  liveAttentionReason,
   memoryStateLabel,
   minDelay,
   nextRelativeTimeRefreshMs,
@@ -164,8 +167,9 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   // #1082): the badge reports when the limit was detected instead.
   const cappedAge =
     attn === "capped" ? relativeTime(active.usageLimitLatchedAt, now) : "";
+  const waitReason = liveAttentionReason(active, attn);
   const cappedHeader =
-    attn === "capped" && cappedAge ? `Capped · detected ${cappedAge}` : attentionLabel(attn);
+    attn === "capped" && cappedAge ? `Capped · detected ${cappedAge}` : attentionDetailLabel(attn, waitReason);
   const cappedBadgeText = cappedInherited
     ? active.usageLimitResetHint
       ? `${cappedHeader} · ${active.usageLimitResetHint} · inherited from another session`
@@ -446,7 +450,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       <div className="detail-facts">
         <div className="detail-situation-top">
           <span className="detail-badge" data-attention={tone}>
-            <StatusIndicator tone={tone} label={attentionLabel(attn)} />{badgeText}
+            <StatusIndicator tone={tone} label={attentionAccessibleLabel(attn, waitReason)} />{badgeText}
           </span>
           <span className="detail-situation-time">{relativeTime(active.lastActivityAt, now) || relativeTime(active.created_at, now)}</span>
         </div>

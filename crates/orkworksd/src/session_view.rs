@@ -252,6 +252,17 @@ pub(crate) fn project_session_info(
     } else {
         None
     };
+    let attention_reason = if lifecycle == "alive"
+        && attention.as_deref() == Some("needs_you")
+        && meta.map_or(true, |m| {
+            m.provenance.attention_source == info.provenance.attention_source
+                && m.provenance.attention_origin == info.provenance.attention_origin
+                && m.provenance.attention_updated_at == info.provenance.attention_updated_at
+        }) {
+        info.attention_reason
+    } else {
+        None
+    };
 
     let mut provenance = meta
         .map(|m| m.provenance.clone())
@@ -311,6 +322,7 @@ pub(crate) fn project_session_info(
             .unwrap_or(info.lifecycle_phase),
         lifecycle,
         attention,
+        attention_reason,
         status: info.status.clone(),
         connectivity: Some(connectivity_for_status(&info.status).to_string()),
         terminal_outcome: terminal_outcome_for_status(&info.status),
@@ -510,6 +522,7 @@ mod tests {
             lifecycle_phase: "active".into(),
             lifecycle: "alive".into(),
             attention: None,
+            attention_reason: None,
             status: status.clone(),
             connectivity: Some(connectivity_for_status(&status).to_string()),
             terminal_outcome: terminal_outcome_for_status(&status),

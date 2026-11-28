@@ -71,6 +71,7 @@ pub(crate) fn apply_live_attention_fields(
     if info.lifecycle == "alive" {
         info.attention = canonical_attention(Some(observed_status));
     }
+    info.attention_reason = None;
     if let Some(message) = message {
         info.summary = Some(message.to_string());
     }
@@ -96,6 +97,20 @@ pub(crate) fn apply_live_attention_fields(
         .to_string(),
     );
     info.provenance.attention_updated_at = Some(crate::workspace_runtime::iso_now());
+}
+
+/// Applies a verified wait reason only when the session is live and currently in
+/// `needs_you`; clears it otherwise so a prior wait's reason never lingers.
+pub(crate) fn set_live_attention_reason(
+    info: &mut SessionInfo,
+    reason: Option<crate::session_types::AttentionReason>,
+) {
+    info.attention_reason =
+        if info.lifecycle == "alive" && info.attention.as_deref() == Some("needs_you") {
+            reason
+        } else {
+            None
+        };
 }
 
 /// A transition the sidecar observes about itself, rather than a hook/debug
@@ -144,6 +159,7 @@ pub(crate) fn apply_process_transition_to_handle(
     owner.accepted_write();
     info.observed_status = Some(fields.observed_status.to_string());
     info.attention = Some(fields.observed_status.to_string());
+    info.attention_reason = None;
     info.provenance.attention_source = Some("process".into());
     info.provenance.attention_confidence = Some(1.0);
     info.provenance.attention_origin = Some("process".into());
@@ -200,6 +216,7 @@ pub(crate) struct AttentionMirrorOptions {
     invalidate_native_approval: bool,
     clear_pending_work_signal: bool,
     prompt_kind: PromptKindSync,
+    attention_reason: Option<crate::session_types::AttentionReason>,
 }
 
 impl AttentionMirrorOptions {
@@ -213,6 +230,7 @@ impl AttentionMirrorOptions {
             invalidate_native_approval: false,
             clear_pending_work_signal: false,
             prompt_kind: PromptKindSync::Preserve,
+            attention_reason: None,
         }
     }
 
@@ -226,11 +244,12 @@ impl AttentionMirrorOptions {
             invalidate_native_approval: true,
             clear_pending_work_signal: true,
             prompt_kind: PromptKindSync::Set(None),
+            attention_reason: None,
         }
     }
 
     /// Mirrors a committed prompt-authority record (Claude/Copilot prompt wait or clear).
-    pub(crate) const fn prompt_commit(next_kind: Option<RuntimePromptKind>) -> Self {
+    pub(crate) fn prompt_commit(next_kind: Option<RuntimePromptKind>) -> Self {
         Self {
             record_accepted_write: true,
             clear_question_fields: true,
@@ -239,6 +258,7 @@ impl AttentionMirrorOptions {
             invalidate_native_approval: false,
             clear_pending_work_signal: false,
             prompt_kind: PromptKindSync::Set(next_kind),
+            attention_reason: next_kind.and_then(RuntimePromptKind::attention_reason),
         }
     }
 
@@ -253,11 +273,14 @@ impl AttentionMirrorOptions {
             invalidate_native_approval: false,
             clear_pending_work_signal: true,
             prompt_kind: PromptKindSync::Preserve,
+            attention_reason: None,
         }
     }
 
     /// Mirrors a committed native terminal-status (OSC) transition.
-    pub(crate) const fn native_terminal_status() -> Self {
+    pub(crate) const fn native_terminal_status(
+        attention_reason: Option<crate::session_types::AttentionReason>,
+    ) -> Self {
         Self {
             record_accepted_write: true,
             clear_question_fields: false,
@@ -266,6 +289,7 @@ impl AttentionMirrorOptions {
             invalidate_native_approval: false,
             clear_pending_work_signal: true,
             prompt_kind: PromptKindSync::Preserve,
+            attention_reason,
         }
     }
 }
@@ -297,8 +321,20 @@ pub(crate) fn mirror_committed_attention(
     if options.record_accepted_write {
         handle.runtime.attention_owner.accepted_write();
     }
+    let attention_provenance_changed = stored.provenance.attention_updated_at
+        != handle.info.provenance.attention_updated_at
+        || stored.provenance.attention_source != handle.info.provenance.attention_source
+        || stored.provenance.attention_origin != handle.info.provenance.attention_origin;
     handle.info.observed_status = stored.observed_status.clone();
     handle.info.attention = stored.attention.clone();
+    if options.record_accepted_write {
+        set_live_attention_reason(&mut handle.info, options.attention_reason);
+    } else if attention_provenance_changed
+        || handle.info.lifecycle != "alive"
+        || handle.info.attention.as_deref() != Some("needs_you")
+    {
+        handle.info.attention_reason = None;
+    }
     if options.clear_question_fields {
         handle.info.needs_user_input = None;
         handle.info.detected_question = None;
@@ -385,6 +421,7 @@ pub(crate) fn clear_live_attention_tuple(
     handle.runtime.attention_owner.accepted_write();
     handle.info.observed_status = None;
     handle.info.attention = None;
+    handle.info.attention_reason = None;
     handle.info.needs_user_input = None;
     handle.info.detected_question = None;
     handle.info.suggested_options = None;
@@ -404,10 +441,21 @@ pub(crate) fn mirror_committed_lifecycle(
     if attention_written {
         handle.runtime.attention_owner.accepted_write();
     }
+    let attention_provenance_changed = stored.provenance.attention_updated_at
+        != handle.info.provenance.attention_updated_at
+        || stored.provenance.attention_source != handle.info.provenance.attention_source
+        || stored.provenance.attention_origin != handle.info.provenance.attention_origin;
     handle.info.status = stored.status.clone();
     handle.info.lifecycle_phase = stored.lifecycle_phase.clone();
     handle.info.lifecycle = stored.lifecycle.clone();
     handle.info.attention = stored.attention.clone();
+    if attention_written
+        || attention_provenance_changed
+        || handle.info.lifecycle != "alive"
+        || handle.info.attention.as_deref() != Some("needs_you")
+    {
+        handle.info.attention_reason = None;
+    }
     handle.info.connectivity = Some(stored.connectivity.clone());
     handle.info.terminal_outcome = stored.terminal_outcome.clone();
     handle.info.observed_status = stored.observed_status.clone();
@@ -439,6 +487,7 @@ pub(crate) fn mirror_ended_lifecycle(
     handle.info.lifecycle_phase = "ended".into();
     handle.info.lifecycle = "dead".into();
     handle.info.attention = None;
+    handle.info.attention_reason = None;
     handle.info.connectivity = Some(connectivity_for_status(final_status).into());
     handle.info.terminal_outcome = terminal_outcome_for_status(final_status);
     handle.info.observed_status = None;
@@ -455,6 +504,7 @@ pub(crate) fn mark_handle_ending(handle: &mut SessionHandle, now: String) {
     handle.info.lifecycle_phase = "ending".into();
     handle.info.lifecycle = "stopping".into();
     handle.info.attention = None;
+    handle.info.attention_reason = None;
     handle.info.connectivity = Some(connectivity_for_status("running").into());
     handle.info.terminal_outcome = None;
     handle.info.observed_status = None;
@@ -1157,7 +1207,7 @@ mod tests {
         mirror_committed_attention(
             &mut osc,
             &meta,
-            AttentionMirrorOptions::native_terminal_status(),
+            AttentionMirrorOptions::native_terminal_status(None),
         );
         assert!(!osc.runtime.attention_owner.owns(&owner_before));
         assert_eq!(osc.info.needs_user_input, Some(true));
@@ -1424,5 +1474,144 @@ mod tests {
         assert_eq!(live.runtime.input_generation, 1);
         assert_eq!(live.runtime.committed_input_sequence, 1);
         assert_eq!(live.runtime.min_peon_output_revision, 11);
+    }
+
+    #[test]
+    fn live_attention_reason_follows_current_wait_and_clears_across_transitions() {
+        use crate::runtime::session_runtime::{ClaudeElicitation, RuntimePromptKind};
+        use crate::session_types::AttentionReason;
+
+        let mut handle = live_handle("reason-transitions");
+        let mut meta = crate::test_support::test_session_metadata(
+            "reason-transitions",
+            "Reason",
+            "/tmp",
+            "running",
+            "2026-11-28T10:00:00Z",
+            "2026-11-28T10:00:00Z",
+        );
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        meta.observed_status = Some("waiting_for_input".into());
+        meta.attention = Some("needs_you".into());
+        meta.provenance.attention_source = Some("hook".into());
+        meta.provenance.attention_origin = Some("claude_notification_hook".into());
+        meta.provenance.attention_updated_at = Some("2026-11-28T10:01:00Z".into());
+
+        // Verified permission prompt sets Approval; Peon summary-only and
+        // lifecycle mirrors preserve it only when attention provenance matches.
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::prompt_commit(Some(RuntimePromptKind::Permission)),
+        );
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+        mirror_committed_attention(&mut handle, &meta, AttentionMirrorOptions::peon(false));
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+        mirror_committed_lifecycle(&mut handle, &meta, false);
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+
+        // An external metadata overwrite that replaces the wait with a newer
+        // timestamp or different attention provenance clears stale reason even
+        // when mirrored via non-attention-writing Peon or lifecycle paths.
+        let mut external_timestamp_meta = meta.clone();
+        external_timestamp_meta.provenance.attention_updated_at =
+            Some("2026-11-28T10:02:00Z".into());
+        mirror_committed_attention(
+            &mut handle,
+            &external_timestamp_meta,
+            AttentionMirrorOptions::peon(false),
+        );
+        assert_eq!(handle.info.attention_reason, None);
+
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::prompt_commit(Some(RuntimePromptKind::Permission)),
+        );
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+        let mut external_source_meta = meta.clone();
+        external_source_meta.provenance.attention_source = Some("agent".into());
+        external_source_meta.provenance.attention_origin = Some("metadata_patch".into());
+        mirror_committed_lifecycle(&mut handle, &external_source_meta, false);
+        assert_eq!(handle.info.attention_reason, None);
+
+        // New elicitation wait on the same session replaces Approval with Question.
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::prompt_commit(Some(RuntimePromptKind::ClaudeElicitation(
+                ClaudeElicitation::Dialog,
+            ))),
+        );
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Question)
+        );
+
+        // Ambiguous mixed Claude wait clears reason back to generic Needs you.
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::prompt_commit(Some(RuntimePromptKind::ClaudeElicitation(
+                ClaudeElicitation::Ambiguous,
+            ))),
+        );
+        assert_eq!(handle.info.attention_reason, None);
+
+        // OSC permission wait sets Approval; Peon attention write, committed input,
+        // ending, and ended transitions all clear it.
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::native_terminal_status(Some(AttentionReason::Approval)),
+        );
+        assert_eq!(
+            handle.info.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+        mirror_committed_attention(&mut handle, &meta, AttentionMirrorOptions::peon(true));
+        assert_eq!(handle.info.attention_reason, None);
+
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::native_terminal_status(Some(AttentionReason::Question)),
+        );
+        apply_process_transition_to_handle(
+            &mut handle.info,
+            &mut handle.runtime.attention_owner,
+            &process_transition_fields(ProcessTransition::CommittedWorking),
+        );
+        assert_eq!(handle.info.attention_reason, None);
+
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::native_terminal_status(Some(AttentionReason::Approval)),
+        );
+        mark_handle_ending(&mut handle, "2026-11-28T12:00:00Z".into());
+        assert_eq!(handle.info.attention_reason, None);
+
+        handle.info.lifecycle = "alive".into();
+        mirror_committed_attention(
+            &mut handle,
+            &meta,
+            AttentionMirrorOptions::native_terminal_status(Some(AttentionReason::Approval)),
+        );
+        mirror_ended_lifecycle(&mut handle, "ended", None, "2026-11-28T12:01:00Z".into());
+        assert_eq!(handle.info.attention_reason, None);
     }
 }

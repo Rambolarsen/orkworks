@@ -9,11 +9,14 @@ import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
 import {
   VOCAB,
-  attentionLabel,
+  attentionAccessibleLabel,
+  attentionReasonTitle,
+  attentionRowLabel,
   attentionTone,
   isLoudTone,
   lastActivity,
   lastActivityTimestamp,
+  liveAttentionReason,
   minDelay,
   nextRelativeTimeRefreshMs,
 } from "../labels";
@@ -95,6 +98,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     a.managedWorktree?.cleanupNote === b.managedWorktree?.cleanupNote &&
     a.terminalOutcome === b.terminalOutcome &&
     a.attention === b.attention &&
+    a.attentionReason === b.attentionReason &&
     a.usageLimitInherited === b.usageLimitInherited &&
     a.capacityCheckPending === b.capacityCheckPending &&
     a.harness === b.harness &&
@@ -111,6 +115,7 @@ const SessionListRow = memo(function SessionListRow({
   menuOpen, harnesses, activityTime, archiveCountdown, itemRefs, onSelect, onOpenMenu,
 }: SessionListRowProps) {
   const attn = sessionAttentionStatus(s);
+  const waitReason = liveAttentionReason(s, attn);
   const tone = attentionTone(attn);
   const remembered = isHistoricalSession(s);
   // Unread is "changed since you looked" — a remembered session
@@ -156,7 +161,7 @@ const SessionListRow = memo(function SessionListRow({
         <span className="session-row-primary">
           <StatusIndicator
             tone={tone}
-            label={attentionLabel(attn)}
+            label={attentionAccessibleLabel(attn, waitReason)}
             variant={unread ? "unread" : "status"}
           />
           <span className="session-row-label">{s.label}</span>
@@ -173,8 +178,12 @@ const SessionListRow = memo(function SessionListRow({
           </span>
         ) : <>
           {attention && (
-            <span className="session-row-attention" data-attention={tone}>
-              {attentionLabel(attn)}
+            <span
+              className="session-row-attention"
+              data-attention={tone}
+              title={attentionReasonTitle(waitReason)}
+            >
+              {attentionRowLabel(attn, waitReason)}
               {attn === "capped" && s.usageLimitInherited === true
                 ? " · inherited"
                 : null}
