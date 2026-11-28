@@ -213,12 +213,19 @@ pub(crate) enum AbsenceAnchor {
     OrkworksDirMissingHarnesses(RootIdentity),
 }
 
-/// Pure non-mutating absence probe for `home/.orkworks/harnesses.json`.
+enum StockHarnessAbsenceWitness {
+    HomeRootMissingOrkworks(RootIdentity),
+    OrkworksDir { fd: OwnedFd, id: RootIdentity },
+}
+
+/// Single shared non-mutating absence witness for `home/.orkworks/harnesses.json`.
 /// Never creates directories; only `ENOENT` under validated parent custody
-/// counts as absence.
-pub(crate) fn probe_stock_harness_absence(
+/// counts as absence. Returns the retained `.orkworks` directory descriptor when
+/// present so `FiveResourceCustody::observe_and_bind` reuses the exact same
+/// security-critical witness path without duplicate traversal or extra syscalls.
+fn open_stock_harness_absence_witness(
     home_fd: BorrowedFd<'_>,
-) -> Result<AbsenceAnchor, DenialCategory> {
+) -> Result<StockHarnessAbsenceWitness, DenialCategory> {
     let home_id = fstat_directory(home_fd)?;
     match open_dir_nofollow(home_fd, DOT_ORKWORKS_CSTR) {
         Ok((orkworks_fd, orkworks_id)) => {
@@ -226,10 +233,29 @@ pub(crate) fn probe_stock_harness_absence(
                 return Err(DenialCategory::RootAliased);
             }
             verify_harnesses_absent(orkworks_fd.as_fd())?;
-            Ok(AbsenceAnchor::OrkworksDirMissingHarnesses(orkworks_id))
+            Ok(StockHarnessAbsenceWitness::OrkworksDir {
+                fd: orkworks_fd,
+                id: orkworks_id,
+            })
         }
-        Err(OpenDirError::NotFound) => Ok(AbsenceAnchor::HomeRootMissingOrkworks(home_id)),
+        Err(OpenDirError::NotFound) => {
+            Ok(StockHarnessAbsenceWitness::HomeRootMissingOrkworks(home_id))
+        }
         Err(OpenDirError::Denied(denial)) => Err(denial),
+    }
+}
+
+/// Pure non-mutating absence probe for `home/.orkworks/harnesses.json`.
+pub(crate) fn probe_stock_harness_absence(
+    home_fd: BorrowedFd<'_>,
+) -> Result<AbsenceAnchor, DenialCategory> {
+    match open_stock_harness_absence_witness(home_fd)? {
+        StockHarnessAbsenceWitness::HomeRootMissingOrkworks(home_id) => {
+            Ok(AbsenceAnchor::HomeRootMissingOrkworks(home_id))
+        }
+        StockHarnessAbsenceWitness::OrkworksDir { fd: _, id } => {
+            Ok(AbsenceAnchor::OrkworksDirMissingHarnesses(id))
+        }
     }
 }
 
@@ -280,14 +306,14 @@ impl FiveResourceCustody {
 
         let mut budget = ReadBudget::new(MAX_RAW_READ_BUDGET_BYTES);
 
-        // 1. `home` subtree FIRST (worker retained so far: 3 roots).
+        // 1. `home` subtree FIRST via the shared absence witness (worker retained so far: 3 roots).
         let (orkworks_dir, orkworks_id) =
-            match open_dir_nofollow(roots[1].as_fd(), DOT_ORKWORKS_CSTR) {
-                Ok(pair) => pair,
-                Err(OpenDirError::NotFound) => return Err(DenialCategory::MissingAsset),
-                Err(OpenDirError::Denied(denial)) => return Err(denial),
+            match open_stock_harness_absence_witness(roots[1].as_fd())? {
+                StockHarnessAbsenceWitness::OrkworksDir { fd, id } => (fd, id),
+                StockHarnessAbsenceWitness::HomeRootMissingOrkworks(_) => {
+                    return Err(DenialCategory::MissingAsset);
+                }
             };
-        verify_harnesses_absent(orkworks_dir.as_fd())?;
 
         // Open `home/.orkworks/hook-scripts` transiently (worker FDs: 4 retained + 1 transient).
         let (hook_scripts_dir, hook_scripts_id) =
