@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Qualify controlled mutation coverage and shared capture-epoch enrollment](2026-11-28-review-codex-mutation-enrollment.md) — Stage 2 six-surface caller audit, zero-inversion lock-order proof, and bounded dormant enrollment plan under #2317.
+
 - [Qualify the fixed five-resource Codex physical observer](2026-11-28-review-codex-five-resource-observer.md) — Bounded dormant macOS qualification plan for the fixed five-resource Codex observer, absence witness, and 18-FD/slot ADR 0122 restoration under #2304.
 
 - [Auto-archive, favorites, and staged session retention implementation](2026-11-28-auto-archive-favorites-retention.md) — Proposed OrganizationStore v2, Favorites, fail-closed staged retention settings, idle-active warnings, and workspace GC plan.
