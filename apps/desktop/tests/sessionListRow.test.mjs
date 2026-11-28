@@ -135,6 +135,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     ["favorited", true],
     ["terminalOutcome", "error"],
     ["attention", "needs_you"],
+    ["attentionReason", "approval"],
     ["usageLimitInherited", true],
     ["capacityCheckPending", true],
     ["harnessId", "claude"],
@@ -165,4 +166,33 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
       `changing prop ${prop} must re-render SessionListRow`,
     );
   }
+});
+
+test("live Needs You rows display compact verified wait reasons and keep generic wording otherwise", () => {
+  const approval = renderRow({
+    lifecycle: "alive", status: "running", attention: "needs_you", attentionReason: "approval",
+    memoryState: "live", terminalOutcome: undefined,
+  });
+  assert.match(approval.html, /class="session-row-attention" data-attention="needs-you" title="Needs you — awaiting approval">Needs approval/);
+  assert.match(approval.html, /aria-label="Unread: Needs you — approval"/);
+
+  const question = renderRow({
+    lifecycle: "alive", status: "running", attention: "needs_you", attentionReason: "question",
+    memoryState: "live", terminalOutcome: undefined,
+  }, { unread: false });
+  assert.match(question.html, /class="session-row-attention" data-attention="needs-you" title="Needs you — awaiting answer">Question/);
+  assert.match(question.html, /aria-label="Needs you — question"/);
+
+  const generic = renderRow({
+    lifecycle: "alive", status: "running", attention: "needs_you",
+    memoryState: "live", terminalOutcome: undefined,
+  }, { unread: false });
+  assert.match(generic.html, /class="session-row-attention" data-attention="needs-you">Needs you/);
+  assert.match(generic.html, /aria-label="Needs you"/);
+
+  const historical = renderRow({
+    lifecycle: "dead", status: "ended", attention: "needs_you", attentionReason: "approval",
+    memoryState: "remembered", terminalOutcome: "ended",
+  });
+  assert.doesNotMatch(historical.html, /Needs approval/);
 });

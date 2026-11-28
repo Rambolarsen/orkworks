@@ -46,6 +46,13 @@ impl PeonDiagnostics {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttentionReason {
+    Approval,
+    Question,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AutoArchiveWarning {
@@ -80,6 +87,8 @@ pub(crate) struct SessionInfo {
     pub(crate) lifecycle: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention: Option<String>,
+    #[serde(rename = "attentionReason", skip_serializing_if = "Option::is_none")]
+    pub(crate) attention_reason: Option<AttentionReason>,
     pub(crate) status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) connectivity: Option<String>,
@@ -263,6 +272,7 @@ impl SessionInfo {
             lifecycle_phase: String::new(),
             lifecycle: String::new(),
             attention: None,
+            attention_reason: None,
             status: meta.status.clone(),
             connectivity: None,
             terminal_outcome: None,
@@ -401,6 +411,7 @@ mod tests {
             lifecycle_phase: "active".into(),
             lifecycle: "alive".into(),
             attention: None,
+            attention_reason: None,
             status: status.into(),
             connectivity: None,
             terminal_outcome: None,

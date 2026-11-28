@@ -28,6 +28,7 @@ export type WorkPhase = "ideation" | "implementation" | "review" | "debugging" |
 export type LifecyclePhase = "creating" | "active" | "ending" | "ended";
 export type SessionLifecycle = "creating" | "alive" | "stopping" | "dead";
 export type SessionAttention = "working" | "idle" | "needs_you" | "blocked" | "failed" | "capped";
+export type AttentionReason = "approval" | "question";
 export type PeonSchedulerState = "idle" | "candidate" | "in_flight" | "completed" | "failed";
 
 export interface UsageLimitEvidence {
@@ -107,6 +108,7 @@ export interface SessionInfo {
   lifecyclePhase?: LifecyclePhase;
   lifecycle?: SessionLifecycle;
   attention?: SessionAttention;
+  attentionReason?: AttentionReason;
   status: string;
   connectivity?: SessionConnectivity;
   terminalOutcome?: TerminalOutcome;

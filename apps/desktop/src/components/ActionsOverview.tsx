@@ -1,6 +1,7 @@
 import { unverifiedAdviceWarning } from '../advice.ts';
 import { useLayoutEffect, useRef } from "react";
 import type { ActionRow, ActionsOverviewModel } from "../actionsOverview";
+import { attentionDetailLabel, attentionRowLabel } from "../labels";
 
 interface Props {
   model: ActionsOverviewModel;
@@ -66,7 +67,10 @@ export default function ActionsOverview({
     {[...new Set(model.rows.map(row => row.group))].map(group => <section key={group} aria-label={group}>
       <h3>{group}</h3>
       {model.rows.filter(row => row.group === group).map(row => {
-        const sourceLabel = (row.source === "session" ? "Session" : "Recommendation")
+        const reasonSuffix = row.source === "session" && row.attentionReason
+          ? ` · ${attentionRowLabel("needs_you", row.attentionReason)}`
+          : "";
+        const sourceLabel = (row.source === "session" ? `Session${reasonSuffix}` : "Recommendation")
           + (row.unavailable ? " · Unavailable — refresh pending" : "");
         return <div key={row.key} className="actions-row">
           {row.unverifiedAdvice && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
@@ -77,11 +81,17 @@ export default function ActionsOverview({
           </button>
           {current?.key === row.key && <section className="actions-inspection" data-actions-detail aria-label="Inspected action">
             {current.unverifiedAdvice && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
-            <p className="actions-detail-source">{current.source === "session" ? `Session · ${current.group}` : "Recommendation"}</p>
+            <p className="actions-detail-source">
+              {current.source === "session"
+                ? (current.attentionReason
+                  ? `Session · ${attentionDetailLabel("needs_you", current.attentionReason)}`
+                  : `Session · ${current.group}`)
+                : "Recommendation"}
+            </p>
             <h3>{current.title}</h3>
             <p className="actions-detail-summary">{current.summary || "No additional details reported."}</p>
             {current.source === "session"
-              ? <button type="button" onClick={() => onOpenSession(current.id)}>Open terminal/history</button>
+              ? <button type="button" data-open-live-terminal onClick={() => onOpenSession(current.id)}>Open live terminal</button>
               : <button type="button" onClick={() => onOpenRecommendation(current.id)}>Open recommendation</button>}
           </section>}
         </div>;

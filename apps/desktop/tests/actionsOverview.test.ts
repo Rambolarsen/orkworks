@@ -74,3 +74,28 @@ test("archived stale lifecycle never becomes a current action obligation", () =>
   ], "ready", [], "ready");
   assert.deepEqual(model.rows.map(row => row.id), ["live"]);
 });
+
+test("live Needs You sessions carry verified attentionReason and change revision when the wait reason changes", () => {
+  const approval = buildActionsOverview([
+    session("s1", { attention: "needs_you", attentionReason: "approval" }),
+    session("s2", { attention: "needs_you", attentionReason: "question" }),
+    session("s3", { attention: "needs_you" }),
+  ], "ready", [], "ready");
+  assert.equal(approval.sessionCount, 3);
+  assert.deepEqual(approval.rows.map(row => [row.id, row.group, row.attentionReason ?? null]), [
+    ["s1", "Needs You", "approval"],
+    ["s2", "Needs You", "question"],
+    ["s3", "Needs You", null],
+  ]);
+
+  const replaced = buildActionsOverview([
+    session("s1", { attention: "needs_you", attentionReason: "question" }),
+  ], "ready", [], "ready");
+  assert.notEqual(replaced.rows[0].revision, approval.rows[0].revision);
+
+  const generic = buildActionsOverview([
+    session("s1", { attention: "needs_you" }),
+  ], "ready", [], "ready");
+  assert.equal(generic.rows[0].attentionReason, undefined);
+  assert.notEqual(generic.rows[0].revision, replaced.rows[0].revision);
+});

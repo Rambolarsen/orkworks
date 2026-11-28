@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 
 import type { SessionInfo } from "../src/api.ts";
 import {
+  attentionAccessibleLabel,
+  attentionDetailLabel,
   attentionLabel,
+  attentionReasonTitle,
+  attentionRowLabel,
   attentionTone,
   detailActionZone,
   lastActivity,
   lastActivityTimestamp,
   lifecyclePhaseLabel,
+  liveAttentionReason,
   memoryStateLabel,
   nextRelativeTimeRefreshMs,
   nextRelativeTimeDeadlineMs,
@@ -360,9 +365,32 @@ test("detailActionZone prefers the resume chooser for non-live sessions", () => 
 
 test("detailActionZone shows a cue for a live needs-you session and no placeholder when done", () => {
   assert.deepEqual(detailActionZone(baseSession(), "needs-you"), { kind: "cue", text: VOCAB.cueReplyInTerminal });
+  assert.deepEqual(detailActionZone(baseSession({ attentionReason: "approval" }), "needs-you"), { kind: "cue", text: VOCAB.cueApproveInTerminal });
+  assert.deepEqual(detailActionZone(baseSession({ attentionReason: "question" }), "needs-you"), { kind: "cue", text: VOCAB.cueAnswerInTerminal });
   assert.deepEqual(detailActionZone(baseSession(), "done"), { kind: "none" });
   assert.deepEqual(detailActionZone(baseSession(), "working"), { kind: "none" });
   assert.deepEqual(detailActionZone(baseSession(), "neutral"), { kind: "none" });
+});
+
+test("live attention reason helpers distinguish approval and question only for live waiting sessions", () => {
+  assert.equal(liveAttentionReason(baseSession({ attentionReason: "approval" }), "needs_you"), "approval");
+  assert.equal(liveAttentionReason(baseSession({ attentionReason: "question" }), "waiting_for_input"), "question");
+  assert.equal(liveAttentionReason(baseSession({ attentionReason: "approval" }), "working"), undefined);
+  assert.equal(liveAttentionReason(baseSession({ lifecycle: "dead", status: "ended", attentionReason: "approval" }), "needs_you"), undefined);
+  assert.equal(liveAttentionReason(baseSession({ sessionState: "archived", attentionReason: "question" }), "needs_you"), undefined);
+
+  assert.equal(attentionRowLabel("needs_you", "approval"), "Needs approval");
+  assert.equal(attentionRowLabel("needs_you", "question"), "Question");
+  assert.equal(attentionRowLabel("needs_you"), "Needs you");
+  assert.equal(attentionDetailLabel("needs_you", "approval"), "Needs you · Approval");
+  assert.equal(attentionDetailLabel("needs_you", "question"), "Needs you · Question");
+  assert.equal(attentionDetailLabel("needs_you"), "Needs you");
+  assert.equal(attentionAccessibleLabel("needs_you", "approval"), "Needs you — approval");
+  assert.equal(attentionAccessibleLabel("needs_you", "question"), "Needs you — question");
+  assert.equal(attentionAccessibleLabel("needs_you"), "Needs you");
+  assert.equal(attentionReasonTitle("approval"), "Needs you — awaiting approval");
+  assert.equal(attentionReasonTitle("question"), "Needs you — awaiting answer");
+  assert.equal(attentionReasonTitle(undefined), undefined);
 });
 
 test("detailActionZone omits the resume chooser when resumable but nothing to offer", () => {

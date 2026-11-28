@@ -1764,6 +1764,7 @@ impl SessionProjection {
                 merged.at_usage_limit = observation.as_ref().map(|o| o.at_usage_limit);
                 if merged.lifecycle == "alive" && merged.at_usage_limit == Some(true) {
                     merged.attention = Some("capped".into());
+                    merged.attention_reason = None;
                 }
                 let preserve_debug_hint = merged.attention_source() == Some("debug")
                     && merged.lifecycle == "alive"
@@ -1817,6 +1818,7 @@ impl SessionProjection {
             info.usage_limit_evidence = capacity_info.usage_limit_evidence.clone();
             if capacity_info.at_usage_limit == Some(true) && info.lifecycle == "alive" {
                 info.attention = capacity_info.attention.clone();
+                info.attention_reason = None;
             }
         }
         // This session's own capacity evidence, captured before the
@@ -1871,6 +1873,7 @@ impl SessionProjection {
                     }
                     if capped && info.lifecycle == "alive" {
                         info.attention = Some("capped".into());
+                        info.attention_reason = None;
                     }
                 }
                 if info.usage_limit_reset_hint.is_none() {
@@ -2832,6 +2835,122 @@ mod tests {
         );
         assert_eq!(sessions["lag-test"].runtime.usage_limit_latched_at, None);
         assert_eq!(sessions["lag-test"].runtime.usage_limit_evidence, None);
+    }
+
+    #[test]
+    fn capacity_override_clears_projected_attention_reason_for_own_and_inherited_caps() {
+        use crate::session_types::AttentionReason;
+
+        let (_dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer_info = crate::test_support::test_session_info(
+            "cap-peer",
+            "Peer",
+            _dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer_info.harness_id = Some("opencode".into());
+        peer_info.harness = Some("opencode".into());
+        peer_info.attention = Some("needs_you".into());
+        peer_info.attention_reason = Some(AttentionReason::Question);
+        peer_info.provenance.attention_source = Some("hook".into());
+        peer_info.provenance.attention_origin = Some("opencode_plugin_v2".into());
+        peer_info.provenance.attention_updated_at = Some("2026-11-28T10:00:00Z".into());
+
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.attention = Some("needs_you".into());
+            source.info.attention_reason = Some(AttentionReason::Approval);
+            source.info.provenance.attention_source = Some("hook".into());
+            source.info.provenance.attention_origin = Some("opencode_plugin_v2".into());
+            source.info.provenance.attention_updated_at = Some("2026-11-28T10:00:00Z".into());
+
+            sessions.insert(
+                "cap-peer".into(),
+                crate::SessionHandle {
+                    info: peer_info,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+
+        for (id, name) in [("lag-test", "Known"), ("cap-peer", "Peer")] {
+            let mut meta = test_session_metadata(
+                id,
+                name,
+                _dir.path().display().to_string(),
+                "running",
+                "2026-11-28T10:00:00Z",
+                "2026-11-28T10:00:00Z",
+            );
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "alive".into();
+            meta.harness = "opencode".into();
+            meta.attention = Some("needs_you".into());
+            meta.provenance.attention_source = Some("hook".into());
+            meta.provenance.attention_origin = Some("opencode_plugin_v2".into());
+            meta.provenance.attention_updated_at = Some("2026-11-28T10:00:00Z".into());
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+        }
+
+        let projection = SessionProjection::new(state.clone());
+        let before = projection.list().unwrap();
+        let before_source = before.iter().find(|info| info.id == "lag-test").unwrap();
+        let before_peer = before.iter().find(|info| info.id == "cap-peer").unwrap();
+        assert_eq!(before_source.attention.as_deref(), Some("needs_you"));
+        assert_eq!(
+            before_source.attention_reason,
+            Some(AttentionReason::Approval)
+        );
+        assert_eq!(before_peer.attention.as_deref(), Some("needs_you"));
+        assert_eq!(
+            before_peer.attention_reason,
+            Some(AttentionReason::Question)
+        );
+
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push("usage limit reached".into());
+            source.capacity.record_output(1, 20);
+        }
+
+        let capped = projection.list().unwrap();
+        let capped_source = capped.iter().find(|info| info.id == "lag-test").unwrap();
+        let capped_peer = capped.iter().find(|info| info.id == "cap-peer").unwrap();
+        assert_eq!(capped_source.attention.as_deref(), Some("capped"));
+        assert_eq!(capped_source.attention_reason, None);
+        assert_eq!(capped_peer.attention.as_deref(), Some("capped"));
+        assert_eq!(capped_peer.usage_limit_inherited, Some(true));
+        assert_eq!(capped_peer.attention_reason, None);
+        assert!(serde_json::to_value(capped_source)
+            .unwrap()
+            .get("attentionReason")
+            .is_none());
+        assert!(serde_json::to_value(capped_peer)
+            .unwrap()
+            .get("attentionReason")
+            .is_none());
     }
 
     #[test]

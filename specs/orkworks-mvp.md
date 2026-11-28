@@ -419,6 +419,39 @@ remains unsupported. Silence, typing and replayed history cannot synthesize a
 resolution. Native terminal evidence is spoofable best-effort display state,
 not permission authority or an aggregate of unqualified child sessions.
 
+### Live attention reason
+
+When a live session enters **Needs You** (`waiting_for_input`) from a verified
+coding-tool signal that distinguishes a manual approval from a user question, the
+sidecar projects an optional, live-only `attentionReason` (`"approval"` or
+`"question"`) on `SessionInfo` ([#1898](https://github.com/Rambolarsen/orkworks/issues/1898)):
+
+- **Codex** (live OSC 7501, [ADR 0093](../docs/adr/0093-codex-terminal-program-status.md))
+  and **Antigravity CLI** (qualified OSC 7501 profile, [ADR 0120](../docs/adr/0120-antigravity-native-terminal-attention.md)):
+  `state=blocked` with `kind=permission` projects `"approval"`; `kind=question`
+  projects `"question"`; `kind=auth` keeps generic **Needs You**. Auto-reviewed
+  commands stay `Working` and never project a reason; legacy non-OSC Codex
+  `PermissionRequest` hooks keep generic **Needs You**.
+- **Claude Code** and **GitHub Copilot CLI** (owned notification hooks):
+  `permission_prompt` projects `"approval"`; unambiguous `elicitation_dialog`
+  or `elicitation_url_dialog` projects `"question"`; ambiguous/mixed unresolved
+  Claude prompts keep generic **Needs You**.
+- **OpenCode V2** (owned plugin): permission-only waits project `"approval"`;
+  question/form-only waits project `"question"`; mixed simultaneous permission
+  and question waits keep generic **Needs You**.
+- **Aider, Generic Shell, Peon, direct agent patches, user overrides, debug
+  injection, and remembered/historical sessions** always keep generic
+  **Needs You** (`attentionReason` omitted).
+
+`attentionReason` is never persisted in `SessionMetadata` and belongs strictly
+to the current live wait: resolving the wait, starting a new wait (replacing
+with the new reason or `None`), ending the session, or replacing the runtime
+clears any prior reason. The desktop displays compact, accessible labels
+(**Needs approval** / **Question** in Sessions and Actions, **Needs you ·
+Approval** / **Needs you · Question** in Details, or generic **Needs you** when
+absent) with a direct, read-only route to the live terminal that never sends
+input to the PTY.
+
 ### Deterministic harness-supplied signals
 
 Session titles describe a stable task topic, separately from activity summaries.

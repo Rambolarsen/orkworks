@@ -90,6 +90,14 @@ File: `crates/orkworksd/src/metadata.rs`
   reconfirmation, clears when the latch clears or resets, is never persisted
   in `SessionMetadata`, and is omitted for inherited peer displays and
   debug-injected `capped` attention.
+- `attentionReason` is an optional **API-only** live wait-reason projection
+  (`"approval"` | `"question"`) populated only for live `needs_you` waits
+  backed by a verified coding-tool signal (Codex/Antigravity OSC 7501
+  `kind=permission`/`kind=question`, Claude/Copilot `permission_prompt`/unambiguous
+  elicitation hooks, or OpenCode V2 permission-only/question-only waits). It is
+  never persisted in `SessionMetadata`, omitted for remembered/historical
+  sessions and unverified/mixed/auth/legacy waits, and cleared on wait
+  resolution, wait replacement, session end, or runtime replacement.
 - `last_user_input`
 
 `normalize_session_metadata` runs on every read to backfill defaults and reconcile `lifecycle`/`lifecycle_phase` drift between old and new records.

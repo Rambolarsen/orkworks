@@ -1,11 +1,36 @@
 //! Best-effort native UI status from live terminal output (ADRs 0093 and 0120).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Working,
-    Blocked,
+    Blocked(BlockedKind),
     Idle,
     Failed,
     Unknown,
+}
+
+impl Status {
+    pub(crate) fn attention_reason(self) -> Option<crate::session_types::AttentionReason> {
+        match self {
+            Self::Blocked(BlockedKind::Permission) => {
+                Some(crate::session_types::AttentionReason::Approval)
+            }
+            Self::Blocked(BlockedKind::Question) => {
+                Some(crate::session_types::AttentionReason::Question)
+            }
+            Self::Blocked(BlockedKind::Auth)
+            | Self::Working
+            | Self::Idle
+            | Self::Failed
+            | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,13 +179,12 @@ fn classify(payload: &[u8], profile: Profile) -> Option<Status> {
         return None;
     }
     if state == Some("blocked") {
-        return Some(
-            if matches!(kind, Some("permission" | "question" | "auth")) {
-                Status::Blocked
-            } else {
-                Status::Unknown
-            },
-        );
+        return Some(match kind {
+            Some("permission") => Status::Blocked(BlockedKind::Permission),
+            Some("question") => Status::Blocked(BlockedKind::Question),
+            Some("auth") => Status::Blocked(BlockedKind::Auth),
+            _ => Status::Unknown,
+        });
     }
     if kind.is_some() {
         return None;
@@ -185,7 +209,7 @@ mod tests {
         let trace = b"\x1b]7501;state=working:app=antigravity\x07\x1b]7501;state=blocked:app=antigravity:kind=question:msg=PRIVATE\x07\x1b]7501;state=working:app=antigravity\x07\x1b]7501;state=done:app=antigravity:msg=PRIVATE\x07";
         let expected = [
             Status::Working,
-            Status::Blocked,
+            Status::Blocked(BlockedKind::Question),
             Status::Working,
             Status::Idle,
         ];
@@ -217,7 +241,7 @@ mod tests {
             );
         }
         let mut reader = Reader::new(Profile::Antigravity);
-        assert_eq!(reader.feed(b"\x1b]7501;state=blocked:app=antigravity:kind=permission:msg=discard\x1b\\\x1b]7501;state=idle:app=antigravity\x07"), [Status::Blocked, Status::Idle]);
+        assert_eq!(reader.feed(b"\x1b]7501;state=blocked:app=antigravity:kind=permission:msg=discard\x1b\\\x1b]7501;state=idle:app=antigravity\x07"), [Status::Blocked(BlockedKind::Permission), Status::Idle]);
         let oversized = format!("\x1b]7501;state=working:app=antigravity:msg={}\x07\x1b]7501;state=done:app=antigravity\x07", "x".repeat(256));
         assert_eq!(reader.feed(oversized.as_bytes()), [Status::Idle]);
     }
@@ -242,7 +266,7 @@ mod tests {
         assert_eq!(
             Reader::new(Profile::Antigravity)
                 .feed(b"\x1b]7501;state=blocked:app=antigravity:kind=auth:msg=\xff\xfe\x07"),
-            [Status::Blocked]
+            [Status::Blocked(BlockedKind::Auth)]
         );
     }
 
@@ -277,7 +301,7 @@ mod tests {
         let expected = [
             Status::Idle,
             Status::Working,
-            Status::Blocked,
+            Status::Blocked(BlockedKind::Permission),
             Status::Working,
             Status::Idle,
         ];
@@ -298,7 +322,28 @@ mod tests {
     #[test]
     fn terminal_status_clear_unknown_and_all_prompt_kinds() {
         let mut reader = Reader::default();
-        assert_eq!(reader.feed(b"\x1b]7501;state=blocked:app=codex:kind=question\x07\x1b]7501;state=blocked:app=codex:kind=auth\x07\x1b]7501;state=error:app=codex\x07\x1b]7501;state=clear\x07\x1b]7501;state=future:app=codex\x07\x1b]7501;state=blocked:app=codex:kind=future\x07"), [Status::Blocked, Status::Blocked, Status::Failed, Status::Unknown, Status::Unknown, Status::Unknown]);
+        assert_eq!(
+            reader.feed(b"\x1b]7501;state=blocked:app=codex:kind=question\x07\x1b]7501;state=blocked:app=codex:kind=auth\x07\x1b]7501;state=error:app=codex\x07\x1b]7501;state=clear\x07\x1b]7501;state=future:app=codex\x07\x1b]7501;state=blocked:app=codex:kind=future\x07"),
+            [
+                Status::Blocked(BlockedKind::Question),
+                Status::Blocked(BlockedKind::Auth),
+                Status::Failed,
+                Status::Unknown,
+                Status::Unknown,
+                Status::Unknown,
+            ]
+        );
+        assert_eq!(
+            Status::Blocked(BlockedKind::Permission).attention_reason(),
+            Some(crate::session_types::AttentionReason::Approval)
+        );
+        assert_eq!(
+            Status::Blocked(BlockedKind::Question).attention_reason(),
+            Some(crate::session_types::AttentionReason::Question)
+        );
+        assert_eq!(Status::Blocked(BlockedKind::Auth).attention_reason(), None);
+        assert_eq!(Status::Working.attention_reason(), None);
+        assert_eq!(Status::Idle.attention_reason(), None);
     }
 
     #[test]

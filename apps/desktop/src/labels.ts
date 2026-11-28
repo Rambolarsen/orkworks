@@ -1,4 +1,5 @@
-import type { MemoryState, ResumeOption, ResumeStrategy, SessionInfo } from "./api";
+import type { AttentionReason, MemoryState, ResumeOption, ResumeStrategy, SessionInfo } from "./api";
+import { isHistoricalSession } from "./sessionRuntimeState.ts";
 
 const SECOND_MS = 1000;
 const MINUTE_MS = 60 * SECOND_MS;
@@ -37,6 +38,8 @@ export const VOCAB = {
   resumeBestTag: "Best",
   resumeNoteRemembered: "Not live · OrkWorks kept the memory, not the process.",
   cueReplyInTerminal: "Reply in the terminal to continue.",
+  cueApproveInTerminal: "Approve or reject in the terminal to continue.",
+  cueAnswerInTerminal: "Answer in the terminal to continue.",
   reviewDiffAction: "Review diff",
   diffReviewComingSoon: "Diff review isn't wired up yet — tracked as a follow-up.",
 } as const;
@@ -62,6 +65,56 @@ export function attentionLabel(status: string): string {
     case "neutral":           return "";
     default:                  return "Unknown";
   }
+}
+
+/**
+ * Returns the verified live wait reason only for a live session currently in
+ * `needs_you` (`waiting_for_input`). Historical/non-waiting rows stay generic.
+ */
+export function liveAttentionReason(
+  session: Pick<SessionInfo, "lifecycle" | "status" | "sessionState" | "attentionReason">,
+  status: string,
+): AttentionReason | undefined {
+  if (isHistoricalSession(session)) return undefined;
+  if (status !== "needs_you" && status !== "waiting_for_input") return undefined;
+  if (session.attentionReason === "approval" || session.attentionReason === "question") {
+    return session.attentionReason;
+  }
+  return undefined;
+}
+
+/** Compact attention wording for list rows and Actions overview items. */
+export function attentionRowLabel(status: string, reason?: AttentionReason): string {
+  if (status === "needs_you" || status === "waiting_for_input") {
+    if (reason === "approval") return "Needs approval";
+    if (reason === "question") return "Question";
+  }
+  return attentionLabel(status);
+}
+
+/** Full attention wording for Details badges and Actions inspection headers. */
+export function attentionDetailLabel(status: string, reason?: AttentionReason): string {
+  if (status === "needs_you" || status === "waiting_for_input") {
+    if (reason === "approval") return "Needs you · Approval";
+    if (reason === "question") return "Needs you · Question";
+  }
+  return attentionLabel(status);
+}
+
+/** Accessible screen-reader label pairing the wait state with any verified reason. */
+export function attentionAccessibleLabel(status: string, reason?: AttentionReason): string {
+  if (status === "needs_you" || status === "waiting_for_input") {
+    if (reason === "approval") return "Needs you — approval";
+    if (reason === "question") return "Needs you — question";
+  }
+  return attentionLabel(status);
+}
+
+/** Optional tooltip clarifying why a live session needs attention. */
+export function attentionReasonTitle(reason?: AttentionReason): string | undefined {
+  if (reason === "approval") return "Needs you — awaiting approval";
+  if (reason === "question") return "Needs you — awaiting answer";
+  return undefined;
 }
 
 export type AttentionTone =
@@ -360,6 +413,14 @@ export function detailActionZone(session: SessionInfo, tone: AttentionTone): Det
       note: session.memoryState === "remembered" ? VOCAB.resumeNoteRemembered : undefined,
     };
   }
-  if (tone === "needs-you") return { kind: "cue", text: VOCAB.cueReplyInTerminal };
+  if (tone === "needs-you") {
+    const reason = liveAttentionReason(session, "needs_you");
+    const text = reason === "approval"
+      ? VOCAB.cueApproveInTerminal
+      : reason === "question"
+        ? VOCAB.cueAnswerInTerminal
+        : VOCAB.cueReplyInTerminal;
+    return { kind: "cue", text };
+  }
   return { kind: "none" };
 }

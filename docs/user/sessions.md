@@ -238,11 +238,23 @@ unfinished standalone Capacity destination has been removed from current source
 builds; its dashboard is deferred.
 
 **Show next action** reveals and focuses the first current item. Inspecting it
-keeps your selected session and unread attention unchanged. Choose **Open
-terminal/history** to switch sessions or **Open recommendation** to use the
-existing recommendation controls. Close Actions to return to the previous
-central view. Changed or missing items require a new inspection before their
-details become current. Published installers may not include this overview yet.
+keeps your selected session and unread attention unchanged. Choose **Open live
+terminal** (or **Open terminal/history** for historical rows) to switch sessions
+or **Open recommendation** to use the existing recommendation controls. Close
+Actions to return to the previous central view. Changed or missing items require
+a new inspection before their details become current.
+
+When a live session enters **Needs You** and the coding tool supplies a verified
+wait reason (Codex or qualified Antigravity OSC 7501 status, Claude Code or
+GitHub Copilot CLI notification hooks, or OpenCode V2 permission/question
+events), current source builds show **Needs approval** or **Question** in the
+sessions list and **Actions** overview (and **Needs you · Approval** or **Needs
+you · Question** in **Details**). When only the wait state is known — including
+auth prompts, mixed waits, legacy Codex hooks, Aider, Peon inference, or
+remembered sessions — OrkWorks keeps the generic **Needs you** label. Switching
+to the live terminal focuses it without sending any input or answering the
+prompt. Published installers may not include this overview or wait-reason
+display yet.
 
 ## Get alerted when a session needs you
 
