@@ -505,6 +505,10 @@ pub(crate) fn build_router_with_access(
             "/sessions/:id/title",
             post(http::session_title_handlers::session_title),
         )
+        .route(
+            "/sessions/:id/startup-diagnostics",
+            get(http::startup_diagnostics_handlers::get_startup_diagnostics),
+        )
         .route("/sessions/:id/state", post(session_action))
         .route("/sessions/:id/resume", post(resume_session))
         .route(

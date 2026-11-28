@@ -111,6 +111,17 @@ attempt. Metadata I/O failure retains live detail when possible without promisin
 restart durability. See the [approved contract](../superpowers/specs/2026-11-07-startup-diagnostics-design.md)
 for the catalog and exact bounds. Format-2 activation remains separately gated.
 
+`GET /sessions/:id/startup-diagnostics` exposes a bounded, allowlisted bug-report
+diagnostics view (`codingToolId`, `codingToolName`, `codingToolVersion`,
+`startupFailure`) for an existing session. Built-in tools resolve to code-owned
+names (custom harnesses map to `"custom"` / `"Custom coding tool"`), and
+`codingToolVersion` returns only a numeric `major.minor.patch` token parsed via
+`harness::detect::parse_version_token` from the cached `--version` probe — never
+raw CLI output, paths, prompts, session labels, or credentials. The desktop
+combines this with validated Electron build/platform metadata (explicitly
+marking missing version metadata as `Unavailable`, including in packaged builds)
+to render an inline editable report before local clipboard copy.
+
 ## Status vocabulary
 
 Unlike a typed domain enum, `status`/`lifecycle`/`lifecycle_phase`/`attention`/`connectivity` are plain strings, and the vocabulary has grown organically across the HTTP and runtime layers rather than being centrally enumerated. Known values in current use:

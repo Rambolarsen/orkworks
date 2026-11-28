@@ -78,6 +78,18 @@ OrkWorks does not retry automatically. A new admitted attempt clears the previou
 explanation. The message does not include coding-tool output, tokens or paths.
 If saving session state fails, a visible explanation may not survive a restart.
 
+In current source builds, choose **Prepare bug report** in the **Session could
+not start** notice to draft an editable report before copying it locally. The
+draft includes only allowlisted fields: desktop build and packaging mode,
+platform, built-in coding tool (or `Custom coding tool`), coding-tool version
+when known, startup failure category, operation, timestamp, and fixed summary,
+plus spaces for reproduction steps and expected behavior. Local paths, prompts,
+session titles, raw command output, and credentials are excluded automatically.
+If version metadata is missing — including in a packaged build without version
+metadata — unavailable fields are marked explicitly as `Unavailable`, and you
+can still review, edit, and copy the exact report text locally. Published
+installers may not include this bug-report draft yet.
+
 ## Switch without stopping the work
 
 Select a session to return to its terminal. Switching away does not stop its

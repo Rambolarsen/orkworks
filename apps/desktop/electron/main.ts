@@ -1,5 +1,6 @@
 import { installTaskmasterIpc } from "./taskmasterIpc";
-import { homedir } from "node:os";
+import { homedir, release as osRelease } from "node:os";
+import { collectDesktopBuildMetadata, prepareStartupBugReportDiagnostics, readSidecarStartupDiagnostics } from "./startupBugReportContext";
 import { discoverSkills, readSkillDetail } from "./skillInventory";
 import type { SkillInventory } from "./skillTypes";
 import { SkillInstaller, findApm, inspectApm, apmExecutablePath } from "./skillInstall";
@@ -921,6 +922,28 @@ app.whenReady().then(async () => {
     validateSessionTitleRequest(request);
     return runtime.runReady(({ port, token, signal }) =>
       requestSessionTitle(sidecarUrl(port), request, token, fetch, signal));
+  });
+  ipcMain.handle("prepare-startup-bug-report", async (_event, sessionId: unknown) => {
+    let rawVersion: unknown = null;
+    try {
+      rawVersion = app.getVersion();
+    } catch {
+      rawVersion = null;
+    }
+    const desktop = collectDesktopBuildMetadata({
+      version: rawVersion,
+      packaged: app.isPackaged,
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: osRelease(),
+    });
+    return prepareStartupBugReportDiagnostics({
+      desktop,
+      sessionId,
+      readSidecar: (id) =>
+        runtime.runReady(({ port, token, signal }) =>
+          readSidecarStartupDiagnostics(sidecarUrl(port), id, token, fetch, signal)),
+    });
   });
   ipcMain.handle("get-plan-content", async (_event, sessionId: unknown, kind?: unknown, selectionId?: unknown) => {
     if (typeof sessionId !== "string" || !sessionId) throw new Error("Invalid session ID.");
