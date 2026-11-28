@@ -253,15 +253,11 @@ pub(crate) fn auto_archive_warning_lead_time(auto_archive_after_days: u32) -> ch
     chrono::Duration::hours(quarter_hours.min(24))
 }
 
-/// Extension seam for archive-time managed-worktree cleanup (Phase 2 —
-/// `2026-11-28-new-session-worktree-design.md`). Runs before committing
-/// `SessionState::Archived` in Stage 1A and Stage 1B.
-fn prepare_managed_worktree_for_archive(
-    _workspace: &crate::WorkspaceState,
-    _session_id: &str,
-    _created_at: &str,
-) -> Result<(), String> {
-    Ok(())
+struct ClosedWorktreeArchiveCandidate {
+    id: String,
+    store: Arc<crate::session_archive::OrganizationStore>,
+    created_at: String,
+    revision: u64,
 }
 
 fn parse_utc_rfc3339(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -406,7 +402,7 @@ async fn retention_cleanup_once_with_close_wait(
     }
 
     // Stage 1A (Closed -> Archived) and Stage 1B (Active idle warning / candidate selection).
-    let active_close_candidates = {
+    let (closed_worktree_candidates, active_close_candidates) = {
         let _projection = state.projection_lock.lock().unwrap();
         #[cfg(all(windows, target_arch = "x86_64"))]
         let _namespace;
@@ -438,6 +434,7 @@ async fn retention_cleanup_once_with_close_wait(
             };
         }
 
+        let mut closed_worktree_candidates = Vec::new();
         let mut close_candidates = Vec::new();
 
         if config.auto_archive_after_days > 0 {
@@ -479,6 +476,21 @@ async fn retention_cleanup_once_with_close_wait(
                     continue;
                 }
 
+                if details.managed_worktree.as_ref().is_some_and(|wt| {
+                    wt.cleanup_status
+                        != crate::session_archive::ManagedWorktreeCleanupStatus::Removed
+                }) {
+                    // Defer managed-worktree cleanup off locks so Git subprocesses
+                    // never run while holding projection/workspace/sessions mutexes.
+                    closed_worktree_candidates.push(ClosedWorktreeArchiveCandidate {
+                        id: meta.id.clone(),
+                        store: ws.metadata.organization.clone(),
+                        created_at: meta.created_at.clone(),
+                        revision: details.revision,
+                    });
+                    continue;
+                }
+
                 let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
                     continue;
                 };
@@ -493,16 +505,6 @@ async fn retention_cleanup_once_with_close_wait(
                     continue;
                 };
                 if fresh_details.favorited {
-                    continue;
-                }
-                if let Err(error) =
-                    prepare_managed_worktree_for_archive(ws, &fresh_meta.id, &fresh_meta.created_at)
-                {
-                    tracing::warn!(
-                        session_id = %fresh_meta.id,
-                        %error,
-                        "retention: managed-worktree archive preparation failed; skipping"
-                    );
                     continue;
                 }
                 match ws.metadata.organization.write_at(
@@ -594,8 +596,15 @@ async fn retention_cleanup_once_with_close_wait(
             }
         }
 
-        close_candidates
+        (closed_worktree_candidates, close_candidates)
     };
+
+    // Execute Stage 1A managed-worktree archival off locks.
+    for candidate in closed_worktree_candidates {
+        if execute_closed_worktree_auto_archive(state, &candidate, &now_iso).await {
+            changed = true;
+        }
+    }
 
     // Execute Stage 1B Close-first archival without holding workspace/sessions mutexes across awaits.
     for candidate in active_close_candidates {
@@ -732,6 +741,122 @@ async fn retention_cleanup_once_with_close_wait(
     }
 }
 
+async fn execute_closed_worktree_auto_archive(
+    state: &Arc<AppState>,
+    candidate: &ClosedWorktreeArchiveCandidate,
+    now_iso: &str,
+) -> bool {
+    let (_reservation, cleanup_step) = {
+        let _projection = state.projection_lock.lock().unwrap();
+        let ws_guard = state.workspace.lock().unwrap();
+        let Some(ws) = ws_guard.as_ref() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&candidate.store, &ws.metadata.organization) {
+            return false;
+        }
+        let sessions = state.sessions.lock().unwrap();
+        let Some((_, details)) = closed_session_matches(
+            state,
+            ws,
+            &candidate.id,
+            sessions.get(&candidate.id),
+            &candidate.created_at,
+            crate::session_archive::SessionState::Closed,
+        ) else {
+            return false;
+        };
+        if details.revision != candidate.revision || details.favorited {
+            return false;
+        }
+        let Some(reservation) = ws.metadata.organization.reserve(&candidate.id) else {
+            return false;
+        };
+        let step = if let Some(wt) = details.managed_worktree.filter(|wt| {
+            wt.cleanup_status != crate::session_archive::ManagedWorktreeCleanupStatus::Removed
+        }) {
+            let session_pids = state.session_pids.lock().unwrap();
+            let reported_cwds = state.peon.reported_cwd.read().unwrap();
+            if crate::managed_worktree::other_live_session_uses_worktree(
+                &candidate.id,
+                std::path::Path::new(&wt.root),
+                &sessions,
+                &session_pids,
+                &reported_cwds,
+            ) {
+                Some(Err(
+                    crate::managed_worktree::CleanupOutcome::RemovalFailed {
+                        note: "Another active session is currently using this managed worktree."
+                            .into(),
+                    },
+                ))
+            } else {
+                Some(Ok((ws.path.clone(), wt)))
+            }
+        } else {
+            None
+        };
+        (reservation, step)
+    };
+
+    let cleanup = match cleanup_step {
+        None => None,
+        Some(Err(outcome)) => Some((outcome.status(), outcome.note())),
+        Some(Ok((workspace_path, wt))) => {
+            let outcome =
+                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace_path, &wt)
+                    .await;
+            Some((outcome.status(), outcome.note()))
+        }
+    };
+
+    let _projection = state.projection_lock.lock().unwrap();
+    let ws_guard = state.workspace.lock().unwrap();
+    let Some(ws) = ws_guard.as_ref() else {
+        return false;
+    };
+    if !Arc::ptr_eq(&candidate.store, &ws.metadata.organization) {
+        return false;
+    }
+    let sessions = state.sessions.lock().unwrap();
+    let Some((fresh_meta, fresh_details)) = closed_session_matches(
+        state,
+        ws,
+        &candidate.id,
+        sessions.get(&candidate.id),
+        &candidate.created_at,
+        crate::session_archive::SessionState::Closed,
+    ) else {
+        return false;
+    };
+    if fresh_details.revision != candidate.revision || fresh_details.favorited {
+        return false;
+    }
+    match ws.metadata.organization.write_with_managed_worktree_at(
+        &fresh_meta.id,
+        &fresh_meta.created_at,
+        crate::session_archive::SessionState::Archived,
+        now_iso,
+        cleanup,
+    ) {
+        Ok(()) => {
+            tracing::info!(
+                session_id = %fresh_meta.id,
+                "retention: auto-archived closed session with managed worktree cleanup"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                session_id = %fresh_meta.id,
+                %error,
+                "retention: failed to auto-archive closed session"
+            );
+            false
+        }
+    }
+}
+
 async fn execute_active_auto_archive(
     state: &Arc<AppState>,
     candidate: &ActiveArchiveCandidate,
@@ -796,7 +921,8 @@ async fn execute_active_auto_archive(
 
     let deadline = tokio::time::Instant::now() + close_wait;
     loop {
-        if let Some(archived) = try_finish_active_auto_archive(state, candidate, now_iso, deadline)
+        if let Some(archived) =
+            try_finish_active_auto_archive(state, candidate, now_iso, deadline).await
         {
             return archived;
         }
@@ -815,12 +941,105 @@ async fn execute_active_auto_archive(
     }
 }
 
-fn try_finish_active_auto_archive(
+async fn try_finish_active_auto_archive(
     state: &Arc<AppState>,
     candidate: &ActiveArchiveCandidate,
     now_iso: &str,
     deadline: tokio::time::Instant,
 ) -> Option<bool> {
+    enum ActiveWorktreeCleanup {
+        NotReady,
+        Abort,
+        None,
+        Blocked(crate::managed_worktree::CleanupOutcome),
+        RunOffLock(
+            std::path::PathBuf,
+            crate::session_archive::ManagedWorktreeRecord,
+        ),
+    }
+
+    let step = {
+        let _projection = state.projection_lock.lock().unwrap();
+        let ws_guard = state.workspace.lock().unwrap();
+        let Some(ws) = ws_guard.as_ref() else {
+            return Some(false);
+        };
+        if !Arc::ptr_eq(&candidate.store, &ws.metadata.organization) {
+            return Some(false);
+        }
+        let meta = match ws.metadata.try_read_revisioned_session(&candidate.id) {
+            Ok(Some(record)) => record.metadata,
+            _ => return Some(false),
+        };
+        if meta.created_at != candidate.created_at {
+            return Some(false);
+        }
+        let sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get(&candidate.id);
+        if handle.is_some_and(|h| h.runtime.run_generation() != candidate.generation) {
+            return Some(false);
+        }
+        let session_pids = state.session_pids.lock().unwrap();
+        let has_pid = session_pids.contains_key(&candidate.id);
+        if meta.lifecycle_phase != "ended"
+            || meta.lifecycle != "dead"
+            || !crate::session_application::session_actions::runtime_closed(handle, has_pid)
+        {
+            ActiveWorktreeCleanup::NotReady
+        } else if tokio::time::Instant::now() >= deadline {
+            ActiveWorktreeCleanup::Abort
+        } else {
+            let details = match ws.metadata.organization.read_details(
+                &candidate.id,
+                &meta.created_at,
+                true,
+                false,
+            ) {
+                Ok(details) => details,
+                Err(_) => return Some(false),
+            };
+            if details.revision != candidate.revision || details.favorited {
+                ActiveWorktreeCleanup::Abort
+            } else if let Some(wt) = details.managed_worktree.filter(|wt| {
+                wt.cleanup_status != crate::session_archive::ManagedWorktreeCleanupStatus::Removed
+            }) {
+                let reported_cwds = state.peon.reported_cwd.read().unwrap();
+                if crate::managed_worktree::other_live_session_uses_worktree(
+                    &candidate.id,
+                    std::path::Path::new(&wt.root),
+                    &sessions,
+                    &session_pids,
+                    &reported_cwds,
+                ) {
+                    ActiveWorktreeCleanup::Blocked(
+                        crate::managed_worktree::CleanupOutcome::RemovalFailed {
+                            note:
+                                "Another active session is currently using this managed worktree."
+                                    .into(),
+                        },
+                    )
+                } else {
+                    ActiveWorktreeCleanup::RunOffLock(ws.path.clone(), wt)
+                }
+            } else {
+                ActiveWorktreeCleanup::None
+            }
+        }
+    };
+
+    let cleanup = match step {
+        ActiveWorktreeCleanup::NotReady => return None,
+        ActiveWorktreeCleanup::Abort => return Some(false),
+        ActiveWorktreeCleanup::None => None,
+        ActiveWorktreeCleanup::Blocked(outcome) => Some((outcome.status(), outcome.note())),
+        ActiveWorktreeCleanup::RunOffLock(workspace_path, wt) => {
+            let outcome =
+                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace_path, &wt)
+                    .await;
+            Some((outcome.status(), outcome.note()))
+        }
+    };
+
     let _projection = state.projection_lock.lock().unwrap();
     let ws_guard = state.workspace.lock().unwrap();
     let Some(ws) = ws_guard.as_ref() else {
@@ -850,9 +1069,6 @@ fn try_finish_active_auto_archive(
         || meta.lifecycle != "dead"
         || !crate::session_application::session_actions::runtime_closed(handle, has_pid)
     {
-        return None;
-    }
-    if tokio::time::Instant::now() >= deadline {
         return Some(false);
     }
     let details =
@@ -867,19 +1083,12 @@ fn try_finish_active_auto_archive(
     if details.revision != candidate.revision || details.favorited {
         return Some(false);
     }
-    if let Err(error) = prepare_managed_worktree_for_archive(ws, &candidate.id, &meta.created_at) {
-        tracing::warn!(
-            session_id = %candidate.id,
-            %error,
-            "retention: managed-worktree archive preparation failed after close; leaving unarchived"
-        );
-        return Some(false);
-    }
-    match ws.metadata.organization.write_at(
+    match ws.metadata.organization.write_with_managed_worktree_at(
         &candidate.id,
         &meta.created_at,
         crate::session_archive::SessionState::Archived,
         now_iso,
+        cleanup,
     ) {
         Ok(()) => {
             if let Some(handle) = sessions.get_mut(&candidate.id) {

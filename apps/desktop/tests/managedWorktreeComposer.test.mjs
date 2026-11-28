@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+if (process.versions.electron) {
+  const { app, BrowserWindow } = await import("electron");
+  app.disableHardwareAcceleration();
+  app.setPath("userData", `${process.env.ORKWORKS_WT_UI_DIR}/profile`);
+  app.whenReady().then(async () => {
+    const win = new BrowserWindow({ show: false, width: 1200, height: 860 });
+    const evaluate = async (source) => {
+      try {
+        return await win.webContents.executeJavaScript(source);
+      } catch (error) {
+        throw new Error(`Renderer evaluation failed: ${source}`, { cause: error });
+      }
+    };
+    const wait = async (source) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(`Boolean(${source})`)) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`Timed out: ${source}\n${await evaluate("document.body.innerText")}`);
+    };
+    try {
+      await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
+      // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
+      await wait('document.querySelector("[data-worktree-controls]")');
+      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=current]").getAttribute("aria-checked")'), "true");
+      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "false");
+      assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
+
+      await evaluate('document.querySelector("[data-worktree-mode=new]").click()');
+      await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.deepEqual(
+        await evaluate('Array.from(document.querySelector("#nsd-base-ref").options, o => o.value)'),
+        ["refs/heads/main", "refs/heads/origin/main", "refs/remotes/origin/main"],
+      );
+      await evaluate('fixture.choose("#nsd-base-ref", "refs/remotes/origin/main")');
+      await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
+
+      // 2) Failed launch keeps draft prompt and shows error alert.
+      await evaluate('fixture.fail = true; document.querySelector(".new-session-confirm").click()');
+      await wait('document.querySelector("[role=alert]")?.textContent.includes("worktree creation failed")');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate bug in isolated worktree");
+      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "true");
+
+      // Retry succeeds with worktreeMode="new" and unambiguous fullRef baseRef.
+      await evaluate('fixture.fail = false; document.querySelector(".new-session-confirm").click()');
+      await wait("fixture.submitted.length === 1");
+      assert.equal(await evaluate("fixture.submitted[0].worktreeMode"), "new");
+      assert.equal(await evaluate("fixture.submitted[0].baseRef"), "refs/remotes/origin/main");
+      assert.equal(await evaluate("fixture.submitted[0].expectedWorkspacePath"), "/tmp/wt-workspace");
+      assert.equal(await evaluate("fixture.submitted[0].initialPrompt"), "Investigate bug in isolated worktree");
+
+      // 3) Reopening composer resets to Current workspace (non-sticky!).
+      await evaluate("fixture.reopen()");
+      await wait('document.querySelector("[data-worktree-controls]")');
+      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=current]").getAttribute("aria-checked")'), "true");
+      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "false");
+      assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
+
+      // 4) Unborn repo shows hint and hides toggle.
+      await evaluate('fixture.setBranchResponse({ eligible: false, reason: "unborn", defaultRef: null, refs: [] }); fixture.reopen()');
+      await wait('document.querySelector("[data-worktree-ineligible=unborn]")');
+      assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+
+      // 5) Non-Git and bare repos hide worktree controls completely.
+      for (const reason of ["non_git", "bare"]) {
+        await evaluate(`fixture.setBranchResponse({ eligible: false, reason: ${JSON.stringify(reason)}, defaultRef: null, refs: [] }); fixture.reopen()`);
+        await wait('document.querySelector(".new-session-composer")');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false, `${reason} hides controls`);
+        assert.equal(await evaluate('!!document.querySelector("[data-worktree-ineligible]")'), false, `${reason} hides hint`);
+      }
+
+      // 6) SessionListPanel delete confirmation warns about managed worktree path.
+      await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
+      await wait('document.querySelector("[role=menu]")');
+      await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
+      await wait("fixture.confirmations.length === 1");
+      assert.match(await evaluate("fixture.confirmations[0]"), /\/tmp\/orkworks\/worktrees\/ws\/wt-session/);
+      assert.match(await evaluate("fixture.confirmations[0]"), /uncommitted changes.*not be deleted/i);
+      assert.deepEqual(await evaluate("fixture.errors"), []);
+    } catch (error) {
+      console.error(error);
+      app.exit(1);
+      return;
+    }
+    win.destroy();
+    app.quit();
+  }).catch((error) => {
+    console.error(error);
+    app.exit(1);
+  });
+} else {
+  const { default: test } = await import("node:test");
+  test("managed worktree composer visibility, non-sticky reset, draft preservation, and delete warning", async () => {
+    const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawnSync } = await import("node:child_process");
+    const { createRequire } = await import("node:module");
+    const { build } = await import("esbuild");
+    const require = createRequire(import.meta.url);
+    const directory = mkdtempSync(join(tmpdir(), "orkworks-wt-ui-"));
+    try {
+      const bundle = await build({
+        stdin: {
+          resolveDir: fileURLToPath(new URL("../", import.meta.url)),
+          loader: "tsx",
+          contents: `
+            import React, { useState } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import Composer from './src/components/NewSessionDialog';
+            import SessionListPanel from './src/components/SessionListPanel';
+            import './src/styles/tokens.css';
+            import './src/App.css';
+
+            window.fixture = {
+              submitted: [],
+              confirmations: [],
+              errors: [],
+              fail: false,
+              branchResponse: {
+                eligible: true,
+                reason: null,
+                defaultRef: 'origin/main',
+                defaultFullRef: 'refs/remotes/origin/main',
+                refs: [
+                  { name: 'main', fullRef: 'refs/heads/main', kind: 'local' },
+                  { name: 'origin/main', fullRef: 'refs/heads/origin/main', kind: 'local' },
+                  { name: 'origin/main', fullRef: 'refs/remotes/origin/main', kind: 'remote' },
+                ],
+              },
+            };
+            const fixture = window.fixture;
+            window.addEventListener('error', (event) => fixture.errors.push(event.message));
+            window.confirm = (message) => { fixture.confirmations.push(message); return false; };
+            fixture.setBranchResponse = (next) => { fixture.branchResponse = next; };
+            fixture.choose = (selector, value) => {
+              const select = document.querySelector(selector);
+              select.value = value;
+              select.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            fixture.setPrompt = (value) => {
+              const prompt = document.querySelector('#nsd-prompt');
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(prompt, value);
+              prompt.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            window.orkworks = {
+              getBackendUrl: async () => 'http://fixture',
+              getProviderModels: async () => ({ models: [] }),
+              getHarnessIntegrationStatus: async () => ({ ok: true, status: { toolDetected: true } }),
+            };
+            window.fetch = async (url) => {
+              if (String(url).endsWith('/workspace/git/branches')) {
+                return new Response(JSON.stringify(fixture.branchResponse), { status: 200 });
+              }
+              return new Response(JSON.stringify({ version: 1, supportedHarnesses: ['codex'] }), { status: 200 });
+            };
+
+            const sessions = [{
+              id: 'wt-session',
+              label: 'Isolated session',
+              status: 'ended',
+              lifecycle: 'dead',
+              sessionState: 'closed',
+              sessionActionToken: 'tok-wt',
+              memoryState: 'remembered',
+              resumeStrategy: 'none',
+              cwd: '/tmp/orkworks/worktrees/ws/wt-session',
+              created_at: '2026-11-28T10:00:00Z',
+              managedWorktree: {
+                root: '/tmp/orkworks/worktrees/ws/wt-session',
+                branch: 'orkworks/isolated-session-123456',
+                baseRef: 'main',
+                cleanupStatus: 'active',
+              },
+            }];
+
+            function App() {
+              const [generation, setGeneration] = useState(0);
+              fixture.reopen = () => setGeneration((n) => n + 1);
+              return (
+                <div>
+                  <Composer
+                    key={generation}
+                    workspacePath="/tmp/wt-workspace"
+                    harnesses={[{ id: 'generic-shell', name: 'Shell', retired: false, launch: { kind: 'platform-shell', login: false }, defaultModel: null, resume: null, models: null, peon: null, capacity: null, sessionSignals: null, integration: null, voice: null }]}
+                    providerRuntime={null}
+                    onCancel={() => {}}
+                    onConfirm={async (opts) => {
+                      if (fixture.fail) throw new Error('worktree creation failed');
+                      fixture.submitted.push(opts);
+                    }}
+                  />
+                  <SessionListPanel
+                    workspace={{ path: '/tmp/wt-workspace', workspaceIdentity: '/tmp/wt-workspace', repo_root: '/tmp/wt-workspace', branch: 'main', dirty: false, activeHarnessIds: [], activeHarnessRevision: 1 }}
+                    sessions={sessions}
+                    activeSessionId={null}
+                    unreadIds={new Set()}
+                    acknowledgedIds={new Set()}
+                    harnesses={[]}
+                    onSelectSession={() => {}}
+                    onSessionAction={async () => {}}
+                    onActivateSession={() => {}}
+                    onOpenWorkspace={() => {}}
+                  />
+                </div>
+              );
+            }
+            createRoot(document.getElementById('root')).render(<App />);
+          `,
+        },
+        bundle: true,
+        write: false,
+        outdir: directory,
+        format: "iife",
+        platform: "browser",
+        define: { "process.env.NODE_ENV": '"development"' },
+      });
+      const appHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+      const cspMeta = appHtml.match(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/i)?.[0];
+      assert.ok(cspMeta, "Application CSP must be present in the browser fixture");
+      writeFileSync(join(directory, "fixture.css"), bundle.outputFiles.find((file) => file.path.endsWith(".css")).text);
+      writeFileSync(join(directory, "fixture.js"), bundle.outputFiles.find((file) => file.path.endsWith(".js")).text);
+      writeFileSync(
+        join(directory, "index.html"),
+        `<!DOCTYPE html><html><head>${cspMeta}<link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>`,
+      );
+      const env = { ...process.env, ORKWORKS_WT_UI_DIR: directory };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const electron = require("electron");
+      const headless = process.platform === "linux" && !env.DISPLAY;
+      const args = [fileURLToPath(import.meta.url)];
+      if (process.platform === "linux") args.unshift("--no-sandbox");
+      if (headless) args.unshift("-a", electron);
+      const result = spawnSync(headless ? "xvfb-run" : electron, args, { env, encoding: "utf8", timeout: 30000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}

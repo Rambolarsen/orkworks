@@ -11,7 +11,7 @@ import type {
   ShellDestination,
   ShellNavigationController,
 } from "../shellNavigation";
-import type { PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, WorkflowRecommendation, WorkspaceInfo } from "../api";
+import type { ManagedWorktreeRemoveResult, PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, WorkflowRecommendation, WorkspaceInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
@@ -97,6 +97,7 @@ export interface ShellSessionsProps {
   resumingIds?: ReadonlySet<string>;
   onSelect: (id: string) => void;
   onAction?: (id: string, action: SessionAction, token: string) => Promise<void>;
+  onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
   onResume: (id: string, strategy?: ResumeStrategy) => void;
   onRowResume?: (id: string) => void;
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
@@ -216,6 +217,7 @@ export default function ApplicationShell(props: Props) {
   const [pendingBannerSessionIds, setPendingBannerSessionIds] = useState<Set<string>>(() => new Set());
   const isResuming = !!session && !!sessions.resumingIds?.has(session.id);
   const canResume = session?.lifecycle === "dead" && session.sessionState !== "archived"
+    && session.managedWorktree?.cleanupStatus !== "removed"
     && backendStatus === "connected" && !isSwitchingWorkspace
     && resumeChoices(session).some(option => !option.unavailable);
 
@@ -526,6 +528,7 @@ export default function ApplicationShell(props: Props) {
       resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume} onApplyDebugAttention={sessions.onApplyDebugAttention}
       actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
       onSessionAction={sessions.onAction}
+      onRemoveManagedWorktree={sessions.onRemoveManagedWorktree}
       onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={recommendations.onOpen}
       showDebugMetadata={preferences.debugSettings.showSessionIds} />;
     if (inspector === "actions") return <ActionsOverview key={actionsScope} model={actionsModel} focusRequest={actionFocusRequest.scope === actionsScope ? actionFocusRequest.sequence : 0}
@@ -676,7 +679,11 @@ export default function ApplicationShell(props: Props) {
             aria-pressed={reviewing} disabled={review.loading || backendStatus !== "connected" || isSwitchingWorkspace}
             onClick={() => runCommand("review")}>{review.loading ? "Opening Review…" : "Review"}</button>}
           {!showComposer && session && <button type="button" data-shell-command="changes" aria-expanded={changesPage}
-            disabled={!(session.repoRoot || session.branch)} onClick={() => runCommand("changes")}>Changes</button>}
+            disabled={!(session.repoRoot || session.branch) || session.managedWorktree?.cleanupStatus === "removed"}
+            title={session.managedWorktree?.cleanupStatus === "removed"
+              ? `Managed worktree was removed on archive; Git branch ${session.managedWorktree.branch} is preserved.`
+              : undefined}
+            onClick={() => runCommand("changes")}>Changes</button>}
           {(!showTerminal || review.loading) && <button type="button" data-shell-command="terminal" onClick={() => runCommand("terminal")}>Terminal</button>}
           </div>
           <div className="shell-context-controls">

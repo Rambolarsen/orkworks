@@ -63,13 +63,14 @@ fn current(state: &AppState, id: &str, old: &Subject) -> bool {
 }
 fn current_metadata(
     state: &AppState,
+    organization: &crate::session_archive::OrganizationStore,
     meta: &crate::metadata::SessionMetadata,
     old: &Subject,
 ) -> bool {
     if meta.cwd != old.launch.to_string_lossy() || meta.worktree_binding.is_some() != old.bound {
         return false;
     }
-    crate::session_location::subject_from_metadata(state, meta).is_ok_and(|root| {
+    crate::session_location::subject_from_metadata(state, organization, meta).is_ok_and(|root| {
         root == old.root
             && branch_documents::identity(&root).ok() == old.branch
             && git2::Repository::open(&root)
@@ -320,14 +321,14 @@ impl SessionApplication {
             return Err("Session workspace changed; refresh.".into());
         }
         let meta = ws.metadata.read_session(id).ok_or("Session unavailable.")?;
-        if !current_metadata(&self.state, &meta, &context) {
+        if !current_metadata(&self.state, &ws.metadata.organization, &meta, &context) {
             return Err("Session workspace changed; refresh.".into());
         }
         if let Some(branch) = &document_branch {
             context
                 .store
                 .with_current_document(branch, &doc, &mut || {
-                    current_metadata(&self.state, &meta, &context)
+                    current_metadata(&self.state, &ws.metadata.organization, &meta, &context)
                         .then_some(())
                         .ok_or(())
                 })
@@ -358,17 +359,12 @@ impl SessionApplication {
             .workspace
             .lock()
             .map_err(|_| "Workspace unavailable.")?;
-        if !workspace
+        let ws = workspace
             .as_ref()
-            .is_some_and(|ws| Arc::ptr_eq(&context.store, &ws.metadata.branch_documents))
-        {
-            return Err("Session workspace changed; refresh.".into());
-        }
-        let meta = workspace
-            .as_ref()
-            .and_then(|ws| ws.metadata.read_session(id))
-            .ok_or("Session unavailable.")?;
-        if !current_metadata(&self.state, &meta, &context) {
+            .filter(|ws| Arc::ptr_eq(&context.store, &ws.metadata.branch_documents))
+            .ok_or("Session workspace changed; refresh.")?;
+        let meta = ws.metadata.read_session(id).ok_or("Session unavailable.")?;
+        if !current_metadata(&self.state, &ws.metadata.organization, &meta, &context) {
             return Err("Session workspace changed; refresh.".into());
         }
         context.store.use_latest(&key, kind, selection_id)
@@ -442,7 +438,9 @@ impl SessionApplication {
                     return Err(());
                 }
                 let meta = ws.metadata.read_session(&target).ok_or(())?;
-                if meta.lifecycle != "alive" || !current_metadata(&checked_state, &meta, &context) {
+                if meta.lifecycle != "alive"
+                    || !current_metadata(&checked_state, &ws.metadata.organization, &meta, &context)
+                {
                     return Err(());
                 }
                 if let Some(binding) = &meta.worktree_binding {
@@ -452,7 +450,12 @@ impl SessionApplication {
                 }
                 if let Some(branch) = &document_branch {
                     context.store.with_current_document(branch, &doc, &mut || {
-                        if !current_metadata(&checked_state, &meta, &context) {
+                        if !current_metadata(
+                            &checked_state,
+                            &ws.metadata.organization,
+                            &meta,
+                            &context,
+                        ) {
                             return Err(());
                         }
                         send()

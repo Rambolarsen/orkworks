@@ -13,8 +13,10 @@ Design: [Opt-in worktree launch for new agent sessions](../specs/2026-11-28-new-
 Prerequisite plan (`OrganizationStore` v2 foundation):
 [Auto-archive, favorites, and staged session retention](2026-11-28-auto-archive-favorites-retention.md).
 Related ADRs: [ADR 0008](../../adr/0008-git-context-detection-not-control.md),
-[ADR 0094](../../adr/0094-explicit-session-worktree-binding.md).
-Tracking issue: create before runtime implementation (none exists yet).
+[ADR 0094](../../adr/0094-explicit-session-worktree-binding.md),
+[ADR 0124](../../adr/0124-staged-session-retention-and-favorites.md),
+[ADR 0125](../../adr/0125-opt-in-worktree-launch-for-new-sessions.md).
+Tracking issue: [#2306](https://github.com/Rambolarsen/orkworks/issues/2306).
 
 Pass condition: users in a non-bare Git workspace with at least one commit can
 opt into **New worktree** in the New Agent Session composer, pick a local or

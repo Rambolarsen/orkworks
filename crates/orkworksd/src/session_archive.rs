@@ -60,6 +60,32 @@ pub(crate) struct ManagedWorktreeRecord {
     pub(crate) managed_hook_files: Vec<ManagedHookFileRecord>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagedWorktreeProjection {
+    pub(crate) root: String,
+    pub(crate) branch: String,
+    pub(crate) base_ref: String,
+    pub(crate) cleanup_status: ManagedWorktreeCleanupStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cleanup_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hook_note: Option<String>,
+}
+
+impl From<ManagedWorktreeRecord> for ManagedWorktreeProjection {
+    fn from(value: ManagedWorktreeRecord) -> Self {
+        Self {
+            root: value.root,
+            branch: value.branch,
+            base_ref: value.base_ref,
+            cleanup_status: value.cleanup_status,
+            cleanup_note: value.cleanup_note,
+            hook_note: value.hook_note,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrganizationProjection {
@@ -70,6 +96,8 @@ pub(crate) struct OrganizationProjection {
     pub(crate) favorited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) archived_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) managed_worktree: Option<ManagedWorktreeProjection>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -403,6 +431,17 @@ impl OrganizationStore {
         state: SessionState,
         now: &str,
     ) -> io::Result<()> {
+        self.write_with_managed_worktree_at(id, created_at, state, now, None)
+    }
+
+    pub(crate) fn write_with_managed_worktree_at(
+        &self,
+        id: &str,
+        created_at: &str,
+        state: SessionState,
+        now: &str,
+        cleanup: Option<(ManagedWorktreeCleanupStatus, Option<String>)>,
+    ) -> io::Result<()> {
         if state == SessionState::Active {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -416,7 +455,13 @@ impl OrganizationStore {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("Session state revision exhausted"))?;
         let favorited = existing.as_ref().is_some_and(|r| r.favorited);
-        let managed_worktree = existing.and_then(|r| r.managed_worktree);
+        let mut managed_worktree = existing.and_then(|r| r.managed_worktree);
+        if let (Some(wt), Some((cleanup_status, cleanup_note))) =
+            (managed_worktree.as_mut(), cleanup)
+        {
+            wt.cleanup_status = cleanup_status;
+            wt.cleanup_note = cleanup_note;
+        }
         let (archived_at, restored_at) = match state {
             SessionState::Archived => (Some(now.to_owned()), None),
             SessionState::Closed => (None, Some(now.to_owned())),
@@ -435,6 +480,102 @@ impl OrganizationStore {
             changed_at: now.into(),
         };
         self.publish_v2_record(id, &record)
+    }
+
+    pub(crate) fn set_managed_worktree(
+        &self,
+        id: &str,
+        created_at: &str,
+        worktree: ManagedWorktreeRecord,
+    ) -> io::Result<()> {
+        let now = crate::workspace_runtime::iso_now();
+        let existing = self.read(id, created_at)?;
+        let revision = existing
+            .as_ref()
+            .map_or(0, |r| r.revision)
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Session state revision exhausted"))?;
+        let stored_state = existing.as_ref().map_or(SessionState::Closed, |r| r.state);
+        let favorited = existing.as_ref().is_some_and(|r| r.favorited);
+        let archived_at = existing.as_ref().and_then(|r| r.archived_at.clone());
+        let restored_at = existing.as_ref().and_then(|r| r.restored_at.clone());
+        let record = RecordV2 {
+            version: RECORD_VERSION_V2,
+            session_id: id.into(),
+            created_at: created_at.into(),
+            state: stored_state,
+            favorited,
+            archived_at,
+            restored_at,
+            managed_worktree: Some(worktree),
+            revision,
+            changed_at: now,
+        };
+        self.publish_v2_record(id, &record)
+    }
+
+    pub(crate) fn update_managed_worktree_cleanup(
+        &self,
+        id: &str,
+        created_at: &str,
+        cleanup_status: ManagedWorktreeCleanupStatus,
+        cleanup_note: Option<String>,
+    ) -> io::Result<()> {
+        let now = crate::workspace_runtime::iso_now();
+        let existing = self.read(id, created_at)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Managed worktree record does not exist",
+            )
+        })?;
+        let Some(mut wt) = existing.managed_worktree else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Session has no managed worktree",
+            ));
+        };
+        wt.cleanup_status = cleanup_status;
+        wt.cleanup_note = cleanup_note;
+        let revision = existing
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Session state revision exhausted"))?;
+        let record = RecordV2 {
+            version: RECORD_VERSION_V2,
+            session_id: id.into(),
+            created_at: created_at.into(),
+            state: existing.state,
+            favorited: existing.favorited,
+            archived_at: existing.archived_at,
+            restored_at: existing.restored_at,
+            managed_worktree: Some(wt),
+            revision,
+            changed_at: now,
+        };
+        self.publish_v2_record(id, &record)
+    }
+
+    pub(crate) fn has_active_managed_worktree(
+        &self,
+        id: &str,
+        created_at: &str,
+    ) -> io::Result<bool> {
+        Ok(self.read(id, created_at)?.is_some_and(|record| {
+            record
+                .managed_worktree
+                .is_some_and(|wt| wt.cleanup_status.protects_from_deletion())
+        }))
+    }
+
+    pub(crate) fn removed_managed_worktree(
+        &self,
+        id: &str,
+        created_at: &str,
+    ) -> io::Result<Option<ManagedWorktreeRecord>> {
+        Ok(self
+            .read(id, created_at)?
+            .and_then(|record| record.managed_worktree)
+            .filter(|wt| wt.cleanup_status == ManagedWorktreeCleanupStatus::Removed))
     }
     pub(crate) fn set_favorited(
         &self,
@@ -530,6 +671,10 @@ impl OrganizationStore {
             Ok(details) => {
                 // Length-delimited JSON avoids ambiguous concatenations. This is
                 // a stale-action precondition, never a credential.
+                let cleanup_status = details
+                    .managed_worktree
+                    .as_ref()
+                    .map(|wt| wt.cleanup_status);
                 let token = serde_json::to_vec(&(
                     &self.instance_id,
                     id,
@@ -537,6 +682,7 @@ impl OrganizationStore {
                     details.revision,
                     details.state,
                     runtime_key,
+                    cleanup_status,
                 ))
                 .unwrap();
                 OrganizationProjection {
@@ -545,6 +691,9 @@ impl OrganizationStore {
                     session_state_error: None,
                     favorited: details.favorited,
                     archived_at: details.archived_at,
+                    managed_worktree: details
+                        .managed_worktree
+                        .map(ManagedWorktreeProjection::from),
                 }
             }
             Err(_) => OrganizationProjection {

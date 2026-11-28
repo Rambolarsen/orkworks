@@ -320,6 +320,10 @@ pub(crate) fn orkworks_workspaces_root() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".orkworks").join("workspaces"))
 }
 
+pub(crate) fn orkworks_worktrees_root() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".orkworks").join("worktrees"))
+}
+
 pub(crate) fn orkworks_global_dir(workspace_path: &std::path::Path) -> Option<PathBuf> {
     orkworks_workspaces_root().map(|root| root.join(workspace_hash(workspace_path)))
 }

@@ -473,7 +473,7 @@ function App() {
       requestShellCommand("terminal");
       void shellNavigationController.saveNavigation("terminal");
     } catch (error) {
-      if (opts.initialImages?.length) throw error;
+      if (opts.initialImages?.length || opts.worktreeMode === "new") throw error;
       pushToast("error", "Couldn't start a new session.");
     }
   }, [workspaceSessionController, requestShellCommand, cancelNewSession, shellNavigationController]);
@@ -565,8 +565,15 @@ function App() {
     setUnreadState((prev) => trackUnread(prev, sessions, activeSessionId));
   }, [sessions, activeSessionId]);
 
-  const handleSessionAction = useCallback(
-    (id: string, action: SessionAction, token: string) => workspaceSessionController.sessionAction(id, action, token),
+  const handleSessionAction = useCallback(async (id: string, action: SessionAction, token: string) => {
+    const notice = await workspaceSessionController.sessionAction(id, action, token);
+    if (notice) {
+      pushToast("info", `Session deleted. Managed worktree kept at ${notice.preservedWorktreePath}: ${notice.reason}`);
+    }
+  }, [workspaceSessionController]);
+
+  const handleRemoveManagedWorktree = useCallback(
+    (id: string, token: string) => workspaceSessionController.removeManagedWorktree(id, token),
     [workspaceSessionController],
   );
 
@@ -798,6 +805,7 @@ function App() {
           resumingIds: resumingSessionIds,
           onSelect: handleSelectSession,
           onAction: handleSessionAction,
+          onRemoveManagedWorktree: handleRemoveManagedWorktree,
           onResume: handleResumeSession,
           onRowResume: handleRowResumeSession,
           onApplyDebugAttention: handleApplyDebugAttention,

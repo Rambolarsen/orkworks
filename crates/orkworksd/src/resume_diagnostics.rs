@@ -356,6 +356,29 @@ pub(crate) fn mark_archived(
     }
 }
 
+/// Applies the removed-managed-worktree rule to projected resume fields so
+/// restored Closed sessions whose worktree was removed on archive do not offer
+/// a futile Resume action.
+pub(crate) fn mark_worktree_removed(
+    memory_state: &mut MemoryState,
+    resume_strategy: &mut ResumeStrategy,
+    resume_options: &mut [ResumeOption],
+    branch: &str,
+) {
+    if *memory_state == MemoryState::Resumable {
+        *memory_state = MemoryState::Unsupported;
+    }
+    *resume_strategy = ResumeStrategy::None;
+    let reason = format!(
+        "Managed worktree was removed on archive; Git branch \"{branch}\" is preserved in the repository."
+    );
+    for option in resume_options {
+        option.available = false;
+        option.preferred = false;
+        option.reason = Some(reason.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
