@@ -31,12 +31,12 @@ if (process.versions.electron) {
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
 
       await evaluate('document.querySelector("[data-worktree-mode=new]").click()');
-      await wait('document.querySelector("#nsd-base-ref")?.value === "main"');
+      await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
       assert.deepEqual(
         await evaluate('Array.from(document.querySelector("#nsd-base-ref").options, o => o.value)'),
-        ["main", "feature/alpha", "origin/main"],
+        ["refs/heads/main", "refs/heads/origin/main", "refs/remotes/origin/main"],
       );
-      await evaluate('fixture.choose("#nsd-base-ref", "origin/main")');
+      await evaluate('fixture.choose("#nsd-base-ref", "refs/remotes/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
       // 2) Failed launch keeps draft prompt and shows error alert.
@@ -45,11 +45,11 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate bug in isolated worktree");
       assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "true");
 
-      // Retry succeeds with worktreeMode="new" and selected baseRef.
+      // Retry succeeds with worktreeMode="new" and unambiguous fullRef baseRef.
       await evaluate('fixture.fail = false; document.querySelector(".new-session-confirm").click()');
       await wait("fixture.submitted.length === 1");
       assert.equal(await evaluate("fixture.submitted[0].worktreeMode"), "new");
-      assert.equal(await evaluate("fixture.submitted[0].baseRef"), "origin/main");
+      assert.equal(await evaluate("fixture.submitted[0].baseRef"), "refs/remotes/origin/main");
       assert.equal(await evaluate("fixture.submitted[0].expectedWorkspacePath"), "/tmp/wt-workspace");
       assert.equal(await evaluate("fixture.submitted[0].initialPrompt"), "Investigate bug in isolated worktree");
 
@@ -125,11 +125,12 @@ if (process.versions.electron) {
               branchResponse: {
                 eligible: true,
                 reason: null,
-                defaultRef: 'main',
+                defaultRef: 'origin/main',
+                defaultFullRef: 'refs/remotes/origin/main',
                 refs: [
-                  { name: 'main', kind: 'local' },
-                  { name: 'feature/alpha', kind: 'local' },
-                  { name: 'origin/main', kind: 'remote' },
+                  { name: 'main', fullRef: 'refs/heads/main', kind: 'local' },
+                  { name: 'origin/main', fullRef: 'refs/heads/origin/main', kind: 'local' },
+                  { name: 'origin/main', fullRef: 'refs/remotes/origin/main', kind: 'remote' },
                 ],
               },
             };

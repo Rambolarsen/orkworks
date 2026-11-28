@@ -93,6 +93,7 @@ export type WorkspaceGitBranchKind = "local" | "remote" | "detached_head";
 
 export interface WorkspaceGitBranchOption {
   name: string;
+  fullRef?: string;
   kind: WorkspaceGitBranchKind;
 }
 
@@ -102,6 +103,7 @@ export interface WorkspaceGitBranchesResponse {
   eligible: boolean;
   reason?: WorkspaceGitBranchIneligibleReason | null;
   defaultRef?: string | null;
+  defaultFullRef?: string | null;
   refs: WorkspaceGitBranchOption[];
 }
 
@@ -249,12 +251,14 @@ export async function getWorkspaceGitBranches(
     eligible: body.eligible === true,
     reason: body.reason ?? null,
     defaultRef: typeof body.defaultRef === "string" ? body.defaultRef : null,
+    defaultFullRef: typeof body.defaultFullRef === "string" ? body.defaultFullRef : null,
     refs: Array.isArray(body.refs)
       ? body.refs.filter(
         (entry): entry is WorkspaceGitBranchOption =>
           !!entry
           && typeof entry === "object"
           && typeof entry.name === "string"
+          && (entry.fullRef === undefined || typeof entry.fullRef === "string")
           && (entry.kind === "local" || entry.kind === "remote" || entry.kind === "detached_head"),
       )
       : [],
@@ -537,7 +541,14 @@ export async function sessionAction(
     throw new Error(message);
   }
   if (action === "delete" && resp.status !== 204) {
-    const body = await resp.json().catch(() => null) as Partial<PreservedWorktreeNotice> | null;
+    const text = (await resp.text().catch(() => "")).trim();
+    if (!text) return;
+    let body: Partial<PreservedWorktreeNotice> | null = null;
+    try {
+      body = JSON.parse(text) as Partial<PreservedWorktreeNotice>;
+    } catch {
+      return;
+    }
     if (body && typeof body.preservedWorktreePath === "string" && typeof body.reason === "string") {
       return {
         preservedWorktreePath: body.preservedWorktreePath,

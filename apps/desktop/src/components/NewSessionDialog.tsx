@@ -128,7 +128,13 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       .then((catalog) => {
         if (cancelled) return;
         setBranchCatalog(catalog);
-        setBaseRef(catalog.defaultRef ?? catalog.refs[0]?.name ?? "");
+        setBaseRef(
+          catalog.defaultFullRef
+            ?? catalog.defaultRef
+            ?? catalog.refs[0]?.fullRef
+            ?? catalog.refs[0]?.name
+            ?? "",
+        );
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -454,7 +460,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                     onChange={(event) => setBaseRef(event.target.value)}
                   >
                     {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
-                      <option key={`${branch.kind}:${branch.name}`} value={branch.name}>
+                      <option key={`${branch.kind}:${branch.name}`} value={branch.fullRef ?? branch.name}>
                         {branch.kind === "detached_head"
                           ? `${branch.name} (detached)`
                           : branch.kind === "remote"

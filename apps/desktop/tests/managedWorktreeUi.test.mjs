@@ -193,10 +193,11 @@ test("api client routes worktreeMode='new' through desktop IPC, parses branch li
       if (String(url).endsWith("/workspace/git/branches")) {
         return new Response(JSON.stringify({
           eligible: true,
-          defaultRef: "main",
+          defaultRef: "origin/main",
+          defaultFullRef: "refs/remotes/origin/main",
           refs: [
-            { name: "main", kind: "local" },
-            { name: "origin/main", kind: "remote" },
+            { name: "main", fullRef: "refs/heads/main", kind: "local" },
+            { name: "origin/main", fullRef: "refs/remotes/origin/main", kind: "remote" },
           ],
         }), { status: 200 });
       }
@@ -206,13 +207,15 @@ test("api client routes worktreeMode='new' through desktop IPC, parses branch li
           reason: "Uncommitted changes remain in the managed worktree.",
         }), { status: 200 });
       }
-      return new Response(null, { status: 204 });
+      return new Response("", { status: 200 });
     };
 
     const branches = await getWorkspaceGitBranches("http://127.0.0.1:9999");
     assert.equal(branches.eligible, true);
-    assert.equal(branches.defaultRef, "main");
+    assert.equal(branches.defaultRef, "origin/main");
+    assert.equal(branches.defaultFullRef, "refs/remotes/origin/main");
     assert.equal(branches.refs.length, 2);
+    assert.equal(branches.refs[1].fullRef, "refs/remotes/origin/main");
 
     const dirtyNotice = await sessionAction("http://127.0.0.1:9999", "s-dirty", "delete", "tok");
     assert.deepEqual(dirtyNotice, {

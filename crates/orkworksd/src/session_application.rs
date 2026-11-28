@@ -6591,7 +6591,8 @@ fn prepare_resume_launch(
         .read(&meta.id, &meta.created_at)
         .map_err(|_| SessionError::Conflict)?
         .and_then(|record| record.managed_worktree);
-    let managed_worktree_root = if let Some(wt) = managed_worktree {
+    let (managed_worktree_root, managed_worktree_hook_degraded) = if let Some(wt) = managed_worktree
+    {
         if wt.cleanup_status == crate::session_archive::ManagedWorktreeCleanupStatus::Removed {
             return Err(SessionError::ConflictOwned(format!(
                 "This session's managed worktree was removed on archive. Its Git branch \"{}\" is still preserved in the repository.",
@@ -6604,9 +6605,9 @@ fn prepare_resume_launch(
                 wt.branch
             )));
         }
-        Some(wt.root)
+        (Some(wt.root), wt.hook_note.is_some())
     } else {
-        None
+        (None, false)
     };
 
     let session_harness_id = (!meta.harness.is_empty()).then_some(meta.harness.as_str());
@@ -6614,7 +6615,7 @@ fn prepare_resume_launch(
         .and_then(|id| registry.get(id))
         .or_else(|| registry.get("generic-shell"))
         .expect("generic-shell builtin exists");
-    let active_work_hook = harness.initial_work_hook_active();
+    let active_work_hook = harness.initial_work_hook_active() && !managed_worktree_hook_degraded;
     let ctx = crate::resume_diagnostics::ResumeContext::for_launch(
         false,
         false,
@@ -7440,6 +7441,11 @@ async fn create_session_workflow(
                     .map_err(|_| SessionError::Internal("Hook reconciliation task failed"));
                     match reconciled {
                         Ok(Ok(outcome)) => {
+                            if outcome.hook_note.is_some() {
+                                // Worktree hooks degraded to terminal fallback; re-enable
+                                // PTY-inferred working/idle transitions for this launch.
+                                resolved_launch.active_work_hook = false;
+                            }
                             provisioned.record.managed_hook_files = outcome.managed_hook_files;
                             provisioned.record.hook_note = outcome.hook_note;
                         }
@@ -7475,8 +7481,10 @@ async fn create_session_workflow(
         provisioned_worktree
             .as_ref()
             .map(|provisioned| crate::session_location::WorktreeBinding {
-                root: provisioned.record.root.clone(),
-                common_dir: provisioned.record.common_dir.clone(),
+                root: crate::session_location::normalize_windows_path(&provisioned.record.root),
+                common_dir: crate::session_location::normalize_windows_path(
+                    &provisioned.record.common_dir,
+                ),
             });
 
     let (kill_tx, _kill_rx) = tokio::sync::watch::channel(false);

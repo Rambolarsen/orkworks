@@ -671,3 +671,108 @@ async fn archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses
         ManagedWorktreeCleanupStatus::RemovalFailed
     );
 }
+
+#[tokio::test]
+async fn degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback() {
+    let _token = open_plan_token::set("desktop-degraded-hook-token").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let _fake_home = FakeHome::set(tmp.path());
+    let workspace = tmp.path().join("repo");
+    fs::create_dir_all(&workspace).unwrap();
+    let initial_oid = init_repo(&workspace);
+
+    // Add `.gitignore` on `main` and create `no-ignore` pointing to the initial commit.
+    {
+        let repo = git2::Repository::open(&workspace).unwrap();
+        let initial_commit = repo.find_commit(initial_oid).unwrap();
+        repo.branch("no-ignore", &initial_commit, false).unwrap();
+        fs::write(
+            workspace.join(".gitignore"),
+            ".claude/settings.local.json\n",
+        )
+        .unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(".gitignore")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+        repo.commit(
+            Some("refs/heads/main"),
+            &sig,
+            &sig,
+            "ignore claude settings",
+            &tree,
+            &[&initial_commit],
+        )
+        .unwrap();
+    }
+
+    // Install Claude Code hook in parent workspace using the exact reporter
+    // assets that `create_session_workflow` validates against.
+    let assets = crate::harness_integration_application::reporter_assets().unwrap();
+    let parent_ctx = crate::harness::integration::IntegrationContext {
+        workspace: &workspace,
+        workspace_metadata: None,
+        orkworks_root: &tmp.path().join(".orkworks"),
+        enabled: true,
+        detected_tool: None,
+        reporter_assets: &assets,
+    };
+    integration_handler(&crate::harness::definition::IntegrationBinding::Claude)
+        .install(&parent_ctx)
+        .unwrap();
+
+    let state = test_app_state_with_workspace(&workspace);
+    SessionApplication::new(state.clone())
+        .set_active_harnesses(vec!["claude-code".into()])
+        .unwrap();
+    // Point claude-code at a benign command so we can inspect the created SessionHandle.
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |document| {
+            let patch = document.overrides.entry("claude-code".into()).or_default();
+            patch.launch = Some(crate::harness::definition::LaunchPatch {
+                command: Some("orkworks-nonexistent-claude-for-hook-fallback-test".into()),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+
+    let created = create_session(
+        State(state.clone()),
+        desktop_headers("desktop-degraded-hook-token"),
+        Json(CreateSessionRequest {
+            expected_workspace_path: Some(workspace.display().to_string()),
+            harness_id: Some("claude-code".into()),
+            initial_prompt: Some("Check fallback".into()),
+            worktree_mode: Some(WorktreeMode::New),
+            base_ref: Some("refs/heads/no-ignore".into()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(created.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let session_id = json["id"].as_str().unwrap().to_owned();
+    assert!(
+        json["managedWorktree"]["hookNote"]
+            .as_str()
+            .is_some_and(|n| n.contains("not gitignored")),
+        "expected degraded hookNote, got {json}"
+    );
+    let active_work_hook = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .map(|h| h.active_work_hook);
+    assert_eq!(
+        active_work_hook,
+        Some(false),
+        "degraded worktree hooks must disable active_work_hook so PTY fallback works"
+    );
+}

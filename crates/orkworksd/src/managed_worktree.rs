@@ -64,6 +64,7 @@ pub(crate) enum WorkspaceGitRefKind {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceGitRef {
     pub(crate) name: String,
+    pub(crate) full_ref: String,
     pub(crate) kind: WorkspaceGitRefKind,
 }
 
@@ -75,6 +76,8 @@ pub(crate) struct WorkspaceGitBranchesResponse {
     pub(crate) reason: Option<WorkspaceGitBranchIneligibleReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) default_full_ref: Option<String>,
     pub(crate) refs: Vec<WorkspaceGitRef>,
 }
 
@@ -139,6 +142,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
                 eligible: false,
                 reason: Some(WorkspaceGitBranchIneligibleReason::NonGit),
                 default_ref: None,
+                default_full_ref: None,
                 refs: Vec::new(),
             };
         }
@@ -148,6 +152,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
             eligible: false,
             reason: Some(WorkspaceGitBranchIneligibleReason::Bare),
             default_ref: None,
+            default_full_ref: None,
             refs: Vec::new(),
         };
     }
@@ -158,6 +163,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
                 eligible: false,
                 reason: Some(WorkspaceGitBranchIneligibleReason::Unborn),
                 default_ref: None,
+                default_full_ref: None,
                 refs: Vec::new(),
             };
         }
@@ -166,6 +172,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
                 eligible: false,
                 reason: Some(WorkspaceGitBranchIneligibleReason::Unborn),
                 default_ref: None,
+                default_full_ref: None,
                 refs: Vec::new(),
             };
         }
@@ -179,6 +186,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
                 eligible: false,
                 reason: Some(reason),
                 default_ref: None,
+                default_full_ref: None,
                 refs: Vec::new(),
             };
         }
@@ -231,41 +239,69 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
         .and_then(|target| target.strip_prefix("refs/remotes/").map(str::to_owned))
         .filter(|name| remote_names.contains(name));
 
-    let default_ref = origin_head_target
+    let default_pair: Option<(String, String)> = origin_head_target
+        .map(|name| (name.clone(), format!("refs/remotes/{name}")))
         .or_else(|| {
             remote_names
                 .contains("origin/main")
-                .then(|| "origin/main".into())
+                .then(|| ("origin/main".into(), "refs/remotes/origin/main".into()))
         })
         .or_else(|| {
             remote_names
                 .contains("origin/master")
-                .then(|| "origin/master".into())
+                .then(|| ("origin/master".into(), "refs/remotes/origin/master".into()))
         })
-        .or_else(|| local_names.contains("main").then(|| "main".into()))
-        .or_else(|| local_names.contains("master").then(|| "master".into()))
-        .or(current_local)
-        .or_else(|| head_detached.then(|| "HEAD".into()))
-        .or_else(|| local_names.iter().next().cloned())
-        .or_else(|| remote_names.iter().next().cloned());
+        .or_else(|| {
+            local_names
+                .contains("main")
+                .then(|| ("main".into(), "refs/heads/main".into()))
+        })
+        .or_else(|| {
+            local_names
+                .contains("master")
+                .then(|| ("master".into(), "refs/heads/master".into()))
+        })
+        .or_else(|| current_local.map(|name| (name.clone(), format!("refs/heads/{name}"))))
+        .or_else(|| head_detached.then(|| ("HEAD".into(), "HEAD".into())))
+        .or_else(|| {
+            local_names
+                .iter()
+                .next()
+                .map(|name| (name.clone(), format!("refs/heads/{name}")))
+        })
+        .or_else(|| {
+            remote_names
+                .iter()
+                .next()
+                .map(|name| (name.clone(), format!("refs/remotes/{name}")))
+        });
+    let (default_ref, default_full_ref) = match default_pair {
+        Some((short, full)) => (Some(short), Some(full)),
+        None => (None, None),
+    };
 
     let mut refs =
         Vec::with_capacity(local_names.len() + remote_names.len() + usize::from(head_detached));
     for name in local_names {
+        let full_ref = format!("refs/heads/{name}");
         refs.push(WorkspaceGitRef {
             name,
+            full_ref,
             kind: WorkspaceGitRefKind::Local,
         });
     }
     for name in remote_names {
+        let full_ref = format!("refs/remotes/{name}");
         refs.push(WorkspaceGitRef {
             name,
+            full_ref,
             kind: WorkspaceGitRefKind::Remote,
         });
     }
     if head_detached {
         refs.push(WorkspaceGitRef {
             name: "HEAD".into(),
+            full_ref: "HEAD".into(),
             kind: WorkspaceGitRefKind::DetachedHead,
         });
     }
@@ -274,6 +310,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
         eligible: true,
         reason: None,
         default_ref,
+        default_full_ref,
         refs,
     }
 }
@@ -375,6 +412,36 @@ pub(crate) fn resolve_local_base_ref(
                     "HEAD does not point to a commit in this repository.".into(),
                 )
             });
+    }
+    // Preserve explicit ref namespaces so a local branch named `origin/main`
+    // cannot shadow `refs/remotes/origin/main` when selected explicitly.
+    if let Some(local_name) = trimmed.strip_prefix("refs/heads/") {
+        if !local_name.is_empty() {
+            if let Ok(reference) = repo.find_reference(trimmed) {
+                if reference.kind() != Some(git2::ReferenceType::Symbolic) {
+                    if let Ok(commit) = reference.peel_to_commit() {
+                        return Ok(commit.id());
+                    }
+                }
+            }
+        }
+        return Err(ManagedWorktreeError::BadRequest(format!(
+            "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
+        )));
+    }
+    if let Some(remote_name) = trimmed.strip_prefix("refs/remotes/") {
+        if !remote_name.is_empty() && !remote_name.ends_with("/HEAD") {
+            if let Ok(reference) = repo.find_reference(trimmed) {
+                if reference.kind() != Some(git2::ReferenceType::Symbolic) {
+                    if let Ok(commit) = reference.peel_to_commit() {
+                        return Ok(commit.id());
+                    }
+                }
+            }
+        }
+        return Err(ManagedWorktreeError::BadRequest(format!(
+            "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
+        )));
     }
     if let Ok(reference) = repo.find_reference(&format!("refs/heads/{trimmed}")) {
         if let Ok(commit) = reference.peel_to_commit() {
@@ -647,8 +714,8 @@ pub(crate) async fn provision_managed_worktree_in(
         let base_oid = resolve_local_base_ref(&repo, &prep_ref)?;
         let base_oid_hex = base_oid.to_string();
         let branch = generate_unique_branch_name(&repo, prep_prompt.as_deref())?;
-        let common_dir = fs::canonicalize(repo.commondir())
-            .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
+        let common_dir = crate::session_location::canonical_git_path(repo.commondir())
+            .map_err(|err| ManagedWorktreeError::Io(err.to_owned()))?;
 
         let parent_dir = ensure_workspace_worktrees_parent(&prep_base, &prep_workspace)?;
         let mut target_path = None;
@@ -671,7 +738,7 @@ pub(crate) async fn provision_managed_worktree_in(
     .map_err(|err| ManagedWorktreeError::Io(format!("Worktree setup task failed: {err}")))??;
     let target_str = target_path.to_string_lossy().into_owned();
 
-    let (_, stderr, ok) = run_git(
+    let add_result = run_git(
         workspace_path,
         &[
             "worktree",
@@ -684,14 +751,30 @@ pub(crate) async fn provision_managed_worktree_in(
         ],
         GIT_WORKTREE_ADD_TIMEOUT,
     )
-    .await?;
+    .await;
 
-    if !ok {
-        let _ = fs::remove_dir(&target_path);
-        return Err(ManagedWorktreeError::Git(format!(
+    let add_failure = match add_result {
+        Ok((_, _, true)) => None,
+        Ok((_, stderr, false)) => Some(format!(
             "Failed to create Git worktree: {}",
             concise_stderr(&stderr, "git worktree add failed")
-        )));
+        )),
+        Err(err) => Some(format!("Failed to create Git worktree: {err}")),
+    };
+    if let Some(mut failure_msg) = add_failure {
+        let leftover = cleanup_aborted_worktree_add(
+            worktrees_base_root,
+            workspace_path,
+            &common_dir,
+            &target_path,
+            &branch,
+            &base_oid_hex,
+        )
+        .await;
+        if leftover {
+            failure_msg.push_str(&format!(" Leftover directory may remain at {target_str}."));
+        }
+        return Err(ManagedWorktreeError::Git(failure_msg));
     }
 
     let canonical_root = match verify_managed_containment_existing(
@@ -699,7 +782,11 @@ pub(crate) async fn provision_managed_worktree_in(
         workspace_path,
         &target_path,
     ) {
-        Ok(root) => root,
+        Ok(root) => {
+            let normalized =
+                crate::session_location::normalize_windows_path(&root.to_string_lossy());
+            PathBuf::from(normalized)
+        }
         Err(err) => {
             let _ = rollback_unused_worktree_in(
                 worktrees_base_root,
@@ -734,6 +821,75 @@ pub(crate) async fn provision_managed_worktree_in(
         },
         base_oid: base_oid_hex,
     })
+}
+
+/// Cleans up a freshly allocated target directory, Git `initializing` worktree
+/// lock/registration, and unused branch ref when `git worktree add` fails or
+/// times out before any session ever enters the directory.
+/// Returns `true` if `target_path` still exists on disk after best-effort cleanup.
+async fn cleanup_aborted_worktree_add(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    common_dir: &Path,
+    target_path: &Path,
+    branch: &str,
+    base_oid_hex: &str,
+) -> bool {
+    let base_owned = worktrees_base_root.to_path_buf();
+    let ws_owned = workspace_path.to_path_buf();
+    let common_owned = common_dir.to_path_buf();
+    let target_owned = target_path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        if verify_managed_containment_lexical(&base_owned, &ws_owned, &target_owned).is_err() {
+            return;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&target_owned) {
+            if !meta.file_type().is_symlink() && meta.is_dir() {
+                let _ = fs::remove_dir_all(&target_owned);
+            }
+        }
+        // Git locks initializing worktrees with `<common_dir>/worktrees/<id>/locked`
+        // containing `"initializing"`. Clear ONLY an exact `"initializing"` lock so
+        // `git worktree prune` can remove the aborted registration.
+        if let Some(worktree_id) = target_owned.file_name().and_then(|n| n.to_str()) {
+            if is_valid_worktree_id(worktree_id) {
+                let lock_path = common_owned
+                    .join("worktrees")
+                    .join(worktree_id)
+                    .join("locked");
+                if let Ok(meta) = fs::symlink_metadata(&lock_path) {
+                    if !meta.file_type().is_symlink() && meta.is_file() {
+                        if let Ok(contents) = fs::read_to_string(&lock_path) {
+                            if contents.trim() == "initializing" {
+                                let _ = fs::remove_file(&lock_path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .await;
+
+    let _ = run_git(
+        workspace_path,
+        &["worktree", "prune"],
+        GIT_WORKTREE_CLEANUP_TIMEOUT,
+    )
+    .await;
+
+    let ws_branch = workspace_path.to_path_buf();
+    let branch_owned = branch.to_owned();
+    let oid_owned = base_oid_hex.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = delete_unused_branch_if_at_base(&ws_branch, &branch_owned, &oid_owned);
+    })
+    .await;
+
+    let target_check = target_path.to_path_buf();
+    tokio::task::spawn_blocking(move || target_check.exists())
+        .await
+        .unwrap_or(true)
 }
 
 fn integration_relative_path(binding: &IntegrationBinding) -> Option<(&'static str, &'static str)> {
@@ -2521,5 +2677,118 @@ mod tests {
             CleanupOutcome::Removed
         );
         assert!(!wt.exists());
+    }
+
+    #[test]
+    fn resolve_local_base_ref_preserves_namespace_when_local_and_remote_share_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let commit_a = init_git_repo_with_commit(&workspace, "main");
+        let repo = git2::Repository::open(&workspace).unwrap();
+
+        // Create a second commit B for refs/remotes/origin/main.
+        fs::write(workspace.join("README.md"), "# Remote tip\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("README.md")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+        let commit_b = repo
+            .commit(None, &sig, &sig, "remote tip", &tree, &[&head])
+            .unwrap();
+
+        // Local branch literally named `origin/main` points to commit A, while
+        // remote-tracking `refs/remotes/origin/main` points to commit B.
+        repo.reference(
+            "refs/heads/origin/main",
+            commit_a,
+            true,
+            "local origin/main",
+        )
+        .unwrap();
+        repo.reference(
+            "refs/remotes/origin/main",
+            commit_b,
+            true,
+            "remote origin/main",
+        )
+        .unwrap();
+
+        let catalog = list_workspace_branches(&workspace);
+        assert!(catalog.eligible);
+        assert_eq!(
+            catalog.default_full_ref.as_deref(),
+            Some("refs/remotes/origin/main")
+        );
+        assert!(catalog.refs.iter().any(|r| {
+            r.name == "origin/main"
+                && r.full_ref == "refs/heads/origin/main"
+                && r.kind == WorkspaceGitRefKind::Local
+        }));
+        assert!(catalog.refs.iter().any(|r| {
+            r.name == "origin/main"
+                && r.full_ref == "refs/remotes/origin/main"
+                && r.kind == WorkspaceGitRefKind::Remote
+        }));
+
+        assert_eq!(
+            resolve_local_base_ref(&repo, "refs/remotes/origin/main").unwrap(),
+            commit_b
+        );
+        assert_eq!(
+            resolve_local_base_ref(&repo, "refs/heads/origin/main").unwrap(),
+            commit_a
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_aborted_worktree_add_removes_initializing_lock_dir_and_unused_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        let base_oid = init_git_repo_with_commit(&workspace, "main");
+        let common_dir =
+            crate::session_location::canonical_git_path(&workspace.join(".git")).unwrap();
+        let parent = ensure_workspace_worktrees_parent(&worktrees_root, &workspace).unwrap();
+        let wt_id = "abcdef123456";
+        let target_path = parent.join(wt_id);
+        fs::create_dir_all(&target_path).unwrap();
+        fs::write(target_path.join("partial.txt"), "partial\n").unwrap();
+
+        // Simulate Git's initializing worktree registration & unused branch at base_oid.
+        let git_wt_dir = common_dir.join("worktrees").join(wt_id);
+        fs::create_dir_all(&git_wt_dir).unwrap();
+        fs::write(
+            git_wt_dir.join("gitdir"),
+            format!("{}/.git\n", target_path.display()),
+        )
+        .unwrap();
+        fs::write(git_wt_dir.join("locked"), "initializing\n").unwrap();
+        {
+            let repo = git2::Repository::open(&workspace).unwrap();
+            let commit = repo.find_commit(base_oid).unwrap();
+            repo.branch("orkworks/aborted-123456", &commit, false)
+                .unwrap();
+        }
+
+        let leftover = cleanup_aborted_worktree_add(
+            &worktrees_root,
+            &workspace,
+            &common_dir,
+            &target_path,
+            "orkworks/aborted-123456",
+            &base_oid.to_string(),
+        )
+        .await;
+        assert!(!leftover);
+        assert!(!target_path.exists());
+        assert!(!git_wt_dir.exists());
+        let repo = git2::Repository::open(&workspace).unwrap();
+        assert!(repo
+            .find_branch("orkworks/aborted-123456", git2::BranchType::Local)
+            .is_err());
     }
 }
