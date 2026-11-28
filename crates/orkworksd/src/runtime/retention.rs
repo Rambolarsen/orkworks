@@ -618,9 +618,20 @@ async fn retention_cleanup_once_with_close_wait(
     // awaits and hold the read guard across the synchronous destructive scan
     // so concurrent POST /settings/retention updates cannot be bypassed.
     let mut all_deleted: Vec<String> = Vec::new();
+    let mut stage2_token = None;
+    let mut stage2_delete_attempted = false;
+    let mut stage2_delete_error = false;
     {
         let stage2_config = state.retention_config.read().await;
         if stage2_config.applied && stage2_config.delete_archived_after_days > 0 {
+            // `stage2_config` remains held across the synchronous scan (preventing
+            // concurrent `POST /settings/retention` bypass). Acquiring the leaf
+            // capture token here is deadlock-free because `fence` has out-degree 0
+            // and `stage2_token` is declared outside this block so `stage2_config`,
+            // `_projection`, and `ws_guard` all drop before token resolution/unwind.
+            stage2_token = Some(state.capture_owner.begin_mutation(
+                crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
+            ));
             let delete_threshold =
                 chrono::Duration::days(i64::from(stage2_config.delete_archived_after_days));
             let _projection = state.projection_lock.lock().unwrap();
@@ -640,6 +651,9 @@ async fn retention_cleanup_once_with_close_wait(
                             drop(ws_guard);
                             drop(_projection);
                             drop(stage2_config);
+                            if let Some(token) = stage2_token.take() {
+                                token.abort_before_effect();
+                            }
                             if changed {
                                 state.updates.sessions_changed();
                             }
@@ -706,11 +720,13 @@ async fn retention_cleanup_once_with_close_wait(
                         session_id = %fresh_meta.id,
                         "retention: deleting expired archived session"
                     );
+                    stage2_delete_attempted = true;
                     if let Err(error) = delete_session_evidence(ws, &fresh_meta.id, |session_id| {
                         ws.recommendation_store
                             .delete_referencing_session(session_id)
                             .map_err(|error| error.to_string())
                     }) {
+                        stage2_delete_error = true;
                         tracing::error!(
                             session_id = %fresh_meta.id,
                             %error,
@@ -728,6 +744,17 @@ async fn retention_cleanup_once_with_close_wait(
                     changed = true;
                 }
             }
+        }
+    }
+    if let Some(token) = stage2_token {
+        if !stage2_delete_attempted {
+            token.abort_before_effect();
+        } else if stage2_delete_error {
+            token.mark_uncertain(
+                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
+            );
+        } else {
+            token.commit_clean();
         }
     }
 

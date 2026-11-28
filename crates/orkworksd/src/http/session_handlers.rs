@@ -7695,6 +7695,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
@@ -8190,6 +8193,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
@@ -8284,6 +8290,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
@@ -8389,6 +8398,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::for_tests(settings, vec![]),
@@ -8474,6 +8486,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
@@ -9126,6 +9141,9 @@ mod tests {
             harness_catalog: crate::test_support::test_harness_components().0,
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
+            capture_owner:
+                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
+                ),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
