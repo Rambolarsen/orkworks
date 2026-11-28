@@ -2,9 +2,9 @@ import { gitLocationLabel } from "../gitLocationLabel";
 import { isSessionAlive } from "../sessionRuntimeState";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeft, ChevronRight, FileText, GitBranch, History, MessageCircle, Star, StarOff } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronRight, ExternalLink, FileText, GitBranch, History, MessageCircle, Star, StarOff, Trash2 } from "lucide-react";
 import { getSessionWorkflowObservations, getSummaryLog } from "../api";
-import type { SessionAction, SessionAttention, SessionInfo, SummaryLogEntry, WorkflowObservationEntry } from "../api";
+import type { ManagedWorktreeRemoveResult, SessionAction, SessionAttention, SessionInfo, SummaryLogEntry, WorkflowObservationEntry } from "../api";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import type { HarnessConfig } from "../harnessTypes";
 import { nativeVoicePresentation } from "../nativeVoicePresentation";
@@ -57,9 +57,10 @@ interface SessionDetailPanelProps {
   onTitleUpdated?: () => void;
   actionsEnabled?: boolean;
   onSessionAction?: (id: string, action: SessionAction, token: string) => Promise<void>;
+  onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction }: SessionDetailPanelProps) {
+function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -70,6 +71,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
   const [pendingActionSessionIds, setPendingActionSessionIds] = useState<Set<string>>(() => new Set());
+  const [removingWorktreeSessionIds, setRemovingWorktreeSessionIds] = useState<Set<string>>(() => new Set());
   const activityButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const menuFocus = useRef<"activity" | "back" | null>(null);
@@ -208,6 +210,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   provenanceItems.push(<span key="memory">{memoryStateLabel(active.memoryState)}</span>);
 
   const isPendingForActive = pendingActionSessionIds.has(active.id);
+  const isRemovingWorktreeForActive = removingWorktreeSessionIds.has(active.id);
+  const managedWorktree = active.managedWorktree ?? null;
+  const managedWorktreeRemoved = managedWorktree?.cleanupStatus === "removed";
+  const managedWorktreeNeedsCleanup =
+    managedWorktree?.cleanupStatus === "retained_dirty"
+    || managedWorktree?.cleanupStatus === "removal_failed";
   const runDetailAction = (action: SessionAction) => {
     if (!active || !active.sessionActionToken || !onSessionAction || !actionsEnabled || pendingActionSessionIds.has(active.id)) return;
     const targetId = active.id;
@@ -221,6 +229,41 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
           next.delete(targetId);
           return next;
         });
+      });
+  };
+  const runRemoveManagedWorktree = () => {
+    if (!active || !active.sessionActionToken || !onRemoveManagedWorktree || !actionsEnabled || removingWorktreeSessionIds.has(active.id)) return;
+    const targetId = active.id;
+    setRemovingWorktreeSessionIds((current) => new Set(current).add(targetId));
+    void onRemoveManagedWorktree(targetId, active.sessionActionToken)
+      .then((result) => {
+        if (!result) return;
+        if (result.managedWorktree?.cleanupStatus === "removed") {
+          pushToast("info", "Managed worktree removed. Git branch preserved.");
+        } else {
+          pushToast(
+            "error",
+            result.managedWorktree?.cleanupNote || "Managed worktree could not be removed.",
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        pushToast("error", error instanceof Error ? error.message : "Couldn't remove managed worktree.");
+      })
+      .finally(() => {
+        setRemovingWorktreeSessionIds((current) => {
+          if (!current.has(targetId)) return current;
+          const next = new Set(current);
+          next.delete(targetId);
+          return next;
+        });
+      });
+  };
+  const openManagedWorktreeInVsCode = () => {
+    if (!workspaceIdentity) return;
+    void window.orkworks.openSessionApp(workspaceIdentity, active.id, "vscode")
+      .catch((error: unknown) => {
+        pushToast("error", error instanceof Error ? error.message : "Couldn't open worktree in VS Code.");
       });
   };
   const showAutoArchiveWarning = active.sessionState === "active" && !active.favorited && !!active.autoArchiveWarning;
@@ -252,6 +295,89 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
           onArchiveNow={() => runDetailAction("archive")}
         />
       )}
+      {!showingActivity && managedWorktree && managedWorktreeNeedsCleanup && (
+        <section
+          className={`managed-worktree-banner managed-worktree-banner--${managedWorktree.cleanupStatus === "removal_failed" ? "error" : "warning"}`}
+          role="status"
+          data-managed-worktree-banner={managedWorktree.cleanupStatus}
+        >
+          <div className="managed-worktree-banner-header">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <strong>{managedWorktree.cleanupStatus === "removal_failed" ? "Worktree cleanup failed" : "Dirty worktree"}</strong>
+          </div>
+          <p className="managed-worktree-banner-copy">
+            {managedWorktree.cleanupNote || "This managed worktree still has uncommitted changes and was kept on disk."}
+          </p>
+          <p className="managed-worktree-banner-meta" title={managedWorktree.root}>
+            Branch <code>{managedWorktree.branch}</code> · <code>{managedWorktree.root}</code>
+          </p>
+          <div className="managed-worktree-banner-actions">
+            {workspaceIdentity && (
+              <button
+                type="button"
+                data-managed-worktree-vscode
+                disabled={!actionsEnabled}
+                onClick={openManagedWorktreeInVsCode}
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+                Open in VS Code
+              </button>
+            )}
+            {onReviewChanges && (
+              <button
+                type="button"
+                data-managed-worktree-changes
+                disabled={!(active.repoRoot || active.branch)}
+                onClick={onReviewChanges}
+              >
+                <GitBranch size={12} aria-hidden="true" />
+                Changes
+              </button>
+            )}
+            {active.sessionState === "archived" && onSessionAction && (
+              <button
+                type="button"
+                data-managed-worktree-restore
+                disabled={!actionsEnabled || !active.sessionActionToken || isPendingForActive}
+                onClick={() => runDetailAction("restore")}
+              >
+                Restore to Closed
+              </button>
+            )}
+            {onRemoveManagedWorktree && (
+              <button
+                type="button"
+                data-managed-worktree-remove
+                disabled={!actionsEnabled || !active.sessionActionToken || isRemovingWorktreeForActive}
+                onClick={runRemoveManagedWorktree}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                {isRemovingWorktreeForActive ? "Removing worktree…" : "Remove worktree"}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      {!showingActivity && managedWorktree && managedWorktreeRemoved && (
+        <section
+          className="managed-worktree-banner managed-worktree-banner--removed"
+          role="status"
+          data-managed-worktree-banner="removed"
+        >
+          <div className="managed-worktree-banner-header">
+            <GitBranch size={14} aria-hidden="true" />
+            <strong>Managed worktree removed</strong>
+          </div>
+          <p className="managed-worktree-banner-copy">
+            This managed worktree was removed on archive. Git branch <code>{managedWorktree.branch}</code> is preserved in the repository. Resume, Changes, and Review are unavailable after worktree removal.
+          </p>
+        </section>
+      )}
+      {!showingActivity && managedWorktree?.hookNote && (
+        <div className="managed-worktree-hook-note" role="status" data-managed-worktree-hook-note>
+          {managedWorktree.hookNote}
+        </div>
+      )}
       {showingActivity ? (
         <button type="button" className="session-menu-back" data-session-menu-back ref={backButton}
           onClick={() => { menuFocus.current = "activity"; setActivitySessionId(null); }}>
@@ -269,13 +395,17 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
             <ChevronRight size={14} aria-hidden="true" />
           </button>}
           <button type="button" className="session-menu-item" data-review-changes
-            disabled={!(active.repoRoot || active.branch) || !onReviewChanges}
-            title={active.repoRoot || active.branch ? "Inspect this worktree and committed branch changes" : "No available Git context for this session"}
+            disabled={!(active.repoRoot || active.branch) || !onReviewChanges || managedWorktreeRemoved}
+            title={managedWorktreeRemoved
+              ? `Managed worktree was removed on archive; Git branch ${managedWorktree?.branch ?? ""} is preserved in the repository.`
+              : active.repoRoot || active.branch
+                ? "Inspect this worktree and committed branch changes"
+                : "No available Git context for this session"}
             onClick={onReviewChanges}>
             <span className="session-menu-icon"><GitBranch size={16} aria-hidden="true" /></span>
             <span className="session-menu-text"><span className="session-menu-label">Changes</span>
-              <span className="session-menu-description">{active.repoRoot || active.branch ? "Worktree and branch diff" : "Git context unavailable"}</span></span>
-            {active.changedFiles != null && <span className="session-menu-count">{active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}</span>}
+              <span className="session-menu-description">{managedWorktreeRemoved ? "Worktree removed on archive" : active.repoRoot || active.branch ? "Worktree and branch diff" : "Git context unavailable"}</span></span>
+            {active.changedFiles != null && !managedWorktreeRemoved && <span className="session-menu-count">{active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}</span>}
             <ChevronRight size={14} aria-hidden="true" />
           </button>
           <button type="button" className="session-menu-item" data-session-activity ref={activityButton}
@@ -299,7 +429,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
         onRetry={() => onTitleUpdated?.()}
         onReset={async recoveryId => { try { await window.orkworks.resetSavedPlanDocuments(active.id, recoveryId); } finally { onTitleUpdated?.(); } }}
         onUseLatest={async (kind, selectionId) => { await window.orkworks.useLatestPlanDocument(active.id, kind, selectionId); onTitleUpdated?.(); }} />}
-      {!showingActivity && actionZone.kind === "resume" && (
+      {!showingActivity && actionZone.kind === "resume" && !managedWorktreeRemoved && (
         <div className="detail-actions">
           <ResumeChooser key={active.id} pending={resumingSessionIds?.has(active.id)} options={actionZone.options} onWarningOpenChange={onResumeWarningOpenChange} onSelect={option => onResumeSession(active.id, option.strategy)} />
           {actionZone.note && <div className="detail-resume-note">{actionZone.note}</div>}
@@ -382,6 +512,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
             {active.favorited === true && <span className="session-detail-value-sub">Favorited (protected from auto-cleanup)</span>}
             {active.archivedAt && <span className="session-detail-value-sub">Archived {relativeTime(active.archivedAt, now) || active.archivedAt}</span>}
             {active.sessionStateError && <span className="session-detail-value-sub">{active.sessionStateError}</span>}
+          </DetailField>}
+          {managedWorktree && <DetailField className="detail-fact detail-fact--wide" label="Managed worktree" valueTitle={managedWorktree.root}>
+            {managedWorktree.branch}
+            <span className="session-detail-value-sub">
+              Base: {managedWorktree.baseRef} · Status: {managedWorktree.cleanupStatus.replace("_", " ")}
+            </span>
           </DetailField>}
           {attn === "capped" && active.usageLimitEvidence && (
             <DetailField className="detail-fact detail-fact--wide usage-limit-evidence" label="Capped evidence">

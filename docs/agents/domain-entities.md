@@ -98,6 +98,14 @@ File: `crates/orkworksd/src/metadata.rs`
   never persisted in `SessionMetadata`, omitted for remembered/historical
   sessions and unverified/mixed/auth/legacy waits, and cleared on wait
   resolution, wait replacement, session end, or runtime replacement.
+- `managedWorktree` is an optional organization-owned projection
+  (`{ root, branch, baseRef, cleanupStatus, cleanupNote?, hookNote? }`) backed
+  by `session-state/<id>.json` (`OrganizationStore` v2) rather than
+  `SessionMetadata` ([ADR 0125](../adr/0125-opt-in-worktree-launch-for-new-sessions.md)).
+  `cleanupStatus` is one of `active`, `removed`, `retained_dirty`, or
+  `removal_failed`, and is bound into `sessionActionToken`. While a session
+  owns an active managed worktree, `worktreeBinding` is pinned to `root` and
+  cannot be overwritten or cleared by agent metadata patches.
 - `last_user_input`
 
 `normalize_session_metadata` runs on every read to backfill defaults and reconcile `lifecycle`/`lifecycle_phase` drift between old and new records.

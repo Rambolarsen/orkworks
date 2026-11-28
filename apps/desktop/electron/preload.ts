@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld("orkworks", {
   getBackendUrl: (): Promise<string> => ipcRenderer.invoke("get-backend-url"),
   getBackendToken: (): string => ipcRenderer.sendSync("get-backend-token-sync"),
   createSessionWithImages: (baseUrl: string, options: unknown): Promise<unknown> => ipcRenderer.invoke("create-session-with-images", baseUrl, options),
+  createManagedWorktreeSession: (baseUrl: string, options: unknown): Promise<unknown> => ipcRenderer.invoke("create-managed-worktree-session", baseUrl, options),
+  removeManagedWorktree: (workspacePath: string, sessionId: string, token: string): Promise<unknown> => ipcRenderer.invoke("remove-managed-worktree", workspacePath, sessionId, token),
   retryBackend: (): Promise<BackendRetryResult> => ipcRenderer.invoke("retry-backend"),
   getUpdateStatus: (): Promise<UpdateStatus> => !packagedUpdater
     ? Promise.resolve(developmentUpdateStatus)

@@ -116,6 +116,10 @@ if git -C "$repo" show-ref --verify --quiet refs/heads/feature; then
   echo 'finish-pr left the merged local branch behind' >&2
   exit 1
 fi
+if git -C "$repo" config --local --get-regexp '^branch\.feature\.' >/dev/null 2>&1; then
+  echo 'finish-pr left orphaned branch config section behind' >&2
+  exit 1
+fi
 grep -Fq 'PR #435 is merged into main' "$fixture/merged.out"
 
 git -C "$repo" switch -q -c dirty-feature

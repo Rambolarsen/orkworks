@@ -2,6 +2,7 @@
 //! remain independent. A watch value bounds backlog to one current display.
 use super::*;
 use crate::session_projection::{LocationInputs, StreamProjection};
+use serde::Serialize;
 use tokio::task::JoinHandle;
 
 pub(super) const CAPABILITY: &str = "status-enrichment-v1";
@@ -70,10 +71,56 @@ pub(super) struct Shared {
     status_requests: watch::Sender<u64>,
 }
 
+#[derive(Serialize)]
+struct EnrichmentData<'a> {
+    cwd: &'a str,
+    #[serde(rename = "worktreeBinding", skip_serializing_if = "Option::is_none")]
+    worktree_binding: Option<&'a crate::session_location::WorktreeBinding>,
+    #[serde(rename = "gitContextSource", skip_serializing_if = "Option::is_none")]
+    git_context_source: Option<crate::session_location::GitLocationSource>,
+    #[serde(rename = "repoRoot")]
+    repo_root: Option<&'a str>,
+    branch: Option<&'a str>,
+    dirty: Option<bool>,
+    #[serde(rename = "changedFiles")]
+    changed_files: Option<usize>,
+    #[serde(rename = "lineChanges", skip_serializing_if = "Option::is_none")]
+    line_changes: Option<crate::git::LineChanges>,
+    #[serde(rename = "isWorktree")]
+    is_worktree: Option<bool>,
+    #[serde(rename = "conflictWarning")]
+    conflict_warning: Option<&'a str>,
+    recommendation: Option<&'a str>,
+    #[serde(rename = "hasOpenablePlan", skip_serializing_if = "Option::is_none")]
+    has_openable_plan: Option<bool>,
+    #[serde(rename = "planDocuments", skip_serializing_if = "Option::is_none")]
+    plan_documents: Option<&'a crate::branch_documents::Projection>,
+}
+
+impl<'a> EnrichmentData<'a> {
+    fn from_info(info: &'a crate::session_types::SessionInfo) -> Self {
+        Self {
+            cwd: &info.cwd,
+            worktree_binding: info.worktree_binding.as_ref(),
+            git_context_source: info.git_context_source,
+            repo_root: info.repo_root.as_deref(),
+            branch: info.branch.as_deref(),
+            dirty: info.dirty,
+            changed_files: info.changed_files,
+            line_changes: info.line_changes,
+            is_worktree: info.is_worktree,
+            conflict_warning: info.conflict_warning.as_deref(),
+            recommendation: info.recommendation.as_deref(),
+            has_openable_plan: info.has_openable_plan,
+            plan_documents: info.plan_documents.as_ref(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Display {
-    status: Vec<Value>,
-    enrichment: HashMap<String, Value>,
+    status: Vec<Arc<Value>>,
+    enrichment: HashMap<String, Arc<Value>>,
     recommendations: u64,
     captured_request: Option<u64>,
     captured_enrichment: u64,
@@ -102,9 +149,13 @@ fn status_rows(prepared: &StreamProjection, epoch: u64) -> Vec<Value> {
         })
         .collect()
 }
-fn pending(row: &Value) -> Value {
-    json!({"id":row["id"], "revision":row["enrichmentRevision"],
-        "data":{"cwd":""}, "state":"pending", "checkedAt":null})
+fn pending(row: &Value) -> Arc<Value> {
+    Arc::new(json!({"id":row["id"], "revision":row["enrichmentRevision"],
+        "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
+}
+fn pending_entry(entry: &Value) -> Arc<Value> {
+    Arc::new(json!({"id":entry["id"], "revision":entry["revision"],
+        "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
 }
 impl Display {
     fn admits_snapshot(&self, required_status: u64, current_enrichment: u64) -> bool {
@@ -122,22 +173,36 @@ impl Display {
 
     // Membership comes only from the current status capture, never a late scan.
     fn status(&mut self, prepared: &StreamProjection, epoch: u64) -> bool {
-        let next = status_rows(prepared, epoch);
+        let next_raw = status_rows(prepared, epoch);
         let previous: HashMap<_, _> = self
             .status
             .iter()
             .map(|row| (row["id"].as_str().unwrap(), row))
             .collect();
+        let next: Vec<Arc<Value>> = next_raw
+            .into_iter()
+            .map(|row| {
+                let id = row["id"].as_str().unwrap();
+                if let Some(old) = previous.get(id) {
+                    if old.as_ref() == &row {
+                        return Arc::clone(old);
+                    }
+                }
+                Arc::new(row)
+            })
+            .collect();
         if next.iter().any(|row| {
             row["lastOutputAt"].as_str().is_some()
                 && previous
                     .get(row["id"].as_str().unwrap())
-                    .is_some_and(|old| old["lastOutputAt"] != row["lastOutputAt"])
+                    .is_some_and(|old| {
+                        !Arc::ptr_eq(old, row) && old["lastOutputAt"] != row["lastOutputAt"]
+                    })
         }) {
             self.last_output_change = Some(tokio::time::Instant::now());
         }
         let mut invalidated = false;
-        let mut enrichment = HashMap::new();
+        let mut enrichment = HashMap::with_capacity(next.len());
         for row in &next {
             let id = row["id"].as_str().unwrap();
             let value = self
@@ -163,10 +228,8 @@ impl Display {
             if current["revision"] != key(prepared, &info.id, epoch) {
                 continue;
             }
-            let mut data = serde_json::to_value(info).expect("session serializes");
-            data.as_object_mut()
-                .unwrap()
-                .retain(|field, _| FIELDS.contains(&field.as_str()));
+            let data = serde_json::to_value(EnrichmentData::from_info(info))
+                .expect("enrichment serializes");
             let availability = if (info.worktree_binding.is_some() && info.repo_root.is_none())
                 || info
                     .plan_documents
@@ -177,15 +240,18 @@ impl Display {
             } else {
                 "ready"
             };
-            *current = json!({"id": info.id, "revision": current["revision"],
+            let next_value = json!({"id": info.id, "revision": current["revision"],
                 "data":data, "state":availability, "checkedAt":checked_at});
+            if current.as_ref() != &next_value {
+                *current = Arc::new(next_value);
+            }
         }
     }
     fn rows(&self, now: u64) -> Vec<Value> {
         self.status
             .iter()
             .map(|status| {
-                let mut row = status.clone();
+                let mut row = status.as_ref().clone();
                 let enrichment = &self.enrichment[status["id"].as_str().unwrap()];
                 row.as_object_mut()
                     .unwrap()
@@ -309,9 +375,7 @@ async fn publish(
             // Known mutation/unknown scope invalidates all until a new status
             // capture establishes new revision keys. Do not publish old paths.
             for value in display.enrichment.values_mut() {
-                value["data"] = json!({"cwd":""});
-                value["state"] = json!("pending");
-                value["checkedAt"] = Value::Null;
+                *value = pending_entry(value);
             }
             inspection_dirty = true;
             status_dirty = true;
@@ -504,17 +568,21 @@ pub(super) async fn run(
         }) {
             let mut messages = Vec::new();
             if let Some(old) = &baseline {
-                if let Some(mut delta) = session_delta(&old.status, &next.status) {
+                if let Some(mut delta) = session_delta_arcs(&old.status, &next.status) {
                     delta["type"] = json!("session-status-delta");
                     messages.push(delta);
                 }
-                let changed: Vec<_> = next
+                let changed: Vec<&Value> = next
                     .status
                     .iter()
                     .filter_map(|row| {
                         let id = row["id"].as_str().unwrap();
                         let value = &next.enrichment[id];
-                        (old.enrichment.get(id) != Some(value)).then_some(value)
+                        (!old
+                            .enrichment
+                            .get(id)
+                            .is_some_and(|prev| Arc::ptr_eq(prev, value) || prev == value))
+                        .then_some(value.as_ref())
                     })
                     .collect();
                 if !changed.is_empty() {
@@ -1548,5 +1616,85 @@ mod tests {
             published.is_some(),
             "status publish must not re-read untouched aged remembered sessions via SessionReader"
         );
+    }
+
+    #[test]
+    fn unchanged_status_rows_share_arc_and_enrichment_data_matches_session_info() {
+        let sparse = crate::test_support::test_session_info(
+            "row-sparse",
+            "Sparse",
+            "/tmp/repo",
+            "ended",
+            "2026-11-28T00:00:00Z",
+        );
+        let mut rich = crate::test_support::test_session_info(
+            "row-rich",
+            "Rich",
+            "/tmp/repo/sub",
+            "running",
+            "2026-11-28T00:01:00Z",
+        );
+        rich.worktree_binding = Some(crate::session_location::WorktreeBinding {
+            root: "/tmp/repo".into(),
+            common_dir: "/tmp/repo/.git".into(),
+        });
+        rich.git_context_source = Some(crate::session_location::GitLocationSource::Agent);
+        rich.repo_root = Some("/tmp/repo".into());
+        rich.branch = Some("feat/test".into());
+        rich.dirty = Some(true);
+        rich.changed_files = Some(3);
+        rich.line_changes = Some(crate::git::LineChanges {
+            additions: 12,
+            deletions: 4,
+        });
+        rich.is_worktree = Some(true);
+        rich.conflict_warning = Some("conflict".into());
+        rich.recommendation = Some("review".into());
+        rich.has_openable_plan = Some(true);
+        rich.plan_documents = Some(crate::branch_documents::unavailable_projection(
+            "notice".into(),
+        ));
+
+        for info in [&sparse, &rich] {
+            let mut filtered = serde_json::to_value(info).unwrap();
+            filtered
+                .as_object_mut()
+                .unwrap()
+                .retain(|field, _| FIELDS.contains(&field.as_str()));
+            let direct = serde_json::to_value(EnrichmentData::from_info(info)).unwrap();
+            assert_eq!(
+                direct, filtered,
+                "EnrichmentData must match FIELDS-filtered SessionInfo for {}",
+                info.id
+            );
+        }
+
+        let mut prepared = StreamProjection {
+            infos: vec![sparse.clone(), rich.clone()],
+            locations: HashMap::new(),
+            plans: HashMap::new(),
+        };
+        let mut display = Display::default();
+        display.status(&prepared, 1);
+        let first_snapshot = display.clone();
+        assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
+
+        // Updating only row-rich must reuse the Arc for unchanged row-sparse.
+        prepared.infos[1].label = "Rich Updated".into();
+        display.status(&prepared, 1);
+        assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
+        assert!(!Arc::ptr_eq(&first_snapshot.status[1], &display.status[1]));
+
+        let delta_arcs = session_delta_arcs(&first_snapshot.status, &display.status).unwrap();
+        let old_values: Vec<Value> = first_snapshot
+            .status
+            .iter()
+            .map(|v| v.as_ref().clone())
+            .collect();
+        let next_values: Vec<Value> = display.status.iter().map(|v| v.as_ref().clone()).collect();
+        let delta_values = session_delta(&old_values, &next_values).unwrap();
+        assert_eq!(delta_arcs, delta_values);
+        assert_eq!(delta_arcs["changed"].as_array().unwrap().len(), 1);
+        assert_eq!(delta_arcs["changed"][0]["id"], "row-rich");
     }
 }

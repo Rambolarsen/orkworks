@@ -174,3 +174,5 @@ Decision records and their original rationale and consequences.
 - [Synthetic reader diagnostics](0123-synthetic-reader-diagnostics.md) — Accepted synthetic-only protocol and buffer comparison.
 
 - [Staged session retention, favorites, and OrganizationStore v2](0124-staged-session-retention-and-favorites.md) — Accepted fail-closed staged retention lifecycle, explicit favorites, sleep-safe idle-active warnings, and OrganizationStore v2.
+
+- [Opt-in managed worktree launch for new agent sessions](0125-opt-in-worktree-launch-for-new-sessions.md) — Accepted scoped amendment to ADR 0008 for opt-in launch-time managed worktrees, Git-safe hook reconciliation, and clean-only archive/delete cleanup.

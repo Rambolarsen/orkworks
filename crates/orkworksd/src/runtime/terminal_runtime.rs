@@ -999,6 +999,8 @@ pub(crate) fn should_forward_terminal_env(key: &str) -> bool {
         && !key.eq_ignore_ascii_case("ORKWORKS_CODEX_NATIVE_APPROVAL")
         && !key.eq_ignore_ascii_case("ORKWORKS_SESSION_METADATA_API_VERSION")
         && !key.eq_ignore_ascii_case("ORKWORKS_SESSION_STORAGE_PROTOCOL")
+        && !key.eq_ignore_ascii_case("ORKWORKS_MANAGED_WORKTREE")
+        && !key.eq_ignore_ascii_case("ORKWORKS_MANAGED_WORKTREE_ROOT")
         && key != "ORKWORKS_PROMPT_HOOK_GENERATION"
 }
 

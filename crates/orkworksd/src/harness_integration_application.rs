@@ -209,7 +209,16 @@ impl HarnessIntegrationApplication {
     }
 
     pub(crate) fn prompt_attention_launch_ready(&self, harness_id: &str, executable: &str) -> bool {
-        prompt_attention_launch_ready(&self.state, harness_id, executable)
+        prompt_attention_launch_ready(&self.state, harness_id, executable, None)
+    }
+
+    pub(crate) fn prompt_attention_launch_ready_in(
+        &self,
+        harness_id: &str,
+        executable: &str,
+        target_dir: &Path,
+    ) -> bool {
+        prompt_attention_launch_ready(&self.state, harness_id, executable, Some(target_dir))
     }
 
     fn revoke_snapshot(
@@ -913,7 +922,12 @@ fn prompt_harness_for_integration_adapter(adapter_id: &str) -> Option<&'static s
     }
 }
 
-fn prompt_attention_launch_ready(state: &AppState, harness_id: &str, executable: &str) -> bool {
+fn prompt_attention_launch_ready(
+    state: &AppState,
+    harness_id: &str,
+    executable: &str,
+    target_dir: Option<&Path>,
+) -> bool {
     let workspace_guard = state.workspace.lock().unwrap();
     let Some(workspace) = workspace_guard.as_ref() else {
         return false;
@@ -939,9 +953,12 @@ fn prompt_attention_launch_ready(state: &AppState, harness_id: &str, executable:
         version: None,
         compatible: true,
     };
+    let effective_workspace = target_dir.unwrap_or(&workspace.path);
     let ctx = IntegrationContext {
-        workspace: &workspace.path,
-        workspace_metadata: Some(workspace.metadata.integration_metadata()),
+        workspace: effective_workspace,
+        workspace_metadata: target_dir
+            .is_none()
+            .then(|| workspace.metadata.integration_metadata()),
         orkworks_root: &home.join(".orkworks"),
         enabled: workspace_harness_enabled(workspace, harness_id),
         detected_tool: Some(&detected_tool),

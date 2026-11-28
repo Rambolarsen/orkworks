@@ -26,7 +26,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0005](./0005-metadata-source-priority.md) | Metadata source priority | accepted |
 | [0006](./0006-peon-observer-only-mvp.md) | Peon: observer-only inference in MVP | accepted |
 | [0007](./0007-product-boundary-observe-recommend.md) | Product boundary: observe and recommend before controlling | accepted |
-| [0008](./0008-git-context-detection-not-control.md) | Git context detection first, not workflow control | accepted |
+| [0008](./0008-git-context-detection-not-control.md) | Git context detection first, not workflow control | accepted; opt-in launch-time worktree convenience amended by [0125](./0125-opt-in-worktree-launch-for-new-sessions.md) |
 | [0009](./0009-electron-security-posture.md) | Electron security posture | accepted |
 | [0010](./0010-pty-portable-pty-xtermjs.md) | PTY management via `portable-pty`, terminal via `xterm.js` | accepted |
 | [0011](./0011-dockview-panel-layout.md) | Replace `react-resizable-panels` with `dockview` for draggable panel layout | superseded by [0078](./0078-fixed-desktop-shell-and-central-navigation.md) |
@@ -180,3 +180,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Synthetic reader diagnostics](0123-synthetic-reader-diagnostics.md) — Accepted on 2026-11-27; no live qualification authority.
 
 - [Staged session retention, favorites, and OrganizationStore v2](0124-staged-session-retention-and-favorites.md) — Accepted on 2026-11-28 (#2279); replaces legacy max-sessions/max-age retention with fail-closed staged auto-archive/delete, explicit favorites, sleep-safe idle-active warnings, and OrganizationStore v2.
+
+- [Opt-in managed worktree launch for new agent sessions](0125-opt-in-worktree-launch-for-new-sessions.md) — Accepted on 2026-11-28 (#2306); amends ADR 0008 with opt-in launch-time worktree provisioning under `~/.orkworks/worktrees/`, Git-safe hook reconciliation, `ORKWORKS_MANAGED_WORKTREE=1` handoff, and fail-closed clean-only cleanup on Archive/Delete.

@@ -3,6 +3,9 @@ import { publishWorkspaceUpdateSignal } from "./workspaceUpdateSignals.ts";
 import { isHistoricalSession } from "./sessionRuntimeState.ts";
 import {
   sessionAction as apiSessionAction,
+  removeManagedWorktree as apiRemoveManagedWorktree,
+  type ManagedWorktreeRemoveResult,
+  type PreservedWorktreeNotice,
   type SessionAction,
   createSession as apiCreateSession,
   listSessions as apiListSessions,
@@ -27,6 +30,7 @@ export interface WorkspaceSessionControllerDeps {
   createSession: typeof apiCreateSession;
   resumeSession: typeof apiResumeSession;
   sessionAction: typeof apiSessionAction;
+  removeManagedWorktree: typeof apiRemoveManagedWorktree;
   setActiveWorkspaceSession: typeof apiSetActiveWorkspaceSession;
   pruneTerminals: (keepLiveSessionIds: ReadonlySet<string>) => void;
   disposeTerminal: (id: string) => void;
@@ -63,7 +67,8 @@ export interface WorkspaceSessionController {
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
   selectSession(id: string): boolean;
-  sessionAction(id: string, action: SessionAction, token: string): Promise<void>;
+  sessionAction(id: string, action: SessionAction, token: string): Promise<PreservedWorktreeNotice | void>;
+  removeManagedWorktree(id: string, token: string): Promise<ManagedWorktreeRemoveResult | void>;
   dispose(): void;
 }
 
@@ -74,6 +79,7 @@ const defaultDeps: WorkspaceSessionControllerDeps = {
   createSession: apiCreateSession,
   resumeSession: apiResumeSession,
   sessionAction: apiSessionAction,
+  removeManagedWorktree: apiRemoveManagedWorktree,
   setActiveWorkspaceSession: apiSetActiveWorkspaceSession,
   pruneTerminals: () => {},
   disposeTerminal: () => {},
@@ -356,8 +362,9 @@ export function createWorkspaceSessionController(
       }
       return true;
     } catch (error) {
-      if (isCurrent(token)) publishError("create", error instanceof Error && optionsForCreate.initialImages?.length ? error.message : "Couldn't start a new session.");
-      if (optionsForCreate.initialImages?.length) throw error;
+      const preserveLaunchDraft = Boolean(optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new");
+      if (isCurrent(token)) publishError("create", error instanceof Error && preserveLaunchDraft ? error.message : "Couldn't start a new session.");
+      if (preserveLaunchDraft) throw error;
       return false;
     }
   }
@@ -432,7 +439,7 @@ export function createWorkspaceSessionController(
     return true;
   }
 
-  async function sessionAction(id: string, action: SessionAction, actionToken: string): Promise<void> {
+  async function sessionAction(id: string, action: SessionAction, actionToken: string): Promise<PreservedWorktreeNotice | void> {
     const admissionToken = requireAdmission();
     const workspaceToken = workspaceGeneration;
     const pendingKey = `${workspaceToken}:${id}`;
@@ -467,7 +474,7 @@ export function createWorkspaceSessionController(
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!current()) return;
-      await deps.sessionAction(baseUrl, id, action, actionToken);
+      const notice = await deps.sessionAction(baseUrl, id, action, actionToken);
       if (!current()) return;
       if (action === "delete") {
         disposeDeletedRow();
@@ -476,6 +483,7 @@ export function createWorkspaceSessionController(
       }
       const refreshed = await refreshAfterAction();
       if (current() && refreshed !== null && !refreshed.some(session => session.id === id)) disposeDeletedRow();
+      return notice;
     } catch (error) {
       if (current()) {
         const refreshed = await refreshAfterAction();
@@ -483,6 +491,35 @@ export function createWorkspaceSessionController(
           if (refreshed !== null && !refreshed.some(session => session.id === id)) disposeDeletedRow();
           throw error;
         }
+      }
+    } finally {
+      pendingActions.delete(pendingKey);
+    }
+  }
+
+  async function removeManagedWorktree(id: string, actionToken: string): Promise<ManagedWorktreeRemoveResult | void> {
+    const admissionToken = requireAdmission();
+    const workspaceToken = workspaceGeneration;
+    const workspaceIdentity = selectedWorkspace?.workspaceIdentity ?? selectedWorkspace?.path ?? "";
+    if (!workspaceIdentity) throw new Error("Open a workspace before removing a managed worktree.");
+    const pendingKey = `${workspaceToken}:${id}`;
+    if (pendingActions.has(pendingKey)) throw new Error("A session action is already running.");
+    pendingActions.add(pendingKey);
+    foregroundGeneration += 1;
+    const current = () => isCurrentAdmission(admissionToken) && workspaceToken === workspaceGeneration;
+    const refreshAfterRemove = () => {
+      sourceGeneration++;
+      return refreshSessions({ resyncConnecting: true });
+    };
+    try {
+      const result = await deps.removeManagedWorktree(workspaceIdentity, id, actionToken);
+      if (!current()) return;
+      await refreshAfterRemove();
+      return result;
+    } catch (error) {
+      if (current()) {
+        await refreshAfterRemove();
+        if (current()) throw error;
       }
     } finally {
       pendingActions.delete(pendingKey);
@@ -515,6 +552,7 @@ export function createWorkspaceSessionController(
     submitActiveSession,
     selectSession,
     sessionAction,
+    removeManagedWorktree,
     dispose,
   };
 }

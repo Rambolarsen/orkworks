@@ -568,6 +568,9 @@ export interface CreateSessionOptions {
   reasoningEffort?: string;
   initialImages?: Array<{name: string; mimeType: string; dataBase64: string}>;
   imageWorkspacePath?: string;
+  expectedWorkspacePath?: string;
+  worktreeMode?: "current" | "new";
+  baseRef?: string;
   harnessId?: string;
   model?: string;
   initialPrompt?: string;

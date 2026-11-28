@@ -677,6 +677,7 @@ mod tests {
                     initial_prompt: None,
                     initial_images: vec![input],
                     expected_workspace_path: Some(root.path().display().to_string()),
+                    ..Default::default()
                 }),
             )
             .await;
@@ -773,6 +774,7 @@ mod tests {
                 harness_id: Some(harness.clone()), model: model.clone(),
                 initial_prompt: if image_only {None} else {Some("For each image in order, give the circle color then rectangle color. Reply with only those four color names.".into())},
                 initial_images:inputs,expected_workspace_path:Some(root.path().display().to_string()),
+                ..Default::default()
             }).await.unwrap();
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
                 let mut saw = false;

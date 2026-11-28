@@ -98,8 +98,39 @@ pub(crate) fn subject(
     id: &str,
 ) -> Result<(PathBuf, crate::session_location::GitLocationSource), String> {
     let info = subject_info(state, id, None)?;
+    ensure_managed_worktree_not_removed(state, id, &info.created_at)?;
     let (cwd, source) = effective_directory(state, &info)?;
     git_changes_root(&cwd).map(|root| (root, source))
+}
+
+fn ensure_managed_worktree_not_removed_in(
+    org: &crate::session_archive::OrganizationStore,
+    id: &str,
+    created_at: &str,
+) -> Result<(), String> {
+    match org.removed_managed_worktree(id, created_at) {
+        Ok(Some(wt)) => Err(format!(
+            "This session's managed worktree was removed on archive. Its Git branch \"{}\" is preserved in the repository.",
+            wt.branch
+        )),
+        Ok(None) => Ok(()),
+        Err(_) => Err("Session organization state is unavailable.".into()),
+    }
+}
+
+fn ensure_managed_worktree_not_removed(
+    state: &crate::AppState,
+    id: &str,
+    created_at: &str,
+) -> Result<(), String> {
+    let org = {
+        let ws = state.workspace.lock().unwrap();
+        ws.as_ref().map(|ws| ws.metadata.organization.clone())
+    };
+    if let Some(org) = org {
+        ensure_managed_worktree_not_removed_in(&org, id, created_at)?;
+    }
+    Ok(())
 }
 
 /// Capture current session location inputs without opening its repository.
@@ -156,10 +187,14 @@ pub(crate) fn effective_directory(
     Ok((PathBuf::from(cwd), *source))
 }
 
+/// Resolve from metadata without acquiring `state.workspace` (callers may
+/// already hold `state.workspace` while validating final admission).
 pub(crate) fn subject_from_metadata(
     state: &crate::AppState,
+    organization: &crate::session_archive::OrganizationStore,
     meta: &crate::metadata::SessionMetadata,
 ) -> Result<PathBuf, String> {
+    ensure_managed_worktree_not_removed_in(organization, &meta.id, &meta.created_at)?;
     let (cwd, _) = effective_directory(
         state,
         &crate::session_types::SessionInfo::baseline_from_metadata(meta),

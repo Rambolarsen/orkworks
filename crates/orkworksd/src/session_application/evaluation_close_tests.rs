@@ -500,6 +500,7 @@ async fn evaluation_close_creating_record_failure_closes_before_removal() {
         harness_id: Some("generic-shell".into()),
         model: None,
         initial_prompt: None,
+        ..Default::default()
     };
     assert!(SessionApplication::new(state.clone())
         .create_session(request)

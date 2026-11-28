@@ -30,6 +30,7 @@ mod harness;
 mod harness_integration_application;
 mod http;
 mod image_context;
+mod managed_worktree;
 mod metadata;
 mod migration;
 mod opencode_session_store;
@@ -76,10 +77,10 @@ use crate::http::provider_handlers::{
 };
 use crate::http::retention_handlers::set_retention;
 use crate::http::session_handlers::{
-    apply_debug_attention, create_session, delete_session, forget_session, list_sessions,
-    report_attention_route, report_harness_session_envelope_with_headers, report_session_plan_path,
-    resume_session, select_terminal_plan, session_action, set_active_harnesses, set_active_session,
-    set_workspace,
+    apply_debug_attention, create_session, delete_session, forget_session,
+    get_workspace_git_branches, list_sessions, remove_managed_worktree, report_attention_route,
+    report_harness_session_envelope_with_headers, report_session_plan_path, resume_session,
+    select_terminal_plan, session_action, set_active_harnesses, set_active_session, set_workspace,
 };
 use crate::http::taskmaster_handlers::{
     accept_recommendation, analyze_taskmaster, assess_workflow, complete_recommendation,
@@ -486,6 +487,7 @@ pub(crate) fn build_router_with_access(
                 .post(http::inference_trust_handlers::post_inference_trust),
         )
         .route("/workspace", post(set_workspace))
+        .route("/workspace/git/branches", get(get_workspace_git_branches))
         .route("/workspace/active-session", post(set_active_session))
         .route("/workspace/active-harnesses", put(set_active_harnesses))
         .route(
@@ -533,6 +535,10 @@ pub(crate) fn build_router_with_access(
             get(http::startup_diagnostics_handlers::get_startup_diagnostics),
         )
         .route("/sessions/:id/state", post(session_action))
+        .route(
+            "/sessions/:id/managed-worktree/remove",
+            post(remove_managed_worktree),
+        )
         .route("/sessions/:id/resume", post(resume_session))
         .route(
             "/sessions/:id/harness-session",

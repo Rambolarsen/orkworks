@@ -827,6 +827,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(all(test, unix))]
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     pub(crate) worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
+    pub(crate) managed_worktree_root: Option<String>,
     pub(crate) native_approval: Option<super::codex_approval_application::NativeApprovalState>,
     #[cfg(test)]
     pub(crate) native_diagnostic: Option<super::codex_approval_application::DiagnosticSink>,
@@ -903,6 +904,7 @@ impl SessionRuntime {
                 #[cfg(all(test, unix))]
                 instruction_fixture: None,
                 worktree_instruction_request: None,
+                managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
                 terminal_status_profile: None,
@@ -971,6 +973,7 @@ impl SessionRuntime {
             #[cfg(all(test, unix))]
             instruction_fixture: None,
             worktree_instruction_request: None,
+            managed_worktree_root: None,
             attention_owner: super::observed_status::AttentionOwner::default(),
             terminal_status_active: false,
             terminal_status_profile: None,
@@ -2546,6 +2549,7 @@ struct RuntimeStartup {
     #[cfg(all(test, unix))]
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
+    managed_worktree_root: Option<String>,
     terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
     terminal_status_fixture: bool,
@@ -2584,6 +2588,7 @@ fn start_session_runtime_inner(
             #[cfg(all(test, unix))]
             instruction_fixture: handle.runtime.instruction_fixture.clone(),
             worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
+            managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
             terminal_status_request: handle.runtime.terminal_status_request.clone(),
             #[cfg(test)]
             terminal_status_fixture: handle.runtime.terminal_status_fixture,
@@ -2635,6 +2640,7 @@ async fn run_session_runtime(
         #[cfg(all(test, unix))]
         instruction_fixture,
         worktree_instruction_request,
+        managed_worktree_root,
         terminal_status_request,
         #[cfg(test)]
         terminal_status_fixture,
@@ -2842,6 +2848,12 @@ async fn run_session_runtime(
     ) {
         cmd.env(&key, &value);
         execution_env.push((key, value));
+    }
+    if let Some(root) = managed_worktree_root.as_deref() {
+        cmd.env("ORKWORKS_MANAGED_WORKTREE", "1");
+        cmd.env("ORKWORKS_MANAGED_WORKTREE_ROOT", root);
+        execution_env.push(("ORKWORKS_MANAGED_WORKTREE".into(), "1".into()));
+        execution_env.push(("ORKWORKS_MANAGED_WORKTREE_ROOT".into(), root.to_owned()));
     }
 
     set_workflow_report_token(&id, report_token.clone());

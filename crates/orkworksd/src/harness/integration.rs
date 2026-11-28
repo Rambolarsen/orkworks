@@ -906,6 +906,13 @@ pub(crate) struct ValidatedWorkspaceTarget {
     target: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitTargetState {
+    Tracked,
+    IgnoredUntracked,
+    UnignoredUntracked,
+}
+
 impl ValidatedWorkspaceTarget {
     pub(crate) fn new(workspace: &Path, relative: &Path) -> Result<Self, IntegrationError> {
         validate_relative_path(relative)?;
@@ -936,7 +943,7 @@ impl ValidatedWorkspaceTarget {
         self.require_confined_git_target(true)
     }
 
-    fn require_confined_git_target(&self, allow_tracked: bool) -> Result<(), IntegrationError> {
+    pub(crate) fn git_target_state(&self) -> Result<GitTargetState, IntegrationError> {
         self.revalidate()?;
         let repository = git2::Repository::discover(&self.identity.canonical_root).map_err(|_| {
             IntegrationError::UnsafeTarget {
@@ -959,26 +966,32 @@ impl ValidatedWorkspaceTarget {
         let index = repository
             .index()
             .map_err(|error| IntegrationError::InvalidConfig(error.message().into()))?;
-        let tracked = index.get_path(&self.relative, 0).is_some();
-        if tracked {
-            if allow_tracked {
-                return Ok(());
-            }
-            return Err(IntegrationError::UnsafeTarget {
-                code: "tracked_target",
-                message: "Integration configuration is tracked by Git and will not be edited automatically.".into(),
-            });
+        if index.get_path(&self.relative, 0).is_some() {
+            return Ok(GitTargetState::Tracked);
         }
-        if !repository
+        if repository
             .status_should_ignore(&self.relative)
             .map_err(|error| IntegrationError::InvalidConfig(error.message().into()))?
         {
-            return Err(IntegrationError::UnsafeTarget {
+            Ok(GitTargetState::IgnoredUntracked)
+        } else {
+            Ok(GitTargetState::UnignoredUntracked)
+        }
+    }
+
+    fn require_confined_git_target(&self, allow_tracked: bool) -> Result<(), IntegrationError> {
+        match self.git_target_state()? {
+            GitTargetState::Tracked if allow_tracked => Ok(()),
+            GitTargetState::Tracked => Err(IntegrationError::UnsafeTarget {
+                code: "tracked_target",
+                message: "Integration configuration is tracked by Git and will not be edited automatically.".into(),
+            }),
+            GitTargetState::IgnoredUntracked => Ok(()),
+            GitTargetState::UnignoredUntracked => Err(IntegrationError::UnsafeTarget {
                 code: "not_ignored_target",
                 message: "Integration configuration is not ignored by Git and will not be edited automatically.".into(),
-            });
+            }),
         }
-        Ok(())
     }
 
     pub(crate) fn relative_path(&self) -> &Path {
