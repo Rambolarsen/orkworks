@@ -103,6 +103,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     menuOpen: false,
     harnesses,
     activityTime: "2m",
+    archiveCountdown: null,
     itemRefs,
     onSelect,
     onOpenMenu,
@@ -131,6 +132,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     ["label", "Renamed"],
     ["lifecycle", "dead"],
     ["sessionState", "archived"],
+    ["favorited", true],
     ["terminalOutcome", "error"],
     ["attention", "needs_you"],
     ["usageLimitInherited", true],
@@ -154,6 +156,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     ["resuming", true],
     ["menuOpen", true],
     ["activityTime", "3m"],
+    ["archiveCountdown", "6h"],
     ["harnesses", [{ id: "codex", name: "Codex" }]],
   ]) {
     assert.equal(
