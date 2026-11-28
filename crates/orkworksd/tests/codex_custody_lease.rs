@@ -201,10 +201,10 @@ fn file_identity(path: &Path) -> (u64, u64) {
 }
 
 #[test]
-fn descriptor_ledger_enforces_per_slot_16_and_global_256_without_borrowing() {
-    assert_eq!(SLOT_DESCRIPTOR_RESERVATION, 16);
+fn descriptor_ledger_enforces_per_slot_18_and_global_256_without_borrowing() {
+    assert_eq!(SLOT_DESCRIPTOR_RESERVATION, 18);
     assert_eq!(CONTROLLER_DESCRIPTORS_PER_SLOT, 4);
-    assert_eq!(MAX_RESOURCE_DESCRIPTORS_PER_SLOT, 12);
+    assert_eq!(MAX_RESOURCE_DESCRIPTORS_PER_SLOT, 14);
     assert_eq!(GLOBAL_DESCRIPTOR_CAP, 256);
 
     let mut ledger = DescriptorLedger::new();
@@ -214,23 +214,23 @@ fn descriptor_ledger_enforces_per_slot_16_and_global_256_without_borrowing() {
     assert_eq!(ledger.controller_fds(), 16);
     assert_eq!(ledger.total_fds(), 16);
 
-    // Requesting 13 resource FDs on slot 0 must fail even though slots 1..3 are unused.
+    // Requesting 15 resource FDs on slot 0 must fail even though slots 1..3 are unused.
     assert_eq!(
-        ledger.try_charge_slot_resources(0, 13),
+        ledger.try_charge_slot_resources(0, 15),
         Err(LeaseError::SlotDescriptorQuotaExceeded)
     );
     assert_eq!(ledger.resource_fds(), 0);
 
-    // Charging up to 12 resource FDs on slot 0 succeeds; adding 1 more fails without borrowing.
-    ledger.try_charge_slot_resources(0, 12).unwrap();
+    // Charging up to 14 resource FDs on slot 0 succeeds; adding 1 more fails without borrowing.
+    ledger.try_charge_slot_resources(0, 14).unwrap();
     assert_eq!(
         ledger.try_charge_slot_resources(0, 1),
         Err(LeaseError::SlotDescriptorQuotaExceeded)
     );
-    assert_eq!(ledger.total_fds(), 28);
+    assert_eq!(ledger.total_fds(), 30);
 
     // Global 256 cap counts external + controller + resource + draining charges together.
-    ledger.set_external_charge(225).unwrap();
+    ledger.set_external_charge(223).unwrap();
     assert_eq!(ledger.total_fds(), 253);
     // 4 more FDs on slot 1 would exceed 256 (253 + 4 = 257).
     assert_eq!(
@@ -243,9 +243,9 @@ fn descriptor_ledger_enforces_per_slot_16_and_global_256_without_borrowing() {
 
     // Release frees only that slot's resource charge; controller remains charged until retired.
     ledger.release_slot_resources(0);
-    assert_eq!(ledger.total_fds(), 244);
+    assert_eq!(ledger.total_fds(), 242);
     ledger.release_controller_slot(0);
-    assert_eq!(ledger.total_fds(), 240);
+    assert_eq!(ledger.total_fds(), 238);
     assert_eq!(ledger.controller_fds(), 12);
 }
 

@@ -12,11 +12,15 @@ use std::time::{Duration, Instant};
 
 use super::bootstrap_frame::FRAME_SIZE;
 use super::channels::set_cloexec;
+use super::observer::{
+    DenialCategory, ResourceTag, FIVE_RESOURCE_COUNT, MAX_AGGREGATE_LEAF_BYTES, MAX_FILE_BYTES,
+    MAX_PROJECTED_FRAGMENT_BYTES,
+};
 
 const MAGIC: [u8; 4] = *b"OWCO";
 const PROTOCOL_VERSION: u8 = 1;
 const HEADER_LEN: usize = 10;
-const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_RECV_CMSG_FDS: usize = 8;
 
 const KIND_PING: u8 = 1;
@@ -29,8 +33,18 @@ const KIND_REVALIDATE: u8 = 12;
 const KIND_REVALIDATED: u8 = 13;
 const KIND_RELEASE: u8 = 14;
 const KIND_RELEASE_ACK: u8 = 15;
+const KIND_BIND_AND_OBSERVE_FIVE: u8 = 20;
+const KIND_FIVE_OBSERVED: u8 = 21;
 
 pub(crate) const ROOT_ROLE_COUNT: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ObservedResourceRecord {
+    pub tag: ResourceTag,
+    pub dev: u64,
+    pub ino: u64,
+    pub bytes: Vec<u8>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RootIdentity {
@@ -97,7 +111,7 @@ impl RevalidateVerdict {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ControlFrame {
     Ping([u8; 16]),
     Pong([u8; 16]),
@@ -137,6 +151,22 @@ pub(crate) enum ControlFrame {
         lease_id: [u8; 16],
         lease_seq: u64,
         op_seq: u64,
+    },
+    BindAndObserveFive {
+        lease_id: [u8; 16],
+        lease_seq: u64,
+        op_seq: u64,
+        ttl_ms: u32,
+    },
+    FiveObserved {
+        lease_id: [u8; 16],
+        lease_seq: u64,
+        op_seq: u64,
+        status: BindStatus,
+        denial: DenialCategory,
+        root_identities: [RootIdentity; ROOT_ROLE_COUNT],
+        absence_ancestor: Option<RootIdentity>,
+        resources: Vec<ObservedResourceRecord>,
     },
 }
 
@@ -229,6 +259,50 @@ pub(crate) fn encode_control_frame(frame: &ControlFrame) -> Vec<u8> {
             payload.extend_from_slice(&lease_seq.to_be_bytes());
             payload.extend_from_slice(&op_seq.to_be_bytes());
             KIND_RELEASE_ACK
+        }
+        ControlFrame::BindAndObserveFive {
+            lease_id,
+            lease_seq,
+            op_seq,
+            ttl_ms,
+        } => {
+            payload.extend_from_slice(lease_id);
+            payload.extend_from_slice(&lease_seq.to_be_bytes());
+            payload.extend_from_slice(&op_seq.to_be_bytes());
+            payload.extend_from_slice(&ttl_ms.to_be_bytes());
+            KIND_BIND_AND_OBSERVE_FIVE
+        }
+        ControlFrame::FiveObserved {
+            lease_id,
+            lease_seq,
+            op_seq,
+            status,
+            denial,
+            root_identities,
+            absence_ancestor,
+            resources,
+        } => {
+            payload.extend_from_slice(lease_id);
+            payload.extend_from_slice(&lease_seq.to_be_bytes());
+            payload.extend_from_slice(&op_seq.to_be_bytes());
+            payload.push(*status as u8);
+            payload.push(denial.as_u8());
+            for root in root_identities {
+                payload.extend_from_slice(&root.dev.to_be_bytes());
+                payload.extend_from_slice(&root.ino.to_be_bytes());
+            }
+            if let Some(ancestor) = absence_ancestor {
+                payload.extend_from_slice(&ancestor.dev.to_be_bytes());
+                payload.extend_from_slice(&ancestor.ino.to_be_bytes());
+            }
+            for record in resources {
+                payload.push(record.tag.as_u8());
+                payload.extend_from_slice(&record.dev.to_be_bytes());
+                payload.extend_from_slice(&record.ino.to_be_bytes());
+                payload.extend_from_slice(&(record.bytes.len() as u32).to_be_bytes());
+                payload.extend_from_slice(&record.bytes);
+            }
+            KIND_FIVE_OBSERVED
         }
     };
 
@@ -587,10 +661,221 @@ fn decode_control_frame(kind: u8, payload: &[u8]) -> io::Result<ControlFrame> {
                 op_seq,
             })
         }
+        KIND_BIND_AND_OBSERVE_FIVE => {
+            if payload.len() != 36 {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid BindAndObserveFive payload length",
+                ));
+            }
+            let (lease_id, lease_seq, op_seq) = decode_lease_triplet(&payload[0..32]);
+            let ttl_ms = u32::from_be_bytes(payload[32..36].try_into().expect("4 bytes"));
+            Ok(ControlFrame::BindAndObserveFive {
+                lease_id,
+                lease_seq,
+                op_seq,
+                ttl_ms,
+            })
+        }
+        KIND_FIVE_OBSERVED => decode_five_observed(payload),
         _ => Err(io::Error::new(
             ErrorKind::InvalidData,
             "unknown custody control frame kind",
         )),
+    }
+}
+
+/// Decodes a complete framed `OWCO` v1 message (`HEADER_LEN + payload`) without
+/// requiring a socket or pipe; enforces exact length, cap, and trailing-byte rules.
+pub(crate) fn decode_wire_frame(bytes: &[u8]) -> io::Result<ControlFrame> {
+    if bytes.len() < HEADER_LEN {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "truncated custody control header",
+        ));
+    }
+    let header: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("10 bytes");
+    let (kind, len) = parse_header(&header)?;
+    let expected_total = HEADER_LEN
+        .checked_add(len)
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "frame length overflow"))?;
+    if bytes.len() != expected_total {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "mismatched custody control frame length",
+        ));
+    }
+    decode_control_frame(kind, &bytes[HEADER_LEN..])
+}
+
+fn decode_five_observed(payload: &[u8]) -> io::Result<ControlFrame> {
+    const BASE_LEN: usize = 32 + 1 + 1 + ROOT_ROLE_COUNT * 16;
+    if payload.len() < BASE_LEN {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "truncated FiveObserved payload",
+        ));
+    }
+    let (lease_id, lease_seq, op_seq) = decode_lease_triplet(&payload[0..32]);
+    let status = BindStatus::from_u8(payload[32])?;
+    let denial = DenialCategory::from_u8(payload[33]).ok_or_else(|| {
+        io::Error::new(ErrorKind::InvalidData, "unknown FiveObserved denial code")
+    })?;
+    let mut offset = 34;
+    let mut root_identities = [RootIdentity { dev: 0, ino: 0 }; ROOT_ROLE_COUNT];
+    for slot in &mut root_identities {
+        let dev = u64::from_be_bytes(payload[offset..offset + 8].try_into().expect("8 bytes"));
+        let ino = u64::from_be_bytes(
+            payload[offset + 8..offset + 16]
+                .try_into()
+                .expect("8 bytes"),
+        );
+        *slot = RootIdentity { dev, ino };
+        offset += 16;
+    }
+
+    match status {
+        BindStatus::Rejected => {
+            if denial == DenialCategory::None {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "FiveObserved(Denied) must specify a non-zero denial category",
+                ));
+            }
+            if payload.len() != BASE_LEN {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "unexpected trailing bytes in FiveObserved(Denied)",
+                ));
+            }
+            Ok(ControlFrame::FiveObserved {
+                lease_id,
+                lease_seq,
+                op_seq,
+                status,
+                denial,
+                root_identities,
+                absence_ancestor: None,
+                resources: Vec::new(),
+            })
+        }
+        BindStatus::Observed => {
+            if denial != DenialCategory::None {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "FiveObserved(Observed) must carry DenialCategory::None",
+                ));
+            }
+            if payload.len().saturating_sub(offset) < 16 {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "missing absence ancestor in FiveObserved",
+                ));
+            }
+            let anc_dev =
+                u64::from_be_bytes(payload[offset..offset + 8].try_into().expect("8 bytes"));
+            let anc_ino = u64::from_be_bytes(
+                payload[offset + 8..offset + 16]
+                    .try_into()
+                    .expect("8 bytes"),
+            );
+            offset += 16;
+
+            let mut resources = Vec::with_capacity(FIVE_RESOURCE_COUNT);
+            let mut aggregate_bytes = 0usize;
+            for expected_idx in 0..FIVE_RESOURCE_COUNT {
+                const REC_HEADER: usize = 1 + 8 + 8 + 4;
+                if payload.len().saturating_sub(offset) < REC_HEADER {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "truncated resource record header in FiveObserved",
+                    ));
+                }
+                let tag = ResourceTag::from_u8(payload[offset]).ok_or_else(|| {
+                    io::Error::new(
+                        ErrorKind::InvalidData,
+                        "unknown resource tag in FiveObserved",
+                    )
+                })?;
+                if tag.as_u8() as usize != expected_idx {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "out-of-order or duplicate resource tag in FiveObserved",
+                    ));
+                }
+                let dev = u64::from_be_bytes(
+                    payload[offset + 1..offset + 9].try_into().expect("8 bytes"),
+                );
+                let ino = u64::from_be_bytes(
+                    payload[offset + 9..offset + 17]
+                        .try_into()
+                        .expect("8 bytes"),
+                );
+                let byte_len = u32::from_be_bytes(
+                    payload[offset + 17..offset + 21]
+                        .try_into()
+                        .expect("4 bytes"),
+                ) as usize;
+                offset += REC_HEADER;
+
+                if tag == ResourceTag::CodexHookFragment {
+                    if byte_len == 0 || byte_len > MAX_PROJECTED_FRAGMENT_BYTES {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "projected fragment length out of bounds",
+                        ));
+                    }
+                } else if byte_len > MAX_FILE_BYTES {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "resource file length exceeds 256 KiB cap",
+                    ));
+                }
+
+                aggregate_bytes = aggregate_bytes
+                    .checked_add(byte_len)
+                    .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "aggregate overflow"))?;
+                if aggregate_bytes > MAX_AGGREGATE_LEAF_BYTES {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "FiveObserved aggregate leaf bytes exceed 512 KiB cap",
+                    ));
+                }
+                if payload.len().saturating_sub(offset) < byte_len {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "truncated resource bytes in FiveObserved",
+                    ));
+                }
+                let bytes = payload[offset..offset + byte_len].to_vec();
+                offset += byte_len;
+                resources.push(ObservedResourceRecord {
+                    tag,
+                    dev,
+                    ino,
+                    bytes,
+                });
+            }
+            if offset != payload.len() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "unexpected trailing bytes in FiveObserved",
+                ));
+            }
+            Ok(ControlFrame::FiveObserved {
+                lease_id,
+                lease_seq,
+                op_seq,
+                status,
+                denial,
+                root_identities,
+                absence_ancestor: Some(RootIdentity {
+                    dev: anc_dev,
+                    ino: anc_ino,
+                }),
+                resources,
+            })
+        }
     }
 }
 
