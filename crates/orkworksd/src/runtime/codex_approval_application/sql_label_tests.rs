@@ -582,9 +582,7 @@ async fn sql_label_busy_publication_retries_without_rewriting_an_identical_title
             .await
     });
     held.entered().await;
-    let transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     drop(held);
     assert_eq!(pending.await.unwrap().unwrap(), SqlLabelOutcome::Retry);
     drop(transition);

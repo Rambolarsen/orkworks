@@ -151,11 +151,7 @@ pub(crate) async fn report_harness_session(
         .session_start_observed_at
         .as_deref()
         .and_then(|raw| crate::workspace_runtime::parse_hook_observed_at(raw).ok());
-    let _prompt_transition = prompt_harness.map(|_| {
-        crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap()
-    });
+    let _prompt_transition = prompt_harness.map(|_| state.prompt_transition_lock.lock().unwrap());
     let private_lookup_authorized = is_codex_hook
         && auth_token
             .as_deref()

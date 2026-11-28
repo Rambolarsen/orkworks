@@ -1411,18 +1411,42 @@ pub(crate) mod testing {
             _ticket: ticket,
         }
     }
+    fn queue_debug_snapshot(store: &SessionStore) -> String {
+        match store.shared.queue.lock() {
+            Ok(q) => format!(
+                "mutations={}, reads={}, pending_mutations={}, pending_reads={}, closed={}",
+                q.mutations.len(),
+                q.reads.len(),
+                q.pending_mutations,
+                q.pending_reads,
+                q.closed
+            ),
+            Err(_) => "queue=poisoned".into(),
+        }
+    }
     pub(crate) async fn wait_for_internal(store: &SessionStore, id: &str) {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        let started = Instant::now();
+        if tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let queued = store.shared.queue.lock().unwrap().mutations.iter()
                     .any(|job| matches!(&job.command, Command::Internal { id: queued, .. } if queued == id));
                 if queued { return; }
                 tokio::task::yield_now().await;
             }
-        }).await.expect("application mutation did not enter the worker queue");
+        })
+        .await
+        .is_err()
+        {
+            panic!(
+                "application mutation for {id:?} did not enter the worker queue after {:?} ({})",
+                started.elapsed(),
+                queue_debug_snapshot(store),
+            );
+        }
     }
     pub(crate) async fn wait_for_organization(store: &SessionStore, id: &str) {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        let started = Instant::now();
+        if tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let queued = store.shared.queue.lock().unwrap().mutations.iter().any(
                     |job| matches!(&job.command,Command::Organization{id:queued,..} | Command::BeginDelete{id:queued,..} if queued==id),
@@ -1434,10 +1458,18 @@ pub(crate) mod testing {
             }
         })
         .await
-        .expect("organization did not enter the worker queue");
+        .is_err()
+        {
+            panic!(
+                "organization mutation for {id:?} did not enter the worker queue after {:?} ({})",
+                started.elapsed(),
+                queue_debug_snapshot(store),
+            );
+        }
     }
     pub(crate) async fn wait_for_get(store: &SessionStore, id: &str) {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        let started = Instant::now();
+        if tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let queued = store
                     .shared
@@ -1454,7 +1486,14 @@ pub(crate) mod testing {
             }
         })
         .await
-        .expect("observer metadata read did not enter the worker queue");
+        .is_err()
+        {
+            panic!(
+                "observer metadata read for {id:?} did not enter the worker queue after {:?} ({})",
+                started.elapsed(),
+                queue_debug_snapshot(store),
+            );
+        }
     }
     pub(crate) struct ClaimPause {
         entered: Option<oneshot::Receiver<()>>,

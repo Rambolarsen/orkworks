@@ -278,9 +278,7 @@ async fn sql_hook_relay_retries_transition_contention_without_discarding_a_valid
     let original = report(HookEvent::PermissionRequest, chrono::Utc::now());
     let receipt = Instant::now();
     let cancelled = Arc::new(AtomicBool::new(false));
-    let transition = super::super::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     assert_eq!(
         writes
             .report_native_hook(
@@ -606,9 +604,7 @@ async fn sql_hook_relay_retries_contention_at_execution_claim() {
             .await
     });
     ready.await.unwrap();
-    let transition = super::super::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     drop(lane);
     drop(reservation);
     assert_eq!(pending.await.unwrap().unwrap(), SqlHookOutcome::Retry);
@@ -995,9 +991,7 @@ async fn sql_hook_relay_review_contention_after_activation_commit_retains_packet
             .await
     });
     held.entered().await;
-    let transition = super::super::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     drop(held);
     let result = pending.await.unwrap();
     drop(transition);
@@ -1108,11 +1102,7 @@ async fn sql_hook_relay_review_native_claim_revalidates_capability_and_retries_c
             );
             None
         } else {
-            Some(
-                super::super::prompt_authority::transition_lock()
-                    .lock()
-                    .unwrap(),
-            )
+            Some(state.prompt_transition_lock.lock().unwrap())
         };
         drop(lane);
         drop(reservation);
@@ -1168,9 +1158,7 @@ async fn sql_hook_relay_review_post_commit_contention_retries_native_and_fallbac
                 .await
         });
         held.entered().await;
-        let transition = super::super::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = state.prompt_transition_lock.lock().unwrap();
         drop(held);
         assert_eq!(pending.await.unwrap().unwrap(), SqlHookOutcome::Retry);
         drop(transition);

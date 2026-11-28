@@ -2662,9 +2662,7 @@ impl SessionApplication {
         id: &str,
         expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
     ) {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         if crate::runtime::prompt_authority::registry().is_active(id) {
             return;
         }
@@ -2833,9 +2831,7 @@ impl SessionApplication {
     }
 
     pub(crate) fn prepare_prompt_identity_reset(&self, id: &str, command: &str) -> bool {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let harness_id = self
             .state
             .workspace
@@ -2855,9 +2851,7 @@ impl SessionApplication {
     }
 
     pub(crate) fn commit_prompt_identity_reset_after_input(&self, id: &str) {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         if let Some(input_sequence) = self
             .state
             .sessions
@@ -2873,9 +2867,7 @@ impl SessionApplication {
     }
 
     fn commit_prompt_identity_reset_with_retry(&self, id: &str, schedule_retry: bool) {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         self.commit_prompt_identity_reset_under_transition_with_retry(id, schedule_retry);
     }
 
@@ -3120,9 +3112,7 @@ impl SessionApplication {
         runtime_identity: &crate::runtime::session_runtime::RuntimeIdentity,
         workspace_path: &std::path::Path,
     ) -> bool {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard
             .as_ref()
@@ -3248,9 +3238,7 @@ impl SessionApplication {
     }
 
     pub(crate) fn cancel_prompt_identity_reset(&self, id: &str) {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         crate::runtime::prompt_authority::registry().cancel_reset(id);
     }
 
@@ -3301,9 +3289,7 @@ impl SessionApplication {
         &self,
         snapshot: PromptAuthorityRevokeSnapshot,
     ) -> Result<(), SessionError> {
-        let transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
             return Ok(());
@@ -4057,9 +4043,7 @@ impl SessionApplication {
         &self,
         signal: AttentionMergeSignal,
     ) -> Result<metadata::AttentionMergeResult, SessionError> {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
         let mut sessions = self.state.sessions.lock().unwrap();
@@ -4851,9 +4835,7 @@ impl SessionApplication {
             None
         };
 
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace = self.state.workspace.lock().unwrap();
         let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
         let metadata = workspace
@@ -5200,9 +5182,7 @@ impl SessionApplication {
         // Terminal-input effect callbacks hold `projection_lock` while they
         // update prompt authority. Keep this order consistent so harness
         // selection cannot hold the transition lock while waiting for input.
-        let transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
         let edit = workspace
@@ -5551,9 +5531,7 @@ fn transition_status_blocking(
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
     startup_failure: Option<crate::startup_failure::StartupFailure>,
 ) -> bool {
-    let _prompt_transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let _prompt_transition = state.prompt_transition_lock.lock().unwrap();
     let is_terminal = matches!(status.as_str(), "killed" | "ended" | "error");
     let (handle_decision, session_resume, entered_running, entered_terminal, already_ending) = {
         let mut sessions = state.sessions.lock().unwrap();
@@ -6164,9 +6142,7 @@ fn prompt_protected_receipt(
     id: &str,
     signal: &AttentionSignal,
 ) -> Result<PromptReceipt, SessionError> {
-    let _transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let _transition = app.state.prompt_transition_lock.lock().unwrap();
     let mut sessions = app.state.sessions.lock().unwrap();
     let protected = sessions
         .get_mut(id)
@@ -7255,9 +7231,7 @@ fn prepare_prompt_authority_generation(
         .lock()
         .expect("projection lock poisoned");
     // Match terminal-input callbacks' projection-then-transition ordering.
-    let _transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let _transition = state.prompt_transition_lock.lock().unwrap();
     let app =
         crate::harness_integration_application::HarnessIntegrationApplication::new(state.clone());
     let ready = match target_dir {
@@ -13340,8 +13314,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         let authority = crate::runtime::prompt_authority::registry();
         authority.issue_with_native_id(id, "claude-code", "generation", Some("native"));
 
-        let transition = crate::runtime::prompt_authority::transition_lock();
-        let transition_guard = transition.lock().unwrap();
+        let transition_guard = state.prompt_transition_lock.lock().unwrap();
         let thread_state = state.clone();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let report = std::thread::spawn(move || {

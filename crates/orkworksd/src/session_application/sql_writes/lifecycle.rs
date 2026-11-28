@@ -150,8 +150,7 @@ impl SessionWrites {
     ) -> Result<Option<T>, StoreError> {
         use super::observation_opening::try_observation_lock;
         let _projection = try_observation_lock(&self.state.projection_lock)?;
-        let _transition =
-            try_observation_lock(crate::runtime::prompt_authority::transition_lock())?;
+        let _transition = try_observation_lock(&self.state.prompt_transition_lock)?;
         let workspace = try_observation_lock(&self.state.workspace)?;
         let Some(ws) = workspace.as_ref() else {
             return Ok(None);
@@ -180,9 +179,7 @@ impl SessionWrites {
         apply: impl FnOnce(&WorkspaceState, &mut crate::SessionHandle) -> T,
     ) -> Option<T> {
         let _projection = self.state.projection_lock.lock().unwrap();
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .try_lock()
-            .ok()?;
+        let _transition = self.state.prompt_transition_lock.try_lock().ok()?;
         let workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_ref()?;
         if !self.workspace.matches(ws) || !Arc::ptr_eq(&self.reader, &ws.metadata.session_reader())

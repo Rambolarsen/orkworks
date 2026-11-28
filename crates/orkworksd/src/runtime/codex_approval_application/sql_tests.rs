@@ -765,9 +765,7 @@ async fn native_sql_transition_contention_rejects_execution_or_detaches_publicat
             drop(lane);
             held.entered().await;
         } else {
-            let transition = super::super::prompt_authority::transition_lock()
-                .lock()
-                .unwrap();
+            let transition = state.prompt_transition_lock.lock().unwrap();
             drop(lane);
             drop(reservation);
             assert!(matches!(writer.await.unwrap(), Err(StoreError::Conflict)));
@@ -780,9 +778,7 @@ async fn native_sql_transition_contention_rejects_execution_or_detaches_publicat
             store.close().await.unwrap();
             continue;
         }
-        let transition = super::super::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = state.prompt_transition_lock.lock().unwrap();
         drop(held);
         assert_eq!(writer.await.unwrap().unwrap(), Outcome::CommittedDetached);
         drop(transition);

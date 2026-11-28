@@ -600,9 +600,7 @@ async fn sql_observer_recovers_rpc_polling_after_detached_wait_without_adopting_
             .await
     });
     held.entered().await;
-    let transition = super::super::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     drop(held);
     assert!(pending.await.unwrap().unwrap().is_some());
     drop(transition);

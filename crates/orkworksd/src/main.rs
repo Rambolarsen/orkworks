@@ -225,6 +225,9 @@ struct AppState {
     sessions: Mutex<HashMap<String, SessionHandle>>,
     // Coordinates complete session projections with workspace replacement.
     projection_lock: Mutex<()>,
+    // Serializes prompt-authority transitions per AppState (lock order:
+    // projection_lock -> prompt_transition_lock -> workspace -> sessions).
+    prompt_transition_lock: Mutex<()>,
     updates: workspace_updates::UpdateHub,
     session_directory_state: Mutex<session_projection::SessionDirectoryState>,
     git_context_cache: Mutex<session_projection::GitContextCache>,
@@ -331,6 +334,7 @@ async fn run_sidecar() {
     let state = Arc::new(AppState {
         sessions: Mutex::new(HashMap::new()),
         projection_lock: Mutex::new(()),
+        prompt_transition_lock: Mutex::new(()),
         updates: Default::default(),
         session_directory_state: Default::default(),
         git_context_cache: Default::default(),
@@ -845,6 +849,7 @@ pub(crate) mod test_support {
         Arc::new(AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -1395,6 +1400,7 @@ mod tests {
         let state = Arc::new(AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),

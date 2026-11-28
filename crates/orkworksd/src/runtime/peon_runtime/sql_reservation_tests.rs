@@ -568,7 +568,7 @@ async fn replaced_prompt_authority_with_unchanged_flags_rejects_queued_write() {
 async fn prompt_transition_excludes_execution_and_live_publication() {
     for after_claim in [false, true] {
         let _lease_guard = diagnostic_test_guard();
-        let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
+        let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
         let paused = (!after_claim).then(|| test_worker::pause(&store));
         let mut claimed = after_claim.then(|| test_worker::hold_next_internal(&store, ID));
         let writer =
@@ -580,9 +580,7 @@ async fn prompt_transition_excludes_execution_and_live_publication() {
         } else {
             test_worker::wait_for_internal(&store, ID).await;
         }
-        let transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = state.prompt_transition_lock.lock().unwrap();
         drop(paused);
         drop(claimed);
         let result = tokio::time::timeout(Duration::from_millis(500), writer).await;
@@ -711,6 +709,50 @@ async fn queued_expiry_retires_resources_before_a_stalled_worker_resumes() {
     assert_eq!(
         store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
         "1"
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_app_state_prompt_transition_does_not_block_queued_peon_write() {
+    let _lease_guard = diagnostic_test_guard();
+    let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
+    let other_dir = tempfile::tempdir().unwrap();
+    let other_state = crate::test_support::test_app_state_with_workspace(other_dir.path());
+    let other_transition = other_state.prompt_transition_lock.lock().unwrap();
+
+    // Holding another AppState's prompt_transition_lock must not prevent this
+    // AppState's Peon write from entering the paused worker queue and committing.
+    let paused = test_worker::pause(&store);
+    let view = context.view();
+    let writer_writes = writes.clone();
+    let writer_capture = capture.clone();
+    let writer =
+        tokio::spawn(async move { writer_writes.peon(view, writer_capture, intent()).await });
+    test_worker::wait_for_internal(&store, ID).await;
+    drop(paused);
+    assert_eq!(writer.await.unwrap().unwrap(), Outcome::Committed);
+    assert_eq!(
+        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
+        "2"
+    );
+    drop(other_transition);
+
+    // Negative control: holding this AppState's own prompt_transition_lock
+    // still fails closed with Conflict without enqueueing a worker mutation.
+    let paused = test_worker::pause(&store);
+    let same_transition = state.prompt_transition_lock.lock().unwrap();
+    let blocked = tokio::time::timeout(
+        Duration::from_millis(500),
+        writes.peon(context.view(), capture, intent()),
+    )
+    .await;
+    drop(same_transition);
+    drop(paused);
+    assert!(matches!(blocked, Ok(Err(StoreError::Conflict))));
+    assert_eq!(
+        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
+        "2"
     );
     store.close().await.unwrap();
 }
