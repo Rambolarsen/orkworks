@@ -1497,6 +1497,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-size: var(--text-md);
   line-height: 1.55;
 }
+.review-plan-content:focus-visible { outline-offset: -2px; }
 
 .review-plan-content > :first-child {
   margin-top: 0;

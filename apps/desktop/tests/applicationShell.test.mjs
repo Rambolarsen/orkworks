@@ -1441,6 +1441,241 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.input.length'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'app-review-round-trip') {
+        const pressKey = async (keyCode, modifiers = []) => {
+          const extra = modifiers.length ? { modifiers } : {};
+          win.webContents.sendInputEvent({ type: 'keyDown', keyCode, ...extra });
+          if (keyCode === 'Enter') {
+            win.webContents.sendInputEvent({ type: 'char', keyCode: String.fromCharCode(13), ...extra });
+          }
+          win.webContents.sendInputEvent({ type: 'keyUp', keyCode, ...extra });
+        };
+        const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
+        const tabTo = async (selector, shift = false, maxTabs = 40) => {
+          for (let i = 0; i < maxTabs; i += 1) {
+            if (await evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`)) return;
+            await evaluate('window.__prevFocus = document.activeElement');
+            await pressKey('Tab', shift ? ['shift'] : []);
+            await waitFor('document.activeElement !== window.__prevFocus');
+          }
+          const active = await evaluate('document.activeElement?.outerHTML?.slice(0, 120) || "none"');
+          assert.fail(`Tab navigation did not reach ${selector}; active=${active}`);
+        };
+        const paragraphVisibleInReview = (needle) => evaluate(`(() => {
+          const scroller = document.querySelector('.review-plan-content');
+          if (!scroller) return false;
+          const p = Array.from(scroller.querySelectorAll('p')).find(el => el.textContent.includes(${JSON.stringify(needle)}));
+          if (!p) return false;
+          const sr = scroller.getBoundingClientRect();
+          const pr = p.getBoundingClientRect();
+          return pr.bottom > sr.top + 1 && pr.top < sr.bottom - 1;
+        })()`);
+        const textVisibleInDiff = (needle) => evaluate(`(() => {
+          const scroller = document.querySelector('.git-changes-file-content');
+          if (!scroller) return false;
+          const row = Array.from(scroller.querySelectorAll('[data-diff-row]')).find(el => el.textContent.includes(${JSON.stringify(needle)}));
+          if (!row) return false;
+          const sr = scroller.getBoundingClientRect();
+          const rr = row.getBoundingClientRect();
+          return rr.bottom > sr.top + 1 && rr.top < sr.bottom - 1;
+        })()`);
+
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected && document.querySelector(".shell-toolbar [data-shell-command=review]:not(:disabled)")');
+        // 1. Open pinned multi-paragraph implementation plan in Review and verify keyboard focus + Tab reachability.
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").focus()');
+        await pressKey('Enter');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Requirement 18:")');
+        assert.equal(await evaluate('document.activeElement === document.querySelector("[data-shell-review-heading]")'), true, 'opening Review focuses the Review heading');
+        await tabTo('.review-plan-content', false, 15);
+        await evaluate(`(() => {
+          const scroller = document.querySelector('.review-plan-content');
+          const p = Array.from(scroller.querySelectorAll('p')).find(el => el.textContent.includes('Requirement 18:'));
+          scroller.scrollTop = p.offsetTop - scroller.offsetTop;
+        })()`);
+        await tick();
+        assert.equal(await paragraphVisibleInReview('Requirement 18:'), true, 'Requirement 18 is visible before leaving Review');
+
+        // 2. Shift+Tab to Changes toolbar button and press Enter; first visit starts in Uncommitted.
+        await tabTo('.shell-toolbar [data-shell-command=changes]', true, 25);
+        await pressKey('Enter');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("working-v1")');
+        assert.equal(await evaluate('document.activeElement === document.querySelector("[data-shell-page-heading]")'), true, 'opening Changes focuses the Changes heading');
+        assert.equal(await evaluate('document.querySelector("[data-git-comparison]").value'), 'uncommitted', 'first Changes open defaults to Uncommitted');
+
+        // Switch to Branch changes, choose refs/heads/release, select second file, switch to Split, filter, reveal >1000 rows, scroll to later hunk.
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-toolbar label:nth-child(2) select")');
+        await evaluate('(()=>{const s=document.querySelector(".git-changes-toolbar label:nth-child(2) select");s.value="refs/heads/release";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelectorAll(".git-changes-files button").length === 2');
+        await evaluate('document.querySelector(".git-changes-filter input").focus()');
+        await win.webContents.insertText('src/');
+        await waitFor('document.querySelectorAll(".git-changes-files button").length === 2');
+        await evaluate('Array.from(document.querySelectorAll(".git-changes-files button")).find(b => b.textContent.includes("second.ts")).click()');
+        await waitFor('document.querySelector(".git-changes-file-header h3")?.textContent === "second.ts" && document.querySelector("[data-diff-more]")');
+        await evaluate('document.querySelector("[data-diff-mode=split]").click()');
+        await waitFor('document.querySelector(".git-diff--split") && document.querySelector("[data-diff-more]")');
+        await evaluate('document.querySelector("[data-diff-more]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("targetHunk1050")');
+        await evaluate('document.querySelector("[data-shell-page-heading]").focus()');
+        await tabTo('.git-changes-patch', false, 30);
+        await evaluate(`(() => {
+          const scroller = document.querySelector('.git-changes-file-content');
+          const row = Array.from(scroller.querySelectorAll('[data-diff-row]')).find(el => el.textContent.includes('targetHunk1050'));
+          scroller.scrollTop = row.offsetTop - scroller.offsetTop;
+        })()`);
+        await tick();
+        assert.equal(await textVisibleInDiff('targetHunk1050'), true, 'later hunk beyond 1,000 rows is visible before returning to Review');
+
+        // Direct switch back to Review via keyboard: fresh read, heading focused, Requirement 18 visible.
+        const readsBeforeReturn = await evaluate('fixture.reads.length');
+        await tabTo('.shell-toolbar [data-shell-command=review]', true, 40);
+        await pressKey('Enter');
+        await waitFor(`fixture.reads.length > ${readsBeforeReturn} && document.querySelector(".review-plan-content")?.textContent.includes("Requirement 18:")`);
+        await tick();
+        assert.equal(await evaluate('document.activeElement === document.querySelector("[data-shell-review-heading]")'), true, 'returning to Review focuses the Review heading');
+        assert.equal(await paragraphVisibleInReview('Requirement 18:'), true, 'returning to Review restores Requirement 18');
+
+        // Direct switch back to Changes via keyboard: fresh capture, Branch + release + Split + filter + second.ts + >1000 rows + targetHunk1050 restored.
+        const capturesBeforeReturn = await evaluate('fixture.captureCount');
+        await tabTo('.shell-toolbar [data-shell-command=changes]', true, 25);
+        await pressKey('Enter');
+        await waitFor(`fixture.captureCount > ${capturesBeforeReturn} && document.querySelector(".git-changes-patch")?.textContent.includes("targetHunk1050")`);
+        await tick();
+        assert.equal(await evaluate('document.activeElement === document.querySelector("[data-shell-page-heading]")'), true, 'returning to Changes focuses the Changes heading');
+        assert.equal(await evaluate('document.querySelector("[data-git-comparison]").value'), 'branch');
+        assert.equal(await evaluate('document.querySelector(".git-changes-toolbar label:nth-child(2) select").value'), 'refs/heads/release');
+        assert.equal(await evaluate('document.querySelector(".git-changes-filter input").value'), 'src/');
+        assert.equal(await evaluate('!!document.querySelector(".git-diff--split")'), true);
+        assert.equal(await evaluate('document.querySelector(".git-changes-file-header h3").textContent'), 'second.ts');
+        assert.equal(await textVisibleInDiff('targetHunk1050'), true, 'returning to Changes restores the hunk beyond row 1,000');
+
+        // 3. Narrow window (640px) + resize between visits: content-relative anchors still reveal Requirement 18 and targetHunk1050.
+        await win.setContentSize(640, 700);
+        await waitFor('document.querySelector(".shell-layout").dataset.mode === "compact"');
+        await evaluate('document.querySelector("[data-shell-page-heading]").focus()');
+        await tabTo('.shell-toolbar [data-shell-command=review]', true, 25);
+        await pressKey('Enter');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Requirement 18:")');
+        await tick();
+        assert.equal(await paragraphVisibleInReview('Requirement 18:'), true, 'Requirement 18 stays visible after narrow-window wrapping');
+
+        await win.setContentSize(960, 700);
+        await waitFor('document.querySelector(".shell-layout").dataset.mode === "medium"');
+        await evaluate('document.querySelector("[data-shell-review-heading]").focus()');
+        await tabTo('.shell-toolbar [data-shell-command=changes]', true, 25);
+        await pressKey('Enter');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("targetHunk1050")');
+        await tick();
+        assert.equal(await textVisibleInDiff('targetHunk1050'), true, 'targetHunk1050 stays visible after resizing between visits');
+
+        // 4a. Replace the plan while in Changes -> returning to Review shows fresh plan from top + visible reset reason.
+        await evaluate('fixture.currentImplementation = "# Replaced Plan\\n\\nFresh replacement requirement at top."; fixture.sessionList[0] = { ...fixture.sessionList[0], planDocuments: { ...fixture.sessionList[0].planDocuments, steps: fixture.sessionList[0].planDocuments.steps.map(step => step.kind === "implementation" ? { ...step, selectionId: "b".repeat(64) } : step) } }');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Fresh replacement requirement")');
+        assert.equal(await evaluate('document.querySelector(".review-plan-content").scrollTop'), 0, 'replaced document starts at top');
+        assert.match(await evaluate('document.querySelector(".review-change-notice")?.textContent || ""'), /Document changed/i);
+
+        // 4b. Modify uncommitted patch without moving HEAD -> returning to Changes keeps file selected at first hunk + visible reset reason.
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes")');
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="uncommitted";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("working-v1")');
+        await evaluate('document.querySelector(".git-changes-file-content").scrollTop = 400');
+        await tick();
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-plan-content")');
+        await evaluate('fixture.uncommittedPatch = "@@ -1,2 +1,4 @@\\n-old\\n+working-v2-edited-without-head-move\\n" + Array.from({length:80},(_,i)=>"+edited"+i).join("\\n")');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("working-v2-edited-without-head-move")');
+        assert.equal(await evaluate('document.querySelector(".git-changes-file-header h3").textContent'), 'working.ts', 'modified patch keeps file selected');
+        assert.equal(await evaluate('document.querySelector(".git-changes-file-content").scrollTop'), 0, 'modified patch resets to first hunk');
+        assert.match(await evaluate('document.querySelector("[data-round-trip-notice]")?.textContent || ""'), /Patch changed/i);
+
+        // 4c. Missing file -> returns to file list + visible reset reason.
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-plan-content")');
+        await evaluate('fixture.omitWorkingFile = true');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-file")?.textContent.includes("Select a changed file to inspect its diff.")');
+        assert.match(await evaluate('document.querySelector("[data-round-trip-notice]")?.textContent || ""'), /no longer in this comparison/i);
+        await evaluate('fixture.omitWorkingFile = false');
+
+        // 4d. Missing base -> requires new base selection + visible reset reason.
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-toolbar label:nth-child(2) select")');
+        await evaluate('(()=>{const s=document.querySelector(".git-changes-toolbar label:nth-child(2) select");s.value="refs/heads/release";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch")');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-plan-content")');
+        await evaluate('fixture.baseRefs = ["refs/heads/main"]');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector("[data-round-trip-notice]")?.textContent.includes("base branch")');
+        assert.equal(await evaluate('document.querySelector(".git-changes-toolbar label:nth-child(2) select").value'), '', 'missing base requires explicit new base selection');
+        await evaluate('fixture.baseRefs = ["refs/heads/main", "refs/heads/release"]');
+
+        // 4e. Branch switch -> discards both positions and explains reset on next switch within pair.
+        await evaluate('(()=>{const s=document.querySelector(".git-changes-toolbar label:nth-child(2) select");s.value="refs/heads/main";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch")');
+        const pollsBeforeBranchSwitch = await evaluate('fixture.sessionPolls || 0');
+        await evaluate('fixture.branch = "feature-2"; fixture.sessionList[0] = { ...fixture.sessionList[0], branch: "feature-2", planDocuments: { ...fixture.sessionList[0].planDocuments, branch: "feature-2" } }');
+        await waitFor(`(fixture.sessionPolls || 0) > ${pollsBeforeBranchSwitch}`);
+        await tick();
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-change-notice")?.textContent.includes("Branch changed")');
+        assert.equal(await evaluate('document.querySelector(".review-plan-content").scrollTop'), 0);
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")');
+        assert.equal(await evaluate('document.querySelector("[data-git-comparison]").value'), 'uncommitted', 'branch switch discarded saved Branch changes state');
+
+        // 4f. Out-of-order read race: switching back to Changes before a deferred Review read finishes gives precedence to Changes.
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch") && document.querySelector("[data-git-comparison]").value === "branch"');
+        await evaluate('fixture.deferRead = true; fixture.resolveRead = null; document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('!!fixture.resolveRead');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch") && document.querySelector("[data-git-comparison]").value === "branch"');
+        await evaluate('fixture.deferRead = false; fixture.resolveRead("# Stale late review read")');
+        await tick();
+        assert.equal(await evaluate('!!document.querySelector(".git-changes") && !document.querySelector("[data-shell-region=review]")'), true, 'newer Changes navigation takes precedence over stale Review read');
+
+        // 4g. Document kind preservation: opening design step, switching to Changes, and returning reopens design.
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=details]").click()');
+        await waitFor('document.querySelector(".branch-documents > summary")');
+        await evaluate('document.querySelector(".branch-documents > summary").click()');
+        await waitFor('document.querySelector("[data-document-kind=design]")?.checkVisibility()');
+        await evaluate('document.querySelector("[data-document-kind=design]").click()');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Design document")');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes")');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Design document")');
+        assert.equal(await evaluate('fixture.documentKinds.at(-1)'), 'design', 'round trip reopens the same document kind');
+
+        // 4h. End round trip via Terminal and via re-selecting the same session -> fresh Changes starts in Uncommitted.
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes")');
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch") && document.querySelector("[data-git-comparison]").value === "branch"');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=terminal]").click()');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")');
+        assert.equal(await evaluate('document.querySelector("[data-git-comparison]").value'), 'uncommitted', 'returning via Terminal ends round trip so fresh Changes starts in Uncommitted');
+        assert.equal(await evaluate('!!document.querySelector("[data-round-trip-notice]")'), false, 'fresh open after Terminal has no stale reset notice');
+
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector(".git-changes-patch") && document.querySelector("[data-git-comparison]").value === "branch"');
+        await win.setContentSize(1280, 700);
+        await waitFor('document.querySelector("[data-session-id=created] .session-row-select")');
+        await evaluate('document.querySelector("[data-session-id=created] .session-row-select").click()');
+        await waitFor('!document.querySelector(".git-changes") && fixture.runtime()?.terminal.element?.isConnected');
+        await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")');
+        assert.equal(await evaluate('document.querySelector("[data-git-comparison]").value'), 'uncommitted', 'selecting the same session ends the round trip');
+
+        assert.deepEqual(await evaluate('fixture.input'), [], 'keyboard round-trip navigation must send zero input to the running terminal');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-review-archived-stale') {
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
         const sockets = await evaluate('fixture.socketCount');
@@ -3511,7 +3746,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -3599,8 +3834,8 @@ if (process.versions.electron) {
           window.orkworks.unpinWorkspacePath=async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null});
           window.orkworks.forgetWorkspacePath=async()=>({pinned:[],recent:['/tmp/test'],diagnostic:null});
           window.orkworks.readGitChanges=async request=>{
-            if(request.kind==='bases'){if(fixture.deferBases)await new Promise(resolve=>fixture.finishBases=resolve);return {refs:['refs/heads/main','refs/heads/release'],defaultRef:'refs/heads/main',limited:false,unavailableReason:null};}
-            const branchName=fixture.currentBranch||'feature';
+            if(request.kind==='bases'){if(fixture.deferBases)await new Promise(resolve=>fixture.finishBases=resolve);const refs=fixture.baseRefs||['refs/heads/main','refs/heads/release'];return {refs,defaultRef:refs[0]||null,limited:false,unavailableReason:null};}
+            const branchName=fixture.currentBranch||fixture.branch||'feature';
             const branchCommits=branchName==='feature-two'
               ? [{oid:'44444444dddddddddddddddddddddddddddddddd',shortOid:'44444444',subject:'Feature two commit',kind:'ordinary',parentCount:1,baselineOid:'00000000dddddddddddddddddddddddddddddddd'}]
               : [
@@ -3614,7 +3849,17 @@ if (process.versions.electron) {
               else if(request.snapshotId.includes('22222222'))defaultPatch='+commit-2 edit';
               else if(request.snapshotId.includes('33333333'))defaultPatch='+merge-commit edit';
               else if(request.snapshotId.includes('44444444'))defaultPatch='+feature-two edit';
-              const result={snapshotId:request.snapshotId,fileId:request.fileId,patch:fixture.changePatch||defaultPatch,notice:null};
+              let patchText=fixture.changePatch||defaultPatch;
+              if(${javascriptLiteral(scenario)}==='app-review-round-trip'){
+                if(request.snapshotId.includes('uncommitted')){
+                  patchText=fixture.uncommittedPatch||('@@ -1,2 +1,82 @@\\n-old\\n+working-v1\\n'+Array.from({length:80},(_,i)=>'+workline'+i).join('\\n'));
+                } else if(request.fileId==='second-file'){
+                  patchText='@@ -1,1039 +1,1039 @@\\n'+Array.from({length:1039},(_,i)=>' const line'+i+' = '+i+';').join('\\n')+'\\n@@ -1040,2 +1040,12 @@\\n-const before = 0;\\n+const targetHunk1050 = "resume-here";\\n'+Array.from({length:40},(_,i)=>' const tail'+i+' = '+i+';').join('\\n');
+                } else {
+                  patchText='@@ -1,2 +1,3 @@\\n const a = 1;\\n+const firstFileChange = 2;';
+                }
+              }
+              const result={snapshotId:request.snapshotId,fileId:request.fileId,patch:patchText,notice:null};
               if(fixture.deferPatch)await new Promise(resolve=>fixture.finishPatch=resolve);
               return result;
             }
@@ -3623,6 +3868,13 @@ if (process.versions.electron) {
             if(fixture.changeFailure)throw new Error('fixture refresh failed');
             const selectedCommit=request.comparison==='branch'&&request.commitOid?branchCommits.find(c=>c.oid===request.commitOid)||null:null;
             const snapTag=selectedCommit?(request.comparison+'-'+selectedCommit.shortOid):request.comparison;
+            const files=${javascriptLiteral(scenario)}==='app-review-round-trip'
+              ? (request.comparison==='branch'
+                ? [{id:'first-file',path:'src/first.ts',oldPath:null,status:'Modified',additions:1,deletions:0,notice:null},{id:'second-file',path:'src/second.ts',oldPath:null,status:'Modified',additions:1050,deletions:1,notice:null}]
+                : (fixture.omitWorkingFile
+                  ? [{id:'other-working',path:'src/other-working.ts',oldPath:null,status:'Modified',additions:1,deletions:0,notice:null}]
+                  : [{id:'working-file',path:'src/working.ts',oldPath:null,status:'Modified',additions:81,deletions:1,notice:null}]))
+              : [{id:'file',path:'src/change.ts',oldPath:null,status:'Modified',additions:1,deletions:0,notice:null}];
             const result={
               snapshotId:snapTag+'-'+request.sessionId+'-'+fixture.captureCount,
               sessionId:request.sessionId,
@@ -3643,7 +3895,7 @@ if (process.versions.electron) {
               capturedAt:'2026-10-24T10:00:00Z',
               partial:!!fixture.partialChanges,
               notice:null,
-              files:[{id:'file',path:'src/change.ts',oldPath:null,status:'Modified',additions:1,deletions:0,notice:null}],
+              files,
             };
             if(${javascriptLiteral(scenario)}==='app-review-changes')result.files.push({id:'other-file',path:'src/other.ts',oldPath:null,status:'Modified',additions:1,deletions:0,notice:null});
             if(fixture.omitOtherFile)result.files=result.files.filter(f=>f.id!=='other-file');
@@ -3666,7 +3918,8 @@ if (process.versions.electron) {
             if(${javascriptLiteral(scenario)}==='app-review-terminal-links')fixture.plan='# Clicked document';fixture.savedSurface=${javascriptLiteral(scenario)}.includes('restore')||${javascriptLiteral(scenario)}==='app-review-opening-navigation'?'review':'terminal';
             const reviewSession=id=>({id,label:id,harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp/test',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none',hasOpenablePlan:true,repoRoot:'/tmp/test',branch:'feature'});
             fixture.sessionList=${javascriptLiteral(scenario)}.startsWith('app-review')||${javascriptLiteral(scenario)}==='app-startup-composer'?[reviewSession('created'),reviewSession('other')]:[];
-            if(${scenario === 'app-review-branch-documents'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:false,source:'agent_reported',selectionId:'a'.repeat(64)}]};
+            if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:${scenario === 'app-review-round-trip'},source:'agent_reported',selectionId:'a'.repeat(64)}]};
+            if(${scenario === 'app-review-round-trip'})fixture.currentImplementation='# Pinned Implementation Plan\\n\\n'+Array.from({length:30},(_,i)=>'Requirement '+(i+1)+': Detailed acceptance requirement text that wraps cleanly across multiple lines when the desktop window is narrowed from wide to compact layout for keyboard review round trips.').join('\\n\\n');
             if (${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
               fixture.focused=true;
               Object.defineProperty(document, "visibilityState", {get:()=>"visible"});
@@ -3694,7 +3947,7 @@ if (process.versions.electron) {
               rebuildWorkspaceNavigation:async()=>{fixture.navigationRebuilds++;if(fixture.cancelNavigationRebuild)return {ok:false,diagnostic:'user_cancelled'};fixture.navigationDiagnostic=null;return {ok:true}},
               resetSavedPlanDocuments:async (id,recoveryId)=>{fixture.documentResets.push([id,recoveryId]);await new Promise((resolve,reject)=>{fixture.finishDocumentReset=resolve;fixture.rejectDocumentReset=reject})},
               selectTerminalPlan:async (id,path)=>{fixture.planSelections.push([id,path]);if(fixture.selectionFailure)throw new Error('Document is unavailable');if(fixture.deferSelection)await new Promise(resolve=>fixture.finishSelection=resolve);return fixture.selectedDocument},
-              getPlanContent:async (id,kind,selectionId)=>{fixture.reads.push(id);if(kind){fixture.documentKinds.push(kind);fixture.documentSelectionIds.push(selectionId)}if(fixture.deferRead)return new Promise((resolve,reject)=>{fixture.resolveRead=resolve;fixture.rejectRead=reject});if(fixture.unreadable)throw new Error('Missing plan');if(${scenario === 'app-review-branch-documents'})return kind==='design'?'# Design document':fixture.currentImplementation||'# Implementation document';return id==='other'?'# Other session plan':fixture.plan},
+              getPlanContent:async (id,kind,selectionId)=>{fixture.reads.push(id);if(kind){fixture.documentKinds.push(kind);fixture.documentSelectionIds.push(selectionId)}if(fixture.deferRead)return new Promise((resolve,reject)=>{fixture.resolveRead=resolve;fixture.rejectRead=reject});if(fixture.unreadable)throw new Error('Missing plan');if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})return kind==='design'?'# Design document':fixture.currentImplementation||'# Implementation document';return id==='other'?'# Other session plan':fixture.plan},
               requestPlanReview:async (id,kind,selectionId)=>{fixture.prompts++;fixture.promptSession=id;fixture.promptKind=kind;fixture.promptSelectionId=selectionId;await new Promise((resolve,reject)=>{fixture.finishPrompt=resolve;fixture.rejectPrompt=reject})},
             });
             if (${scenario === 'app-workspace-hook-notice'}) {
@@ -3745,7 +3998,7 @@ if (process.versions.electron) {
                 return response({lines:[{text:'earlier output\\r\\n'.repeat(40)+'\\x1b[2J\\x1b[H'+'0123456789'.repeat(12)+'Z\\x1b[3;1Hsecond-row\\x1b[40;1Hlast-row',delimiter:''}],cols:120,rows:40});
               }
               if(path==='/sessions/other/terminal-output')return response({lines:[${javascriptLiteral(scenario)}==='app-review-terminal-links'?'specs/history.md':'saved output'],cols:80,rows:24});
-              if(path==='/sessions'){if((${javascriptLiteral(scenario)}==='app-startup-composer' || ${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment'))&&!fixture.sessionsReleased)await new Promise(resolve=>fixture.releaseSessions=()=>{fixture.sessionsReleased=true;resolve()});return response(fixture.sessionList);}
+              if(path==='/sessions'){fixture.sessionPolls=(fixture.sessionPolls||0)+1;if((${javascriptLiteral(scenario)}==='app-startup-composer' || ${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment'))&&!fixture.sessionsReleased)await new Promise(resolve=>fixture.releaseSessions=()=>{fixture.sessionsReleased=true;resolve()});return response(fixture.sessionList);}
               if(path==='/workspace/integrations' && ${scenario === 'app-workspace-hook-notice'}) {
                 if(new Headers(options.headers).get("x-orkworks-renderer-token")!=="hook-notice-test-token")return {ok:false,status:401};
                 const state=fixture.hookState??"drifted";

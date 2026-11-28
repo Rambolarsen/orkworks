@@ -1411,17 +1411,35 @@ pub(crate) mod testing {
             _ticket: ticket,
         }
     }
-    fn queue_debug_snapshot(store: &SessionStore) -> String {
+    fn queue_debug_snapshot(store: &SessionStore, started: Instant) -> String {
         match store.shared.queue.lock() {
-            Ok(q) => format!(
-                "mutations={}, reads={}, pending_mutations={}, pending_reads={}, closed={}",
-                q.mutations.len(),
-                q.reads.len(),
-                q.pending_mutations,
-                q.pending_reads,
-                q.closed
+            Ok(q) => {
+                let mutation_ids: Vec<String> = q
+                    .mutations
+                    .iter()
+                    .map(|job| match &job.command {
+                        Command::Internal { id, .. } => format!("Internal({id})"),
+                        Command::Organization { id, .. } => format!("Organization({id})"),
+                        Command::BeginDelete { id, .. } => format!("BeginDelete({id})"),
+                        _ => "Other".into(),
+                    })
+                    .collect();
+                format!(
+                    "elapsed={:?} closed={} pending_mutations={} pending_reads={} mutations_len={} reads_len={} queued_mutations={mutation_ids:?} worker_finished={}",
+                    started.elapsed(),
+                    q.closed,
+                    q.pending_mutations,
+                    q.pending_reads,
+                    q.mutations.len(),
+                    q.reads.len(),
+                    *store.finished.borrow(),
+                )
+            }
+            Err(_) => format!(
+                "elapsed={:?} queue=poisoned worker_finished={}",
+                started.elapsed(),
+                *store.finished.borrow(),
             ),
-            Err(_) => "queue=poisoned".into(),
         }
     }
     pub(crate) async fn wait_for_internal(store: &SessionStore, id: &str) {
@@ -1438,9 +1456,8 @@ pub(crate) mod testing {
         .is_err()
         {
             panic!(
-                "application mutation for {id:?} did not enter the worker queue after {:?} ({})",
-                started.elapsed(),
-                queue_debug_snapshot(store),
+                "application mutation did not enter the worker queue ({})",
+                queue_debug_snapshot(store, started),
             );
         }
     }
@@ -1461,9 +1478,8 @@ pub(crate) mod testing {
         .is_err()
         {
             panic!(
-                "organization mutation for {id:?} did not enter the worker queue after {:?} ({})",
-                started.elapsed(),
-                queue_debug_snapshot(store),
+                "organization mutation for {id:?} did not enter the worker queue ({})",
+                queue_debug_snapshot(store, started),
             );
         }
     }
@@ -1489,9 +1505,8 @@ pub(crate) mod testing {
         .is_err()
         {
             panic!(
-                "observer metadata read for {id:?} did not enter the worker queue after {:?} ({})",
-                started.elapsed(),
-                queue_debug_snapshot(store),
+                "observer metadata read for {id:?} did not enter the worker queue ({})",
+                queue_debug_snapshot(store, started),
             );
         }
     }
@@ -1683,6 +1698,41 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+        store.close().await.unwrap();
+    }
+    #[tokio::test]
+    async fn wait_for_internal_reports_queue_and_worker_state_when_no_mutation_is_submitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SessionStore::initialize(dir.path().into(), "/workspace".into())
+                .await
+                .unwrap(),
+        );
+        let paused = testing::pause(&store);
+        let probe = store.clone();
+        let waiting = tokio::spawn(async move {
+            testing::wait_for_internal(&probe, "never-submitted").await;
+        });
+        let failure = tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .expect("wait_for_internal did not time out promptly")
+            .expect_err("wait_for_internal must panic when no internal mutation enters the queue");
+        drop(paused);
+        assert!(failure.is_panic());
+        let panic = failure.into_panic();
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(
+            message.contains("application mutation did not enter the worker queue"),
+            "unexpected panic message: {message}"
+        );
+        assert!(
+            message.contains("elapsed=")
+                && message.contains("closed=false")
+                && message.contains("pending_mutations=0")
+                && message.contains("mutations_len=0")
+                && message.contains("worker_finished=false"),
+            "missing queue/worker diagnostics: {message}"
+        );
         store.close().await.unwrap();
     }
     fn pause(store: &SessionStore) -> (Ticket, std::sync::mpsc::Sender<()>) {

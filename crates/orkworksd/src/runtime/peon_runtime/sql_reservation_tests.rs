@@ -844,3 +844,38 @@ async fn shutdown_does_not_wait_for_a_contended_attempt_lease() {
         "shutdown did not signal cancellation immediately"
     );
 }
+
+#[tokio::test]
+async fn held_prompt_transition_rejects_initial_peon_capture_before_queue_submission() {
+    let _lease_guard = diagnostic_test_guard();
+    let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
+    let paused = test_worker::pause(&store);
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let blocker_state = state.clone();
+    let blocker = std::thread::spawn(move || {
+        let _transition = blocker_state.prompt_transition_lock.lock().unwrap();
+        entered.send(()).unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(3));
+    });
+    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // Negative control for #2316: while another caller on the same AppState holds
+    // `prompt_transition_lock`, `writes.peon()` must fail closed with Conflict
+    // during initial capture without enqueueing any internal mutation.
+    let outcome = tokio::time::timeout(
+        Duration::from_millis(500),
+        writes.peon(context.view(), capture, intent()),
+    )
+    .await;
+    let _ = release.send(());
+    blocker.join().unwrap();
+    drop(paused);
+
+    assert!(matches!(outcome, Ok(Err(StoreError::Conflict))));
+    assert_eq!(
+        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
+        "1"
+    );
+    store.close().await.unwrap();
+}

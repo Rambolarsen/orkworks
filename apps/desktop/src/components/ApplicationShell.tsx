@@ -1,5 +1,5 @@
 import { isSessionAlive } from "../sessionRuntimeState";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PanelLeft, PanelRight, Plus, ChevronDown, ArrowRight, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import { pushToast } from "../feedback";
@@ -17,6 +17,19 @@ import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
 import { resumeChoices } from "../labels";
 import { computeShellLayout } from "../fixedShellLayout";
+import {
+  clearRoundTrip,
+  createRoundTripState,
+  deriveRoundTripScope,
+  enterChangesFromReview,
+  enterReviewFromChanges,
+  invalidateRoundTripForScopeChange,
+  syncRoundTripScope,
+  type ChangesReadingPosition,
+  type ReviewReadingPosition,
+  type RoundTripState,
+} from "../reviewRoundTrip";
+import { ReviewRoundTripContext, type ReviewRoundTripBridge } from "./ReviewPanel";
 import SessionListPanel from "./SessionListPanel";
 import SessionAppMenu from "./SessionAppMenu";
 import ResumeChooser from "./ResumeChooser";
@@ -176,10 +189,33 @@ export default function ApplicationShell(props: Props) {
   const reviewInvoker = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
   const fallbackIntent = useRef(0);
   const creationReturn = useRef<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>(null);
+  const roundTripRef = useRef<RoundTripState>(createRoundTripState());
+  const reviewCaptureRef = useRef<(() => ReviewReadingPosition | null) | null>(null);
+  const changesCaptureRef = useRef<(() => ChangesReadingPosition | null) | null>(null);
+  const [reviewRestoreHandoff, setReviewRestoreHandoff] = useState<{
+    attemptKey: number;
+    restorePosition: ReviewReadingPosition | null;
+    resetNotice: string | null;
+  }>({ attemptKey: 0, restorePosition: null, resetNotice: null });
+  const [changesRestoreHandoff, setChangesRestoreHandoff] = useState<{
+    attemptKey: number;
+    restorePosition: ChangesReadingPosition | null;
+    resetNotice: string | null;
+  }>({ attemptKey: 0, restorePosition: null, resetNotice: null });
+  const endRoundTrip = useCallback(() => {
+    roundTripRef.current = clearRoundTrip();
+    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
+      ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
+      : prev);
+    setChangesRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
+      ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
+      : prev);
+  }, []);
   const selectSession = useCallback((id: string) => {
     creationReturn.current = null;
+    endRoundTrip();
     sessions.onSelect(id);
-  }, [sessions.onSelect]);
+  }, [sessions.onSelect, endRoundTrip]);
   const workspaceGenerationRef = useRef(workspaceGeneration);
   workspaceGenerationRef.current = workspaceGeneration;
   const focusIntent = useRef<"composer" | "page" | "return" | "review-return" | "sessions" | TerminalFocusIntent | null>(null);
@@ -215,6 +251,8 @@ export default function ApplicationShell(props: Props) {
   const showInspector = !showSessionsPage && !centralUtility && layout.inspectorWidth > 0 && inspector !== null;
   const session = sessions.items.find(s => s.id === sessions.activeId) ?? null;
   const [pendingBannerSessionIds, setPendingBannerSessionIds] = useState<Set<string>>(() => new Set());
+  const currentRoundTripScope = deriveRoundTripScope(workspaceGeneration, session);
+  roundTripRef.current = syncRoundTripScope(roundTripRef.current, currentRoundTripScope);
   const isResuming = !!session && !!sessions.resumingIds?.has(session.id);
   const canResume = session?.lifecycle === "dead" && session.sessionState !== "archived"
     && session.managedWorktree?.cleanupStatus !== "removed"
@@ -251,12 +289,14 @@ export default function ApplicationShell(props: Props) {
   };
   const closePage = () => {
     beginNavigation();
+    if (changesPage || !showReview) endRoundTrip();
     setSessionsPage(false);
     navigation.onInspect(null);
     if (changesPage) review.onClose?.();
     requestFocus(changesPage ? "terminal" : "return");
   };
   const closeReviewPage = () => {
+    endRoundTrip();
     invokerRef.current = reviewInvoker.current?.element ?? null;
     invokerSelectorRef.current = reviewInvoker.current?.selector ?? null;
     reviewInvoker.current = null;
@@ -264,6 +304,7 @@ export default function ApplicationShell(props: Props) {
     requestFocus("review-return");
   };
   const openTerminal = (intent: TerminalFocusIntent = "terminal") => {
+    endRoundTrip();
     review.onClose?.();
     creationReturn.current = null;
     composer.onCancel?.();
@@ -277,9 +318,10 @@ export default function ApplicationShell(props: Props) {
       ? { resumeSessionId: visibleSessionId, workspaceGeneration }
       : "terminal");
   };
-  const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false) => {
+  const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true) => {
     const intent = beginNavigation();
     if (command === "next-action") {
+      endRoundTrip();
       if (!inspector && !sessionsPage) captureInvoker(command);
       setSessionsPage(false);
       navigation.onInspect("actions");
@@ -287,6 +329,7 @@ export default function ApplicationShell(props: Props) {
       return;
     }
     if (command === "reset-layout") {
+      endRoundTrip();
       const generation = workspaceGeneration;
       void preferences.onReset().then(completed => {
         if (!completed || !isNavigationCurrent(intent, generation)) return;
@@ -296,6 +339,21 @@ export default function ApplicationShell(props: Props) {
       });
     } else if (command === "review") {
       if (!session?.hasOpenablePlan || !review.onOpen || backendStatus !== "connected" || isSwitchingWorkspace) return;
+      const directFromChanges = directRoundTrip && changesPage && !showSessionsPage && !showComposer;
+      let targetKind: PlanDocumentKind | undefined;
+      if (directFromChanges) {
+        const capturedChanges = changesCaptureRef.current?.() ?? null;
+        const transition = enterReviewFromChanges(roundTripRef.current, currentRoundTripScope, capturedChanges);
+        roundTripRef.current = transition.state;
+        targetKind = transition.restoreReview?.kind;
+        setReviewRestoreHandoff(prev => ({
+          attemptKey: prev.attemptKey + 1,
+          restorePosition: transition.restoreReview,
+          resetNotice: transition.resetNotice,
+        }));
+      } else {
+        endRoundTrip();
+      }
       if (!reviewing) {
         captureInvoker(command);
         reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
@@ -305,8 +363,9 @@ export default function ApplicationShell(props: Props) {
       composer.onCancel?.();
       navigation.onInspect(null);
       if (reviewing) requestFocus("page");
-      else review.onOpen();
+      else review.onOpen(targetKind);
     } else if (command === "new-session") {
+      endRoundTrip();
       if (!creationReturn.current) {
         creationReturn.current = { inspector, sessionsPage };
         invokerRef.current = rootRef.current?.querySelector<HTMLElement>("[data-shell-create]") ?? null;
@@ -316,6 +375,7 @@ export default function ApplicationShell(props: Props) {
       navigation.onInspect(null);
       requestFocus("composer");
     } else if (command === "cancel-new-session") {
+      endRoundTrip();
       const target = creationReturn.current;
       creationReturn.current = null;
       composer.onCancel?.();
@@ -329,7 +389,7 @@ export default function ApplicationShell(props: Props) {
       const focused = list?.contains(document.activeElement) === true;
       if (compact) {
         if (sessionsPage && (focused || toggleSessions)) closePage();
-        else { captureInvoker(command); setSessionsPage(true); navigation.onInspect(null); requestFocus("sessions"); }
+        else { endRoundTrip(); captureInvoker(command); setSessionsPage(true); navigation.onInspect(null); requestFocus("sessions"); }
       } else if (layout.sessionsVisible && (focused || toggleSessions)) {
         preferences.onChange({ ...preferences.value, sessionsVisible: false });
         requestFocus(temporaryUtility ? "page" : "terminal");
@@ -344,9 +404,24 @@ export default function ApplicationShell(props: Props) {
       // Preserve the original invoker when changing utilities inside a temporary page.
       if (!inspector && !sessionsPage) captureInvoker(command);
       if (command === "changes") {
+        const leavingReview = showReview || (!!review.loading && !changesPage && !temporaryUtility && !showComposer && !showSessionsPage);
+        if (directRoundTrip && leavingReview) {
+          const capturedReview = reviewCaptureRef.current?.() ?? null;
+          const transition = enterChangesFromReview(roundTripRef.current, currentRoundTripScope, capturedReview);
+          roundTripRef.current = transition.state;
+          setChangesRestoreHandoff(prev => ({
+            attemptKey: prev.attemptKey + 1,
+            restorePosition: transition.restoreChanges,
+            resetNotice: transition.resetNotice,
+          }));
+        } else {
+          endRoundTrip();
+        }
         review.onClose?.();
         composer.onCancel?.();
         creationReturn.current = null;
+      } else if (command !== "details" || changesPage || layout.inspectorPage) {
+        endRoundTrip();
       }
       setSessionsPage(false);
       navigation.onInspect(command);
@@ -378,7 +453,30 @@ export default function ApplicationShell(props: Props) {
     invokerRef.current = null;
     invokerSelectorRef.current = null;
     reviewInvoker.current = null;
-  }, [workspaceGeneration]);
+    endRoundTrip();
+  }, [workspaceGeneration, endRoundTrip]);
+
+  const registerReviewCapture = useCallback((capture: (() => ReviewReadingPosition | null) | null) => {
+    reviewCaptureRef.current = capture;
+  }, []);
+  const registerChangesCapture = useCallback((capture: (() => ChangesReadingPosition | null) | null) => {
+    changesCaptureRef.current = capture;
+  }, []);
+  const consumeReviewRestore = useCallback(() => {
+    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
+      ? { attemptKey: prev.attemptKey, restorePosition: null, resetNotice: null }
+      : prev);
+  }, []);
+  const handleChangesScopeInvalidated = useCallback((_worktree: string, _branch: string, _reason: string) => {
+    roundTripRef.current = invalidateRoundTripForScopeChange(roundTripRef.current, currentRoundTripScope, null);
+  }, [currentRoundTripScope]);
+  const reviewRoundTripBridge = useMemo<ReviewRoundTripBridge>(() => ({
+    attemptKey: reviewRestoreHandoff.attemptKey,
+    restorePosition: reviewRestoreHandoff.restorePosition,
+    resetNotice: reviewRestoreHandoff.resetNotice,
+    registerCapture: registerReviewCapture,
+    consumeRestore: consumeReviewRestore,
+  }), [reviewRestoreHandoff, registerReviewCapture, consumeReviewRestore]);
 
   useEffect(() => {
     if (!showInspector || preferences.value.inspectorPinned) return;
@@ -508,16 +606,22 @@ export default function ApplicationShell(props: Props) {
 
   const renderUtility = () => {
     if (skillsPage) return <SkillsSettings currentWorkspacePath={isSwitchingWorkspace ? null : workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null} />;
-    if (inspector === "changes") return <GitChangesPanel key={`${workspaceGeneration}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}`}
-      session={sessions.items.find(s => s.id === sessions.activeId) ?? null} />;
+    if (inspector === "changes") return <GitChangesPanel
+      key={`${workspaceGeneration}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}:${changesRestoreHandoff.attemptKey}`}
+      session={sessions.items.find(s => s.id === sessions.activeId) ?? null}
+      restorePosition={changesRestoreHandoff.restorePosition}
+      initialResetNotice={changesRestoreHandoff.resetNotice}
+      onCaptureRef={registerChangesCapture}
+      onScopeInvalidated={handleChangesScopeInvalidated} />;
     if (inspector === "details") return <SessionDetailPanel key={workspaceGeneration} sessions={sessions.items}
       workspaceIdentity={isSwitchingWorkspace ? undefined : workspace.info?.workspaceIdentity} onTitleUpdated={sessions.onTitleUpdated}
       visibleSessionId={navigation.visibleSubjectId} harnesses={sessions.harnesses}
       onResumeWarningOpenChange={setDetailsResumeWarningOpen}
-      onReviewChanges={() => runCommand("changes", true)}
+      onReviewChanges={() => runCommand("changes", true, false, false)}
       onReviewPlan={kind => {
-        if (!kind) { runCommand("review"); return; }
+        if (!kind) { runCommand("review", false, false, false); return; }
         if (backendStatus !== "connected" || isSwitchingWorkspace || !review.onOpen) return;
+        endRoundTrip();
         captureInvoker("review");
         reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
         setSessionsPage(false);
@@ -743,7 +847,9 @@ export default function ApplicationShell(props: Props) {
             <h2 data-shell-review-heading tabIndex={-1}>Review — {session?.label || "Selected session"}</h2>
             <button type="button" data-review-return onClick={closeReviewPage}>Back to Terminal</button>
           </header>
-          {review.content}
+          <ReviewRoundTripContext.Provider value={reviewRoundTripBridge}>
+            {review.content}
+          </ReviewRoundTripContext.Provider>
         </section>}
         {temporaryUtility && <section className="shell-region shell-region--central" aria-label={centralUtility && inspector ? TITLES[inspector] : "Temporary content page"} data-shell-region="utility">
           {!skillsPage && !changesPage && utilityHeader(true)}{renderUtility()}

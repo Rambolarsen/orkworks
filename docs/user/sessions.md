@@ -489,7 +489,13 @@ incomplete comparison is not reported as clean. Reading changes never stages,
 discards, edits, commits, approves or submits work to a coding tool.
 
 Refreshing the same file preserves your scroll position and any extra diff rows
-you have revealed. Switching files or comparisons starts at the beginning.
+you have revealed. Switching files or comparisons starts at the beginning. In
+current source builds, switching directly between **Review** and **Changes**
+through the toolbar buttons keeps your document paragraph, comparison, base
+branch, selected file, diff layout, revealed rows, and hunk position in memory
+while the content, branch, and worktree stay unchanged, and announces any reset
+when they change; leaving via **Terminal**, Escape, another view, or selecting
+a session starts fresh on the next open.
 
 The terminal session keeps running while you review. **Terminal** in the main
 header or Escape within Changes returns to it without sending input. Selecting a session

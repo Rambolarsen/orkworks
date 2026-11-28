@@ -822,7 +822,13 @@ function App() {
         }}
         review={{
           content: activeSessionId ? <ReviewPanel key={`${shellNavigation.workspaceGeneration}-${activeSessionId}-${visibleReviewDocument?.kind ?? "legacy"}`}
-            sessionId={activeSessionId} content={visibleReviewDocument?.content ?? null} loading={reviewEnrichmentPending || review.loading || isSwitchingWorkspace}
+            sessionId={activeSessionId} content={visibleReviewDocument?.content ?? null}
+            documentIdentity={visibleReviewDocument ? {
+              kind: visibleReviewDocument.kind,
+              selectionId: visibleReviewDocument.selectionId,
+              artifactId: visibleReviewDocument.artifactId,
+            } : null}
+            loading={reviewEnrichmentPending || review.loading || isSwitchingWorkspace}
             error={!reviewEnrichmentPending && review.error} changed={review.changed} canRequest={sessionAdmissionEnabled && isSessionAlive(activeSession)}
             onRefresh={refreshReview} onRequest={id => requestIndependentReview(id, visibleReviewDocument?.kind, visibleReviewDocument?.selectionId)} /> : null,
           loading: review.loading,

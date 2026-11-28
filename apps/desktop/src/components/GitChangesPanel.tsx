@@ -3,24 +3,58 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import type { GitChangeBases, GitChangesCapture, GitComparison, GitFilePatch } from "../gitChangesTypes";
 import { type BranchCommitCache, commitOptionLabel, comparisonBaselineLabel, comparisonKey, isCaptureMatchingSelection, isPatchMatchingCapture, selectActiveBranchCommits, shortOid } from "../gitChangesCommit";
+import {
+  captureDiffAnchor,
+  DIFF_ROW_BATCH_SIZE,
+  evaluateChangesBaseReturn,
+  evaluateChangesCaptureReturn,
+  evaluateChangesPatchReturn,
+  requiredRevealedRows,
+  restoreDiffAnchor,
+  type ChangesReadingPosition,
+  type DiffReadingAnchor,
+} from "../reviewRoundTrip";
 import { RefreshCw, GitBranch, Search } from "lucide-react";
 import GitDiff from "./GitDiff";
 
 const message = (e: unknown) => e instanceof Error ? e.message : "Changes unavailable; retry.";
 
-export default function GitChangesPanel({ session }: { session: SessionInfo | null }) {
+interface GitChangesPanelProps {
+  session: SessionInfo | null;
+  restorePosition?: ChangesReadingPosition | null;
+  initialResetNotice?: string | null;
+  onCaptureRef?: (capture: (() => ChangesReadingPosition | null) | null) => void;
+  onScopeInvalidated?: (worktree: string, branch: string, reason: string) => void;
+}
+
+export default function GitChangesPanel({
+  session,
+  restorePosition = null,
+  initialResetNotice = null,
+  onCaptureRef,
+  onScopeInvalidated,
+}: GitChangesPanelProps) {
   // The shell keys this component by workspace generation and selected-session ID.
-  const [comparison, setComparison] = useState<GitComparison>("uncommitted");
+  const pendingRestoreRef = useRef<ChangesReadingPosition | null>(restorePosition);
+  const pendingEndpointsMatchRef = useRef(false);
+  const pendingAnchorRef = useRef<{ key: string; anchor: DiffReadingAnchor | null } | null>(null);
+  const [comparison, setComparison] = useState<GitComparison>(() => restorePosition?.comparison ?? "uncommitted");
   const [bases, setBases] = useState<GitChangeBases | null>(null);
   const [baseError, setBaseError] = useState<string | null>(null);
   const [baseRef, setBaseRef] = useState("");
   const [commitOid, setCommitOid] = useState("");
   const [branchCommits, setBranchCommits] = useState<BranchCommitCache | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [filter, setFilter] = useState("");
-  const [diffMode, setDiffMode] = useState<"unified" | "split">("unified");
+  const [filter, setFilter] = useState(() => restorePosition?.filter ?? "");
+  const [diffMode, setDiffMode] = useState<"unified" | "split">(() => restorePosition?.diffMode ?? "unified");
   const [state, setState] = useState<{ key: string; capture: GitChangesCapture | null; error: string | null; loading: boolean } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [allowEmptySelection, setAllowEmptySelection] = useState(false);
+  const [roundTripNotice, setRoundTripNotice] = useState<string | null>(() => initialResetNotice ?? null);
+  const [minVisibleRows, setMinVisibleRows] = useState(() =>
+    restorePosition ? requiredRevealedRows(restorePosition.anchor?.rowIndex ?? 0, restorePosition.revealedRows) : DIFF_ROW_BATCH_SIZE,
+  );
+  const visibleRowsRef = useRef(minVisibleRows);
   const [patch, setPatch] = useState<{ key: string; result?: GitFilePatch; error?: string } | null>(null);
   const patchScroller = useRef<HTMLDivElement>(null);
   const readingPosition = useRef<{ key: string; top: number; left: number } | null>(null);
@@ -36,14 +70,51 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
   const current = state?.key === key ? state : null;
   const capture = current?.capture;
   const activeCommits = selectActiveBranchCommits(comparison, comparisonBase, sessionBranch, branchCommits);
-  const file = capture?.files.find(f => f.path === selected) ?? capture?.files[0];
+  const file = allowEmptySelection && !selected
+    ? undefined
+    : capture?.files.find(f => f.path === selected) ?? capture?.files[0];
   const visibleFiles = capture?.files.filter(f => `${f.oldPath ?? ""} ${f.path}`.toLowerCase().includes(filter.toLowerCase())) ?? [];
   const patchKey = capture && file ? `${capture.snapshotId}:${file.id}` : "";
+  const viewKey = `${key}:${file?.path ?? ""}`;
+  const text = patch?.key === patchKey ? patch : null;
+
+  const liveCaptureRef = useRef({ capture, comparisonBase, comparisonCommit, filter, diffMode, file, text });
+  liveCaptureRef.current = { capture, comparisonBase, comparisonCommit, filter, diffMode, file, text };
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+
+  useEffect(() => {
+    if (!onCaptureRef) return;
+    onCaptureRef(() => {
+      const live = liveCaptureRef.current;
+      if (!live.capture) return null;
+      return {
+        worktree: live.capture.worktree,
+        branch: live.capture.branch,
+        comparison: live.capture.comparison,
+        baseRef: live.capture.comparison === "branch" ? (live.capture.baseRef ?? live.comparisonBase) : null,
+        commitOid: live.capture.comparison === "branch" ? (live.capture.commitOid ?? (live.comparisonCommit || null)) : null,
+        baselineOid: live.capture.baselineOid,
+        baseOid: live.capture.baseOid,
+        headOid: live.capture.headOid,
+        filter: live.filter,
+        diffMode: live.diffMode,
+        selectedFile: live.file ? { path: live.file.path, oldPath: live.file.oldPath } : null,
+        patch: live.text?.result ? live.text.result.patch : null,
+        revealedRows: visibleRowsRef.current,
+        anchor: patchScroller.current && live.text?.result?.patch
+          ? captureDiffAnchor(patchScroller.current, live.diffMode)
+          : null,
+      };
+    });
+    return () => onCaptureRef(null);
+  }, [onCaptureRef]);
+
   useEffect(() => {
     if (prevBranch.current !== sessionBranch) {
       prevBranch.current = sessionBranch;
+      pendingRestoreRef.current = null;
+      pendingAnchorRef.current = null;
       setCommitOid("");
       setBranchCommits(null);
       setSelected(null);
@@ -59,7 +130,28 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
     window.orkworks.readGitChanges({ sessionId: session.id, kind: "bases" }).then(result => {
       if (!active) return;
       const b = result as GitChangeBases;
-      setBases(b); setBaseRef(old => old || b.defaultRef || ""); setBaseError(null);
+      setBases(b);
+      setBaseError(null);
+      const saved = pendingRestoreRef.current;
+      if (saved && saved.comparison === "branch") {
+        const decision = evaluateChangesBaseReturn(saved, b);
+        if (decision.action === "reset-missing-base") {
+          pendingRestoreRef.current = null;
+          setBaseRef("");
+          setCommitOid("");
+          setBranchCommits(null);
+          setSelected(null);
+          setAllowEmptySelection(false);
+          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+          setRoundTripNotice(decision.reason);
+        } else {
+          setBaseRef(decision.baseRef);
+          setCommitOid(saved.commitOid ?? "");
+        }
+      } else {
+        setBaseRef(old => old || b.defaultRef || "");
+      }
     }).catch(e => { if (active) setBaseError(message(e)); });
     return () => { active = false; };
   }, [session?.id, refresh]);
@@ -81,10 +173,72 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
       if (!isCaptureMatchingSelection(c, session.id, comparison, comparisonBase, comparisonCommit)) {
         throw new Error("Inspection source changed; refresh.");
       }
+      const saved = pendingRestoreRef.current;
+      if (
+        saved
+        && saved.comparison === comparison
+        && (comparison === "uncommitted" || (saved.baseRef === comparisonBase && (saved.commitOid ?? "") === comparisonCommit))
+      ) {
+        const decision = evaluateChangesCaptureReturn(saved, c);
+        if (decision.action === "reset-scope") {
+          pendingRestoreRef.current = null;
+          pendingAnchorRef.current = null;
+          onScopeInvalidated?.(c.worktree, c.branch, decision.reason ?? "Branch or worktree changed. Saved reading positions were reset.");
+          setRoundTripNotice(decision.reason);
+          setFilter("");
+          setDiffMode("unified");
+          setAllowEmptySelection(false);
+          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+          if (comparison !== "uncommitted") {
+            setComparison("uncommitted");
+            setBaseRef("");
+            setCommitOid("");
+            setBranchCommits(null);
+            setSelected(null);
+            return;
+          }
+          setState({ key, capture: c, error: null, loading: false });
+          setSelected(c.files[0]?.path ?? null);
+          return;
+        }
+        if (comparison === "branch") {
+          setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
+        }
+        setState({ key, capture: c, error: null, loading: false });
+        if (decision.action === "reset-missing-file") {
+          pendingRestoreRef.current = null;
+          pendingAnchorRef.current = null;
+          setAllowEmptySelection(true);
+          setSelected(null);
+          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+          setRoundTripNotice(decision.reason);
+          return;
+        }
+        if (decision.action === "reset-file-changed") {
+          pendingRestoreRef.current = null;
+          pendingAnchorRef.current = null;
+          setAllowEmptySelection(false);
+          setSelected(decision.selectedPath);
+          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+          setRoundTripNotice(decision.reason);
+          return;
+        }
+        setAllowEmptySelection(false);
+        pendingEndpointsMatchRef.current = decision.endpointsMatch;
+        setSelected(decision.selectedPath);
+        if (!decision.selectedPath) {
+          pendingRestoreRef.current = null;
+        }
+        return;
+      }
       if (comparison === "branch") {
         setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
       }
       setState({ key, capture: c, error: null, loading: false });
+      setAllowEmptySelection(false);
       setSelected(old => {
         if (old && c.files.some(f => f.path === old)) return old;
         if (old) fileHeading.current?.focus({ preventScroll: true });
@@ -93,6 +247,17 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
     }).catch(e => {
       if (!active) return;
       const error = message(e);
+      if (pendingRestoreRef.current?.commitOid && /not in the current branch comparison/i.test(error)) {
+        pendingRestoreRef.current = null;
+        pendingAnchorRef.current = null;
+        setCommitOid("");
+        setSelected(null);
+        setAllowEmptySelection(false);
+        setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+        visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+        setRoundTripNotice("Saved commit is no longer in this branch comparison. Showing all branch changes.");
+        return;
+      }
       setState(old => ({
         key,
         capture: /source changed|Session unavailable|No available|Worktree unavailable|not in the current branch comparison/i.test(error) ? null : old?.key === key ? old.capture : null,
@@ -107,29 +272,80 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
     if (!session || !capture || !file) return;
     let active = true;
     setPatch(null);
-    if (file.notice) { setPatch({ key: patchKey, result: { snapshotId: capture.snapshotId, fileId: file.id, patch: "", notice: file.notice } }); return; }
+    if (file.notice) {
+      const saved = pendingRestoreRef.current;
+      pendingRestoreRef.current = null;
+      if (
+        saved
+        && saved.selectedFile?.path === file.path
+        && saved.selectedFile?.oldPath === file.oldPath
+        && (saved.patch || !pendingEndpointsMatchRef.current)
+      ) {
+        pendingAnchorRef.current = { key: `${key}:${file.path}`, anchor: null };
+        setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+        visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+        setRoundTripNotice(
+          pendingEndpointsMatchRef.current
+            ? "Patch changed since your last visit. Showing the current file status."
+            : "Comparison changed since your last visit. Showing the current file status.",
+        );
+      }
+      setPatch({ key: patchKey, result: { snapshotId: capture.snapshotId, fileId: file.id, patch: "", notice: file.notice } });
+      return;
+    }
     window.orkworks.readGitChanges({ sessionId: session.id, kind: "file", snapshotId: capture.snapshotId, fileId: file.id }).then(result => {
       if (!active) return;
       const p = result as GitFilePatch;
       if (!isPatchMatchingCapture(p, capture.snapshotId, file.id)) throw new Error("Inspection expired; refresh.");
+      const saved = pendingRestoreRef.current;
+      if (saved && saved.selectedFile?.path === file.path && saved.selectedFile?.oldPath === file.oldPath) {
+        pendingRestoreRef.current = null;
+        const patchDecision = evaluateChangesPatchReturn(saved, pendingEndpointsMatchRef.current, p.patch);
+        setMinVisibleRows(patchDecision.revealedRows);
+        visibleRowsRef.current = patchDecision.revealedRows;
+        if (patchDecision.action === "restore") {
+          pendingAnchorRef.current = { key: `${key}:${file.path}`, anchor: saved.anchor };
+        } else {
+          pendingAnchorRef.current = { key: `${key}:${file.path}`, anchor: null };
+          setRoundTripNotice(patchDecision.reason);
+        }
+      }
       setPatch({ key: patchKey, result: p });
     }).catch(e => { if (active) setPatch({ key: patchKey, error: message(e) }); });
     return () => { active = false; };
   }, [session?.id, patchKey]);
 
-  const viewKey = `${key}:${file?.path ?? ""}`;
-  const text = patch?.key === patchKey ? patch : null;
   useLayoutEffect(() => {
     const scroller = patchScroller.current;
     if (readingPosition.current?.key !== viewKey) readingPosition.current = null;
     if (!scroller || !text?.result) return;
+    if (pendingAnchorRef.current?.key === viewKey) {
+      const pending = pendingAnchorRef.current;
+      pendingAnchorRef.current = null;
+      restoreDiffAnchor(scroller, pending.anchor);
+      readingPosition.current = { key: viewKey, top: scroller.scrollTop, left: scroller.scrollLeft };
+      return;
+    }
     const position = readingPosition.current;
     scroller.scrollTop = position?.key === viewKey ? position.top : 0;
     scroller.scrollLeft = position?.key === viewKey ? position.left : 0;
     readingPosition.current = { key: viewKey, top: scroller.scrollTop, left: scroller.scrollLeft };
   }, [text, viewKey]);
 
-  const choose = (value: GitComparison) => { setComparison(value); setCommitOid(""); setSelected(null); };
+  const cancelPendingRestore = (resetBatch = true) => {
+    pendingRestoreRef.current = null;
+    pendingAnchorRef.current = null;
+    setAllowEmptySelection(false);
+    setRoundTripNotice(null);
+    if (resetBatch) {
+      setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+      visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+    }
+  };
+  const choose = (value: GitComparison) => { cancelPendingRestore(); setComparison(value); setCommitOid(""); setSelected(null); };
+  const chooseBase = (value: string) => { cancelPendingRestore(); setBaseRef(value); setCommitOid(""); setBranchCommits(null); setSelected(null); };
+  const chooseCommit = (value: string) => { cancelPendingRestore(); setCommitOid(value); setSelected(null); };
+  const chooseFile = (path: string) => { cancelPendingRestore(); setSelected(path); };
   const name = (path: string) => path.split("/").at(-1) || path;
   const folder = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "Repository root";
   const totals = (added: number, removed: number) => <span className="git-changes-totals"><span className="git-added">+{added}</span> <span className="git-removed">−{removed}</span></span>;
@@ -143,16 +359,16 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
       <option value="uncommitted">Uncommitted changes</option><option value="branch">Branch changes</option>
     </select></label>
     {comparison === "branch" && <>
-      <label>Base branch<select data-git-base value={baseRef} onChange={e => { setBaseRef(e.target.value); setCommitOid(""); setBranchCommits(null); setSelected(null); }}>
+      <label>Base branch<select data-git-base value={baseRef} onChange={e => chooseBase(e.target.value)}>
         <option value="">Choose a base branch</option>{bases?.refs.map(ref => <option key={ref} value={ref}>{ref.replace(/^refs\/(heads|remotes)\//, "")}</option>)}
       </select></label>
-      <label>Commit<select data-git-commit value={commitOid} disabled={!baseRef || !activeCommits?.commits.length} onChange={e => { setCommitOid(e.target.value); setSelected(null); }}>
+      <label>Commit<select data-git-commit value={commitOid} disabled={!baseRef || !activeCommits?.commits.length} onChange={e => chooseCommit(e.target.value)}>
         <option value="">All branch changes</option>
         {activeCommits?.commits.map(commit => <option key={commit.oid} value={commit.oid}>{commitOptionLabel(commit)}</option>)}
       </select></label>
     </>}
       <div className="git-changes-refresh"><span>{capture ? `Updated ${new Date(capture.capturedAt).toLocaleTimeString()}` : "No capture yet"}</span>
-        <button type="button" data-git-refresh disabled={!session || current?.loading} onClick={() => setRefresh(n => n + 1)}><RefreshCw size={14} aria-hidden="true" />Refresh</button></div>
+        <button type="button" data-git-refresh disabled={!session || current?.loading} onClick={() => { cancelPendingRestore(false); setRefresh(n => n + 1); }}><RefreshCw size={14} aria-hidden="true" />Refresh</button></div>
     </div>
     {comparison === "branch" && <div className="git-changes-local-refs">Local refs; no fetch performed.{bases?.limited && " Ref list limited to 500 entries."}{activeCommits?.limited && " Commit list limited to 100 commits."}</div>}
     {comparison === "branch" && capture?.commitOid && <div className="git-changes-commit-summary" data-git-commit-summary>
@@ -168,6 +384,7 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
     </details>
     <div className="git-changes-status">
       {!session && <p role="status">Select a session to inspect its changes.</p>}
+      {roundTripNotice && <p role="status" data-round-trip-notice>{roundTripNotice}</p>}
       {comparison === "branch" && <>
       {bases?.unavailableReason && <p role="status">{bases.unavailableReason}</p>}
       {baseError && <p role="alert">{baseError}</p>}
@@ -185,7 +402,7 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
       {!capture.files.length && <p>{capture.partial ? "Comparison incomplete; refresh or inspect in your coding tool." : comparison === "branch" ? (capture.commitOid ? "No committed file changes in this commit." : "No committed branch changes since the merge base.") : "No net uncommitted changes against HEAD."}</p>}
       {!!capture.files.length && !visibleFiles.length && <p role="status">No files match “{filter}”.</p>}
       <ul className="git-changes-files">{visibleFiles.map(f => <li key={f.id}><button type="button" aria-pressed={f.id === file?.id}
-        aria-label={`${f.status}: ${f.oldPath ? `${f.oldPath} → ` : ""}${f.path}${f.additions !== null ? `, +${f.additions} −${f.deletions}` : ""}`} onClick={() => setSelected(f.path)}>
+        aria-label={`${f.status}: ${f.oldPath ? `${f.oldPath} → ` : ""}${f.path}${f.additions !== null ? `, +${f.additions} −${f.deletions}` : ""}`} onClick={() => chooseFile(f.path)}>
         <span className="git-changes-file-status" title={f.status} aria-hidden="true">{f.status.slice(0,1)}</span>
         <span className="git-changes-file-name"><strong>{name(f.path)}</strong><small>{f.oldPath ? `${f.oldPath} → ${f.path}` : folder(f.path)}</small></span>
         {f.additions !== null && totals(f.additions,f.deletions ?? 0)}
@@ -205,7 +422,14 @@ export default function GitChangesPanel({ session }: { session: SessionInfo | nu
         {!text && <p role="status">Loading patch…</p>}{text?.error && <p role="alert">{text.error}</p>}
         {text?.result?.notice && <p>{text.result.notice}</p>}
         {/* Keep the same file's revealed row count while its replacement patch loads. */}
-        <GitDiff key={viewKey} patch={text?.result?.patch ?? ""} path={file.path} mode={diffMode} />
+        <GitDiff
+          key={viewKey}
+          patch={text?.result?.patch ?? ""}
+          path={file.path}
+          mode={diffMode}
+          minVisibleRows={minVisibleRows}
+          onVisibleRowsChange={rows => { visibleRowsRef.current = rows; }}
+        />
         {text?.result && !text.result.patch && !text.result.notice && <p>No text patch for this change.</p>}
         </div>
       </> : <p>Select a changed file to inspect its diff.</p>}</section>
