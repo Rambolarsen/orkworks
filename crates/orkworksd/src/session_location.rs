@@ -48,6 +48,12 @@ impl WorktreeBinding {
     }
 
     pub fn validate(&self) -> Result<PathBuf, &'static str> {
+        self.validate_with_identity().map(|(root, _)| root)
+    }
+
+    pub(crate) fn validate_with_identity(
+        &self,
+    ) -> Result<(PathBuf, Option<crate::branch_documents::Identity>), &'static str> {
         #[cfg(test)]
         BINDING_VALIDATIONS.with(|count| count.set(count.get() + 1));
         let root = canonical_git_path(Path::new(&self.root))
@@ -64,8 +70,11 @@ impl WorktreeBinding {
         {
             return Err("Reported task worktree unavailable; repository changed.");
         }
-        root.canonicalize()
-            .map_err(|_| "Reported task worktree unavailable.")
+        let identity = crate::branch_documents::identity_in_repository(&repo).ok();
+        let canonical = root
+            .canonicalize()
+            .map_err(|_| "Reported task worktree unavailable.")?;
+        Ok((canonical, identity))
     }
 }
 
