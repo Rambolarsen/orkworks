@@ -15,6 +15,10 @@ use std::collections::HashSet;
 pub(crate) const REASON_SESSION_RUNNING: &str = "Session is currently running";
 pub(crate) const REASON_SESSION_ARCHIVED: &str =
     "Archived sessions must be restored before resuming";
+pub(crate) const REASON_SESSION_ACTION_PENDING: &str =
+    "A session action is still running; try again when it finishes";
+pub(crate) const REASON_SESSION_CHANGED: &str =
+    "Session changed while preparing resume; review the resume options and choose again";
 pub(crate) const REASON_UNSUPPORTED_EXACT: &str = "Harness does not support exact resume";
 pub(crate) const REASON_UNSUPPORTED_LATEST_CWD: &str =
     "Harness does not support folder-scoped resume";

@@ -6549,7 +6549,9 @@ fn check_resume_lifecycle_state(
     meta: &metadata::SessionMetadata,
 ) -> Result<Option<crate::runtime::session_runtime::RuntimeGeneration>, SessionError> {
     if ws.metadata.organization.pending(id) {
-        return Err(SessionError::Conflict);
+        return Err(SessionError::ConflictWithMessage(
+            crate::resume_diagnostics::REASON_SESSION_ACTION_PENDING,
+        ));
     }
     let is_archived = ws
         .metadata
@@ -6624,6 +6626,50 @@ fn prepare_resume_launch(
         active_work_hook,
         resume_root: ws.metadata.root_path(),
     })
+}
+
+#[cfg(test)]
+type ResumeProbeGate = (
+    String,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
+static RESUME_NATIVE_PROBE_GATES: std::sync::Mutex<Vec<ResumeProbeGate>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Pauses the next resume of `id` after its native-session probe returns and
+/// before the workflow revalidates the session.
+#[cfg(test)]
+pub(crate) fn pause_resume_after_native_probe(
+    id: &str,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (probed, probed_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release) = tokio::sync::oneshot::channel();
+    RESUME_NATIVE_PROBE_GATES
+        .lock()
+        .unwrap()
+        .push((id.to_string(), probed, release));
+    (probed_rx, release_tx)
+}
+
+#[cfg(test)]
+async fn wait_after_resume_native_probe(id: &str) {
+    let gate = {
+        let mut gates = RESUME_NATIVE_PROBE_GATES.lock().unwrap();
+        gates
+            .iter()
+            .position(|(gate_id, _, _)| gate_id == id)
+            .map(|index| gates.remove(index))
+    };
+    if let Some((_, probed, release)) = gate {
+        let _ = probed.send(());
+        let _ = release.await;
+    }
 }
 
 async fn resume_session_workflow(
@@ -6707,6 +6753,8 @@ async fn resume_session_workflow(
             })
             .await
             .map_err(|_| SessionError::Internal("application operation failed"))?;
+            #[cfg(test)]
+            wait_after_resume_native_probe(&id).await;
             let ws_guard = state.workspace.lock().unwrap();
             let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
             let meta = ws
@@ -6721,11 +6769,15 @@ async fn resume_session_workflow(
                     .and_then(|resume| resume.harness_session_id.as_deref())
                     != Some(native_session_id.as_str())
             {
-                return Err(SessionError::Conflict);
+                return Err(SessionError::ConflictWithMessage(
+                    crate::resume_diagnostics::REASON_SESSION_CHANGED,
+                ));
             }
             let rechecked_generation = check_resume_lifecycle_state(&state, ws, &id, &meta)?;
             if rechecked_generation != expected_generation {
-                return Err(SessionError::Conflict);
+                return Err(SessionError::ConflictWithMessage(
+                    crate::resume_diagnostics::REASON_SESSION_CHANGED,
+                ));
             }
             let prepared = prepare_resume_launch(
                 ws,
@@ -6756,14 +6808,18 @@ async fn resume_session_workflow(
         let current = ws
             .metadata
             .read_session(&id)
-            .ok_or(SessionError::Conflict)?;
+            .ok_or(SessionError::ConflictWithMessage(
+                crate::resume_diagnostics::REASON_SESSION_CHANGED,
+            ))?;
         if ws.metadata.root_path() != resume_root
             || current.created_at != meta.created_at
             || current.harness != meta.harness
             || current.cwd != meta.cwd
             || current.resume != meta.resume
         {
-            return Err(SessionError::Conflict);
+            return Err(SessionError::ConflictWithMessage(
+                crate::resume_diagnostics::REASON_SESSION_CHANGED,
+            ));
         }
     }
 
@@ -22081,7 +22137,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     #[tokio::test]
-    async fn pending_organization_action_returns_bare_conflict_without_archived_reason() {
+    async fn pending_organization_action_returns_pending_reason_without_archived_reason() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let id = "pending-org-action-resume";
@@ -22112,7 +22168,81 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .resume_session(id, Some(harness::ResumeStrategy::Exact))
             .await;
         drop(reservation);
-        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(matches!(
+            result,
+            Err(SessionError::ConflictWithMessage(
+                crate::resume_diagnostics::REASON_SESSION_ACTION_PENDING
+            ))
+        ));
+        assert!(!state.sessions.lock().unwrap().contains_key(id));
+    }
+
+    #[tokio::test]
+    async fn codex_identity_change_during_preflight_returns_changed_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "codex-preflight-identity-change";
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Codex Preflight Change",
+            root.path().display().to_string(),
+            "ended",
+            "before",
+            "before",
+        );
+        meta.harness = "codex".into();
+        meta.lifecycle_phase = "ended".into();
+        meta.resume = Some(harness::ResumeMemory {
+            state: harness::ResumeState::Available,
+            preferred_strategy: harness::ResumeStrategy::Exact,
+            harness_session_id: Some("thread-before".into()),
+            latest_fallback: false,
+            last_seen_at: Some("before".into()),
+        });
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+
+        let (probed, release) = pause_resume_after_native_probe(id);
+        let task = tokio::spawn({
+            let state = state.clone();
+            async move {
+                SessionApplication::new(state)
+                    .resume_session(id, Some(harness::ResumeStrategy::Exact))
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), probed)
+            .await
+            .expect("resume reaches the Codex native probe")
+            .expect("probe gate remains installed");
+
+        meta.resume.as_mut().unwrap().harness_session_id = Some("thread-after".into());
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+        release.send(()).expect("resume waits at the probe gate");
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("resume returns after the probe gate")
+            .expect("resume task does not panic");
+        assert!(matches!(
+            result,
+            Err(SessionError::ConflictWithMessage(
+                crate::resume_diagnostics::REASON_SESSION_CHANGED
+            ))
+        ));
         assert!(!state.sessions.lock().unwrap().contains_key(id));
     }
 
