@@ -1176,16 +1176,23 @@ pub(crate) fn allowlisted_cache_dir_prefix(rel_path: &str) -> Option<String> {
     None
 }
 
-/// Checks whether a repository-relative directory path (ending with `/`) matches
-/// the narrow ADR 0125 disposable cache allowlist.
-pub(crate) fn is_allowlisted_cache_path(rel_path: &str) -> bool {
-    allowlisted_cache_dir_prefix(rel_path).is_some()
+/// Checks whether `dir_rel` ends with the leading component of a paired
+/// disposable cache directory (e.g. `.vitepress` for `.vitepress/cache`).
+fn is_pair_cache_parent(dir_rel: &str) -> bool {
+    let trimmed = dir_rel.trim_end_matches('/');
+    let Some(last) = trimmed.rsplit('/').next() else {
+        return false;
+    };
+    DISPOSABLE_CACHE_PAIR_DIRS
+        .iter()
+        .any(|(parent, _)| *parent == last)
 }
 
 /// Verifies on disk and against Git's ignore rules + index that `cache_dir_rel`
-/// is an actual non-symlink directory that is itself gitignored and contains no
-/// tracked files in the index (so ignored files inside a tracked `src/target/`
-/// directory are NEVER treated as a disposable cache).
+/// is an actual non-symlink directory that is itself gitignored (including
+/// wildcard rules like `node_modules/*`) and contains no tracked files in the
+/// index (so ignored files inside a tracked `src/target/` directory are NEVER
+/// treated as a disposable cache).
 fn is_verified_ignored_cache_dir(
     canonical_root: &Path,
     repo: &git2::Repository,
@@ -1206,7 +1213,11 @@ fn is_verified_ignored_cache_dir(
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return false;
     }
-    if !repo.is_path_ignored(rel_path).unwrap_or(false) {
+    let ignored_dir = repo.is_path_ignored(rel_path).unwrap_or(false)
+        || repo
+            .is_path_ignored(rel_path.join("__orkworks_cache_probe"))
+            .unwrap_or(false);
+    if !ignored_dir {
         return false;
     }
     let tracked_prefix = format!("{cache_dir_rel}/");
@@ -1222,17 +1233,20 @@ fn is_verified_ignored_cache_dir(
 
 /// Walks an ignored directory reported as `!! <dir>/` by `--ignored=traditional`
 /// to verify that every entry inside it is exclusively either a verified
-/// exact-matching managed hook file or an allowlisted disposable cache dir.
+/// exact-matching managed hook file or a verified allowlisted disposable cache
+/// directory (without descending into verified disposable cache directories).
 fn ignored_dir_only_contains_managed_hooks_or_cache(
     canonical_root: &Path,
+    repo: &git2::Repository,
+    index: &git2::Index,
     dir_rel: &str,
     verified_hooks: &HashSet<String>,
 ) -> bool {
     let dir_rel_trimmed = dir_rel.trim_end_matches('/');
-    if !verified_hooks
+    let has_hook_prefix = verified_hooks
         .iter()
-        .any(|hook| hook.starts_with(&format!("{dir_rel_trimmed}/")))
-    {
+        .any(|hook| hook.starts_with(&format!("{dir_rel_trimmed}/")));
+    if !has_hook_prefix && !is_pair_cache_parent(dir_rel_trimmed) {
         return false;
     }
     let mut stack = vec![dir_rel_trimmed.to_owned()];
@@ -1263,12 +1277,16 @@ fn ignored_dir_only_contains_managed_hooks_or_cache(
                 return false;
             }
             if child_meta.is_dir() {
-                if is_allowlisted_cache_path(&format!("{child_rel}/")) {
-                    continue;
+                if let Some(cache_dir_rel) = allowlisted_cache_dir_prefix(&format!("{child_rel}/"))
+                {
+                    if is_verified_ignored_cache_dir(canonical_root, repo, index, &cache_dir_rel) {
+                        continue;
+                    }
                 }
                 if verified_hooks
                     .iter()
                     .any(|hook| hook.starts_with(&format!("{child_rel}/")))
+                    || is_pair_cache_parent(&child_rel)
                 {
                     stack.push(child_rel);
                 } else {
@@ -1286,7 +1304,69 @@ fn ignored_dir_only_contains_managed_hooks_or_cache(
     true
 }
 
-/// Parses `git status --porcelain=v1 --untracked-files=all --ignored=traditional -z`
+/// Returns `true` when `target_oid` is reachable from at least one durable ref
+/// (`refs/heads/*`, `refs/remotes/*`, or `refs/tags/*`) in the repository, so
+/// removing a detached-HEAD worktree cannot orphan commits.
+fn is_commit_preserved_by_durable_ref(
+    repo: &git2::Repository,
+    target_oid: git2::Oid,
+) -> Result<bool, git2::Error> {
+    let references = repo.references()?;
+    for reference in references {
+        let Ok(reference) = reference else {
+            continue;
+        };
+        let Some(name) = reference.name() else {
+            continue;
+        };
+        if !(name.starts_with("refs/heads/")
+            || name.starts_with("refs/remotes/")
+            || name.starts_with("refs/tags/"))
+        {
+            continue;
+        }
+        let Ok(commit) = reference.peel_to_commit() else {
+            continue;
+        };
+        let ref_oid = commit.id();
+        if ref_oid == target_oid || repo.graph_descendant_of(ref_oid, target_oid)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Restores previously deleted exact-matching managed hook files inside
+/// `canonical_root` when a subsequent cleanup step (such as `git worktree
+/// remove` on a locked worktree) fails.
+fn restore_removed_managed_hooks(
+    canonical_root: &Path,
+    removed_hooks: &[(PathBuf, Vec<u8>, fs::Permissions)],
+) -> Result<(), String> {
+    for (hook_path, bytes, permissions) in removed_hooks {
+        let rel = hook_path
+            .strip_prefix(canonical_root)
+            .map_err(|_| "Refused to restore managed hook outside worktree.".to_owned())?;
+        if has_symlink_component_under(canonical_root, rel).unwrap_or(true) {
+            return Err("Refused to restore managed hook across a symlink.".to_owned());
+        }
+        if let Some(parent) = hook_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("Could not recreate managed hook directory: {err}"))?;
+        }
+        if let Ok(meta) = fs::symlink_metadata(hook_path) {
+            if meta.file_type().is_symlink() {
+                return Err("Refused to overwrite symlink while restoring managed hook.".to_owned());
+            }
+        }
+        fs::write(hook_path, bytes)
+            .map_err(|err| format!("Could not restore managed hook file: {err}"))?;
+        let _ = fs::set_permissions(hook_path, permissions.clone());
+    }
+    Ok(())
+}
+
+/// Parses `git status --porcelain=v1 --untracked-files=normal --ignored=traditional -z`
 /// bytes into `(xy, path)` entries, consuming the secondary source path on
 /// rename/copy records.
 fn parse_porcelain_z(stdout: &[u8]) -> Result<Vec<(String, String)>, ManagedWorktreeError> {
@@ -1426,6 +1506,47 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
             return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
                 note: "Managed worktree Git repository does not match the owning workspace.".into(),
             });
+        }
+        // Step 6a-bis: Preserve detached HEAD commits unless demonstrably
+        // reachable from a durable branch or tag ref.
+        match worktree_repo.head_detached() {
+            Ok(true) => {
+                let head_oid = match worktree_repo
+                    .head()
+                    .and_then(|head| head.peel_to_commit())
+                    .map(|commit| commit.id())
+                {
+                    Ok(oid) => oid,
+                    Err(err) => {
+                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+                            note: format!(
+                                "Could not inspect detached HEAD in managed worktree: {err}"
+                            ),
+                        });
+                    }
+                };
+                match is_commit_preserved_by_durable_ref(&worktree_repo, head_oid) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
+                            note: "Worktree has detached HEAD commit(s) not referenced by any branch or tag; left intact on disk.".into(),
+                        });
+                    }
+                    Err(err) => {
+                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+                            note: format!(
+                                "Could not verify detached HEAD commit reachability: {err}"
+                            ),
+                        });
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+                    note: format!("Could not inspect managed worktree HEAD state: {err}"),
+                });
+            }
         }
         let worktree_index = match worktree_repo.index() {
             Ok(index) => index,
@@ -1572,12 +1693,16 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     };
 
     // Step 6c: git status covering tracked, untracked, AND ignored files.
+    // Use `--untracked-files=normal` with `--ignored=traditional` so ignored
+    // disposable cache directories (e.g. `node_modules/` with 14,000+ files)
+    // collapse to a single `!! <dir>/` entry instead of exhausting the 1 MiB
+    // subprocess output cap before allowlist classification runs.
     let (stdout, stderr, ok) = match run_git(
         &canonical_root,
         &[
             "status",
             "--porcelain=v1",
-            "--untracked-files=all",
+            "--untracked-files=normal",
             "--ignored=traditional",
             "-z",
         ],
@@ -1649,6 +1774,8 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
                 if path.ends_with('/')
                     && ignored_dir_only_contains_managed_hooks_or_cache(
                         &classify_root,
+                        &repo,
+                        &index,
                         &path,
                         &classify_hooks,
                     )
@@ -1684,72 +1811,102 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     }
 
     // Clean: delete exact-matching managedHookFiles after final SHA-256 check,
-    // then run `git worktree remove` (NEVER `--force`, preserving branch).
-    let delete_outcome = tokio::task::spawn_blocking(move || -> Option<CleanupOutcome> {
-        for (hook_path, expected_sha) in hooks_to_delete {
-            if let Ok(meta) = fs::symlink_metadata(&hook_path) {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Some(CleanupOutcome::RetainedDirty {
-                        note: "Managed hook file changed before removal; worktree kept intact."
-                            .into(),
-                    });
-                }
-                if let Ok(bytes) = fs::read(&hook_path) {
-                    if hex::encode(Sha256::digest(&bytes)) != expected_sha {
-                        return Some(CleanupOutcome::RetainedDirty {
+    // retaining their verified bytes so they are restored intact if
+    // `git worktree remove` fails (e.g., on a locked worktree).
+    let delete_root = canonical_root.clone();
+    let delete_outcome = tokio::task::spawn_blocking(
+        move || -> Result<Vec<(PathBuf, Vec<u8>, fs::Permissions)>, CleanupOutcome> {
+            let mut removed_hooks: Vec<(PathBuf, Vec<u8>, fs::Permissions)> = Vec::new();
+            for (hook_path, expected_sha) in hooks_to_delete {
+                if let Ok(meta) = fs::symlink_metadata(&hook_path) {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
+                        return Err(CleanupOutcome::RetainedDirty {
                             note: "Managed hook file changed before removal; worktree kept intact."
                                 .into(),
                         });
                     }
-                } else {
-                    return Some(CleanupOutcome::RemovalFailed {
-                        note: "Could not re-verify managed hook file before removal.".into(),
-                    });
-                }
-                if let Err(err) = fs::remove_file(&hook_path) {
-                    if err.kind() != std::io::ErrorKind::NotFound {
-                        return Some(CleanupOutcome::RemovalFailed {
-                            note: format!("Could not remove managed hook file: {err}"),
+                    let permissions = meta.permissions();
+                    let bytes = match fs::read(&hook_path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
+                            return Err(CleanupOutcome::RemovalFailed {
+                                note: "Could not re-verify managed hook file before removal."
+                                    .into(),
+                            });
+                        }
+                    };
+                    if hex::encode(Sha256::digest(&bytes)) != expected_sha {
+                        let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
+                        return Err(CleanupOutcome::RetainedDirty {
+                            note: "Managed hook file changed before removal; worktree kept intact."
+                                .into(),
                         });
+                    }
+                    if let Err(err) = fs::remove_file(&hook_path) {
+                        if err.kind() != std::io::ErrorKind::NotFound {
+                            let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
+                            return Err(CleanupOutcome::RemovalFailed {
+                                note: format!("Could not remove managed hook file: {err}"),
+                            });
+                        }
+                    } else {
+                        removed_hooks.push((hook_path, bytes, permissions));
                     }
                 }
             }
-        }
-        None
-    })
+            Ok(removed_hooks)
+        },
+    )
     .await;
-    match delete_outcome {
-        Ok(Some(early)) => return early,
-        Ok(None) => {}
+    let removed_hooks = match delete_outcome {
+        Ok(Ok(removed)) => removed,
+        Ok(Err(early)) => return early,
         Err(err) => {
             return CleanupOutcome::RemovalFailed {
                 note: format!("Hook cleanup task failed: {err}"),
             };
         }
-    }
+    };
 
     let root_str = canonical_root.to_string_lossy().into_owned();
-    let (_, stderr, ok) = match run_git(
+    let git_remove_result = run_git(
         workspace_path,
         &["worktree", "remove", "--", &root_str],
         GIT_WORKTREE_CLEANUP_TIMEOUT,
     )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            return CleanupOutcome::RemovalFailed {
-                note: format!("Failed to remove managed worktree: {err}"),
-            };
-        }
+    .await;
+    let failure_note = match git_remove_result {
+        Ok((_, _, true)) => None,
+        Ok((_, stderr, false)) => Some(format!(
+            "Failed to remove managed worktree: {}",
+            concise_stderr(&stderr, "git worktree remove failed")
+        )),
+        Err(err) => Some(format!("Failed to remove managed worktree: {err}")),
     };
-    if !ok {
-        return CleanupOutcome::RemovalFailed {
-            note: format!(
-                "Failed to remove managed worktree: {}",
-                concise_stderr(&stderr, "git worktree remove failed")
-            ),
-        };
+    if let Some(mut note) = failure_note {
+        if !removed_hooks.is_empty() {
+            let restore_root = canonical_root.clone();
+            match tokio::task::spawn_blocking(move || {
+                restore_removed_managed_hooks(&restore_root, &removed_hooks)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(restore_err)) => {
+                    note.push_str(&format!(
+                        " (additionally failed to restore managed hooks: {restore_err})"
+                    ));
+                }
+                Err(join_err) => {
+                    note.push_str(&format!(
+                        " (additionally failed to restore managed hooks: {join_err})"
+                    ));
+                }
+            }
+        }
+        return CleanupOutcome::RemovalFailed { note };
     }
 
     // Best-effort cleanup of empty <workspace-hash> parent directory.
@@ -2790,5 +2947,276 @@ mod tests {
         assert!(repo
             .find_branch("orkworks/aborted-123456", git2::BranchType::Local)
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn cleanup_retains_worktree_with_unreachable_detached_head_commit_and_removes_once_referenced(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        init_git_repo_with_commit(&workspace, "main");
+
+        let provisioned = provision_managed_worktree_in(
+            &worktrees_root,
+            &workspace,
+            "main",
+            Some("detached commit"),
+        )
+        .await
+        .unwrap();
+        let wt = PathBuf::from(&provisioned.record.root);
+
+        // Detach HEAD in the worktree and record a clean commit reachable only
+        // from the worktree's detached HEAD.
+        let detached_oid = {
+            let wt_repo = git2::Repository::open(&wt).unwrap();
+            let head_commit = wt_repo.head().unwrap().peel_to_commit().unwrap();
+            wt_repo.set_head_detached(head_commit.id()).unwrap();
+            fs::write(wt.join("detached.txt"), "valuable work\n").unwrap();
+            let mut index = wt_repo.index().unwrap();
+            index.add_path(Path::new("detached.txt")).unwrap();
+            index.write().unwrap();
+            let tree = wt_repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+            let new_oid = wt_repo
+                .commit(None, &sig, &sig, "detached work", &tree, &[&head_commit])
+                .unwrap();
+            wt_repo.set_head_detached(new_oid).unwrap();
+            new_oid
+        };
+
+        // Even though working tree is clean, detached HEAD commit is unreachable
+        // from any branch or tag -> MUST retain worktree as dirty.
+        let outcome = inspect_and_remove_managed_worktree_in(
+            &worktrees_root,
+            &workspace,
+            &provisioned.record,
+        )
+        .await;
+        assert!(
+            matches!(outcome, CleanupOutcome::RetainedDirty { ref note } if note.contains("detached HEAD")),
+            "expected RetainedDirty for unreachable detached HEAD commit, got {outcome:?}"
+        );
+        assert!(wt.is_dir(), "worktree must remain on disk");
+
+        // Once preserved by a durable branch ref, cleanup succeeds cleanly and
+        // the commit remains reachable.
+        {
+            let repo = git2::Repository::open(&workspace).unwrap();
+            let commit = repo.find_commit(detached_oid).unwrap();
+            repo.branch("saved-detached-work", &commit, false).unwrap();
+        }
+        assert_eq!(
+            inspect_and_remove_managed_worktree_in(
+                &worktrees_root,
+                &workspace,
+                &provisioned.record,
+            )
+            .await,
+            CleanupOutcome::Removed
+        );
+        assert!(!wt.exists());
+        let repo = git2::Repository::open(&workspace).unwrap();
+        assert_eq!(
+            repo.find_branch("saved-detached-work", git2::BranchType::Local)
+                .unwrap()
+                .get()
+                .peel_to_commit()
+                .unwrap()
+                .id(),
+            detached_oid
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_restores_managed_hooks_when_locked_worktree_removal_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _fake_home = FakeHome::set(tmp.path());
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        let assets = make_reporter_assets(tmp.path());
+
+        init_git_repo_with_commit(&workspace, "main");
+        {
+            let repo = git2::Repository::open(&workspace).unwrap();
+            fs::write(workspace.join(".gitignore"), ".claude/\n").unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new(".gitignore")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+            repo.commit(
+                Some("refs/heads/main"),
+                &sig,
+                &sig,
+                "ignore claude hooks",
+                &tree,
+                &[&head],
+            )
+            .unwrap();
+        }
+
+        let parent_ctx = IntegrationContext {
+            workspace: &workspace,
+            workspace_metadata: None,
+            orkworks_root: &tmp.path().join(".orkworks"),
+            enabled: true,
+            detected_tool: None,
+            reporter_assets: &assets,
+        };
+        integration_handler(&IntegrationBinding::Claude)
+            .install(&parent_ctx)
+            .unwrap();
+
+        let provisioned =
+            provision_managed_worktree_in(&worktrees_root, &workspace, "main", Some("locked"))
+                .await
+                .unwrap();
+        let wt = PathBuf::from(&provisioned.record.root);
+        let reconciled = reconcile_worktree_hooks(
+            &workspace,
+            &wt,
+            &IntegrationBinding::Claude,
+            true,
+            &tmp.path().join(".orkworks"),
+            &assets,
+        )
+        .unwrap();
+        assert_eq!(reconciled.managed_hook_files.len(), 1);
+        let mut record = provisioned.record.clone();
+        record.managed_hook_files = reconciled.managed_hook_files;
+        let hook_path = wt.join(".claude/settings.local.json");
+        let original_hook_bytes = fs::read(&hook_path).unwrap();
+
+        // Lock the worktree so non-forced `git worktree remove` fails.
+        let wt_str = wt.to_string_lossy().into_owned();
+        let (_, _, locked) = run_git(
+            &workspace,
+            &["worktree", "lock", "--", &wt_str],
+            GIT_WORKTREE_CLEANUP_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert!(locked);
+
+        let failed =
+            inspect_and_remove_managed_worktree_in(&worktrees_root, &workspace, &record).await;
+        assert!(
+            matches!(failed, CleanupOutcome::RemovalFailed { .. }),
+            "expected RemovalFailed for locked worktree, got {failed:?}"
+        );
+        assert!(wt.is_dir(), "locked worktree must remain on disk");
+        assert_eq!(
+            fs::read(&hook_path).unwrap(),
+            original_hook_bytes,
+            "managed hook file must be restored intact when worktree removal fails"
+        );
+
+        // Unlock and confirm retry removes the worktree cleanly.
+        let (_, _, unlocked) = run_git(
+            &workspace,
+            &["worktree", "unlock", "--", &wt_str],
+            GIT_WORKTREE_CLEANUP_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert!(unlocked);
+        assert_eq!(
+            inspect_and_remove_managed_worktree_in(&worktrees_root, &workspace, &record).await,
+            CleanupOutcome::Removed
+        );
+        assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_clean_worktree_with_large_ignored_node_modules_exceeding_1mib_expanded(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        init_git_repo_with_commit(&workspace, "main");
+        {
+            let repo = git2::Repository::open(&workspace).unwrap();
+            fs::write(
+                workspace.join(".gitignore"),
+                "node_modules/\n.vitepress/cache/\n",
+            )
+            .unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new(".gitignore")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+            repo.commit(
+                Some("refs/heads/main"),
+                &sig,
+                &sig,
+                "ignore caches",
+                &tree,
+                &[&head],
+            )
+            .unwrap();
+        }
+
+        let provisioned =
+            provision_managed_worktree_in(&worktrees_root, &workspace, "main", Some("big cache"))
+                .await
+                .unwrap();
+        let wt = PathBuf::from(&provisioned.record.root);
+
+        // Populate enough ignored files inside `node_modules/` that expanding
+        // every file with `--untracked-files=all --ignored=traditional -z`
+        // would exceed the 1 MiB `MAX_GIT_OUTPUT_BYTES` cap (~1.12 MiB).
+        let mut expanded_bytes: usize = 0;
+        for group in 0..100usize {
+            let dir = wt.join(format!(
+                "node_modules/dependency-group-{group:02}/module-segment-{group:02}"
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            for idx in 0..135usize {
+                let file_name = format!("generated-module-entry-file-{idx:04}.js");
+                fs::write(dir.join(&file_name), "").unwrap();
+                // `"!! "` + relative path + `"\0"`
+                expanded_bytes += 3 + 52 + 1 + file_name.len() + 1;
+            }
+        }
+        assert!(
+            expanded_bytes > MAX_GIT_OUTPUT_BYTES,
+            "test fixture must exceed MAX_GIT_OUTPUT_BYTES ({expanded_bytes} <= {MAX_GIT_OUTPUT_BYTES})"
+        );
+
+        // Also ensure an extra non-cache file inside `.vitepress/` alongside
+        // `.vitepress/cache/` still causes RetainedDirty, and removing it
+        // allows clean removal.
+        fs::create_dir_all(wt.join(".vitepress/cache")).unwrap();
+        fs::write(wt.join(".vitepress/cache/chunk.js"), "x").unwrap();
+        fs::write(wt.join(".vitepress/notes.txt"), "keep me").unwrap();
+        assert!(matches!(
+            inspect_and_remove_managed_worktree_in(
+                &worktrees_root,
+                &workspace,
+                &provisioned.record,
+            )
+            .await,
+            CleanupOutcome::RetainedDirty { .. }
+        ));
+        fs::remove_file(wt.join(".vitepress/notes.txt")).unwrap();
+
+        assert_eq!(
+            inspect_and_remove_managed_worktree_in(
+                &worktrees_root,
+                &workspace,
+                &provisioned.record,
+            )
+            .await,
+            CleanupOutcome::Removed
+        );
+        assert!(!wt.exists());
     }
 }
