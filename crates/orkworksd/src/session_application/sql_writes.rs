@@ -160,9 +160,7 @@ impl SessionWrites {
         let _projection = self.state.projection_lock.lock().unwrap();
         // Native identity/reset writers share this transition mutex. Never
         // wait for it while holding projection: contention rejects this view.
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .try_lock()
-            .ok()?;
+        let _transition = self.state.prompt_transition_lock.try_lock().ok()?;
         let workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_ref()?;
         if !self.workspace.matches(ws) {

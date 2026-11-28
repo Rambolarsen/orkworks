@@ -718,11 +718,6 @@ pub(crate) fn registry() -> &'static PromptAuthorityRegistry {
     REGISTRY.get_or_init(PromptAuthorityRegistry::default)
 }
 
-pub(crate) fn transition_lock() -> &'static Mutex<()> {
-    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{BindResult, PromptAuthorityRegistry};

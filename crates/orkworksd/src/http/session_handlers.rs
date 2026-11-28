@@ -5267,8 +5267,7 @@ mod tests {
         let report_generation = generation.clone();
         let report_token = token.clone();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let transition = crate::runtime::prompt_authority::transition_lock();
-        let transition_guard = transition.lock().unwrap();
+        let transition_guard = state.prompt_transition_lock.lock().unwrap();
         let reporter = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
             let result = crate::session_application::SessionApplication::new(report_state)
@@ -6277,9 +6276,7 @@ mod tests {
         let locker = std::thread::spawn(move || {
             // Parallel prompt transitions can contend before metadata merging starts.
             // Hold that fence too so this regression is exercised in isolation.
-            let _transition = crate::runtime::prompt_authority::transition_lock()
-                .lock()
-                .unwrap();
+            let _transition = locked_state.prompt_transition_lock.lock().unwrap();
             let _guard = locked_state.workspace.lock().unwrap();
             locked_tx.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -7663,6 +7660,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -8173,6 +8171,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -8270,6 +8269,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -8378,6 +8378,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -8466,6 +8467,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -9109,6 +9111,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),

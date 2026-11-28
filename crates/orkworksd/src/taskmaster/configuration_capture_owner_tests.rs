@@ -91,6 +91,7 @@ fn state_with_custom_harness_store(
     Arc::new(AppState {
         sessions: Mutex::new(HashMap::new()),
         projection_lock: Mutex::new(()),
+        prompt_transition_lock: Mutex::new(()),
         updates: Default::default(),
         session_directory_state: Default::default(),
         git_context_cache: Default::default(),

@@ -1012,9 +1012,7 @@ async fn sql_organization_does_not_depend_on_unrelated_prompt_transition() {
     let (_dir, state, store, writes, _killed, commands) = fixture().await;
     finalize(&state, &writes).await;
     drop(commands);
-    let transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     let result = match writes.capture_organization(ID.into()).await {
         Ok(view) => view.apply(SessionAction::Archive).await,
         Err(error) => Err(error),

@@ -7,20 +7,6 @@ use std::time::Duration;
 const ID: &str = "sql-runtime";
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
-// `SessionWrites::current()` uses a non-blocking `try_lock` on the process-wide
-// `prompt_authority::transition_lock()`. Unrelated parallel tests (e.g. session
-// resume/exit handlers) acquire that mutex without `diagnostic_test_guard()`,
-// causing `writes.peon()` to return `StoreError::Conflict` before enqueueing a
-// worker job. Isolate cases that assert an uncontended transition instead of
-// weakening production `try_lock` semantics or raising `wait_for_internal` timeouts.
-async fn isolated_case(case: &str) -> bool {
-    let module = module_path!().split_once("::").unwrap().1;
-    crate::runtime::codex_approval_application::sql_tests::isolated_test(format!(
-        "{module}::{case}"
-    ))
-    .await
-}
-
 type Fixture = (
     tempfile::TempDir,
     Arc<AppState>,
@@ -144,9 +130,6 @@ fn intent() -> InternalMutation {
 
 #[tokio::test]
 async fn queued_runtime_write_revalidates_changed_input_before_execution() {
-    if isolated_case("queued_runtime_write_revalidates_changed_input_before_execution").await {
-        return;
-    }
     for sequence_only in [false, true] {
         let _lease_guard = diagnostic_test_guard();
         let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
@@ -177,9 +160,6 @@ async fn queued_runtime_write_revalidates_changed_input_before_execution() {
 
 #[tokio::test]
 async fn changed_workspace_or_attempt_cannot_execute_a_queued_write() {
-    if isolated_case("changed_workspace_or_attempt_cannot_execute_a_queued_write").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     for swap in [false, true] {
         let (dir, state, store, writes, context, capture, cancelled, _commands) = fixture().await;
@@ -203,9 +183,6 @@ async fn changed_workspace_or_attempt_cannot_execute_a_queued_write() {
 }
 #[tokio::test]
 async fn committed_result_cannot_publish_to_a_changed_runtime() {
-    if isolated_case("committed_result_cannot_publish_to_a_changed_runtime").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let mut claimed = test_worker::hold_next_internal(&store, ID);
@@ -237,9 +214,6 @@ async fn committed_result_cannot_publish_to_a_changed_runtime() {
 }
 #[tokio::test]
 async fn current_runtime_receives_only_the_committed_metadata() {
-    if isolated_case("current_runtime_receives_only_the_committed_metadata").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     assert_eq!(
@@ -267,13 +241,6 @@ async fn current_runtime_receives_only_the_committed_metadata() {
 }
 #[tokio::test]
 async fn caller_cancellation_after_execution_keeps_the_workspace_lease_until_completion() {
-    if isolated_case(
-        "caller_cancellation_after_execution_keeps_the_workspace_lease_until_completion",
-    )
-    .await
-    {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let root = state
@@ -314,11 +281,6 @@ async fn caller_cancellation_after_execution_keeps_the_workspace_lease_until_com
 
 #[tokio::test]
 async fn caller_cancellation_before_execution_does_not_need_attempt_invalidation() {
-    if isolated_case("caller_cancellation_before_execution_does_not_need_attempt_invalidation")
-        .await
-    {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
     let paused = test_worker::pause(&store);
@@ -337,9 +299,6 @@ async fn caller_cancellation_before_execution_does_not_need_attempt_invalidation
 }
 #[tokio::test]
 async fn changed_attention_or_prompt_kind_rejects_a_queued_inference() {
-    if isolated_case("changed_attention_or_prompt_kind_rejects_a_queued_inference").await {
-        return;
-    }
     for change_prompt in [false, true] {
         let _lease_guard = diagnostic_test_guard();
         let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
@@ -370,10 +329,6 @@ async fn changed_attention_or_prompt_kind_rejects_a_queued_inference() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_input_delivery_continues_while_application_sql_write_is_stalled() {
-    if isolated_case("actual_input_delivery_continues_while_application_sql_write_is_stalled").await
-    {
-        return;
-    }
     use crate::runtime::session_runtime::RuntimeCommand;
     use std::io::{Read, Write};
     let _lease_guard = diagnostic_test_guard();
@@ -459,9 +414,6 @@ async fn actual_input_delivery_continues_while_application_sql_write_is_stalled(
 
 #[tokio::test]
 async fn a_user_owned_noop_retains_the_permanent_hold_decision() {
-    if isolated_case("a_user_owned_noop_retains_the_permanent_hold_decision").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) =
         fixture_with_hold(true).await;
@@ -507,9 +459,6 @@ async fn an_application_sql_owner_requires_the_selected_workspace_lease() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn contended_application_guards_do_not_block_the_async_executor() {
-    if isolated_case("contended_application_guards_do_not_block_the_async_executor").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let (entered, ready) = std::sync::mpsc::channel();
@@ -538,9 +487,6 @@ async fn contended_application_guards_do_not_block_the_async_executor() {
 
 #[tokio::test]
 async fn publication_failure_after_commit_is_reported_as_committed_detached() {
-    if isolated_case("publication_failure_after_commit_is_reported_as_committed_detached").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let mut claimed = test_worker::hold_next_internal(&store, ID);
@@ -565,9 +511,6 @@ async fn publication_failure_after_commit_is_reported_as_committed_detached() {
 
 #[tokio::test]
 async fn a_waiting_session_lane_expires_without_releasing_the_executing_owner() {
-    if isolated_case("a_waiting_session_lane_expires_without_releasing_the_executing_owner").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
     let mut claimed = test_worker::hold_next_internal(&store, ID);
@@ -597,9 +540,6 @@ async fn a_waiting_session_lane_expires_without_releasing_the_executing_owner() 
 
 #[tokio::test]
 async fn replaced_prompt_authority_with_unchanged_flags_rejects_queued_write() {
-    if isolated_case("replaced_prompt_authority_with_unchanged_flags_rejects_queued_write").await {
-        return;
-    }
     for replacement_generation in ["generation-one", "generation-two"] {
         let _lease_guard = diagnostic_test_guard();
         let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
@@ -626,12 +566,9 @@ async fn replaced_prompt_authority_with_unchanged_flags_rejects_queued_write() {
 
 #[tokio::test]
 async fn prompt_transition_excludes_execution_and_live_publication() {
-    if isolated_case("prompt_transition_excludes_execution_and_live_publication").await {
-        return;
-    }
     for after_claim in [false, true] {
         let _lease_guard = diagnostic_test_guard();
-        let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
+        let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
         let paused = (!after_claim).then(|| test_worker::pause(&store));
         let mut claimed = after_claim.then(|| test_worker::hold_next_internal(&store, ID));
         let writer =
@@ -643,9 +580,7 @@ async fn prompt_transition_excludes_execution_and_live_publication() {
         } else {
             test_worker::wait_for_internal(&store, ID).await;
         }
-        let transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition = state.prompt_transition_lock.lock().unwrap();
         drop(paused);
         drop(claimed);
         let result = tokio::time::timeout(Duration::from_millis(500), writer).await;
@@ -667,10 +602,6 @@ async fn prompt_transition_excludes_execution_and_live_publication() {
 
 #[tokio::test]
 async fn queued_expiry_releases_resources_while_execution_validation_is_blocked() {
-    if isolated_case("queued_expiry_releases_resources_while_execution_validation_is_blocked").await
-    {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let lease = Arc::downgrade(
@@ -737,9 +668,6 @@ async fn queued_expiry_releases_resources_while_execution_validation_is_blocked(
 
 #[tokio::test]
 async fn queued_expiry_retires_resources_before_a_stalled_worker_resumes() {
-    if isolated_case("queued_expiry_retires_resources_before_a_stalled_worker_resumes").await {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
     let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let lease = Arc::downgrade(
@@ -786,12 +714,51 @@ async fn queued_expiry_retires_resources_before_a_stalled_worker_resumes() {
 }
 
 #[tokio::test]
+async fn unrelated_app_state_prompt_transition_does_not_block_queued_peon_write() {
+    let _lease_guard = diagnostic_test_guard();
+    let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
+    let other_dir = tempfile::tempdir().unwrap();
+    let other_state = crate::test_support::test_app_state_with_workspace(other_dir.path());
+    let other_transition = other_state.prompt_transition_lock.lock().unwrap();
+
+    // Holding another AppState's prompt_transition_lock must not prevent this
+    // AppState's Peon write from entering the paused worker queue and committing.
+    let paused = test_worker::pause(&store);
+    let view = context.view();
+    let writer_writes = writes.clone();
+    let writer_capture = capture.clone();
+    let writer =
+        tokio::spawn(async move { writer_writes.peon(view, writer_capture, intent()).await });
+    test_worker::wait_for_internal(&store, ID).await;
+    drop(paused);
+    assert_eq!(writer.await.unwrap().unwrap(), Outcome::Committed);
+    assert_eq!(
+        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
+        "2"
+    );
+    drop(other_transition);
+
+    // Negative control: holding this AppState's own prompt_transition_lock
+    // still fails closed with Conflict without enqueueing a worker mutation.
+    let paused = test_worker::pause(&store);
+    let same_transition = state.prompt_transition_lock.lock().unwrap();
+    let blocked = tokio::time::timeout(
+        Duration::from_millis(500),
+        writes.peon(context.view(), capture, intent()),
+    )
+    .await;
+    drop(same_transition);
+    drop(paused);
+    assert!(matches!(blocked, Ok(Err(StoreError::Conflict))));
+    assert_eq!(
+        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
+        "2"
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn attempt_retirement_or_shutdown_before_callback_blocks_claim_and_publication() {
-    if isolated_case("attempt_retirement_or_shutdown_before_callback_blocks_claim_and_publication")
-        .await
-    {
-        return;
-    }
     for after_claim in [false, true] {
         for shutdown in [false, true] {
             let _lease_guard = diagnostic_test_guard();
@@ -880,34 +847,32 @@ async fn shutdown_does_not_wait_for_a_contended_attempt_lease() {
 
 #[tokio::test]
 async fn held_prompt_transition_rejects_initial_peon_capture_before_queue_submission() {
-    if isolated_case("held_prompt_transition_rejects_initial_peon_capture_before_queue_submission")
-        .await
-    {
-        return;
-    }
     let _lease_guard = diagnostic_test_guard();
-    let (_dir, _state, store, writes, context, capture, _, _commands) = fixture().await;
+    let (_dir, state, store, writes, context, capture, _, _commands) = fixture().await;
     let paused = test_worker::pause(&store);
     let (entered, ready) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
+    let blocker_state = state.clone();
     let blocker = std::thread::spawn(move || {
-        let _transition = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let _transition = blocker_state.prompt_transition_lock.lock().unwrap();
         entered.send(()).unwrap();
         let _ = released.recv_timeout(Duration::from_secs(3));
     });
     ready.recv_timeout(Duration::from_secs(2)).unwrap();
 
-    // Negative control for #2316: while another caller holds the process-wide
-    // prompt transition mutex, `writes.peon()` must fail closed with Conflict
+    // Negative control for #2316: while another caller on the same AppState holds
+    // `prompt_transition_lock`, `writes.peon()` must fail closed with Conflict
     // during initial capture without enqueueing any internal mutation.
-    let outcome = writes.peon(context.view(), capture, intent()).await;
+    let outcome = tokio::time::timeout(
+        Duration::from_millis(500),
+        writes.peon(context.view(), capture, intent()),
+    )
+    .await;
     let _ = release.send(());
     blocker.join().unwrap();
     drop(paused);
 
-    assert!(matches!(outcome, Err(StoreError::Conflict)));
+    assert!(matches!(outcome, Ok(Err(StoreError::Conflict))));
     assert_eq!(
         store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
         "1"

@@ -550,9 +550,7 @@ async fn sql_identity_publication_contention_retries_with_a_fresh_durable_write(
             .await
     });
     held.entered().await;
-    let transition = crate::runtime::prompt_authority::transition_lock()
-        .lock()
-        .unwrap();
+    let transition = state.prompt_transition_lock.lock().unwrap();
     drop(held);
     assert_eq!(pending.await.unwrap().unwrap(), SqlIdentityOutcome::Retry);
     drop(transition);

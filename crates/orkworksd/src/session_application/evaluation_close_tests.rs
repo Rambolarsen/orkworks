@@ -322,15 +322,6 @@ async fn evaluation_close_failed_spawn_closes_exact_runtime() {
 
 #[tokio::test]
 async fn evaluation_close_kill_releases_session_workspace_and_prompt_locks() {
-    // Global prompt-lock availability requires an otherwise uncontended process.
-    let module = module_path!().split_once("::").unwrap().1;
-    if crate::runtime::codex_approval_application::sql_tests::isolated_test(format!(
-        "{module}::evaluation_close_kill_releases_session_workspace_and_prompt_locks"
-    ))
-    .await
-    {
-        return;
-    }
     let (_root, state, authority, kill) = fixture();
     let entered = authority.observe_close();
     let held = authority.hold_latch();
@@ -343,9 +334,7 @@ async fn evaluation_close_kill_releases_session_workspace_and_prompt_locks() {
         .unwrap();
     let sessions_free = state.sessions.try_lock().is_ok();
     let workspace_free = state.workspace.try_lock().is_ok();
-    let prompt_free = crate::runtime::prompt_authority::transition_lock()
-        .try_lock()
-        .is_ok();
+    let prompt_free = state.prompt_transition_lock.try_lock().is_ok();
     let not_signaled = !*kill.borrow();
     drop(held);
     stop.join().unwrap().unwrap();

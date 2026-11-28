@@ -128,8 +128,7 @@ impl SessionWrites {
             // Publication retains lane/lease/budget even if its waiter disappears.
             let _completion = completion;
             let _projection = owner.state.projection_lock.lock().unwrap();
-            let Ok(_transition) = crate::runtime::prompt_authority::transition_lock().try_lock()
-            else {
+            let Ok(_transition) = owner.state.prompt_transition_lock.try_lock() else {
                 return NativeAccess::Busy;
             };
             let workspace = owner.state.workspace.lock().unwrap();

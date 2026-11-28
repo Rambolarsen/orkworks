@@ -4850,6 +4850,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
             git_context_cache: Default::default(),
@@ -8138,9 +8139,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .metadata
             .write_session(&metadata);
 
-        let transition_guard = crate::runtime::prompt_authority::transition_lock()
-            .lock()
-            .unwrap();
+        let transition_guard = state.prompt_transition_lock.lock().unwrap();
         let finalized = tokio::time::timeout(
             EXIT_STATUS_TRANSITION_GRACE * 2,
             handle_runtime_exit(&state, &id, generation, "ended"),
