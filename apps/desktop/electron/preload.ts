@@ -1,5 +1,6 @@
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
+import type { StartupBugReportDiagnostics } from "./startupBugReportContext";
 import { contextBridge, ipcRenderer } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
 import type { UpdateStatus } from "./updateService";
@@ -139,6 +140,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   openExternalLink: (url: string): Promise<void> => ipcRenderer.invoke("open-external-link", url),
   readGitChanges: (request: GitChangesRequest): Promise<GitChangesResult> => ipcRenderer.invoke("read-git-changes", request),
   sessionTitle: (request: SessionTitleRequest): Promise<SessionTitleResult> => ipcRenderer.invoke("session-title", request),
+  prepareStartupBugReport: (sessionId: string): Promise<StartupBugReportDiagnostics> => ipcRenderer.invoke("prepare-startup-bug-report", sessionId),
   getPlanContent: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<string> => ipcRenderer.invoke("get-plan-content", sessionId, kind, selectionId),
   requestPlanReview: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<void> => ipcRenderer.invoke("request-plan-review", sessionId, kind, selectionId),
   resetSavedPlanDocuments: (sessionId: string, recoveryId: string): Promise<void> => ipcRenderer.invoke("reset-saved-plan-documents", sessionId, recoveryId),

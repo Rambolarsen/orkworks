@@ -555,6 +555,103 @@ if (process.versions.electron) {
         assert.equal(await evaluate(`!!document.querySelector("${button}")`), false);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'startup-bug-report') {
+        await evaluate(`
+          fixture.clipboardWrites = [];
+          Object.defineProperty(navigator, "clipboard", { value: {
+            writeText: async text => {
+              if (fixture.clipboardUnavailable) throw new Error("Clipboard unavailable");
+              fixture.clipboardWrites.push(text);
+            }
+          } });
+          fixture.bugReportPayload = {
+            desktop: { version: "0.3.0", packaged: true, platform: "darwin", arch: "arm64", osRelease: "24.6.0" },
+            codingToolId: "codex",
+            codingToolName: "Injected /Users/alice/private-vault Bearer sk-live-secret-999",
+            codingToolVersion: "0.114.2",
+            startupFailure: {
+              code: "process_spawn_failed",
+              operation: "launch",
+              occurredAt: "2026-11-28T12:00:00.000Z",
+              message: "Bearer sk-live-secret-999 /Users/alice/private-vault",
+            },
+            rawOutput: "/Users/alice/private-vault Explain secret token sk-live-secret-999",
+          };
+          window.orkworks.prepareStartupBugReport = async () => fixture.bugReportPayload;
+          fixture.setSessionState({
+            lifecycle: "dead",
+            status: "error",
+            cwd: "/Users/alice/private-vault",
+            label: "Explain secret token sk-live-secret-999",
+            initialPrompt: "Explain secret token sk-live-secret-999",
+            harnessId: "codex",
+            startupFailure: {
+              code: "process_spawn_failed",
+              operation: "launch",
+              occurredAt: "2026-11-28T12:00:00.000Z",
+              message: "Bearer sk-live-secret-999 /Users/alice/private-vault",
+            },
+          });
+        `);
+        await waitFor('document.querySelector("[data-prepare-bug-report]")');
+        await evaluate('document.querySelector("[data-prepare-bug-report]").click()');
+        await waitFor('document.querySelector("[data-bug-report-text]")');
+        const initialDraft = await evaluate('document.querySelector("[data-bug-report-text]").value');
+        assert.match(initialDraft, /- Desktop build: 0\.3\.0 \(packaged\)/);
+        assert.match(initialDraft, /- Platform: macOS \(arm64, Darwin 24\.6\.0\)/);
+        assert.match(initialDraft, /- Coding tool: Codex/);
+        assert.match(initialDraft, /- Coding tool version: 0\.114\.2/);
+        assert.match(initialDraft, /- Category: process_spawn_failed/);
+        assert.match(initialDraft, /## Reproduction steps/);
+        assert.match(initialDraft, /## Expected behavior/);
+        for (const forbidden of ['/Users/alice', 'private-vault', 'sk-live-secret-999', 'Bearer', 'Explain secret token', 'Injected']) {
+          assert.equal(initialDraft.includes(forbidden), false, 'bug report draft leaked ' + forbidden);
+        }
+        await evaluate(`(() => {
+          const el = document.querySelector("[data-bug-report-text]");
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+          setter.call(el, el.value + "\\n1. Click New Session and start Codex.");
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        })()`);
+        await waitFor('document.querySelector("[data-reset-bug-report]")');
+        const editedDraft = await evaluate('document.querySelector("[data-bug-report-text]").value');
+        await evaluate('document.querySelector("[data-copy-bug-report]").click()');
+        await waitFor('fixture.clipboardWrites.length === 1');
+        assert.equal(await evaluate('fixture.clipboardWrites[0]'), editedDraft);
+        await evaluate('document.querySelector("[data-reset-bug-report]").click()');
+        await waitFor('!document.querySelector("[data-reset-bug-report]")');
+        assert.equal(await evaluate('document.querySelector("[data-bug-report-text]").value'), initialDraft);
+        await evaluate('document.querySelector("[data-close-bug-report]").click()');
+        await waitFor('!document.querySelector("[data-bug-report-panel]")');
+
+        // Packaged build with missing version metadata: mark unavailable fields explicitly and copy locally.
+        await evaluate(`
+          fixture.bugReportPayload = {
+            desktop: { version: null, packaged: true, platform: "darwin", arch: "arm64", osRelease: "24.6.0" },
+            codingToolId: "codex",
+            codingToolName: "Codex",
+            codingToolVersion: null,
+            startupFailure: {
+              code: "codex_help_timeout",
+              operation: "resume",
+              occurredAt: "2026-11-28T12:15:00.000Z",
+            },
+          };
+          document.querySelector("[data-prepare-bug-report]").click();
+        `);
+        await waitFor('document.querySelector("[data-bug-report-text]")');
+        const packagedMissingDraft = await evaluate('document.querySelector("[data-bug-report-text]").value');
+        assert.match(packagedMissingDraft, /- Desktop build: Unavailable \(packaged build — missing version metadata\)/);
+        assert.match(packagedMissingDraft, /- Coding tool version: Unavailable/);
+        assert.match(packagedMissingDraft, /- Category: codex_help_timeout/);
+        assert.match(packagedMissingDraft, /- Operation: resume/);
+        await evaluate('document.querySelector("[data-copy-bug-report]").click()');
+        await waitFor('fixture.clipboardWrites.length === 2');
+        assert.equal(await evaluate('fixture.clipboardWrites[1]'), packagedMissingDraft);
+        await evaluate('fixture.clipboardUnavailable = true; document.querySelector("[data-copy-bug-report]").click()');
+        await waitFor('document.querySelector("[data-bug-report-copy-error]")?.textContent.includes("Could not copy automatically")');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'session-title') {
         await click('details');
         await evaluate('document.querySelector(".session-info summary").click()');
@@ -3366,7 +3463,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','session-menu','session-title','copy-continuation-prompt','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));

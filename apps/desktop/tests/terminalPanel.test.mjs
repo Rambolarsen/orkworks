@@ -9,6 +9,7 @@ const children = {
   "./CenterPanel": function CenterPanel() {},
   "./HistoricalTerminal": function HistoricalTerminal() {},
   "./EmptyState": function EmptyState() {},
+  "./StartupBugReportComposer": function StartupBugReportComposer() {},
 };
 const source = readFileSync(new URL("../src/components/TerminalPanel.tsx", import.meta.url), "utf8");
 const { outputText } = transpileModule(source, {
@@ -46,6 +47,8 @@ test("remembered startup failures show fixed diagnostics alongside terminal repl
   assert.equal(view.props.className, "terminal-session-view");
   assert.match(view.props.children[0].props.children[0].props.children, /Session could not start/);
   assert.match(view.props.children[0].props.children[1].props.children, /Codex session isolation check timed out/);
+  assert.equal(view.props.children[0].props.children[2].type, children["./StartupBugReportComposer"]);
+  assert.equal(view.props.children[0].props.children[2].props.session.id, "ended");
   assert.equal(view.props.children[1].type, children["./HistoricalTerminal"]);
   assert.equal(view.props.children[1].props.sessionId, "ended");
 });

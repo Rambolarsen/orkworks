@@ -408,6 +408,35 @@ pub(crate) async fn resolve_tool_gate(
     Some(tool)
 }
 
+/// Probes the configured command's version via `cache` and extracts only a
+/// numeric `major.minor.patch` token parsed by [`parse_version_token`].
+/// Raw CLI output, paths, and error strings are never returned.
+pub(crate) async fn probe_safe_tool_version(
+    cache: &VersionProbeCache,
+    harness_id: &str,
+    command: &str,
+) -> Option<String> {
+    let tool = probe_installed_tool(command)?;
+    let executable = tool.executable;
+    let version_output = cache
+        .probe_or_get(
+            VersionProbeCacheKey {
+                harness_id: harness_id.to_owned(),
+                launch_command: command.to_owned(),
+                executable: executable.clone(),
+            },
+            std::time::Instant::now(),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            || probe_tool_version(&executable),
+        )
+        .await;
+    version_output
+        .as_deref()
+        .and_then(parse_version_token)
+        .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

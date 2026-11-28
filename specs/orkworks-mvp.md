@@ -995,6 +995,21 @@ generation, cancellation and finalization guards own the record; it does not
 carry executable output or grant native/runtime authority. See the
 [approved startup diagnostics contract](../docs/superpowers/specs/2026-11-07-startup-diagnostics-design.md).
 
+From a visible startup failure notice in the selected Terminal surface, the user
+can open an inline, editable bug-report draft before copying it locally. The
+generated draft uses a strict field allowlist — desktop build version and
+packaging mode, platform (OS, CPU architecture, and OS release token), built-in
+coding-tool name (or `Custom coding tool` for user-defined tools), parsed
+numeric coding-tool version when known from bounded sidecar probing, and the
+validated `startupFailure` category, operation, timestamp, and fixed catalog
+summary — followed by editable sections for reproduction steps and expected
+behavior. Workspace or executable paths, prompt text, session titles or IDs,
+raw CLI output, OS error text, and credential-like strings are excluded by
+construction. When version or environment metadata is unavailable (including a
+packaged build missing version metadata or an unreachable sidecar), unavailable
+fields are marked explicitly as `Unavailable` while keeping local preview,
+editing, and clipboard copy available ([#1901](https://github.com/Rambolarsen/orkworks/issues/1901)).
+
 Session organization has three states: Active, Closed and Archived, plus an
 orthogonal **Favorite** flag (`favorited`, default `false`). Active Archive and
 Delete close first; Delete confirmation precedes Close and explicitly calls out

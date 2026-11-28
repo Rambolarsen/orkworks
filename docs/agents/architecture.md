@@ -624,6 +624,15 @@ the object and renders its local catalog, then refreshes the failed resume row.
 It keeps the diagnostic in the selected Terminal surface without repeated
 poll/reconnect toasts. See the [startup diagnostics contract](../superpowers/specs/2026-11-07-startup-diagnostics-design.md).
 
+From that notice, `prepareStartupBugReport` (Electron preload/main IPC backed by
+`GET /sessions/:id/startup-diagnostics` with the desktop token) assembles a
+strictly allowlisted, editable local bug-report draft containing desktop build
+and packaging mode, platform, built-in coding tool (or `Custom coding tool`),
+parsed numeric coding-tool version when known via bounded sidecar probing, and
+validated `startupFailure` fields. Missing metadata (including packaged builds
+without version metadata) is marked explicitly as `Unavailable`, and local
+paths, prompts, session titles/IDs, raw CLI output, and credentials are excluded.
+
 ### Harness configuration and provider projection
 
 The sidecar persists `~/.orkworks/harnesses.json` as version 3. The document

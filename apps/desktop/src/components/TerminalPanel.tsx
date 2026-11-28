@@ -5,6 +5,7 @@ import EmptyState from "./EmptyState";
 import type { SessionInfo } from "../api";
 import { isSessionStarting } from "../terminalPresentation";
 import { startupFailureMessage } from "../startupDiagnostics";
+import StartupBugReportComposer from "./StartupBugReportComposer";
 
 interface TerminalPanelProps {
   backendStatus: string;
@@ -36,6 +37,7 @@ function TerminalPanel({ backendStatus, session, onBackendUnavailable, onRetryBa
       <aside className="startup-failure-notice" role="status">
         <strong>Session could not start</strong>
         <p>{diagnostic}</p>
+        <StartupBugReportComposer session={session} />
       </aside>
       {terminal}
     </div>
