@@ -96,9 +96,17 @@ fn unsupported_filesystems_fail_closed_without_path_only_fallback() {
     }
 
     assert_eq!(
-        validate_linux_filesystem(LINUX_EXT4_SUPER_MAGIC).unwrap(),
+        validate_linux_filesystem(LINUX_EXT4_SUPER_MAGIC, Some("ext4")).unwrap(),
         "ext4"
     );
+    for shared_magic_fs in [Some("ext2"), Some("ext3"), Some("overlay"), None] {
+        let err = validate_linux_filesystem(LINUX_EXT4_SUPER_MAGIC, shared_magic_fs).unwrap_err();
+        assert_eq!(
+            err.code(),
+            "identity_unsupported",
+            "expected shared-magic Linux fstype {shared_magic_fs:?} to fail closed"
+        );
+    }
     for magic in [
         0x5846_5342_u64, // XFS_SUPER_MAGIC (unqualified)
         0x9123_683E_u64, // BTRFS_SUPER_MAGIC (unqualified; anon_bdev subvolumes)
@@ -110,13 +118,33 @@ fn unsupported_filesystems_fail_closed_without_path_only_fallback() {
         0x794C_7630_u64, // OVERLAYFS_SUPER_MAGIC
         0x0000_4D44_u64, // MSDOS_SUPER_MAGIC
     ] {
-        let err = validate_linux_filesystem(magic).unwrap_err();
+        let err = validate_linux_filesystem(magic, Some("ext4")).unwrap_err();
         assert_eq!(
             err.code(),
             "identity_unsupported",
             "expected Linux magic {magic:#x} to fail closed"
         );
     }
+
+    let sample_fdinfo = "pos:\t0\nflags:\t02100000\nmnt_id:\t29\nino:\t12345\n";
+    assert_eq!(parse_fdinfo_mount_id(sample_fdinfo), Some(29));
+    assert_eq!(parse_fdinfo_mount_id("pos:\t0\n"), None);
+    assert_eq!(parse_fdinfo_mount_id("mnt_id:\t29\nmnt_id:\t30\n"), None);
+
+    let sample_mountinfo = "\
+28 1 8:1 / /boot rw,relatime shared:1 - ext2 /dev/sda1 rw\n\
+29 1 8:2 / / rw,relatime shared:2 - ext4 /dev/sda2 rw,errors=remount-ro\n\
+30 29 0:31 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw\n";
+    assert_eq!(
+        parse_mountinfo_fstype(sample_mountinfo, 29, (8, 2)),
+        Some("ext4")
+    );
+    assert_eq!(
+        parse_mountinfo_fstype(sample_mountinfo, 28, (8, 1)),
+        Some("ext2")
+    );
+    assert_eq!(parse_mountinfo_fstype(sample_mountinfo, 29, (8, 1)), None);
+    assert_eq!(parse_mountinfo_fstype(sample_mountinfo, 99, (8, 2)), None);
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -204,9 +232,70 @@ mod unix_qualification {
         Ok((is_bare, is_worktree, workdir, private_git, common_git))
     }
 
+    /// Returns a temporary directory on a qualified local filesystem (`apfs` on
+    /// macOS, `ext4` on Linux). On Linux hosts whose `/tmp` is an intentionally
+    /// unsupported filesystem (such as `tmpfs` or `overlayfs`), first verifies
+    /// that all primitives fail closed with `identity_unsupported` there, then
+    /// falls back to the crate's `target` directory if that resides on a
+    /// qualified mount. Only returns `None` on non-CI Linux hosts where no
+    /// qualified mount is available; macOS, GitHub Actions CI, and runs with
+    /// `ORKWORKS_REPO_IDENTITY_REQUIRE_QUALIFIED_FS` set require a qualified FS.
+    fn qualified_fixture_tempdir() -> Option<tempfile::TempDir> {
+        let default_dir = tempfile::tempdir().unwrap();
+        match open_directory_identity(default_dir.path()) {
+            Ok(_) => return Some(default_dir),
+            Err(err) if err.code() == "identity_unsupported" => {
+                assert_eq!(
+                    RetainedRegistryLock::acquire(
+                        &default_dir.path().join("registry.lock"),
+                        Duration::from_millis(50),
+                    )
+                    .unwrap_err()
+                    .code(),
+                    "identity_unsupported"
+                );
+                assert_eq!(
+                    publish_registry_bytes(&default_dir.path().join("registry.json"), b"{}")
+                        .unwrap_err()
+                        .code(),
+                    "identity_unsupported"
+                );
+            }
+            Err(other) => {
+                panic!(
+                    "unexpected error probing default tempdir {}: {other}",
+                    default_dir.path().display()
+                );
+            }
+        }
+
+        let target_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        if target_root.is_dir() {
+            if let Ok(target_dir) = tempfile::tempdir_in(&target_root) {
+                if open_directory_identity(target_dir.path()).is_ok() {
+                    return Some(target_dir);
+                }
+            }
+        }
+
+        let require_qualified = cfg!(target_os = "macos")
+            || std::env::var_os("GITHUB_ACTIONS").is_some()
+            || std::env::var_os("ORKWORKS_REPO_IDENTITY_REQUIRE_QUALIFIED_FS").is_some();
+        if require_qualified {
+            panic!(
+                "qualified local filesystem (apfs/ext4) is required on this host, but neither {} nor {} is qualified",
+                default_dir.path().display(),
+                target_root.display()
+            );
+        }
+        None
+    }
+
     #[test]
     fn handle_identity_resolves_aliases_and_detects_replacement_and_relocation() {
-        let root = tempfile::tempdir().unwrap();
+        let Some(root) = qualified_fixture_tempdir() else {
+            return;
+        };
         let target = root.path().join("MixedCaseDir");
         fs::create_dir(&target).unwrap();
 
@@ -309,7 +398,9 @@ mod unix_qualification {
 
     #[test]
     fn durable_atomic_publication_handles_new_replace_and_crash_stages() {
-        let dir = tempfile::tempdir().unwrap();
+        let Some(dir) = qualified_fixture_tempdir() else {
+            return;
+        };
         let target = dir.path().join("registry.json");
 
         // 1. New file creation.
@@ -367,7 +458,9 @@ mod unix_qualification {
 
     #[test]
     fn retained_registry_lock_preserves_inode_and_enforces_bounded_contention() {
-        let dir = tempfile::tempdir().unwrap();
+        let Some(dir) = qualified_fixture_tempdir() else {
+            return;
+        };
         let lock_path = dir.path().join("registry.lock");
 
         let first = RetainedRegistryLock::acquire(&lock_path, Duration::from_millis(200)).unwrap();
@@ -406,7 +499,9 @@ mod unix_qualification {
 
     #[test]
     fn git2_qualifies_all_required_repository_layouts_without_suffix_inference() {
-        let root = tempfile::tempdir().unwrap();
+        let Some(root) = qualified_fixture_tempdir() else {
+            return;
+        };
 
         // 1. Primary checkout + subdirectory + symlink alias.
         let primary = root.path().join("main");
@@ -573,7 +668,9 @@ mod unix_qualification {
             return;
         }
 
-        let root = tempfile::tempdir().unwrap();
+        let Some(root) = qualified_fixture_tempdir() else {
+            return;
+        };
         let repo_a = root.path().join("repo-a");
         let repo_b = root.path().join("repo-b");
         init_committed_repo(&repo_a, &[]);

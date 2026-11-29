@@ -408,15 +408,74 @@ pub(super) fn validate_macos_filesystem(
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn validate_linux_filesystem(
     fs_magic: u64,
+    mount_fstype: Option<&str>,
 ) -> Result<&'static str, RepositoryIdentityError> {
-    match fs_magic {
-        LINUX_EXT4_SUPER_MAGIC => Ok("ext4"),
-        other => Err(RepositoryIdentityError::Unsupported {
+    match (fs_magic, mount_fstype) {
+        (LINUX_EXT4_SUPER_MAGIC, Some("ext4")) => Ok("ext4"),
+        (LINUX_EXT4_SUPER_MAGIC, Some(other)) => Err(RepositoryIdentityError::Unsupported {
+            reason: format!(
+                "Linux filesystem '{other}' shares magic 0x{fs_magic:x} with ext4 and is not qualified"
+            ),
+        }),
+        (LINUX_EXT4_SUPER_MAGIC, None) => Err(RepositoryIdentityError::Unsupported {
+            reason: format!(
+                "Linux filesystem magic 0x{fs_magic:x} could not be confirmed as ext4 via mountinfo"
+            ),
+        }),
+        (other, _) => Err(RepositoryIdentityError::Unsupported {
             reason: format!(
                 "Linux filesystem magic 0x{other:x} is not qualified for durable directory object identity"
             ),
         }),
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_fdinfo_mount_id(fdinfo: &str) -> Option<u64> {
+    let mut found = None;
+    for line in fdinfo.lines() {
+        if let Some(rest) = line.strip_prefix("mnt_id:") {
+            let parsed = rest.trim().parse::<u64>().ok()?;
+            if found.is_some() {
+                return None;
+            }
+            found = Some(parsed);
+        }
+    }
+    found
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_mountinfo_fstype(
+    mountinfo: &str,
+    expected_mount_id: u64,
+    expected_major_minor: (u32, u32),
+) -> Option<&str> {
+    let expected_dev = format!("{}:{}", expected_major_minor.0, expected_major_minor.1);
+    let mut matched = None;
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut left_fields = left.split_ascii_whitespace();
+        let Some(mount_id) = left_fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(_parent_id) = left_fields.next() else {
+            continue;
+        };
+        let Some(major_minor) = left_fields.next() else {
+            continue;
+        };
+        if mount_id == expected_mount_id && major_minor == expected_dev {
+            let fstype = right.split_ascii_whitespace().next()?;
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(fstype);
+        }
+    }
+    matched
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -628,7 +687,19 @@ fn open_directory_identity_linux(
 ) -> Result<OpenedDirectoryIdentity, RepositoryIdentityError> {
     let file = open_directory_follow(path)?;
     let fd = file.as_raw_fd();
-    let (raw_dev, raw_ino) = fstat_live_directory(fd)?;
+    let stat = fstat_raw(fd)?;
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(RepositoryIdentityError::Invalid {
+            reason: "opened handle is not a directory".into(),
+        });
+    }
+    if stat.st_nlink == 0 {
+        return Err(RepositoryIdentityError::Invalid {
+            reason: "opened directory handle has been unlinked".into(),
+        });
+    }
+    let raw_dev = stat.st_dev as u64;
+    let raw_ino = stat.st_ino as u64;
 
     let mut statfs_buf = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `fd` is a valid open directory descriptor and `statfs_buf` is
@@ -643,7 +714,25 @@ fn open_directory_identity_linux(
     // SAFETY: `fstatfs` succeeded and initialized `statfs_buf`.
     let statfs_buf = unsafe { statfs_buf.assume_init() };
     let normalized_magic = u64::from(statfs_buf.f_type as u32);
-    let qualified_fs = validate_linux_filesystem(normalized_magic)?;
+    let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).map_err(|source| {
+        RepositoryIdentityError::Io {
+            operation: "read_proc_fdinfo",
+            source,
+        }
+    })?;
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").map_err(|source| {
+        RepositoryIdentityError::Io {
+            operation: "read_proc_mountinfo",
+            source,
+        }
+    })?;
+    let major_minor = (
+        libc::major(stat.st_dev) as u32,
+        libc::minor(stat.st_dev) as u32,
+    );
+    let mount_fstype = parse_fdinfo_mount_id(&fdinfo)
+        .and_then(|mount_id| parse_mountinfo_fstype(&mountinfo, mount_id, major_minor));
+    let qualified_fs = validate_linux_filesystem(normalized_magic, mount_fstype)?;
 
     let proc_link = PathBuf::from(format!("/proc/self/fd/{fd}"));
     let resolved = fs::read_link(&proc_link).map_err(|source| RepositoryIdentityError::Io {
