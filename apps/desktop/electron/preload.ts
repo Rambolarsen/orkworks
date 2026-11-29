@@ -1,5 +1,9 @@
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
+import type {
+  SessionAttentionOverrideRequest,
+  SessionAttentionOverrideResult,
+} from "./sessionAttentionOverride";
 import type { StartupBugReportDiagnostics } from "./startupBugReportContext";
 import { contextBridge, ipcRenderer } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
@@ -142,6 +146,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   openExternalLink: (url: string): Promise<void> => ipcRenderer.invoke("open-external-link", url),
   readGitChanges: (request: GitChangesRequest): Promise<GitChangesResult> => ipcRenderer.invoke("read-git-changes", request),
   sessionTitle: (request: SessionTitleRequest): Promise<SessionTitleResult> => ipcRenderer.invoke("session-title", request),
+  sessionAttentionOverride: (request: SessionAttentionOverrideRequest): Promise<SessionAttentionOverrideResult> => ipcRenderer.invoke("session-attention-override", request),
   prepareStartupBugReport: (sessionId: string): Promise<StartupBugReportDiagnostics> => ipcRenderer.invoke("prepare-startup-bug-report", sessionId),
   getPlanContent: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<string> => ipcRenderer.invoke("get-plan-content", sessionId, kind, selectionId),
   requestPlanReview: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<void> => ipcRenderer.invoke("request-plan-review", sessionId, kind, selectionId),

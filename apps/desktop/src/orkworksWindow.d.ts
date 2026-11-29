@@ -231,6 +231,7 @@ declare global {
       openExternalLink: (url: string) => Promise<void>;
       readGitChanges: (request: GitChangesRequest) => Promise<GitChangesResult>;
       sessionTitle: (request: import("./sessionTitleTypes").SessionTitleRequest) => Promise<import("./sessionTitleTypes").SessionTitleResult>;
+      sessionAttentionOverride?: (request: import("./sessionAttentionOverrideTypes").SessionAttentionOverrideRequest) => Promise<import("./sessionAttentionOverrideTypes").SessionAttentionOverrideResult>;
       prepareStartupBugReport?: (sessionId: string) => Promise<import("./startupBugReport").StartupBugReportDiagnostics>;
       getPlanContent: (sessionId: string, kind?: import("./api").PlanDocumentKind, selectionId?: string) => Promise<string>;
       requestPlanReview: (sessionId: string, kind?: import("./api").PlanDocumentKind, selectionId?: string) => Promise<void>;

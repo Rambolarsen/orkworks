@@ -558,6 +558,10 @@ pub(crate) fn build_router_with_access(
             post(http::session_title_handlers::session_title),
         )
         .route(
+            "/sessions/:id/attention-override",
+            post(http::session_attention_override_handlers::session_attention_override),
+        )
+        .route(
             "/sessions/:id/startup-diagnostics",
             get(http::startup_diagnostics_handlers::get_startup_diagnostics),
         )

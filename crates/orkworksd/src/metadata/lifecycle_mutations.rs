@@ -79,6 +79,7 @@ impl LifecycleMutation {
                         observed_at: Some(timestamp.clone()),
                     });
                     meta.observed_status = None;
+                    meta.clear_manual_attention_ownership();
                 } else {
                     meta.status = status.clone();
                     meta.lifecycle_phase = if status == "creating" {
@@ -131,6 +132,7 @@ impl LifecycleMutation {
                 meta.ending_observed_status_snapshot = None;
                 meta.final_observed_status_snapshot = Some(snapshot.clone());
                 meta.observed_status = None;
+                meta.clear_manual_attention_ownership();
                 meta.last_activity = timestamp.clone();
                 Some(WriteScope::ATTENTION)
             }

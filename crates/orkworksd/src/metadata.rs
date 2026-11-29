@@ -553,6 +553,14 @@ impl SessionMetadata {
     pub(crate) fn attention_age_secs(&self) -> Option<u64> {
         self.provenance.attention_age_secs()
     }
+
+    pub(crate) fn clear_manual_attention_ownership(&mut self) {
+        if self.attention_source() == "user" {
+            self.provenance.attention_source = Some("unknown".into());
+            self.provenance.attention_origin = Some("process".into());
+            self.provenance.attention_confidence = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -828,6 +836,7 @@ pub(crate) fn reconcile_orphaned_session(mut meta: SessionMetadata, now: &str) -
     meta.pending_terminal_status = None;
     meta.ending_observed_status_snapshot = None;
     meta.observed_status = None;
+    meta.clear_manual_attention_ownership();
     meta.last_activity = now.to_string();
     meta
 }

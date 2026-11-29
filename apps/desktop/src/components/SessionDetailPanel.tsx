@@ -34,6 +34,7 @@ import SourceBadge from "./SourceBadge";
 import StatusIndicator from "./StatusIndicator";
 import ResumeChooser from "./ResumeChooser";
 import SessionTitleEditor from "./SessionTitleEditor";
+import SessionAttentionOverrideControl from "./SessionAttentionOverrideControl";
 import BranchDocumentSteps from "./BranchDocumentSteps";
 import type { PlanDocumentKind } from "../api";
 
@@ -152,8 +153,13 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
 
   const attn = sessionAttentionStatus(active);
   const tone = attentionTone(attn);
-  const sourceTag = active.attentionSource ?? active.metadataSource;
-  const sourceConfidence = active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence;
+  const suppressUserCappedSource = attn === "capped" && active.attentionSource === "user";
+  const sourceTag = suppressUserCappedSource
+    ? undefined
+    : (active.attentionSource ?? active.metadataSource);
+  const sourceConfidence = suppressUserCappedSource
+    ? undefined
+    : (active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence);
   const providerContext = sessionProviderContext(active);
   const voice = nativeVoicePresentation(sessionCodingTool(active), harnesses);
   const folder = active.cwd.split("/").pop() || active.cwd;
@@ -486,7 +492,18 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
               )}
           </div>
         )}
-        {workspaceIdentity && <SessionTitleEditor key={active.id} sessionId={active.id} title={active.label} workspaceIdentity={workspaceIdentity} onUpdated={onTitleUpdated} />}
+        {workspaceIdentity && isSessionAlive(active) && (
+          <SessionAttentionOverrideControl
+            key={`status-override:${active.id}`}
+            sessionId={active.id}
+            workspaceIdentity={workspaceIdentity}
+            attention={active.attention}
+            observedStatus={active.observedStatus}
+            attentionSource={active.attentionSource}
+            onUpdated={onTitleUpdated}
+          />
+        )}
+        {workspaceIdentity && <SessionTitleEditor key={`title:${active.id}`} sessionId={active.id} title={active.label} workspaceIdentity={workspaceIdentity} onUpdated={onTitleUpdated} />}
         <div className="detail-facts-grid">
           <DetailField className="detail-fact" label="Directory" valueTitle={active.cwd}>
             {folder}
