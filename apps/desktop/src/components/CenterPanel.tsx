@@ -1,10 +1,12 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal } from "../terminalStore";
 import { computeTerminalInteractivity } from "../terminalPresentation";
 import { attachTerminalAfterBackendReady } from "../terminalAttach";
 import { createTerminalPlanLinkProvider } from "../terminalLinks";
+import { copyTerminalSelection, pasteIntoTerminal } from "../terminalClipboard";
 import EmptyState from "./EmptyState";
+import TerminalContextMenu, { type TerminalMenuAnchor } from "./TerminalContextMenu";
 
 interface CenterPanelProps {
   backendStatus: string;
@@ -22,6 +24,17 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
   startingRef.current = starting;
   const onSelectPlanRef = useRef(onSelectPlan);
   onSelectPlanRef.current = onSelectPlan;
+  const [contextMenu, setContextMenu] = useState<TerminalMenuAnchor | null>(null);
+
+  useEffect(() => {
+    setContextMenu(null);
+  }, [sessionId, backendStatus]);
+
+  const dismissContextMenu = useCallback(() => {
+    setContextMenu(null);
+    const active = activeIdRef.current;
+    if (active) getTerminal(active)?.terminal.focus();
+  }, []);
 
   // Deliberately has no `starting` dependency: the attach effect below re-runs
   // whenever this callback's identity changes, and it unconditionally refocuses
@@ -164,6 +177,7 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
     <div
       className="terminal-shell"
       onClick={() => {
+        if (contextMenu) return;
         const active = activeIdRef.current;
         if (active) getTerminal(active)?.terminal.focus();
       }}
@@ -171,7 +185,57 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
       <div
         ref={containerRef}
         className={`terminal-container${ended ? " terminal-container--ended" : ""}`}
+        onContextMenuCapture={(event) => {
+          const active = activeIdRef.current;
+          const handle = active ? getTerminal(active) : undefined;
+          if (!handle || handle.disposed) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.nativeEvent.stopPropagation();
+          setContextMenu({
+            x: event.clientX,
+            y: event.clientY,
+            hasSelection: handle.terminal.hasSelection(),
+            canPaste: !handle.ended && !handle.unavailable && !handle.terminal.options.disableStdin,
+          });
+        }}
       />
+      {contextMenu && (
+        <TerminalContextMenu
+          anchor={contextMenu}
+          onDismiss={dismissContextMenu}
+          onCopy={() => {
+            const active = activeIdRef.current;
+            const handle = active ? getTerminal(active) : undefined;
+            if (handle && !handle.disposed) copyTerminalSelection(handle.terminal);
+            dismissContextMenu();
+          }}
+          onPaste={() => {
+            const active = activeIdRef.current;
+            const handle = active ? getTerminal(active) : undefined;
+            dismissContextMenu();
+            if (!handle || handle.disposed) return;
+            const nativePaste =
+              typeof window.orkworks?.pasteIntoTerminal === "function"
+                ? () => window.orkworks.pasteIntoTerminal!()
+                : undefined;
+            void pasteIntoTerminal(handle.terminal, {
+              canPaste: () =>
+                !handle.disposed &&
+                !handle.ended &&
+                !handle.unavailable &&
+                !handle.terminal.options.disableStdin,
+              triggerNativePaste: nativePaste,
+            });
+          }}
+          onSelectAll={() => {
+            const active = activeIdRef.current;
+            const handle = active ? getTerminal(active) : undefined;
+            if (handle && !handle.disposed) handle.terminal.selectAll();
+            dismissContextMenu();
+          }}
+        />
+      )}
       {starting && !ended && (
         <div className="terminal-starting-overlay" role="status" aria-live="polite">
           <div className="terminal-starting-card">

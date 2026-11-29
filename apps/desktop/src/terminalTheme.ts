@@ -40,4 +40,6 @@ export const orkworksTerminalOptions = {
   lineHeight: 1.2,
   cursorStyle: "bar",
   cursorWidth: 2,
+  macOptionClickForcesSelection: true,
+  rightClickSelectsWord: false,
 } as const;
