@@ -11,6 +11,7 @@
 //! Ordinary/manual flows are never blocked or denied by this owner, even when
 //! `uncertain` or `exhausted` is latched.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -100,7 +101,11 @@ pub(crate) enum CaptureUnavailable {
     WorkspaceGenerationChanged,
     EnvironmentReplaced,
     IncompleteRecoveryProof,
+    PublicationCapacityExceeded,
+    NotPublished,
 }
+
+pub(crate) const MAX_PUBLISHED_CAPTURES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // Consumed by Stage 2 fault tests and future Stage 3 producer.
@@ -135,10 +140,12 @@ struct CaptureOwnerState {
     in_flight_writers: usize,
     uncertain: Option<UncertaintyReason>,
     exhausted: bool,
+    published_captures: HashMap<uuid::Uuid, CaptureFenceSnapshot>,
 }
 
 impl CaptureOwnerState {
     fn bump_epoch(&mut self) {
+        self.published_captures.clear();
         match self.epoch.checked_add(1) {
             Some(next) => self.epoch = next,
             None => self.exhausted = true,
@@ -146,6 +153,7 @@ impl CaptureOwnerState {
     }
 
     fn bump_workspace_generation(&mut self) {
+        self.published_captures.clear();
         match self.workspace_generation.checked_add(1) {
             Some(next) => self.workspace_generation = next,
             None => self.exhausted = true,
@@ -187,6 +195,7 @@ impl ConfigurationCaptureOwner {
                 uncertain: startup_harness_error
                     .then_some(UncertaintyReason::StartupInvalidHarnessDocument),
                 exhausted: false,
+                published_captures: HashMap::new(),
             }),
         })
     }
@@ -283,6 +292,86 @@ impl ConfigurationCaptureOwner {
             return Err(CaptureUnavailable::WorkspaceGenerationChanged);
         }
         Ok(())
+    }
+
+    /// Atomically verifies `snapshot` + `live_env` and registers `preview_id`
+    /// under `fence` so no controlled writer can enter between final check and
+    /// publication. Strictly preserves the out-degree-0 leaf-lock invariant
+    /// (pure in-memory bounded map insertion; zero closures, I/O, or nested locks).
+    #[allow(dead_code)]
+    pub(crate) fn publish_if_current(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        preview_id: uuid::Uuid,
+    ) -> Result<(), CaptureUnavailable> {
+        if snapshot.owner_id != self.owner_id {
+            return Err(CaptureUnavailable::OwnerReplaced);
+        }
+        if live_env != &self.startup_env {
+            return Err(CaptureUnavailable::EnvironmentReplaced);
+        }
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.check_available()?;
+        if state.epoch != snapshot.epoch {
+            return Err(CaptureUnavailable::EpochChanged);
+        }
+        if state.workspace_generation != snapshot.workspace_generation {
+            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        }
+        if state.published_captures.contains_key(&preview_id)
+            || state.published_captures.len() >= MAX_PUBLISHED_CAPTURES
+        {
+            return Err(CaptureUnavailable::PublicationCapacityExceeded);
+        }
+        state.published_captures.insert(preview_id, *snapshot);
+        Ok(())
+    }
+
+    /// Verifies that `preview_id` remains atomically published at `snapshot`
+    /// under `fence` and that no controlled mutation, replacement, or explicit
+    /// unpublish has occurred.
+    #[allow(dead_code)]
+    pub(crate) fn verify_published(
+        &self,
+        preview_id: uuid::Uuid,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+    ) -> Result<(), CaptureUnavailable> {
+        if snapshot.owner_id != self.owner_id {
+            return Err(CaptureUnavailable::OwnerReplaced);
+        }
+        if live_env != &self.startup_env {
+            return Err(CaptureUnavailable::EnvironmentReplaced);
+        }
+        let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.check_available()?;
+        if state.epoch != snapshot.epoch {
+            return Err(CaptureUnavailable::EpochChanged);
+        }
+        if state.workspace_generation != snapshot.workspace_generation {
+            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        }
+        match state.published_captures.get(&preview_id) {
+            Some(recorded) if recorded == snapshot => Ok(()),
+            _ => Err(CaptureUnavailable::NotPublished),
+        }
+    }
+
+    /// Removes `preview_id` from the in-memory publication registry under `fence`.
+    #[allow(dead_code)]
+    pub(crate) fn unpublish(&self, preview_id: uuid::Uuid) {
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.published_captures.remove(&preview_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn published_capture_count(&self) -> usize {
+        self.fence
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .published_captures
+            .len()
     }
 
     /// Clears `uncertain` ONLY when all writers have drained, the epoch is not
@@ -702,6 +791,62 @@ mod tests {
         );
         token.commit_clean();
         assert!(owner.recover_qualified(complete_proof()).is_ok());
+    }
+
+    #[test]
+    fn publish_if_current_enforces_fence_capacity_and_epoch_clearing() {
+        let env = test_env();
+        let owner = ConfigurationCaptureOwner::new_startup(env.clone(), false);
+        let snap = owner.snapshot_if_available().unwrap();
+
+        let mut ids = Vec::new();
+        for _ in 0..MAX_PUBLISHED_CAPTURES {
+            let id = uuid::Uuid::new_v4();
+            owner.publish_if_current(&snap, &env, id).unwrap();
+            assert_eq!(owner.verify_published(id, &snap, &env), Ok(()));
+            ids.push(id);
+        }
+        assert_eq!(owner.published_capture_count(), MAX_PUBLISHED_CAPTURES);
+
+        // Fifth simultaneous publication exceeds MAX_PUBLISHED_CAPTURES.
+        let overflow_id = uuid::Uuid::new_v4();
+        assert_eq!(
+            owner.publish_if_current(&snap, &env, overflow_id),
+            Err(CaptureUnavailable::PublicationCapacityExceeded)
+        );
+        assert_eq!(
+            owner.verify_published(overflow_id, &snap, &env),
+            Err(CaptureUnavailable::NotPublished)
+        );
+
+        // Unpublishing one frees capacity and makes that ID NotPublished.
+        let removed = ids.pop().unwrap();
+        owner.unpublish(removed);
+        assert_eq!(owner.published_capture_count(), MAX_PUBLISHED_CAPTURES - 1);
+        assert_eq!(
+            owner.verify_published(removed, &snap, &env),
+            Err(CaptureUnavailable::NotPublished)
+        );
+        owner.publish_if_current(&snap, &env, overflow_id).unwrap();
+        assert_eq!(owner.published_capture_count(), MAX_PUBLISHED_CAPTURES);
+
+        // Starting a mutation bumps epoch and clears all prior published registrations.
+        let tok = owner.begin_mutation(MutationKind::HarnessStore);
+        assert_eq!(owner.published_capture_count(), 0);
+        assert_eq!(
+            owner.publish_if_current(&snap, &env, uuid::Uuid::new_v4()),
+            Err(CaptureUnavailable::WriterInFlight)
+        );
+        tok.commit_clean();
+
+        assert_eq!(
+            owner.verify_published(overflow_id, &snap, &env),
+            Err(CaptureUnavailable::EpochChanged)
+        );
+        assert_eq!(
+            owner.publish_if_current(&snap, &env, uuid::Uuid::new_v4()),
+            Err(CaptureUnavailable::EpochChanged)
+        );
     }
 }
 

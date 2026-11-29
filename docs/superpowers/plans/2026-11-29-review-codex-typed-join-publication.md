@@ -4,7 +4,7 @@ title: Qualify dormant Codex typed join and capture publication
 description: Bounded Stage 3 plan for the dormant Codex capture producer joining canonical leaves, five-resource custody, strict workspace/readiness reads, prequalified evidence, and race-fenced publication.
 tags: [orkworks, review, codex, capture, publication, qualification]
 status: stable
-workflow_status: active
+workflow_status: completed
 ---
 
 # Qualify dormant Codex typed join and capture publication
@@ -211,3 +211,71 @@ and `CaptureLeaseState` single-flight/`revalidate` auto-drain/post-IPC checks,
 Unix-hardened `O_NOFOLLOW | O_NONBLOCK` strict metadata reads, and 64-hex
 `workspaceId` + complete `codex_capture_leaves.rs` golden-vector schema — plus
 all 5 P2 findings and 4 nits are incorporated).
+
+## Verification evidence (`2026-11-29`, macOS 26.6.2 arm64, Rust 1.96.0)
+
+- **Dormant Stage 3 implementation:**
+  - Added cross-platform canonical leaf codec
+    `crates/orkworksd/src/taskmaster/codex_capture_leaves.rs` implementing
+    `CatalogLeafV1`, `IntegrationLeafV1`, strict RFC 4648 padded base64,
+    closed-key canonical JSON encode/decode, 128/512/640 KiB caps, and
+    domain-separated SHA-256 commitments (`compute_leaf_commitments` drops
+    transient serialized bytes immediately) with byte-for-byte parity against
+    `docs/validation/ordinary-review-configuration-leaf-vectors.json` and
+    `docs/validation/ordinary-review-configuration-leaf-components.mjs`.
+  - Added dormant typed-join producer and status revalidator
+    `crates/orkworksd/src/taskmaster/codex_capture_producer.rs` (plus targeted
+    read-only helpers in `harness/store.rs`, `harness/registry.rs`,
+    `harness/integrations/codex_fragment.rs`, `metadata.rs`,
+    `metadata/workspace_memory.rs`, `metadata/hook_observation.rs`, and atomic
+    leaf-lock publication fence `publish_if_current`/`verify_published`/`unpublish`
+    with `MAX_PUBLISHED_CAPTURES = 4` in `configuration_capture_owner.rs`).
+    Strictly dormant (`pub(crate)` only): zero HTTP routes, zero desktop UI
+    changes, zero `main.rs`/`build.rs` edits, zero preview-time probes or
+    file repairs, and zero Stage 4 activation.
+- **Stage 3 & Stage 2 qualification suite (`5/5` consecutive passes, `0` failures):**
+  - `cargo build --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd`:
+    clean (zero warnings in Stage 3 files).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd codex_capture_` (`5/5` consecutive passes, `24/24` passed each run):
+    - `codex_capture_leaves`: golden-vector byte-for-byte encode/decode/SHA-256
+      parity + negative bounds (`CatalogSizeExceeded`, `IntegrationSizeExceeded`,
+      character classes, non-canonical JSON escapes, duplicate keys, Windows
+      path rules).
+    - `codex_capture_producer`: non-`macos_arm64` / non-`codex` pre-I/O
+      denials, unsorted `["codex", "claude-code"]` UTF-8 sorting, zero-probe
+      sentinel executable never spawned, non-retention/non-leakage `Debug`,
+      complete pre-capture denial matrix (missing/corrupt/symlink/FIFO/`Busy`
+      `workspace.json` & `codex-hook-observation.json`, unknown/duplicate/inactive
+      active IDs, `CODEX_HOME`/`HOME`/packaged-root/symlink/trailing-slash/developer-checkout
+      denials, non-stock unrelated-harness override, missing/mismatched
+      prequalified evidence, `MAX_PUBLISHED_CAPTURES = 4`, replacement/uncertain
+      owners), injected slow-read and pre-`publish_if_current` races (including
+      observed `A -> B -> A`), `status_revalidate` `Busy` single-flight +
+      concurrent `Validating { invalidated: true }` latch + post-IPC controlled
+      mutation + `StillBoundFailure` release + `DrainedOrQuarantined`
+      no-double-release + expiry, workspace `A -> B -> A` flock non-pinning
+      both while published and during in-flight `status_revalidate` IPC, panic
+      unwind `BindHandleGuard`/`ValidatingPanicGuard` lease release + unpublish,
+      and native macOS arm64 end-to-end test against the real Stage 1
+      five-resource `LeasePool` (`LeasePoolObserver`) verifying external
+      `.codex/hooks.json` and `home/.orkworks/harnesses.json` invalidation with
+      `0` leaked FDs/slots (`pool.accounting().bound == 0`,
+      `cleanup_unconfirmed == 0`, `resource_fds == 0`, `idle == 4`). Note:
+      running `--bin orkworksd` alone requires `cargo build --locked --bin orkworksd`
+      first (full `cargo test --locked` builds the binary automatically).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd configuration_capture_owner` (`5/5` consecutive passes, `16/16` passed each run, including `publish_if_current_enforces_fence_capacity_and_epoch_clearing`).
+  - `cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test codex_custody_five_resource`: `23/23` passed.
+  - `cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check`: clean.
+- **Independent current-code review (`/code-review medium`):** Completed with
+  disposition **Approve** after resolving 2 P1s (unwind-safe `BindHandleGuard`
+  and `ValidatingPanicGuard` releasing handles + unpublishing on panic, and
+  dropping strong `Arc<WorkspaceLease>` before slow worker IPC with ABA-free
+  `Weak::as_ptr` re-verification), 5 P2s (Windows `#[cfg(unix)]` test import
+  gating, `PackagedAssetRoot` canonical/symlink/trailing-slash rejection,
+  `LeasePoolObserver` `MacosArm64` arch guard + exact stock template args +
+  `MAX_ARG_BYTES`, `invalidate_and_release` latch-before-unpublish ordering,
+  and `O_NONBLOCK` root dir open + post-read `is_editing()` recheck), and 4
+  nits.
+- **Docs & repository checks:** `pnpm --dir docs docs:check`,
+  `pnpm --dir docs docs:build`, `git diff --check`, `bash scripts/doc-check.sh`,
+  and `bash .claude/hooks/worktree-check.sh --local-only` all passed.
