@@ -284,6 +284,13 @@ to the live terminal focuses it without sending any input or answering the
 prompt. Published installers may not include this overview or wait-reason
 display yet.
 
+In current source builds, you can also override a live session's status from
+**Details → Session info → Status override** (choosing **Working**, **Idle**,
+**Needs you**, **Blocked**, or **Failed**). Your manual status takes priority
+over automatic Peon and coding-tool status updates until you choose **Restore
+automatic** (or **Automatic (observed)**) or the session ends. Published
+installers may not include manual status overrides yet.
+
 ## Get alerted when a session needs you
 
 In current source builds, a new **Needs You** wait shows an **Open session**

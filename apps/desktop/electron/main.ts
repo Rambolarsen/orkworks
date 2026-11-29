@@ -7,6 +7,10 @@ import { SkillInstaller, findApm, inspectApm, apmExecutablePath } from "./skillI
 import { realpath } from "node:fs/promises";
 import { readGitChanges, validateGitChangesRequest } from "./gitChanges";
 import { requestSessionTitle, validateSessionTitleRequest } from "./sessionTitle";
+import {
+  requestSessionAttentionOverride,
+  validateSessionAttentionOverrideRequest,
+} from "./sessionAttentionOverride";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, shell } from "electron";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "child_process";
@@ -949,6 +953,11 @@ app.whenReady().then(async () => {
     validateSessionTitleRequest(request);
     return runtime.runReady(({ port, token, signal }) =>
       requestSessionTitle(sidecarUrl(port), request, token, fetch, signal));
+  });
+  ipcMain.handle("session-attention-override", async (_event, request: unknown) => {
+    validateSessionAttentionOverrideRequest(request);
+    return runtime.runReady(({ port, token, signal }) =>
+      requestSessionAttentionOverride(sidecarUrl(port), request, token, fetch, signal));
   });
   ipcMain.handle("prepare-startup-bug-report", async (_event, sessionId: unknown) => {
     let rawVersion: unknown = null;

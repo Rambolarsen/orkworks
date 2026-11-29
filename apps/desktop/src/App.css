@@ -2302,6 +2302,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   gap: var(--space-4);
 }
 
+.session-status-override { margin-bottom: 12px; }
+.session-status-override-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.session-status-override select { min-width: 0; flex: 1; }
 .session-title-editor { margin-bottom: 14px; }
 .session-title-current { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .session-title-current span { min-width: 0; flex: 1; }

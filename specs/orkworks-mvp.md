@@ -467,6 +467,26 @@ Approval** / **Needs you · Question** in Details, or generic **Needs you** when
 absent) with a direct, read-only route to the live terminal that never sends
 input to the PTY.
 
+### Manual live status override
+
+Users can manually override a live session's attention state through the
+desktop-authorized `POST /sessions/:id/attention-override` route
+([#473](https://github.com/Rambolarsen/orkworks/issues/473)):
+
+- Supported manual states are `working`, `idle`, `needs_you`, `blocked`, and
+  `failed`; capacity (`capped`) remains system-projected and cannot be forged
+  via override.
+- Setting an override persists `attentionSource: "user"` (`attentionOrigin:
+  "user"`, `attentionConfidence: 1.0`), clears any stale `attentionReason` or
+  Peon question fields, preserves descriptive metadata and activity timestamps,
+  and outranks subsequent Peon, hook, process, and terminal-status attention
+  writes under the source-priority order until the user restores automatic
+  observation or the session ends.
+- Restoring automatic observation (`action: "automatic"`) clears user attention
+  ownership on that live session so automatic observers resume, while acting as
+  a no-op if the session is already automatic.
+- Dead, ending, or remembered sessions reject status overrides (`409 Conflict`).
+
 ### Deterministic harness-supplied signals
 
 Session titles describe a stable task topic, separately from activity summaries.

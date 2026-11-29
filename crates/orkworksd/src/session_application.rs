@@ -561,7 +561,9 @@ fn refresh_rollup_parent_projection(
 // stale snapshot.
 static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod attention_override;
 pub(crate) mod sql_writes;
+pub(crate) use attention_override::{AttentionOverrideAction, ManualAttention};
 mod titles;
 pub(crate) use titles::TitleAction;
 

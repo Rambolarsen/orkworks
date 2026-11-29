@@ -292,6 +292,21 @@ impl AttentionMirrorOptions {
             attention_reason,
         }
     }
+
+    /// Mirrors a committed desktop-authorized user attention override or
+    /// restoration to automatic observation.
+    pub(crate) const fn user_override() -> Self {
+        Self {
+            record_accepted_write: true,
+            clear_question_fields: true,
+            provenance: ProvenanceSync::AttentionOnly,
+            sync_metadata_source: false,
+            invalidate_native_approval: true,
+            clear_pending_work_signal: true,
+            prompt_kind: PromptKindSync::Set(None),
+            attention_reason: None,
+        }
+    }
 }
 
 fn sync_interactive_activity_from_metadata(

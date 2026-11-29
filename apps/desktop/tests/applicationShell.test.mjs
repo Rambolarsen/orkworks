@@ -652,6 +652,64 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-bug-report-copy-error]")?.textContent.includes("Could not copy automatically")');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'session-attention-override') {
+        await click('details');
+        await waitFor('document.querySelector(".session-info summary")');
+        await evaluate('document.querySelector(".session-info").open = true');
+        await waitFor('document.querySelector("[data-status-override-select]")');
+        assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'automatic');
+        assert.equal(await evaluate('!!document.querySelector("[data-status-override-restore]")'), false);
+
+        // Set manual override to Blocked.
+        await evaluate(`
+          const select = document.querySelector("[data-status-override-select]");
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "blocked");
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        `);
+        await waitFor('fixture.attentionOverrideRequests.length === 1');
+        assert.deepEqual(await evaluate('fixture.attentionOverrideRequests[0]'), {
+          sessionId: 'coding',
+          workspaceIdentity: '/tmp/test',
+          action: 'set',
+          attention: 'blocked',
+        });
+        await waitFor('document.querySelector("[data-status-override-restore]")');
+        assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'blocked');
+
+        // Usage-limit Capped takes precedence over the badge without dropping the saved manual selection or attributing Capped to User.
+        await evaluate('fixture.setSessionOverrides({ coding: { attention: "capped", observedStatus: "blocked", attentionSource: "user", atUsageLimit: true } })');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.includes("Capped")');
+        assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'blocked');
+        assert.equal(await evaluate('!!document.querySelector("[data-status-override-restore]")'), true);
+        assert.match(await evaluate('document.querySelector("[data-session-status-override] .session-title-help").textContent'), /Usage-limit Capped takes precedence/);
+        assert.equal(await evaluate('Array.from(document.querySelectorAll(".source-badge")).some(el => el.textContent.includes("User"))'), false);
+
+        // Restore automatic observation.
+        await evaluate('document.querySelector("[data-status-override-restore]").click()');
+        await waitFor('fixture.attentionOverrideRequests.length === 2');
+        assert.deepEqual(await evaluate('fixture.attentionOverrideRequests[1]'), {
+          sessionId: 'coding',
+          workspaceIdentity: '/tmp/test',
+          action: 'automatic',
+        });
+        await waitFor('!document.querySelector("[data-status-override-restore]")');
+        assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'automatic');
+
+        // Error surfaces inline and reverts select.
+        await evaluate(`
+          fixture.failAttentionOverride = true;
+          const select = document.querySelector("[data-status-override-select]");
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "failed");
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        `);
+        await waitFor('document.querySelector("[data-session-status-override] [role=alert]")?.textContent.includes("Could not update status")');
+        assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'automatic');
+
+        // Dead/remembered sessions omit the manual status override control.
+        await evaluate('fixture.setSessionOverrides({ coding: { lifecycle: "dead", lifecyclePhase: "ended", status: "ended", memoryState: "remembered" } })');
+        await waitFor('!document.querySelector("[data-session-status-override]")');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'session-attention-reason') {
         await evaluate(`
           fixture.setSessionOverrides({
@@ -3746,7 +3804,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -3826,6 +3884,8 @@ if (process.versions.electron) {
           window.orkworks.openSessionApp=async(...args)=>{if(fixture.nativeFailure)throw new Error('App refused');fixture.nativeOpened.push(args)};
           fixture.titleRequests=[];
           window.orkworks.sessionTitle=async request=>{fixture.titleRequests.push(request);if(fixture.deferTitle)await new Promise(resolve=>fixture.finishTitle=resolve);if(fixture.failTitle)throw new Error('Could not confirm title');return {title:request.action==='automatic'?'Automatic login topic':request.title,automatic:request.action!=='set'}};
+          fixture.attentionOverrideRequests=[];
+          window.orkworks.sessionAttentionOverride=async request=>{fixture.attentionOverrideRequests.push(request);if(fixture.failAttentionOverride)throw new Error('Could not update status');const attention=request.action==='set'?request.attention:null;fixture.setSessionOverrides({[request.sessionId]:{attention:attention??'idle',attentionSource:request.action==='set'?'user':'unknown'}});return {attention,automatic:request.action!=='set'}};
           window.orkworks.pinWorkspacePath=async path=>{
             fixture.pins++;
             if(fixture.deferWorkspacePin)await new Promise(resolve=>{fixture.finishWorkspacePin=resolve;});
@@ -4186,7 +4246,7 @@ if (process.versions.electron) {
               navigation={{
                 centralSurface:reviewing ? {kind:"review",sessionId:activeSessionId,artifactId:"plan"} : {kind:"terminal",sessionId:activeSessionId},
                 inspector,
-                visibleSubjectId:['resume-session','session-title','session-menu','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
+                visibleSubjectId:['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
                 onInspect:setInspector,
                 onRegisterCommand,
               }}
@@ -4228,7 +4288,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 
