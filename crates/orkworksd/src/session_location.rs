@@ -171,17 +171,44 @@ pub(crate) fn effective_directory(
     state: &crate::AppState,
     info: &crate::session_types::SessionInfo,
 ) -> Result<(PathBuf, GitLocationSource), String> {
+    effective_directory_with_probe(state, info, crate::procfs::live_cwds)
+}
+
+fn effective_directory_with_probe(
+    state: &crate::AppState,
+    info: &crate::session_types::SessionInfo,
+    live_cwds: impl FnOnce(&[u32]) -> std::collections::HashMap<u32, String>,
+) -> Result<(PathBuf, GitLocationSource), String> {
     if let Some(binding) = &info.worktree_binding {
         return binding
             .validate()
             .map(|root| (root, crate::session_location::GitLocationSource::Agent))
             .map_err(str::to_owned);
     }
+    let reported_cwd: std::collections::HashMap<String, String> = state
+        .peon
+        .reported_cwd
+        .read()
+        .unwrap()
+        .get(&info.id)
+        .cloned()
+        .into_iter()
+        .map(|cwd| (info.id.clone(), cwd))
+        .collect();
+    let session_pids: std::collections::HashMap<String, u32> = state
+        .session_pids
+        .lock()
+        .unwrap()
+        .get(&info.id)
+        .copied()
+        .into_iter()
+        .map(|pid| (info.id.clone(), pid))
+        .collect();
     let cwds = crate::session_view::resolve_effective_locations(
         std::slice::from_ref(info),
-        &state.peon.reported_cwd.read().unwrap(),
-        &state.session_pids.lock().unwrap(),
-        crate::procfs::live_cwds,
+        &reported_cwd,
+        &session_pids,
+        live_cwds,
     );
     let (cwd, source) = cwds.get(&info.id).ok_or("Session directory unavailable.")?;
     Ok((PathBuf::from(cwd), *source))
@@ -210,3 +237,48 @@ fn git_changes_root(cwd: &std::path::Path) -> Result<PathBuf, String> {
 
 #[cfg(all(test, unix))]
 mod lifecycle_tests;
+
+#[cfg(test)]
+mod lock_order_tests {
+    use super::*;
+
+    #[test]
+    fn effective_directory_releases_tracking_locks_before_procfs_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let mut meta = crate::test_support::test_session_metadata(
+            "lock-order-session",
+            "Lock order",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        let info = crate::session_types::SessionInfo::baseline_from_metadata(&meta);
+        state
+            .session_pids
+            .lock()
+            .unwrap()
+            .insert(info.id.clone(), 4242);
+
+        let probed_dir = dir.path().canonicalize().unwrap().display().to_string();
+        let (cwd, source) = effective_directory_with_probe(&state, &info, |pids| {
+            assert_eq!(pids, &[4242]);
+            assert!(
+                state.peon.reported_cwd.try_write().is_ok(),
+                "peon.reported_cwd must not be held across procfs probing or session_pids locking"
+            );
+            assert!(
+                state.session_pids.try_lock().is_ok(),
+                "session_pids must not be held across procfs probing"
+            );
+            std::collections::HashMap::from([(4242, probed_dir.clone())])
+        })
+        .unwrap();
+
+        assert_eq!(cwd, PathBuf::from(&probed_dir));
+        assert_eq!(source, GitLocationSource::Process);
+    }
+}

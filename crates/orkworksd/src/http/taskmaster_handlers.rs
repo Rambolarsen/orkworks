@@ -187,14 +187,6 @@ fn verify_record_view(view: View, state: &Arc<AppState>, id: &str) -> Result<(),
     Ok(())
 }
 
-// Reject an unsupported record before rate accounting, recovery or mutation.
-// The application repeats the view guard on the record selected under its lock.
-fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<View, Response> {
-    let view = View::parse(headers)?;
-    verify_record_view(view, state, id)?;
-    Ok(view)
-}
-
 pub(crate) async fn report_completion_packet(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -207,10 +199,19 @@ pub(crate) async fn report_completion_packet(
     let Some(session_id) = workflow_report_session_for_token(token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
+    let check_state = state.clone();
+    let check_id = id.clone();
+    match tokio::task::spawn_blocking(move || verify_record_view(view, &check_state, &check_id))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
@@ -226,10 +227,16 @@ pub(crate) async fn report_completion_packet(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    match view
-        .application(state)
-        .report_completion_packet(&id, &session_id, packet)
+    let result = match tokio::task::spawn_blocking(move || {
+        view.application(state)
+            .report_completion_packet(&id, &session_id, packet)
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationPacketError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -417,10 +424,15 @@ pub(crate) async fn assess_workflow(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    let response =
-        crate::taskmaster::assessment::schedule(state, runtime.root_path().to_path_buf());
-    view.json(response)
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::assessment::schedule(state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(response) => view.json(response),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[derive(Serialize)]
@@ -513,7 +525,7 @@ pub(crate) async fn dismiss_recommendation(
     headers: HeaderMap,
     body: Option<Json<DismissRequest>>,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
@@ -523,7 +535,19 @@ pub(crate) async fn dismiss_recommendation(
     {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    match view.application(state).dismiss_recommendation(&id) {
+    let result = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &state, &id) {
+            return Err(response);
+        }
+        Ok(view.application(state).dismiss_recommendation(&id))
+    })
+    .await
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationDismissError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -544,7 +568,7 @@ pub(crate) async fn accept_recommendation(
     headers: HeaderMap,
     Json(request): Json<AcceptRequest>,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
@@ -555,16 +579,37 @@ pub(crate) async fn accept_recommendation(
     {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    let recommendation = match view.application(state.clone()).get_recommendation(&id) {
-        Ok(Some(recommendation)) => recommendation,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(RecommendationQueryError::Conflict) => return StatusCode::CONFLICT.into_response(),
-        Err(RecommendationQueryError::Store(error)) => return store_error(error),
+    let query_state = state.clone();
+    let query_id = id.clone();
+    let recommendation = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &query_state, &query_id) {
+            return Err(response);
+        }
+        Ok(view.application(query_state).get_recommendation(&query_id))
+    })
+    .await
+    {
+        Ok(Ok(Ok(Some(recommendation)))) => recommendation,
+        Ok(Ok(Ok(None))) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Ok(Err(RecommendationQueryError::Conflict))) => {
+            return StatusCode::CONFLICT.into_response();
+        }
+        Ok(Ok(Err(RecommendationQueryError::Store(error)))) => return store_error(error),
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let application = view.application(state);
     match recommendation.recommendation_type {
         RecommendationType::Cleanup if request.session_id.is_none() => {
-            match application.accept_cleanup_recommendation(&id) {
+            let result = match tokio::task::spawn_blocking(move || {
+                application.accept_cleanup_recommendation(&id)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            match result {
                 Ok(Some((card, skipped))) => view.json(CleanupAcceptResponse {
                     recommendation: card,
                     skipped,
@@ -609,10 +654,19 @@ pub(crate) async fn complete_recommendation(
     let Some(session_id) = workflow_report_session_for_token(token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
+    let check_state = state.clone();
+    let check_id = id.clone();
+    match tokio::task::spawn_blocking(move || verify_record_view(view, &check_state, &check_id))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
@@ -644,12 +698,20 @@ pub(crate) async fn complete_recommendation(
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
 
-    match view.application(state).complete_recommendation_with_packet(
-        &id,
-        &session_id,
-        summary,
-        packet_mutation,
-    ) {
+    let result = match tokio::task::spawn_blocking(move || {
+        view.application(state).complete_recommendation_with_packet(
+            &id,
+            &session_id,
+            summary,
+            packet_mutation,
+        )
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationCompleteError::Conflict) => StatusCode::CONFLICT.into_response(),

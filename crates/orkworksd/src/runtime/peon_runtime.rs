@@ -1336,8 +1336,12 @@ where
             #[cfg(test)]
             || {},
         ) {
-            crate::session_application::SessionApplication::new(state.clone())
-                .apply_idle_timeout(&id, Some(generation));
+            let idle_state = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(idle_state)
+                    .apply_idle_timeout(&id, Some(generation));
+            })
+            .await;
         }
     }
 }

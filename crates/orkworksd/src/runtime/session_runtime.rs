@@ -2175,6 +2175,7 @@ impl NativeObserverControl {
             #[cfg(test)]
             let mut was_paused = false;
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! { biased;
                     _ = stop_rx.changed() => break,
@@ -3338,6 +3339,7 @@ async fn run_session_runtime(
         let report_token_for_driver = report_token.clone();
         let mut codex_report_interval =
             tokio::time::interval(std::time::Duration::from_millis(100));
+        codex_report_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut writer = Some(writer);
         let mut pending_write: Option<PendingPtyWrite> = None;
         let mut pending_commands = VecDeque::from(pending_commands);
@@ -3508,10 +3510,20 @@ async fn run_session_runtime(
                             if initial_editor.as_ref().is_some_and(|initial| !initial.pending()) {
                                 let initial = initial_editor.take().expect("completed initial prompt");
                                 if !kill_requested && !*kill_rx.borrow() && child_exit.is_none() {
-                                    complete_initial_editor_prompt(
-                                        &driver_state, &driver_id, run_generation, initial,
-                                        tokio::time::Instant::now(), startup_grace_ends_at,
-                                    );
+                                    let state = driver_state.clone();
+                                    let id = driver_id.clone();
+                                    let now = tokio::time::Instant::now();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        complete_initial_editor_prompt(
+                                            &state,
+                                            &id,
+                                            run_generation,
+                                            initial,
+                                            now,
+                                            startup_grace_ends_at,
+                                        );
+                                    })
+                                    .await;
                                 }
                             }
                         }
@@ -3635,9 +3647,19 @@ async fn run_session_runtime(
                     match event {
                         DriverEvent::Output(data) => {
                             if let Some(reader) = &mut terminal_status_reader {
-                                for status in reader.feed(&data) {
-                                    crate::session_application::SessionApplication::new(driver_state.clone())
-                                        .apply_terminal_status(&driver_id, run_generation, status);
+                                let statuses: Vec<_> = reader.feed(&data).into_iter().collect();
+                                if !statuses.is_empty() {
+                                    let state = driver_state.clone();
+                                    let id = driver_id.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let app = crate::session_application::SessionApplication::new(
+                                            state,
+                                        );
+                                        for status in statuses {
+                                            app.apply_terminal_status(&id, run_generation, status);
+                                        }
+                                    })
+                                    .await;
                                 }
                             }
                             if let Some(initial) = &mut initial_editor {
@@ -3747,21 +3769,27 @@ async fn run_session_runtime(
                                 .iter()
                                 .find_map(|line| plan_handoff::printed_plan_path(line.text()))
                             {
-                                crate::session_application::SessionApplication::new(
-                                    driver_state.clone(),
-                                )
-                                .persist_printed_plan_fallback(&driver_id, &plan_path);
+                                let state = driver_state.clone();
+                                let id = driver_id.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::session_application::SessionApplication::new(state)
+                                        .persist_printed_plan_fallback(&id, &plan_path);
+                                })
+                                .await;
                             }
 
                             if promoted_working {
-                                crate::session_application::SessionApplication::new(
-                                    driver_state.clone(),
-                                )
-                                .persist_process_transition(
-                                    &driver_id,
-                                    Some(run_generation),
-                                    ProcessTransition::CommittedWorking,
-                                );
+                                let state = driver_state.clone();
+                                let id = driver_id.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::session_application::SessionApplication::new(state)
+                                        .persist_process_transition(
+                                            &id,
+                                            Some(run_generation),
+                                            ProcessTransition::CommittedWorking,
+                                        );
+                                })
+                                .await;
                             }
 
                             if !raw_persist_lines.is_empty() {

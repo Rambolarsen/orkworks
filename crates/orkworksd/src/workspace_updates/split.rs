@@ -551,6 +551,7 @@ pub(super) async fn run(
     let mut baseline: Option<Arc<Display>> = None;
     let mut sequence = 0_u64;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await;
     loop {
         if baseline.is_none() && !owner.current(&state) {

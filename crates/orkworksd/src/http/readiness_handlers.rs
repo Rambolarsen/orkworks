@@ -23,11 +23,15 @@ pub(crate) async fn assess(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    view.json(crate::taskmaster::readiness::schedule(
-        state,
-        runtime.root_path().to_path_buf(),
-    ))
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::readiness::schedule(state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 pub(crate) async fn assess_and_suggest(
     State(state): State<Arc<crate::AppState>>,
@@ -45,11 +49,15 @@ pub(crate) async fn assess_and_suggest(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    view.json(crate::taskmaster::readiness::schedule_combined(
-        state,
-        runtime.root_path().to_path_buf(),
-    ))
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::readiness::schedule_combined(state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 pub(crate) async fn get_status(
     State(state): State<Arc<crate::AppState>>,
@@ -63,11 +71,15 @@ pub(crate) async fn get_status(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    view.json(crate::taskmaster::readiness::status(
-        &state,
-        runtime.root_path().to_path_buf(),
-    ))
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::readiness::status(&state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 #[cfg(test)]
 mod tests {

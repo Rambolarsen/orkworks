@@ -350,11 +350,13 @@ async fn run(mut socket: WebSocket, state: Arc<AppState>, workspace: String, roo
     let mut sequence = 0_u64;
     let mut consumed = Revisions::default();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await;
     let mut reconcile = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(30),
         Duration::from_secs(30),
     );
+    reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_projection = tokio::time::Instant::now();
     let mut full = true;
     loop {

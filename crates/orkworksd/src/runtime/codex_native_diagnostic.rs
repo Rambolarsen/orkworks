@@ -107,6 +107,7 @@ async fn bridge(
     let mut last_size = None;
     let mut next_metrics = Instant::now();
     let mut interval = tokio::time::interval(Duration::from_millis(20));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if Instant::now() >= deadline {
             return Exit::Deadline;

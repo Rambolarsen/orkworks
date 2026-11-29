@@ -219,9 +219,13 @@ async fn set_workspace_inner(
 ) -> Response {
     let display_path = req.path.clone();
     let requested_path = PathBuf::from(&req.path);
-    let identity = match WorkspaceIdentity::resolve(&requested_path) {
-        Ok(identity) => identity,
-        Err(error) => {
+    let identity = match tokio::task::spawn_blocking(move || {
+        WorkspaceIdentity::resolve(&requested_path)
+    })
+    .await
+    {
+        Ok(Ok(identity)) => identity,
+        Ok(Err(error)) => {
             tracing::warn!(path = %req.path, %error, "workspace identity could not be resolved");
             return (
                 axum::http::StatusCode::BAD_REQUEST,
@@ -229,6 +233,7 @@ async fn set_workspace_inner(
             )
                 .into_response();
         }
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     after_identity_validation();
     if identity.canonical_path().to_string_lossy() != req.workspace_identity {
@@ -240,7 +245,15 @@ async fn set_workspace_inner(
     }
     // The application owns projection admission for every caller; do not
     // reenter that non-reentrant mutex at the HTTP boundary.
-    let open_result = SessionApplication::new(state.clone()).open_workspace_with_identity(identity);
+    let open_state = state.clone();
+    let open_result = match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(open_state).open_workspace_with_identity(identity)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
     match open_result {
         Ok(snapshot) => {
             let cleanup_keys = snapshot.integration_cleanup_keys.clone();
@@ -290,10 +303,16 @@ pub(crate) async fn set_active_session(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActiveSessionRequest>,
 ) -> impl IntoResponse {
-    match SessionApplication::new(state).set_active_session(&req.session_id) {
-        Ok(()) => axum::http::StatusCode::OK,
-        Err(crate::session_application::SessionError::Conflict) => axum::http::StatusCode::CONFLICT,
-        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+    match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).set_active_session(&req.session_id)
+    })
+    .await
+    {
+        Ok(Ok(())) => axum::http::StatusCode::OK,
+        Ok(Err(crate::session_application::SessionError::Conflict)) => {
+            axum::http::StatusCode::CONFLICT
+        }
+        Ok(Err(_)) | Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -326,20 +345,28 @@ pub(crate) async fn set_active_harnesses(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActiveHarnessesRequest>,
 ) -> impl IntoResponse {
-    match SessionApplication::new(state.clone())
-        .set_active_harnesses_at(req.active_harness_ids, req.expected_active_harness_revision)
+    let app_state = state.clone();
+    match tokio::task::spawn_blocking(move || {
+        let result = SessionApplication::new(app_state.clone())
+            .set_active_harnesses_at(req.active_harness_ids, req.expected_active_harness_revision);
+        match result {
+            Ok(memory) => Json(ActiveHarnessesResponse {
+                active_harness_ids: memory.active_harness_ids,
+                active_harness_revision: memory.active_harness_revision,
+            })
+            .into_response(),
+            Err(crate::session_application::SessionError::Conflict) => {
+                active_harness_revision_conflict_response(&app_state)
+            }
+            Err(crate::session_application::SessionError::BadRequest(message)) => {
+                (axum::http::StatusCode::BAD_REQUEST, message).into_response()
+            }
+            Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    })
+    .await
     {
-        Ok(memory) => Json(ActiveHarnessesResponse {
-            active_harness_ids: memory.active_harness_ids,
-            active_harness_revision: memory.active_harness_revision,
-        })
-        .into_response(),
-        Err(crate::session_application::SessionError::Conflict) => {
-            active_harness_revision_conflict_response(&state)
-        }
-        Err(crate::session_application::SessionError::BadRequest(message)) => {
-            (axum::http::StatusCode::BAD_REQUEST, message).into_response()
-        }
+        Ok(response) => response,
         Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -499,31 +526,43 @@ pub(crate) async fn report_attention_route(
         ) else {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         };
-        let application = SessionApplication::new(state.clone());
-        return application
-            .report_prompt_attention(crate::session_application::PromptAttentionRequest {
-                id: &id,
-                source: &source,
-                event: Some(&event),
-                notification_type: raw.notification_type.as_deref(),
-                native_session_id: &harness_session_id,
-                status: &raw.status,
-                generation: Some(&prompt_hook_generation),
-                observed_at: raw.observed_at.as_deref(),
-                cwd: raw.cwd.as_deref(),
-                token: bearer_token(&headers),
-            })
-            .map(|_| axum::http::StatusCode::OK.into_response())
-            .or_else(|error| match error {
-                crate::session_application::SessionError::Accepted => {
-                    if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
-                        application.commit_prompt_identity_reset(&id);
+        let token = bearer_token(&headers).map(str::to_owned);
+        let notification_type = raw.notification_type;
+        let status = raw.status;
+        let observed_at = raw.observed_at;
+        let cwd = raw.cwd;
+        return match tokio::task::spawn_blocking(move || {
+            let application = SessionApplication::new(state);
+            application
+                .report_prompt_attention(crate::session_application::PromptAttentionRequest {
+                    id: &id,
+                    source: &source,
+                    event: Some(&event),
+                    notification_type: notification_type.as_deref(),
+                    native_session_id: &harness_session_id,
+                    status: &status,
+                    generation: Some(&prompt_hook_generation),
+                    observed_at: observed_at.as_deref(),
+                    cwd: cwd.as_deref(),
+                    token: token.as_deref(),
+                })
+                .map(|_| axum::http::StatusCode::OK.into_response())
+                .or_else(|error| match error {
+                    crate::session_application::SessionError::Accepted => {
+                        if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
+                            application.commit_prompt_identity_reset(&id);
+                        }
+                        Ok(axum::http::StatusCode::ACCEPTED.into_response())
                     }
-                    Ok(axum::http::StatusCode::ACCEPTED.into_response())
-                }
-                error => Err(error),
-            })
-            .unwrap_or_else(application_error_response);
+                    error => Err(error),
+                })
+                .unwrap_or_else(application_error_response)
+        })
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
     }
     let request = AttentionReportRequest {
         status: raw.status,

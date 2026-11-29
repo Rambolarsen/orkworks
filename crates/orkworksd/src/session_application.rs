@@ -3938,10 +3938,12 @@ impl SessionApplication {
                     }
                 }
             }
-            let git_context = git::detect(&path);
-            // Preserve the former HTTP admission fence through ordinary recovery.
+            // Preserve the former HTTP admission fence through ordinary recovery,
+            // then drop projection admission and retired workspace leases before
+            // the bounded git scan subprocess runs.
             drop(projection);
             drop(retired);
+            let git_context = git::detect(&path);
             Ok(WorkspaceSnapshot {
                 canonical_path: path.display().to_string(),
                 repo_root: git_context.repo_root,
