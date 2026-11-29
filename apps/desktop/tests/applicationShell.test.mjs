@@ -3672,7 +3672,9 @@ if (process.versions.electron) {
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(notice)}).length`), 0);
         } else if (scenario === 'terminal-copy-context-menu') {
-          await win.setContentSize(1300, 700);
+          win.setContentSize(1300, 700);
+          await waitFor('innerWidth === 1300 && innerHeight === 700');
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           await evaluate(`
             fixture.clipboardWrites = [];
