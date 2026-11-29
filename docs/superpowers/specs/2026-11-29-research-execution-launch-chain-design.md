@@ -813,3 +813,55 @@ custody/ordinary-storage qualification (including ADR 0118 / #1176 gates),
 writer/crash durability evidence, and separately approved executable
 implementation plans remain open. #1689/#1089/#610 stay open; #740 stays closed
 research. Gate 2 remains **Investigate**.
+
+## Scoped owner acceptance — 2026-11-29
+
+After PR [#2340](https://github.com/Rambolarsen/orkworks/pull/2340) merged as
+`1c3ed78850eac7a0e8db8e01fb5ba52f2fdda6ee` (reviewed head
+`99eb5c979d0b90ec0293bcac3b6794a8fbb536fd`) and the review/verification evidence
+above was presented, the owner explicitly selected **"Accept all 5 choices for
+written execution-launch-chain work only and record the acceptance appendix"**
+in response to the explicit five-choice acceptance question in the owning
+session. This accepts those five choices — positive `executing` run state in
+`ResearchRunControlV1.state` written on exact execution plan approval (and
+exact same-plan reapproval after resume while unreserved) with existing
+pre-launch-chain offline packets retained byte-identical; the two dedicated
+execution-launch source codecs (`ResearchExecutionReservationSourceV1` in
+`research_execution_reservations / TaskKey` and
+`ResearchExecutionAssignmentSourceV1` as
+`research-execution-assignment-source / ChildAssignmentIdentity`, moving the
+conditional catalog `63 → 65`, charged to `child-source-retained-bytes`, while
+reusing `research_allocations`, `research_attachments`, and the control/runtime
+families byte-unchanged); extending
+`ResearchOriginalPreparationIntentV1.authority.kind` with
+`"original-parent-research-execution-source"` inside
+`research_preparation_authorizations / P` (charged to
+`child-source-retained-bytes` under the 1 MiB ordinary joint-job ceiling) plus
+internal `commandKind = "research-execution-source-attach"` (`claim: null`) so
+ordinary schema-2 `orkworksHierarchyPreparation` remains byte-identical; the
+execution-launch invariants and explicit zero-collection/zero-expectation rule
+with terminal/pause precedence and conservative interruption capacity holding;
+and incorporating the two new names into the pre-implementation Format 7 closed
+union registry, mandatory empty-family registration, both-direction
+discovery/invalidation inventory, initializer outcome 3, and logical
+command/proof recipes — **for written execution-launch-chain work only**.
+
+This acceptance applies to this document's five choices and merged #2340. It
+selects no executable serialized command tag registry beyond internal
+`research-execution-source-attach`, no execution recovery revision, no
+direct-task skip-research path, no #741 execution role/profile qualification,
+no database, migration, runtime/native/model execution, adapter, activation, or
+implementation plan; physical/native/authority qualification remains separately
+gated (including [ADR 0118](../../adr/0118-pair-resource-assurance.md) /
+[#1176](https://github.com/Rambolarsen/orkworks/issues/1176)). Existing technical
+definitions and historical artifact bytes remain unchanged; Gate 2 remains
+**Investigate**. A bounded offline execution-launch component packet in
+`docs/validation/` may now follow in a separate session under this acceptance,
+explicitly labeling auth, transport, grant, native, and capability facts as
+supplied and unqualified.
+
+Verification for this acceptance record: Node 22 docs validation and VitePress
+build/dead links, append-only appendix and audit addition, no accepted
+technical definition changed, no prior artifact bytes touched, and
+diff/doc/worktree close-out checks. #1689/#1089/#610 stay open; #740 stays
+closed research.
