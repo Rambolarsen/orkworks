@@ -530,9 +530,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       setResolvedTheme(resolved.resolvedTheme);
       setAppearanceSaveStatus("Saved");
     } catch {
-      const fallback = normalizeAppearanceSettings(savedSettingsRef.current.appearance);
       const authoritative = window.orkworks.getInitialAppearance?.();
       const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+      const fallback = authoritative
+        ? normalizeAppearanceSettings(authoritative)
+        : normalizeAppearanceSettings(savedSettingsRef.current.appearance);
       const resolvedFallback = authoritative
         ? { ...fallback, resolvedTheme: authoritative.resolvedTheme }
         : resolveAppearance(fallback, osPrefersDark);
@@ -542,6 +544,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         applyAppearance(resolvedFallback);
       }
       if (!request.isCurrent()) return;
+      if (authoritative) {
+        request.commit(() => mergeSavedSettings({ appearance: clone(fallback) }));
+      }
       setAppearanceSettings(fallback);
       setResolvedTheme(resolvedFallback.resolvedTheme);
       setAppearanceSaveStatus("Appearance settings could not be saved.");

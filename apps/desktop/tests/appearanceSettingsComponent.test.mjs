@@ -30,7 +30,7 @@ function text(tree) {
   return tree == null || typeof tree === "boolean" ? "" : String(tree);
 }
 
-async function createAppearanceModalFixture(t, { initialAppearance, saveAppearanceImpl, osPrefersDark = true } = {}) {
+async function createAppearanceModalFixture(t, { initialAppearance, saveAppearanceImpl, getInitialAppearanceImpl, osPrefersDark = true } = {}) {
   const savedPayloads = [];
   const onSavedCalls = [];
   const rootProps = new Map();
@@ -49,6 +49,7 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     removeEventListener() {},
     matchMedia: () => ({ matches: osPrefersDark }),
     orkworks: {
+      ...(getInitialAppearanceImpl ? { getInitialAppearance: getInitialAppearanceImpl } : {}),
       saveAppearance: async (next) => {
         savedPayloads.push(next);
         if (saveAppearanceImpl) return saveAppearanceImpl(next);
@@ -266,6 +267,55 @@ test("closing Settings while an appearance save is in flight still rolls back DO
     view.fakeRoot.dataset.palette,
     "primer",
     "global DOM palette must roll back even if the modal closed before save rejection",
+  );
+  assert.equal(view.fakeRoot.dataset.theme, "dark");
+});
+
+test("save failure after an earlier persisted save restores the complete authoritative appearance", async (t) => {
+  let authoritative = {
+    mode: "dark",
+    palette: "phosphor",
+    terminalFollowsLightMode: false,
+    resolvedTheme: "dark",
+  };
+  const pending = [];
+  const view = await createAppearanceModalFixture(t, {
+    initialAppearance: { mode: "dark", palette: "phosphor", terminalFollowsLightMode: false },
+    getInitialAppearanceImpl: () => ({ ...authoritative }),
+    saveAppearanceImpl: (next) => new Promise((resolve, reject) => {
+      pending.push({ next, resolve, reject });
+    }),
+  });
+
+  // Two changes queued before closing Settings: Phosphor -> Primer -> Nord.
+  view.paletteCard("primer").props.onClick();
+  view.paletteCard("nord").props.onClick();
+  assert.equal(view.fakeRoot.dataset.palette, "nord");
+
+  const closeButton = view.allNodes().find((el) => el.props?.["aria-label"] === "Close settings");
+  assert.ok(closeButton, "expected Close settings button");
+  closeButton.props.onClick();
+
+  // First save (Primer) succeeds in main and updates authoritative appearance.
+  authoritative = { ...pending[0].next, resolvedTheme: "dark" };
+  pending[0].resolve({
+    ok: true,
+    settings: { appearance: pending[0].next },
+    resolved: { ...authoritative },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Second save (Nord) fails: renderer must roll back to Primer (authoritative), not stale Phosphor.
+  pending[1].reject(new Error("disk write failed"));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(
+    view.fakeRoot.dataset.palette,
+    "primer",
+    "rollback must use the complete authoritative appearance rather than stale savedSettingsRef",
   );
   assert.equal(view.fakeRoot.dataset.theme, "dark");
 });
