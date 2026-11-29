@@ -403,3 +403,5 @@ Dated design records; these do not establish current product behavior.
 - [Synthetic reader progress and buffer reuse](2026-11-27-reader-diagnostic-contract-design.md) — Proposed bounded diagnostic framing, timeout retention and paired buffer evidence on owned fixtures only; implementation acceptance required, no qualification allowance.
 
 - [Within-root reader diagnostic proposal](2026-11-28-within-root-reader-diagnostics-design.md) — Sparse MSVC checkpoints in an isolated wire domain; no renewed execution allowance.
+
+- [Research execution launch chain and preparation ownership](2026-11-29-research-execution-launch-chain-design.md) — Proposed execution-child launch chain from approved execution plan and volatile PlanExecutionGrant to running execution child, with execution reservation/assignment codecs, proof-owned ordinary attachment dispatch, and Format 7 catalog alignment; scoped choices pending.

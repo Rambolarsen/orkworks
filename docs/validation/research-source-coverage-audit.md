@@ -320,3 +320,30 @@ codec, no component packet, no migration, probe budget, adapter or activation
 follows; the pair-resource-assurance owner decision remains separate. Gate 2
 remains **Investigate**. #1689/#1089/#610 stay open; #740 stays closed
 research.
+
+## Execution launch chain proposal — 2026-11-29
+
+The [written execution launch chain proposal](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md)
+bridges the accepted execution proposal/approval contract and volatile
+`PlanExecutionGrant` to the running execution child consumed by the accepted
+execution terminal-completion contract. It proposes adding `executing` as a
+positive `ResearchRunControlV1.state` writer on exact execution approval,
+two dedicated execution-launch source codecs
+(`ResearchExecutionReservationSourceV1` in `research_execution_reservations`
+and `ResearchExecutionAssignmentSourceV1` as
+`research-execution-assignment-source`, moving the conditional catalog 63 → 65
+inside the pre-implementation Format 7 union registry while reusing
+`research_allocations` and `research_attachments` byte-unchanged), a closed
+`authority.kind` extension inside `research_preparation_authorizations` with
+internal `commandKind = "research-execution-source-attach"` keeping ordinary
+schema-2 `orkworksHierarchyPreparation` byte-identical, explicit zero
+collection/expectation ownership for execution tasks, and distinct durable
+reservation/allocation/attachment/spawn phases preserving run-wide derived
+capacity and conservative interruption fencing.
+
+Its five choices remain proposed for scoped written acceptance; no component
+packet, executable command tag registry, execution recovery revision, direct
+skip-research path, #741 execution role/profile qualification, physical/native/
+authority qualification, migration or activation follows. Earlier technical
+audit statements and validation artifact bytes remain unchanged. Gate 2 remains
+**Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
