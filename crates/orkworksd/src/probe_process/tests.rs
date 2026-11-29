@@ -453,10 +453,19 @@ mod unix {
         let running = service.clone();
         let path = dir.path().to_owned();
         let task = tokio::spawn(async move {
-            running.run(&mut shell("(while :; do printf x >> heartbeat; sleep 0.01; done) & echo $! > pid; wait",&path),policy(true,true),Duration::from_secs(30)).await
+            running
+                .run(
+                    &mut shell(
+                        "(while :; do printf x >> heartbeat; sleep 0.01; done) & echo $! > pid.tmp && mv pid.tmp pid; wait",
+                        &path,
+                    ),
+                    policy(true, true),
+                    Duration::from_secs(30),
+                )
+                .await
         });
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !dir.path().join("heartbeat").exists() {
+            while !dir.path().join("heartbeat").exists() || !dir.path().join("pid").exists() {
                 tokio::time::sleep(POLL).await;
             }
         })
