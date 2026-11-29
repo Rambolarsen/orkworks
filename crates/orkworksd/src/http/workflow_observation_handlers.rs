@@ -42,6 +42,7 @@ use std::sync::Arc;
 /// `Idempotency-Key` must be 1-128 visible ASCII characters (design doc,
 /// "Explicit agent reporting").
 const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+pub(crate) const MAX_WORKFLOW_OBSERVATION_BODY_BYTES: usize = 8 * 1024;
 
 /// The only fields a caller may set. Everything else the persisted
 /// `WorkflowObservation` carries (workspace, source, confidence,
@@ -105,10 +106,19 @@ pub(crate) async fn report_workflow_observation(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    // 4. Fixed request vocabulary only. `body` was already bounded to 8 KiB
-    // by this route's `DefaultBodyLimit` layer before we get here.
-    let Ok(report) = serde_json::from_slice::<WorkflowObservationReport>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    // 4. Fixed request vocabulary only. Enforce the 8 KiB bound here as well as
+    // on the route's `DefaultBodyLimit` layer.
+    let report = match super::parse_bounded_json::<WorkflowObservationReport>(
+        &body,
+        MAX_WORKFLOW_OBSERVATION_BODY_BYTES,
+    ) {
+        Ok(report) => report,
+        Err(super::BoundedJsonError::TooLarge) => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(super::BoundedJsonError::InvalidJson) => {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
 
     let candidate = ObservationCandidate {
@@ -796,5 +806,29 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn direct_handler_rejects_oversized_body_before_deserializing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = unique_session_id();
+        insert_live_session(&state, &id);
+        set_workflow_report_token(&id, "oversized-token".to_string());
+
+        let oversized = format!(
+            r#"{{"kind":"friction","description":"{}","evidence":"e","reportedImpact":"low"}}"#,
+            "x".repeat(8 * 1024 + 1)
+        );
+        let response = report_workflow_observation(
+            State(state),
+            Path(id),
+            headers_with(Some("oversized-token"), Some("oversized-key")),
+            Bytes::from(oversized),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

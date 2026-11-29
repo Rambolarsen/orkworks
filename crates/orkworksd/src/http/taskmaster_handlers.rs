@@ -54,6 +54,8 @@ pub(crate) struct CompleteRequest {
 }
 
 const MAX_COMPLETION_SUMMARY_CHARS: usize = 2_000;
+pub(crate) const MAX_COMPLETE_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_COMPLETION_PACKET_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,10 +214,17 @@ pub(crate) async fn report_completion_packet(
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let Ok(packet) =
-        serde_json::from_slice::<crate::taskmaster::completion::CompletionPacket>(&body)
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let packet = match super::parse_bounded_json::<crate::taskmaster::completion::CompletionPacket>(
+        &body,
+        MAX_COMPLETION_PACKET_BODY_BYTES,
+    ) {
+        Ok(packet) => packet,
+        Err(super::BoundedJsonError::TooLarge) => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(super::BoundedJsonError::InvalidJson) => {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
     match view
         .application(state)
@@ -610,9 +619,16 @@ pub(crate) async fn complete_recommendation(
     let (summary, packet_mutation) = if body.is_empty() {
         (None, None)
     } else {
-        let Ok(request) = serde_json::from_slice::<CompleteRequest>(&body) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
+        let request =
+            match super::parse_bounded_json::<CompleteRequest>(&body, MAX_COMPLETE_BODY_BYTES) {
+                Ok(request) => request,
+                Err(super::BoundedJsonError::TooLarge) => {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+                Err(super::BoundedJsonError::InvalidJson) => {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+            };
         (request.summary, request.packet_mutation)
     };
     if packet_mutation
@@ -1954,5 +1970,37 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn completion_packet_and_complete_handlers_reject_oversized_bodies() {
+        const SESSION_ID: &str = "oversized-completion-session";
+        const TOKEN: &str = "oversized-completion-token";
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        set_workflow_report_token(SESSION_ID, TOKEN.into());
+
+        let oversized_complete = format!(r#"{{"summary":"{}"}}"#, "x".repeat(16 * 1024 + 1));
+        let complete_response = complete_recommendation(
+            State(state.clone()),
+            Path("missing".into()),
+            authorization(TOKEN),
+            Bytes::from(oversized_complete),
+        )
+        .await;
+
+        let oversized_packet = " ".repeat(1024 * 1024 + 1);
+        let packet_response = report_completion_packet(
+            State(state),
+            Path("missing".into()),
+            authorization(TOKEN),
+            Bytes::from(oversized_packet),
+        )
+        .await;
+        clear_workflow_report_token(SESSION_ID);
+
+        assert_eq!(complete_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(packet_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

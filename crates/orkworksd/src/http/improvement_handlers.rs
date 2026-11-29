@@ -1,5 +1,6 @@
 //! Electron-authorized, selected-workspace improvement transport.
 use super::advice_protocol::View;
+use super::{parse_bounded_json, BoundedJsonError};
 use axum::{
     body::Bytes,
     extract::State,
@@ -8,6 +9,8 @@ use axum::{
 };
 use serde::Deserialize;
 use std::sync::Arc;
+
+pub(crate) const MAX_IMPROVEMENT_BODY_BYTES: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -70,9 +73,10 @@ pub(crate) async fn cancel(
     if let Err(status) = authorize(&headers) {
         return status.into_response();
     }
-    let request: CancelRequest = match serde_json::from_slice(&body) {
+    let request: CancelRequest = match parse_bounded_json(&body, MAX_IMPROVEMENT_BODY_BYTES) {
         Ok(request) => request,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(BoundedJsonError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(BoundedJsonError::InvalidJson) => return StatusCode::BAD_REQUEST.into_response(),
     };
     if request.run_id.is_empty()
         || request.run_id.len() > 128

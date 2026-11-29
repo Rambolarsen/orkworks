@@ -106,7 +106,7 @@ mod claude_attention {
                 State(self.state.clone()),
                 Path(self.id.clone()),
                 headers,
-                Json(report),
+                axum::body::Bytes::from(serde_json::to_vec(&report).unwrap()),
             )
             .await
             .status()
