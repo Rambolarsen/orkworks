@@ -167,10 +167,7 @@ fn store_error(error: StoreError) -> Response {
         .into_response()
 }
 
-// Reject an unsupported record before rate accounting, recovery or mutation.
-// The application repeats the view guard on the record selected under its lock.
-fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<View, Response> {
-    let view = View::parse(headers)?;
+fn verify_record_view(view: View, state: &Arc<AppState>, id: &str) -> Result<(), Response> {
     let workspace = state
         .workspace
         .lock()
@@ -185,6 +182,14 @@ fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<V
     {
         view.require_record(&item)?;
     }
+    Ok(())
+}
+
+// Reject an unsupported record before rate accounting, recovery or mutation.
+// The application repeats the view guard on the record selected under its lock.
+fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<View, Response> {
+    let view = View::parse(headers)?;
+    verify_record_view(view, state, id)?;
     Ok(view)
 }
 
@@ -423,7 +428,15 @@ pub(crate) async fn run_recommendation_audit(
         Ok(view) => view,
         Err(response) => return response,
     };
-    match SessionApplication::new(state).run_recommendation_audit() {
+    let result = match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).run_recommendation_audit()
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(recommendation) => view.json(AuditResponse { recommendation }),
         Err(error) => store_error(error),
     }
@@ -437,8 +450,15 @@ pub(crate) async fn list_recommendations(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let (recommendations, diagnostics) = match SessionApplication::new(state).list_recommendations()
+    let result = match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).list_recommendations()
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let (recommendations, diagnostics) = match result {
         Ok(result) => result,
         Err(RecommendationQueryError::Conflict) => return StatusCode::CONFLICT.into_response(),
         Err(RecommendationQueryError::Store(error)) => return store_error(error),
@@ -454,11 +474,23 @@ pub(crate) async fn get_recommendation(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
-    match view.application(state).get_recommendation(&id) {
+    let result = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &state, &id) {
+            return Err(response);
+        }
+        Ok(view.application(state).get_recommendation(&id))
+    })
+    .await
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.json(recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationQueryError::Conflict) => StatusCode::CONFLICT.into_response(),
