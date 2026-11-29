@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {canonical, hash} from './root-bootstrap-components.mjs';
+import {
+  validateResearchExecutionLaunch,
+  validateExecutionLaunchWidths,
+  checkExecutionReservation,
+  checkExecutionAllocation,
+  checkExecutionInterruptionPrecedence,
+  checkExecutionOrdinaryEnd,
+  checkExecutionResumeClassification,
+} from './research-execution-launch-components.mjs';
+
+const generate = () =>
+  execFileSync('python3', [fileURLToPath(new URL('generate-research-execution-launch.py', import.meta.url))]);
+const raw = readFileSync(new URL('research-execution-launch-components.json', import.meta.url));
+const packet = () => JSON.parse(raw);
+
+test('independent Python regeneration matches retained UTF-8/LF JSON oracle byte-for-byte', () => {
+  assert.deepEqual(generate(), raw);
+  const p = packet();
+  const before = canonical(p);
+  assert.deepEqual(validateResearchExecutionLaunch(p), p.measurements);
+  assert.equal(canonical(p), before, 'validator must not mutate input');
+});
+
+test('missing packaging is rejected', () => {
+  assert.throws(() => validateResearchExecutionLaunch({}));
+});
+
+for (const [name, mutate] of [
+  [
+    'approval fails to set positive executing state',
+    p => {
+      p.approvalExecuting.runAfter.value.body.state = 'awaiting_execution_approval';
+    },
+  ],
+  [
+    'reapproval keeps stale resumeTarget',
+    p => {
+      p.approvalExecuting.reapproval.runAfter.value.body.resumeTarget = 'executing';
+    },
+  ],
+  [
+    'execution reservation fabricates a ResearchScopeRef field',
+    p => {
+      p.phase1Reservation.reservationRow.value.body.scope = {scopeId: 'fake'};
+    },
+  ],
+  [
+    'execution reservation digest drifts',
+    p => {
+      p.phase1Reservation.reservationRow.value.body.reservationDigest = hash('drifted');
+    },
+  ],
+  [
+    'execution reservation violates zero-collection rule',
+    p => {
+      p.phase1Reservation.collectionEffect.expectationsCreated = 1;
+    },
+  ],
+  [
+    'execution reservation issues ResearchReportCapability',
+    p => {
+      p.phase1Reservation.collectionEffect.researchReportCapabilityIssued = true;
+    },
+  ],
+  [
+    'allocation reuses research worktree group',
+    p => {
+      p.phase2Allocation.outcome.allocationRow.value.body.group.groupId = 'prefix-research';
+    },
+  ],
+  [
+    'observedDirectories not UTF-8 sorted by kind',
+    p => {
+      p.phase2Allocation.outcome.launchAfter.value.body.observedDirectories.reverse();
+    },
+  ],
+  [
+    'frozen P.taskVersion recaptures live taskVersion 4',
+    p => {
+      p.phase3AttachmentPreparation.assignmentIdentity.taskVersion = 4;
+    },
+  ],
+  [
+    'execution assignment source fabricates a ResearchScopeRef',
+    p => {
+      p.phase3AttachmentPreparation.assignmentObjectRow.value.body.scope = {scopeId: 'fake'};
+    },
+  ],
+  [
+    'producerSource uses flat 3-key object instead of nested ObjectRef',
+    p => {
+      const i = p.phase3AttachmentPreparation.authorizationRow.value.body.intent;
+      i.producerSource = {
+        kind: 'research-execution-assignment-source',
+        key: i.assignmentIdentity,
+        digest: i.producerSource.digest,
+      };
+    },
+  ],
+  [
+    'preparation authorization uses research-only authority.kind',
+    p => {
+      p.phase3AttachmentPreparation.authorizationRow.value.body.intent.authority.kind =
+        'original-parent-research-source';
+    },
+  ],
+  [
+    'ordinary dispatch uses research-source-attach instead of research-execution-source-attach',
+    p => {
+      p.phase3AttachmentPreparation.dispatch.commandKind = 'research-source-attach';
+    },
+  ],
+  [
+    'ordinary member assignmentSourceDigest drifts from execution assignment digest',
+    p => {
+      p.phase3AttachmentPreparation.ordinaryMember.assignmentSourceDigest = hash('wrong');
+    },
+  ],
+  [
+    'assignment zero ledger carries nonzero used charge',
+    p => {
+      p.phase3AttachmentPreparation.assignmentZeroLedgers[0].used = '1';
+    },
+  ],
+  [
+    'spawn intent inserts runtime attachment prematurely',
+    p => {
+      p.phase4SpawnRunning.intent.runtimeAttachmentInserted = true;
+    },
+  ],
+  [
+    'execution child startup includes ORKWORKS RETAINED RESEARCH INPUT v1',
+    p => {
+      p.phase4SpawnRunning.outcome.startupDelivery.retainedResearchInputIncluded = true;
+    },
+  ],
+  [
+    'ordinary UI resume overwrites frozen original spawnRuntime',
+    p => {
+      p.ordinaryLifecycle.uiResume.launchAfter.value.body.spawnRuntime.launchGeneration = '1'.repeat(64);
+    },
+  ],
+  [
+    'ordinary child end releases capacity while launch.phase is interrupted',
+    p => {
+      p.ordinaryLifecycle.interruptedEnd.capacityReleased = true;
+    },
+  ],
+  [
+    'interruption reopens absorbing cancelled run to blocked',
+    p => {
+      p.interruptionsAndPrecedence.spawnUnknownWhileCancelled.runAfter.value.body.state = 'blocked';
+    },
+  ],
+  [
+    'interruption clobbers concurrent paused run to blocked',
+    p => {
+      p.interruptionsAndPrecedence.spawnUnknownWhilePaused.runAfter.value.body.state = 'blocked';
+    },
+  ],
+  [
+    'research_preparation_authorizations misassigned to child-control-retained-bytes',
+    p => {
+      p.catalogAlignment.poolAttribution.childSourceRetainedBytes =
+        p.catalogAlignment.poolAttribution.childSourceRetainedBytes.filter(
+          f => f !== 'research_preparation_authorizations',
+        );
+      p.catalogAlignment.poolAttribution.childControlRetainedBytes.push('research_preparation_authorizations');
+    },
+  ],
+]) {
+  test(`mutation rejected: ${name}`, () => {
+    const p = packet();
+    mutate(p);
+    assert.throws(() => validateResearchExecutionLaunch(p));
+  });
+}
+
+test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
+  const p = packet();
+  const rt = p.phase4SpawnRunning.outcome.runtimeRow;
+  assert.doesNotThrow(() => validateExecutionLaunchWidths(rt, 1048576));
+  assert.throws(() => validateExecutionLaunchWidths(rt, 1048577), /joint-job/);
+  const bigRt = structuredClone(rt);
+  bigRt.value.body.attachmentId = 'x'.repeat(4096);
+  assert.throws(() => validateExecutionLaunchWidths(bigRt, 1024), /wrapper limit/);
+});
+
+test('supplied-fact oracles enforce reservation retry, capacity, drift, worktree, precedence, end, and resume rules', () => {
+  const p = packet();
+  const req = p.phase1Reservation.logicalInput;
+  const existing = p.phase1Reservation.reservationRow.value.body;
+  const baseFacts = {
+    parentBearer: 'supplied-current-parent',
+    grantState: 'active',
+    grantMatchesPlan: true,
+    grantApproval: existing.approval,
+    planResearchBinding: existing.researchBinding,
+    currentSelectorBinding: existing.researchBinding,
+    runState: 'executing',
+    runVersion: 52,
+    taskVersion: 1,
+    blockersCount: 0,
+    stageContinueRequired: false,
+    pendingClarification: null,
+    priorResearchSettled: true,
+    profileQualification: 'supplied-verified-741',
+    derivedRunUsage: 0,
+    runMaxParallelChildren: 1,
+    derivedPlanUsage: 0,
+    planMaxParallelChildren: 1,
+  };
+
+  // Fresh reservation succeeds with zero collections/expectations
+  assert.deepEqual(checkExecutionReservation(req, null, baseFacts), {
+    kind: 'new-reservation',
+    collectionsTouched: false,
+    expectationsCreated: 0,
+  });
+
+  // Idempotent retry succeeds even when live taskVersion/runVersion have advanced
+  assert.deepEqual(
+    checkExecutionReservation(req, existing, {...baseFacts, taskVersion: 7, runVersion: 58}),
+    {kind: 'idempotent-retry', reservation: existing},
+  );
+
+  // Conflicting retry parameter denies
+  assert.throws(
+    () =>
+      checkExecutionReservation(
+        {...req, expectedTaskVersion: 2},
+        existing,
+        {...baseFacts, taskVersion: 7, runVersion: 58},
+      ),
+    /retry conflict: expectedTaskVersion/,
+  );
+
+  // Run-wide capacity blocked by live completed research child
+  assert.throws(
+    () => checkExecutionReservation(req, null, {...baseFacts, derivedRunUsage: 1}),
+    /run-wide live-child capacity exceeded/,
+  );
+
+  // Stale researchBinding after late research report denies reservation
+  assert.throws(
+    () =>
+      checkExecutionReservation(req, null, {
+        ...baseFacts,
+        currentSelectorBinding: {...existing.researchBinding, summary: null},
+      }),
+    /stale researchBinding/,
+  );
+
+  // Missing grant or unverified #741 profile denies reservation
+  assert.throws(() => checkExecutionReservation(req, null, {...baseFacts, grantState: 'paused'}), /PlanExecutionGrant/);
+  assert.throws(
+    () => checkExecutionReservation(req, null, {...baseFacts, profileQualification: 'none'}),
+    /#741/,
+  );
+
+  // Cross-plan worktree group reuse denied
+  const execGroup = p.phase2Allocation.outcome.allocationRow.value.body.group;
+  assert.equal(checkExecutionAllocation(execGroup, ['prefix-research'], {newlyCreatedPlanOwned: true}), 'allocated');
+  assert.throws(
+    () => checkExecutionAllocation({groupId: 'prefix-research'}, ['prefix-research'], {newlyCreatedPlanOwned: true}),
+    /cross-plan/,
+  );
+
+  // Interruption precedence: cancelled stays cancelled, paused stays paused, executing -> blocked
+  const blocker = {id: 'b1', kind: 'launch-interrupted'};
+  assert.equal(checkExecutionInterruptionPrecedence({state: 'cancelled'}, blocker).state, 'cancelled');
+  assert.equal(
+    checkExecutionInterruptionPrecedence({state: 'paused', pauseReason: 'parent_ended', resumeTarget: 'executing'}, blocker)
+      .state,
+    'paused',
+  );
+  assert.equal(checkExecutionInterruptionPrecedence({state: 'executing'}, blocker).state, 'blocked');
+
+  // Ordinary end: running -> ended (releases capacity), interrupted -> interrupted (holds capacity)
+  assert.deepEqual(checkExecutionOrdinaryEnd('running'), {
+    launchPhase: 'ended',
+    sessionState: 'terminal',
+    capacityReleased: true,
+  });
+  assert.deepEqual(checkExecutionOrdinaryEnd('interrupted'), {
+    launchPhase: 'interrupted',
+    sessionState: 'terminal',
+    capacityReleased: false,
+  });
+
+  // Resume classification & closed InterruptedStage mapping
+  assert.equal(
+    checkExecutionResumeClassification({reserved: false, bindingCurrent: true}).nextState,
+    'awaiting_resume_approval',
+  );
+  assert.equal(checkExecutionResumeClassification({reserved: false, bindingCurrent: false}).nextState, 'assessing');
+  assert.equal(checkExecutionResumeClassification({reserved: true, launchPhase: 'ended'}).nextState, 'executing');
+  assert.equal(checkExecutionResumeClassification({reserved: true, launchPhase: 'reserved'}).interruptedAt, 'allocation');
+  assert.equal(checkExecutionResumeClassification({reserved: true, launchPhase: 'allocated'}).interruptedAt, 'attachment');
+  assert.equal(checkExecutionResumeClassification({reserved: true, launchPhase: 'prepared'}).interruptedAt, 'spawn');
+  assert.equal(checkExecutionResumeClassification({reserved: true, launchPhase: 'spawn-pending'}).interruptedAt, 'spawn');
+});

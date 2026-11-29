@@ -186,6 +186,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Offline research execution-proposal components](research-execution-components.md) — Accepted execution-proposal source examples: exact summary binding, publication/approval/rejection records with label-assertion grants; supplied authority and qualification facts stay unqualified.
 
+- [Offline research execution-launch-chain components](research-execution-launch-components.md) — Accepted execution-launch-chain source examples: positive `executing` approval, execution reservation/assignment codecs (`63 → 65`), proof-owned `research-execution-source-attach` dispatch, zero-collection checks, interruption precedence, and ordinary end/resume; supplied authority and native facts stay unqualified.
+
 - [Offline research terminal-completion components](research-terminal-components.md) — Accepted execution final-completion source examples: typed trigger reuse, absorbing terminal transition, collection retirement and label-assertion grants; supplied authority and launch-chain facts stay unqualified.
 
 - [Offline ordinary-review source components](ordinary-review-source-components.md) — Canonical registry bytes, conservative artifact binding and serialized logical admission/fault traces; no runtime or durability qualification.

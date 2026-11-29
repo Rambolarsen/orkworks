@@ -1,0 +1,518 @@
+// Decoded finite documentation samples and supplied-fact oracles only.
+// No wire decoder, publisher, credential validator, runtime reducer or store.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {canonical, hash, exact} from './root-bootstrap-components.mjs';
+import {validateResearchPrefix} from './research-prefix-components.mjs';
+import {validateResearchExecution} from './research-execution-components.mjs';
+
+const prefixRaw = readFileSync(new URL('research-prefix-components.json', import.meta.url));
+const execRaw = readFileSync(new URL('research-execution-components.json', import.meta.url));
+const prefix = JSON.parse(prefixRaw);
+const execPkg = JSON.parse(execRaw);
+
+const same = (a, b, label) => assert.deepEqual(a, b, label);
+const clone = structuredClone;
+const size = x => Buffer.byteLength(canonical(x));
+const digest = (name, x) => hash(`${name}\n${canonical(x)}`);
+
+const CAPS = {
+  research_run_controls: 1048576,
+  research_plan_controls: 16384,
+  research_task_controls: 16384,
+  research_launch_controls: 32768,
+  research_session_states: 16384,
+  research_execution_reservations: 16384,
+  research_allocations: 16384,
+  research_attachments: 16384,
+  research_runtime_attachments: 4096,
+  research_objects: 2097152,
+  research_preparation_authorizations: 2097152,
+};
+
+export function measureExecutionLaunchRow(r) {
+  const value = clone(r.value);
+  delete value.lastCommit;
+  if (value.receipt && typeof value.receipt === 'object') {
+    delete value.receipt.commit;
+  }
+  return {
+    chargeBytes: size({key: r.key, value}),
+    wrapperBytes: size({key: r.key, value: r.value}),
+  };
+}
+
+export function validateExecutionLaunchWidths(r, jobBytes) {
+  assert(Object.hasOwn(CAPS, r.table), `supported family: ${r.table}`);
+  assert(size({key: r.key, value: r.value}) <= CAPS[r.table], `complete wrapper limit for ${r.table}`);
+  assert(
+    Number.isSafeInteger(jobBytes) && jobBytes >= 0 && jobBytes <= 1048576,
+    'independent 1 MiB ordinary joint-job limit',
+  );
+}
+
+export function validateResearchExecutionLaunch(p) {
+  exact(
+    p,
+    'prefixSha256 executionProposalSha256 assumptions approvalExecuting phase1Reservation ' +
+      'phase2Allocation phase3AttachmentPreparation phase4SpawnRunning ordinaryLifecycle ' +
+      'interruptionsAndPrecedence catalogAlignment measurements',
+  );
+  assert.equal(p.prefixSha256, hash(prefixRaw), 'prefix oracle sha256');
+  assert.equal(p.executionProposalSha256, hash(execRaw), 'execution proposal oracle sha256');
+  validateResearchPrefix(prefix);
+  validateResearchExecution(execPkg);
+
+  same(
+    p.assumptions,
+    [
+      'separate decoded examples, not a store or legal event history',
+      'current Main/parent authority, epoch, owner, lease, health, rate and shown context supplied, never authenticated here',
+      'PlanExecutionGrant and execution-child result reporting credentials are volatile server-held facts represented as label assertions only, never persisted or serialized',
+      '#741 execution role/profile capability qualification, native worktree allocation, PTY spawn, paired H/G commit cutoffs, complete memberships, ledgers and actual effects remain supplied and unqualified',
+    ],
+    'qualification boundary',
+  );
+
+  const proposal = execPkg.proposal.source;
+  const execPlanRef = execPkg.approval.request.plan;
+  const execTask = execPkg.publicationEffects.taskControl.value.body.task;
+  const execApprovalRef = execPkg.approval.planAfter.value.body.latestApproval;
+  const parentRow = prefix.runtimeHistory[0];
+  const parentRef = {...parentRow.key, attachmentDigest: parentRow.value.digest};
+
+  // 0. Exact approval -> positive `executing` state + same-plan reapproval
+  const ae = p.approvalExecuting;
+  assert.equal(ae.runAfter.value.body.state, 'executing', 'positive executing writer on approval');
+  assert.equal(ae.runAfter.value.body.runVersion, 52);
+  same(ae.runAfter.value.body.currentPlan, execPlanRef);
+  assert.equal(ae.runAfter.value.body.pendingPlan, null);
+  assert.equal(ae.runAfter.value.body.pauseReason, null);
+  assert.equal(ae.runAfter.value.body.resumeTarget, null);
+  assert.equal(ae.planAfter.value.body.status, 'active');
+  assert.equal(ae.planAfter.value.body.planVersion, 2);
+  same(ae.planAfter.value.body.latestApproval, execApprovalRef);
+  same(ae.grantLabels, {grantState: 'active', grantSource: 'supplied-fresh-volatile', serialized: false});
+
+  const re = ae.reapproval;
+  assert.equal(re.runBefore.state, 'awaiting_resume_approval');
+  assert.equal(re.runBefore.resumeTarget, 'executing');
+  assert.equal(re.runAfter.value.body.state, 'executing');
+  assert.equal(re.runAfter.value.body.pauseReason, null, 'reapproval clears pauseReason');
+  assert.equal(re.runAfter.value.body.resumeTarget, null, 'reapproval clears resumeTarget');
+  assert.equal(re.planAfter.value.body.status, 'active', 'reapproval restores active plan status');
+  same(re.planAfter.value.body.latestApproval, re.newApprovalRef, 'reapproval updates latestApproval');
+
+  // 1. Phase 1 — Execution reservation
+  const p1 = p.phase1Reservation;
+  exact(p1.logicalInput, 'task configuration expectedRunVersion expectedTaskVersion');
+  assert.equal(p1.domain, 'orkworks.research-execution-source-reservation.v1');
+  const resBody = p1.reservationRow.value.body;
+  exact(
+    resBody,
+    'schemaVersion task researchBinding reservationId childSessionId configurationId ' +
+      'configurationDigest approval expectedTaskVersion assignmentTaskVersion reservationDigest',
+  );
+  assert(!('scope' in resBody), 'execution reservation carries no ResearchScopeRef');
+  same(p1.reservationRow.key, execTask);
+  same(resBody.task, execTask);
+  same(resBody.researchBinding, proposal.researchBinding);
+  assert.equal(resBody.configurationId, proposal.task.configuration.configurationId);
+  assert.equal(resBody.configurationDigest, proposal.task.configuration.configurationDigest);
+  same(resBody.approval, execApprovalRef);
+  assert.equal(resBody.expectedTaskVersion, 1);
+  assert.equal(resBody.assignmentTaskVersion, resBody.expectedTaskVersion + 1);
+  const resForHash = clone(resBody);
+  delete resForHash.reservationDigest;
+  assert.equal(
+    resBody.reservationDigest,
+    digest('orkworks.research-execution-source-reservation.v1', resForHash),
+    'execution reservation digest',
+  );
+  const resRef = {
+    task: execTask,
+    reservationId: resBody.reservationId,
+    reservationDigest: resBody.reservationDigest,
+  };
+  assert.equal(p1.taskAfter.value.body.status, 'launching');
+  assert.equal(p1.taskAfter.value.body.taskVersion, 2);
+  same(p1.taskAfter.value.body.reservation, resRef);
+  assert.equal(p1.launchAfter.value.body.phase, 'reserved');
+  same(p1.launchAfter.value.body.admission, {
+    approval: execApprovalRef,
+    parentRuntime: parentRef,
+    expectedTaskVersion: 1,
+    assignmentTaskVersion: 2,
+  });
+  assert.equal(p1.runAfter.value.body.runVersion, 53);
+  assert.equal(p1.runAfter.value.body.state, 'executing');
+  same(
+    p1.collectionEffect,
+    {collectionsTouched: false, expectationsCreated: 0, researchReportCapabilityIssued: false},
+    'explicit zero-collection rule for execution tasks',
+  );
+  same(p1.idempotentRetry.returnedReservation, resBody, 'idempotent retry returns original reservation');
+
+  // 2. Phase 2 — Plan-owned worktree allocation (intent -> outcome)
+  const p2 = p.phase2Allocation;
+  assert.equal(p2.intent.launchAfter.value.body.phase, 'allocating');
+  assert.equal(p2.intent.taskAfter.value.body.taskVersion, 3);
+  assert.equal(p2.intent.runAfter.value.body.runVersion, 54);
+
+  const allocBody = p2.outcome.allocationRow.value.body;
+  exact(allocBody, 'schemaVersion reservation allocationId group allocatedWorktree allocationDigest');
+  same(p2.outcome.allocationRow.key, resRef);
+  same(allocBody.reservation, resRef);
+  same(allocBody.group, proposal.task.group);
+  assert.notEqual(
+    allocBody.group.groupId,
+    prefix.chain.allocation.group.groupId,
+    'independent execution worktree group (no research reuse)',
+  );
+  const wtForHash = clone(allocBody.allocatedWorktree);
+  delete wtForHash.worktreeBindingDigest;
+  assert.equal(
+    allocBody.allocatedWorktree.worktreeBindingDigest,
+    digest('orkworks.worktree-binding.v1', wtForHash),
+    'worktree binding digest',
+  );
+  const allocForHash = clone(allocBody);
+  delete allocForHash.allocationDigest;
+  assert.equal(
+    allocBody.allocationDigest,
+    digest('orkworks.research-source-allocation.v1', allocForHash),
+    'reused research-source-allocation digest',
+  );
+  const allocRef = {
+    reservation: resRef,
+    allocationId: allocBody.allocationId,
+    allocationDigest: allocBody.allocationDigest,
+  };
+  assert.equal(p2.outcome.launchAfter.value.body.phase, 'allocated');
+  same(p2.outcome.launchAfter.value.body.allocation, allocRef);
+  assert.deepEqual(
+    p2.outcome.launchAfter.value.body.observedDirectories.map(d => d.kind),
+    ['private-git', 'root'],
+    'sorted observedDirectories (<=2)',
+  );
+  assert.equal(p2.outcome.taskAfter.value.body.taskVersion, 4);
+  assert.equal(p2.outcome.runAfter.value.body.runVersion, 55);
+
+  // 3. Phase 3 — Paired attachment & preparation authorization
+  const p3 = p.phase3AttachmentPreparation;
+  const idP = p3.assignmentIdentity;
+  assert.equal(idP.taskVersion, 2, 'frozen P.taskVersion stays assignmentTaskVersion=2, never live 4/5');
+  assert.equal(idP.childSessionId, resBody.childSessionId);
+  assert.equal(idP.reservationId, resBody.reservationId);
+
+  const attachBody = p3.attachmentRow.value.body;
+  exact(attachBody, 'schemaVersion attachmentId reservation allocation assignmentIdentity attachmentDigest');
+  assert.equal(p3.attachmentRow.key, idP.childSessionId);
+  same(attachBody.reservation, resRef);
+  same(attachBody.allocation, allocRef);
+  same(attachBody.assignmentIdentity, idP);
+  const attachForHash = clone(attachBody);
+  delete attachForHash.attachmentDigest;
+  assert.equal(
+    attachBody.attachmentDigest,
+    digest('orkworks.research-source-attachment.v1', attachForHash),
+    'reused research-source-attachment digest',
+  );
+
+  const assignBody = p3.assignmentObjectRow.value.body;
+  exact(
+    assignBody,
+    'schemaVersion assignmentIdentity plan configuration researchBinding approval ' +
+      'reservation allocation attachmentId criteria rubric',
+  );
+  assert(!('scope' in assignBody), 'execution assignment source carries no ResearchScopeRef');
+  same(p3.assignmentObjectRow.key, {kind: 'research-execution-assignment-source', identity: idP});
+  const expectedAssignDigest = digest('orkworks.research-execution-assignment-source.v1', assignBody);
+  assert.equal(p3.assignmentObjectRow.value.digest, expectedAssignDigest, 'execution assignment digest');
+
+  const authVal = p3.authorizationRow.value;
+  exact(authVal, 'body digest lastCommit');
+  same(p3.authorizationRow.key, idP);
+  assert.equal(authVal.digest, digest('orkworks.research-preparation-authorization.v1', authVal.body));
+  const intent = authVal.body.intent;
+  exact(
+    intent,
+    'workspaceId storageEpoch admissionEpoch expectedCommit ordinary assignmentIdentity ' +
+      'authority attachment producerSource controls',
+  );
+  assert.equal(intent.authority.kind, 'original-parent-research-execution-source');
+  same(intent.authority.parentRuntime, parentRef);
+  same(
+    intent.producerSource,
+    {key: {kind: 'research-execution-assignment-source', identity: idP}, digest: expectedAssignDigest},
+    'nested ObjectRef {key:{kind,identity},digest} for producerSource',
+  );
+  assert.equal(intent.controls.run.value.body.state, 'executing');
+  assert.equal(intent.controls.plan.value.body.status, 'active');
+  assert.equal(intent.controls.task.value.body.status, 'launching');
+  assert.equal(intent.controls.launch.value.body.phase, 'allocated');
+  assert.equal(intent.controls.launch.value.body.attachmentId, null);
+  assert.equal(intent.controls.launch.value.body.spawnRuntime, null);
+
+  same(p3.dispatch, {
+    commandKind: 'research-execution-source-attach',
+    claim: null,
+    authorityKind: 'original-parent-research-execution-source',
+    producerSourceKind: 'research-execution-assignment-source',
+    ordinarySchemaVersion: 2,
+  });
+  exact(p3.ordinaryMember, 'schemaVersion assignmentIdentity attachmentId assignmentSourceDigest preparationCommit');
+  assert.equal(p3.ordinaryMember.assignmentSourceDigest, expectedAssignDigest);
+  same(p3.ordinaryMember.preparationCommit, authVal.lastCommit);
+  same(p3.ordinaryLineage.linkage, p3.ordinaryMember);
+  assert.equal(p3.assignmentZeroLedgers.length, 5);
+  for (const l of p3.assignmentZeroLedgers) {
+    assert.equal(l.used, '0');
+    assert.equal(l.reserved, '0');
+  }
+  assert.equal(p3.sessionAfter.value.body.state, 'prepared');
+  assert.equal(p3.sessionAfter.value.body.producerRevision, '1');
+  assert.equal(p3.sessionAfter.value.body.runtime, null);
+  assert.equal(p3.launchAfter.value.body.phase, 'prepared');
+  assert.equal(p3.launchAfter.value.body.attachmentId, attachBody.attachmentId);
+  assert.equal(p3.launchAfter.value.body.spawnRuntime, null);
+  assert.equal(p3.taskAfter.value.body.taskVersion, 5);
+  assert.equal(p3.runAfter.value.body.runVersion, 56);
+  const jointBytes = size({authorization: authVal, ordinaryMember: p3.ordinaryMember});
+  assert.equal(p3.suppliedJointPartsBytes, jointBytes);
+  assert(jointBytes <= 1048576, '1 MiB ordinary joint-job ceiling');
+
+  // 4. Phase 4 — Spawn intent & running-bridge outcome
+  const p4 = p.phase4SpawnRunning;
+  assert.equal(p4.intent.runtimeAttachmentInserted, false, 'no runtime attachment at intent time');
+  assert.equal(p4.intent.launchAfter.value.body.phase, 'spawn-pending');
+  assert.equal(p4.intent.taskAfter.value.body.taskVersion, 6);
+  assert.equal(p4.intent.runAfter.value.body.runVersion, 57);
+
+  const rt1 = p4.outcome.runtimeRow;
+  assert.equal(rt1.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt1.value.body));
+  assert(size({key: rt1.key, value: rt1.value}) <= 4096, '4 KiB runtime attachment wrapper cap');
+  assert.equal(p4.outcome.sessionAfter.value.body.state, 'nonterminal');
+  assert.equal(p4.outcome.sessionAfter.value.body.producerRevision, '2');
+  assert.equal(p4.outcome.launchAfter.value.body.phase, 'running');
+  same(p4.outcome.launchAfter.value.body.spawnRuntime, p4.intent.launchAfter.value.body.spawnRuntime);
+  assert.equal(p4.outcome.taskAfter.value.body.status, 'running');
+  assert.equal(p4.outcome.taskAfter.value.body.taskVersion, 7);
+  assert.equal(p4.outcome.runAfter.value.body.runVersion, 58);
+  same(p4.outcome.startupDelivery, {
+    framing: 'ORKWORKS CHILD INSTRUCTIONS v1',
+    retainedResearchInputIncluded: false,
+    researchReportCapabilityIssued: false,
+    resultReportingCredential: 'supplied-volatile-separate-from-bearer',
+  });
+
+  // 5. Ordinary lifecycle (normal end, interrupted end, UI resume)
+  const ol = p.ordinaryLifecycle;
+  assert.equal(ol.normalEnd.sessionAfter.value.body.state, 'terminal');
+  assert.equal(ol.normalEnd.sessionAfter.value.body.producerRevision, '3');
+  assert.equal(ol.normalEnd.launchAfter.value.body.phase, 'ended');
+  assert.equal(ol.normalEnd.capacityReleased, true);
+  assert.equal(ol.normalEnd.impliesReportedComplete, false);
+
+  assert.equal(ol.interruptedEnd.launchPhaseBefore, 'interrupted');
+  assert.equal(ol.interruptedEnd.launchPhaseAfter, 'interrupted');
+  assert.equal(ol.interruptedEnd.capacityReleased, false);
+  assert.equal(ol.interruptedEnd.requiredRecovery, 'observe-terminal');
+
+  const rt2 = ol.uiResume.runtimeRow;
+  assert.equal(rt2.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt2.value.body));
+  assert.notEqual(rt2.key.launchGeneration, rt1.key.launchGeneration, 'UI resume gets a fresh launchGeneration');
+  assert.equal(ol.uiResume.sessionAfter.value.body.state, 'nonterminal');
+  assert.equal(ol.uiResume.sessionAfter.value.body.producerRevision, '4');
+  same(
+    ol.uiResume.launchAfter.value.body.spawnRuntime,
+    p4.outcome.launchAfter.value.body.spawnRuntime,
+    'UI resume preserves frozen original spawnRuntime',
+  );
+  assert.equal(ol.uiResume.restoresRevokedGrant, false);
+
+  // 6. Interruptions, terminal/pause precedence & catalog alignment
+  const ip = p.interruptionsAndPrecedence;
+  assert.equal(ip.allocationFailureWhileActive.launchAfter.value.body.phase, 'interrupted');
+  assert.equal(ip.allocationFailureWhileActive.launchAfter.value.body.interruptedAt, 'allocation');
+  assert.equal(ip.allocationFailureWhileActive.runAfter.value.body.state, 'blocked');
+  assert.equal(ip.spawnUnknownWhileCancelled.runAfter.value.body.state, 'cancelled', 'absorbing cancelled preserved');
+  assert.equal(ip.spawnUnknownWhilePaused.runAfter.value.body.state, 'paused', 'concurrent pause preserved');
+  assert.equal(ip.spawnUnknownWhilePaused.runAfter.value.body.resumeTarget, 'executing');
+  assert.equal(ip.lateReportAfterExecutionLaunch.runAfter.value.body.state, 'blocked');
+  assert.equal(ip.lateReportAfterExecutionLaunch.runAfter.value.body.blockers[0].kind, 'source-changed');
+  assert.equal(ip.lateReportAfterExecutionLaunch.killsOrReconfiguresRunningChild, false);
+  same(ip.resumeInterruptedStageMap, {
+    reserved: 'allocation',
+    allocating: 'allocation',
+    allocated: 'attachment',
+    prepared: 'spawn',
+    spawnPending: 'spawn',
+  });
+
+  const ca = p.catalogAlignment;
+  assert.equal(ca.previousConditionalTotal, 63);
+  assert.equal(ca.newConditionalTotal, 65);
+  assert.equal(ca.researchObjectKinds, 9);
+  assert.equal(ca.researchMetadataFamilies, 25);
+  assert.equal(ca.sharedReportRegistry, 2);
+  assert.equal(ca.formatVersion, 7);
+  assert(
+    ca.poolAttribution.childSourceRetainedBytes.includes('research_preparation_authorizations'),
+    'research_preparation_authorizations belongs in child-source-retained-bytes',
+  );
+  assert(
+    !ca.poolAttribution.childControlRetainedBytes.includes('research_preparation_authorizations'),
+    'research_preparation_authorizations must never be assigned to child-control-retained-bytes',
+  );
+
+  const measuredRows = [
+    ae.runAfter,
+    ae.planAfter,
+    re.runAfter,
+    re.planAfter,
+    p1.reservationRow,
+    p1.taskAfter,
+    p1.launchAfter,
+    p1.runAfter,
+    p2.intent.taskAfter,
+    p2.intent.launchAfter,
+    p2.intent.runAfter,
+    p2.outcome.allocationRow,
+    p2.outcome.taskAfter,
+    p2.outcome.launchAfter,
+    p2.outcome.runAfter,
+    p3.attachmentRow,
+    p3.assignmentObjectRow,
+    p3.authorizationRow,
+    p3.sessionAfter,
+    p3.launchAfter,
+    p3.taskAfter,
+    p3.runAfter,
+    p4.intent.launchAfter,
+    p4.intent.taskAfter,
+    p4.intent.runAfter,
+    p4.outcome.runtimeRow,
+    p4.outcome.sessionAfter,
+    p4.outcome.launchAfter,
+    p4.outcome.taskAfter,
+    p4.outcome.runAfter,
+    ol.normalEnd.sessionAfter,
+    ol.normalEnd.launchAfter,
+    ol.uiResume.runtimeRow,
+    ol.uiResume.sessionAfter,
+    ol.uiResume.launchAfter,
+    ip.allocationFailureWhileActive.launchAfter,
+    ip.allocationFailureWhileActive.runAfter,
+    ip.spawnUnknownWhileCancelled.launchAfter,
+    ip.spawnUnknownWhileCancelled.runAfter,
+    ip.spawnUnknownWhilePaused.runAfter,
+    ip.lateReportAfterExecutionLaunch.runAfter,
+  ];
+  const measurements = measuredRows.map(r => {
+    validateExecutionLaunchWidths(r, jointBytes);
+    return {table: r.table, key: r.key, ...measureExecutionLaunchRow(r)};
+  });
+  same(p.measurements, measurements, 'exact key plus committed occurrence projection');
+  return measurements;
+}
+
+// Supplied-fact oracle helpers (do not authenticate credentials, native outcomes, or stores).
+export function checkExecutionReservation(req, existingReservation, facts) {
+  assert.equal(facts.parentBearer, 'supplied-current-parent', 'current parent bearer required');
+  assert.equal(facts.grantState, 'active', 'matching active PlanExecutionGrant required');
+  assert.equal(facts.grantMatchesPlan, true, 'grant must match exact execution plan/approval');
+
+  if (existingReservation) {
+    same(req.task, existingReservation.task, 'retry conflict: task mismatch');
+    assert.equal(req.configuration.configurationId, existingReservation.configurationId, 'retry conflict: configId');
+    assert.equal(req.configuration.configurationDigest, existingReservation.configurationDigest, 'retry conflict: configDigest');
+    same(facts.grantApproval, existingReservation.approval, 'retry conflict: approval mismatch');
+    same(facts.planResearchBinding, existingReservation.researchBinding, 'retry conflict: researchBinding mismatch');
+    assert.equal(
+      req.expectedTaskVersion,
+      existingReservation.expectedTaskVersion,
+      'retry conflict: expectedTaskVersion mismatch',
+    );
+    return {kind: 'idempotent-retry', reservation: existingReservation};
+  }
+
+  assert.equal(facts.runState, 'executing', 'run must be executing');
+  assert.equal(facts.runVersion, req.expectedRunVersion, 'runVersion CAS');
+  assert.equal(facts.taskVersion, req.expectedTaskVersion, 'taskVersion CAS');
+  assert.equal(facts.blockersCount, 0, 'no retained blocker');
+  assert.equal(facts.stageContinueRequired, false, 'stage continue gate cleared');
+  assert.equal(facts.pendingClarification, null, 'no pending clarification');
+  assert.equal(facts.priorResearchSettled, true, 'prior research reservations/allocations settled');
+  same(facts.planResearchBinding, facts.currentSelectorBinding, 'stale researchBinding denies reservation');
+  assert.equal(facts.profileQualification, 'supplied-verified-741', '#741 execution profile qualification required');
+  assert(
+    facts.derivedRunUsage + 1 <= facts.runMaxParallelChildren,
+    'run-wide live-child capacity exceeded (including completed live research children)',
+  );
+  assert(facts.derivedPlanUsage + 1 <= facts.planMaxParallelChildren, 'plan-wide live-child capacity exceeded');
+  return {kind: 'new-reservation', collectionsTouched: false, expectationsCreated: 0};
+}
+
+export function checkExecutionAllocation(group, existingGroups, facts) {
+  assert(!existingGroups.includes(group.groupId), 'cross-plan or research worktree group reuse denied');
+  assert.equal(facts.newlyCreatedPlanOwned, true, 'must allocate newly created plan-owned worktree');
+  return 'allocated';
+}
+
+export function checkExecutionInterruptionPrecedence(runBefore, blocker) {
+  if (runBefore.state === 'complete' || runBefore.state === 'cancelled') {
+    return {state: runBefore.state, grantAction: 'keep-revoked', appendBlocker: false};
+  }
+  if (runBefore.state === 'paused') {
+    return {
+      state: 'paused',
+      pauseReason: runBefore.pauseReason,
+      resumeTarget: runBefore.resumeTarget,
+      grantAction: 'keep-revoked',
+      appendBlocker: true,
+      blocker,
+    };
+  }
+  return {
+    state: 'blocked',
+    pauseReason: null,
+    resumeTarget: null,
+    grantAction: 'pause-active-grant',
+    appendBlocker: true,
+    blocker,
+  };
+}
+
+export function checkExecutionOrdinaryEnd(launchPhase) {
+  if (launchPhase === 'interrupted') {
+    return {launchPhase: 'interrupted', sessionState: 'terminal', capacityReleased: false};
+  }
+  assert.equal(launchPhase, 'running', 'normal ordinary end applies to running launch phase');
+  return {launchPhase: 'ended', sessionState: 'terminal', capacityReleased: true};
+}
+
+export function checkExecutionResumeClassification(prestate) {
+  if (prestate.stageContinueRequired) return {nextState: 'paused', pauseReason: 'stage_cancelled', grant: 'none'};
+  if (prestate.hasBlocker || prestate.hasInterruptedAllocation) {
+    return {nextState: 'blocked', pauseReason: null, resumeTarget: null, grant: 'none'};
+  }
+  if (prestate.pendingClarification) return {nextState: 'awaiting_clarification', grant: 'none'};
+  if (!prestate.reserved) {
+    return prestate.bindingCurrent
+      ? {nextState: 'awaiting_resume_approval', resumeTarget: 'executing', grant: 'none'}
+      : {nextState: 'assessing', resumeTarget: null, grant: 'none'};
+  }
+  if (prestate.launchPhase === 'running' || prestate.launchPhase === 'ended') {
+    return {nextState: 'executing', pauseReason: null, resumeTarget: null, grant: 'none'};
+  }
+  const stageMap = {
+    reserved: 'allocation',
+    allocating: 'allocation',
+    allocated: 'attachment',
+    prepared: 'spawn',
+    'spawn-pending': 'spawn',
+  };
+  assert(Object.hasOwn(stageMap, prestate.launchPhase), `unsupported pre-crash phase: ${prestate.launchPhase}`);
+  return {nextState: 'blocked', interruptedAt: stageMap[prestate.launchPhase], grant: 'none'};
+}
