@@ -26,7 +26,7 @@ thread_local! {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SessionFileStamp {
+pub(crate) struct SessionFileStamp {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
@@ -47,7 +47,7 @@ struct SessionFileStamp {
 }
 
 impl SessionFileStamp {
-    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -74,7 +74,7 @@ impl SessionFileStamp {
     /// Reuse cached metadata only for ordinary (non-symlink, non-reparse-point)
     /// files whose mtime is older than the racy-stat window so same-tick
     /// overwrites always re-read.
-    fn is_cache_eligible(meta: &std::fs::Metadata, now: std::time::SystemTime) -> bool {
+    pub(crate) fn is_cache_eligible(meta: &std::fs::Metadata, now: std::time::SystemTime) -> bool {
         #[cfg(windows)]
         let ordinary_file = {
             use std::os::windows::fs::MetadataExt;
@@ -1381,8 +1381,12 @@ impl SessionProjection {
     }
 
     pub(crate) fn project_organization(&self, infos: &mut [SessionInfo]) {
+        let use_snapshot = infos.len() > 1;
+        let mut snapshot = None;
         self.project_organization_with(infos, |store, info, closed, active, key| {
-            store.project(&info.id, &info.created_at, closed, active, key)
+            let directory = use_snapshot
+                .then(|| snapshot.get_or_insert_with(|| store.snapshot_directory()) as &_);
+            store.project_with_snapshot(&info.id, &info.created_at, closed, active, key, directory)
         });
     }
 
