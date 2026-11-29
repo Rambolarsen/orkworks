@@ -7491,11 +7491,7 @@ async fn create_session_workflow(
         ))?;
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            let crate::image_context::ImageDelivery::NativeWindowsCodex(qualified) = &route;
-            resolved_launch
-                .command
-                .program
-                .clone_from(&qualified.program);
+            resolved_launch.command.program = route.program().to_owned();
         }
         let image_inputs = req.initial_images;
         let image_prompt = req.initial_prompt.clone().unwrap_or_default();
@@ -7900,21 +7896,24 @@ async fn create_session_workflow(
     } else {
         None
     };
-    let (initial_prompt, runtime_initial_prompt) = match image_bundle.as_ref() {
-        // A prompt delivered through argv already has a native submission owner.
-        Some(bundle) => (
-            Some(crate::image_context::apply_delivery(
-                &mut resolved_launch.command,
-                req.initial_prompt.as_deref().unwrap_or_default(),
-                bundle.paths(),
-            )),
-            None,
-        ),
-        None => {
-            let runtime_prompt = resolved_launch.prepare_initial_prompt(req.initial_prompt.clone());
-            (req.initial_prompt, runtime_prompt)
-        }
-    };
+    let (initial_prompt, runtime_initial_prompt) =
+        match (image_route.as_ref(), image_bundle.as_ref()) {
+            // A prompt delivered through argv already has a native submission owner.
+            (Some(route), Some(bundle)) => (
+                Some(crate::image_context::apply_delivery(
+                    route,
+                    &mut resolved_launch.command,
+                    req.initial_prompt.as_deref().unwrap_or_default(),
+                    bundle.paths(),
+                )),
+                None,
+            ),
+            _ => {
+                let runtime_prompt =
+                    resolved_launch.prepare_initial_prompt(req.initial_prompt.clone());
+                (req.initial_prompt, runtime_prompt)
+            }
+        };
     let command = resolved_launch.command.clone();
     let initial_prompt_label = initial_prompt
         .as_deref()
