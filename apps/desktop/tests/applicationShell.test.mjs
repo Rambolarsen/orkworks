@@ -3671,6 +3671,124 @@ if (process.versions.electron) {
           await evaluate('fixture.setBackendStatus("connected")');
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(notice)}).length`), 0);
+        } else if (scenario === 'terminal-copy-context-menu') {
+          win.setContentSize(1300, 700);
+          await waitFor('innerWidth === 1300 && innerHeight === 700');
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+          await evaluate(`
+            fixture.clipboardWrites = [];
+            Object.defineProperty(navigator, "clipboard", { value: {
+              writeText: async text => { fixture.clipboardWrites.push(text); }
+            } });
+            fixture.output("alpha beta gamma\\r\\nsecond line\\x1b[?1000h\\x1b[?1002h\\x1b[?1006h");
+          `);
+          await waitFor('fixture.runtime().terminal.modes.mouseTrackingMode !== "none"');
+
+          // Select text and verify Ctrl+Shift+C copies without clearing selection or sending PTY bytes.
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.focus();
+            term.select(0, 0, 10);
+            term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('fixture.clipboardWrites.length === 1');
+          assert.equal(await evaluate('fixture.clipboardWrites[0]'), 'alpha beta');
+          assert.equal(await evaluate('fixture.runtime().terminal.hasSelection()'), true);
+          assert.deepEqual(await evaluate('fixture.input'), []);
+
+          // Ctrl+C with active selection copies and clears selection without sending SIGINT.
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", ctrlKey: true, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('fixture.clipboardWrites.length === 2');
+          assert.equal(await evaluate('fixture.clipboardWrites[1]'), 'alpha beta');
+          assert.equal(await evaluate('fixture.runtime().terminal.hasSelection()'), false);
+          assert.deepEqual(await evaluate('fixture.input'), []);
+
+          // Ctrl+C with no selection sends SIGINT (\x03) to the PTY.
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", keyCode: 67, which: 67, ctrlKey: true, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('fixture.input.length === 1');
+          assert.equal(await evaluate('fixture.input[0]'), '\x03');
+
+          // Right-click while mouse tracking is active must not leak mouse bytes to PTY and opens context menu.
+          await evaluate(`(() => {
+            const screen = fixture.runtime().terminalHost.querySelector(".xterm-screen");
+            const rect = screen.getBoundingClientRect();
+            screen.dispatchEvent(new MouseEvent("mousedown", { button: 2, buttons: 2, clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+            screen.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('document.querySelector(".terminal-context-menu")');
+          assert.equal(await evaluate('fixture.input.length'), 1, 'right-click must not send mouse tracking bytes to PTY');
+          assert.notEqual(await evaluate('fixture.runtime().terminal.textarea.style.zIndex'), '1000', 'xterm rightClickHandler must not park textarea over terminal');
+          assert.equal(await evaluate('document.querySelector("[data-terminal-menu-action=copy]").disabled'), true);
+          assert.equal(await evaluate('document.querySelector("[data-terminal-menu-action=paste]").disabled'), false);
+
+          // Select All selects buffer text, dismisses menu, and returns focus to terminal.
+          await evaluate('document.querySelector("[data-terminal-menu-action=select-all]").click()');
+          await waitFor('!document.querySelector(".terminal-context-menu")');
+          assert.equal(await evaluate('fixture.runtime().terminal.hasSelection()'), true);
+          assert.equal(await evaluate('document.activeElement === fixture.runtime().terminal.textarea'), true);
+
+          // Reopen context menu -> Copy enabled -> copies selected text without sending PTY bytes.
+          await evaluate(`(() => {
+            const screen = fixture.runtime().terminalHost.querySelector(".xterm-screen");
+            const rect = screen.getBoundingClientRect();
+            screen.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('document.querySelector("[data-terminal-menu-action=copy]") && !document.querySelector("[data-terminal-menu-action=copy]").disabled');
+          await evaluate('document.querySelector("[data-terminal-menu-action=copy]").click()');
+          await waitFor('fixture.clipboardWrites.length === 3');
+          assert.match(await evaluate('fixture.clipboardWrites[2]'), /alpha beta gamma/);
+          assert.equal(await evaluate('fixture.input.length'), 1);
+
+          // Reopen context menu -> Paste invokes native paste while live; Ctrl+Shift+V also invokes paste.
+          await evaluate(`(() => {
+            const screen = fixture.runtime().terminalHost.querySelector(".xterm-screen");
+            const rect = screen.getBoundingClientRect();
+            screen.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('document.querySelector("[data-terminal-menu-action=paste]")');
+          await evaluate('document.querySelector("[data-terminal-menu-action=paste]").click()');
+          await waitFor('fixture.nativePasteCalls === 1');
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('fixture.nativePasteCalls === 2');
+
+          // Ended session disables Paste in context menu and suppresses Ctrl+Shift+V.
+          await evaluate('fixture.runtime().ws.onmessage({ data: JSON.stringify({ type: "ended", status: "ended" }) }); void 0');
+          await waitFor('fixture.runtime().ended === true');
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+            const screen = fixture.runtime().terminalHost.querySelector(".xterm-screen");
+            const rect = screen.getBoundingClientRect();
+            screen.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: rect.left + 20, clientY: rect.top + 20, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('document.querySelector("[data-terminal-menu-action=paste]")?.disabled === true');
+          assert.equal(await evaluate('fixture.nativePasteCalls'), 2);
+
+          // Escape dismisses context menu; Shift-drag starts a fresh selection even when mouse tracking is off.
+          await evaluate('document.querySelector(".terminal-context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+          await waitFor('!document.querySelector(".terminal-context-menu")');
+          await evaluate(`(() => {
+            const term = fixture.runtime().terminal;
+            term.clearSelection();
+            const screen = fixture.runtime().terminalHost.querySelector(".xterm-screen");
+            const rect = screen.getBoundingClientRect();
+            screen.dispatchEvent(new MouseEvent("mousedown", { button: 0, buttons: 1, detail: 1, shiftKey: true, clientX: rect.left + 1, clientY: rect.top + 6, bubbles: true, cancelable: true }));
+            document.dispatchEvent(new MouseEvent("mousemove", { button: 0, buttons: 1, shiftKey: true, clientX: rect.left + 80, clientY: rect.top + 6, bubbles: true, cancelable: true }));
+            document.dispatchEvent(new MouseEvent("mouseup", { button: 0, buttons: 0, shiftKey: true, clientX: rect.left + 80, clientY: rect.top + 6, bubbles: true, cancelable: true }));
+          })()`);
+          await waitFor('fixture.runtime().terminal.hasSelection() === true');
+          assert.match(await evaluate('fixture.runtime().terminal.getSelection()'), /alpha/);
+          assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
           await win.setContentSize(1300,700);
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
@@ -3804,7 +3922,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -3871,7 +3989,7 @@ if (process.versions.electron) {
           fixture.output=text=>fixture.socket.onmessage({data:new TextEncoder().encode(text).buffer});
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
           fixture.runtimeCount=()=>getLiveTerminalCount();
-          window.orkworks = {getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
+          window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
           fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
           window.orkworks.inspectSessionApp=async(workspace,id,destination)=>{
             fixture.nativeInspections.push([workspace,id,destination]);

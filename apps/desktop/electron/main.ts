@@ -11,7 +11,7 @@ import {
   requestSessionAttentionOverride,
   validateSessionAttentionOverrideRequest,
 } from "./sessionAttentionOverride";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, shell } from "electron";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "child_process";
 import { stat } from "node:fs/promises";
@@ -735,6 +735,31 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("open-external-link", (_event, url: unknown) => {
     openExternalLink(url, shell.openExternal);
+  });
+
+  ipcMain.handle("copy-to-clipboard", (event, text: unknown) => {
+    if (
+      !mainWindow
+      || mainWindow.isDestroyed()
+      || event.sender !== mainWindow.webContents
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+    ) {
+      return;
+    }
+    if (typeof text !== "string" || text.length === 0 || text.length > 4 * 1024 * 1024) return;
+    clipboard.writeText(text);
+  });
+
+  ipcMain.handle("paste-into-terminal", (event) => {
+    if (
+      !mainWindow
+      || mainWindow.isDestroyed()
+      || event.sender !== mainWindow.webContents
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+    ) {
+      return;
+    }
+    event.sender.paste();
   });
 
   ipcMain.handle("get-layout", async () => {

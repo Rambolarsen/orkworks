@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -8,7 +8,13 @@ import { computeReplayScale, availableContentBox } from "../terminalReplayScale"
 import { orkworksTerminalOptions } from "../terminalTheme";
 import { markTerminalScrollback } from "../terminalScrollbar";
 import { createTerminalPlanLinkProvider, terminalLinkHandler } from "../terminalLinks";
+import {
+  copyTerminalSelection,
+  installTerminalKeyHandler,
+  installTerminalMouseGuards,
+} from "../terminalClipboard";
 import EmptyState from "./EmptyState";
+import TerminalContextMenu, { type TerminalMenuAnchor } from "./TerminalContextMenu";
 
 type ReplayState = "loading" | "empty" | "error" | "loaded";
 
@@ -17,21 +23,30 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const terminalRef = useRef<Terminal | null>(null);
   const onSelectPlanRef = useRef(onSelectPlan);
   onSelectPlanRef.current = onSelectPlan;
+  const [contextMenu, setContextMenu] = useState<TerminalMenuAnchor | null>(null);
   const [replay, setReplay] = useState<{
     sessionId: string;
     state: ReplayState;
     size: { cols: number; rows: number } | null;
   }>({ sessionId, state: "loading", size: null });
 
+  const dismissContextMenu = useCallback(() => {
+    setContextMenu(null);
+    terminalRef.current?.focus();
+  }, []);
+
   useEffect(() => {
     let current = true;
     let terminal: Terminal | null = null;
     let observer: ResizeObserver | null = null;
     let planLinks: { dispose(): void } | undefined;
+    let disposeMouseGuards: (() => void) | undefined;
     let loadedSize: { cols: number; rows: number } | null = null;
 
+    setContextMenu(null);
     setReplay({ sessionId, state: "loading", size: null });
 
     void window.orkworks.getBackendUrl()
@@ -54,7 +69,10 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
           });
           planLinks = terminal.registerLinkProvider(createTerminalPlanLinkProvider(terminal,
             path => onSelectPlanRef.current?.(sessionId, path) ?? Promise.resolve()));
+          installTerminalKeyHandler(terminal, { canPaste: () => false });
+          terminalRef.current = terminal;
           if (!container) return terminal;
+          disposeMouseGuards = installTerminalMouseGuards(container, terminal);
           markTerminalScrollback(terminal);
           terminal.open(container);
 
@@ -143,7 +161,9 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
     return () => {
       current = false;
       observer?.disconnect();
+      disposeMouseGuards?.();
       planLinks?.dispose();
+      if (terminalRef.current === terminal) terminalRef.current = null;
       terminal?.dispose();
     };
   }, [sessionId]);
@@ -161,7 +181,33 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
       {replay.sessionId === sessionId && replay.state === "loaded" && replay.size && (
         <div key="cue" className="historical-terminal-size">Recorded at {replay.size.cols} × {replay.size.rows}</div>
       )}
-      <div key="terminal" ref={containerRef} className="terminal-container" aria-label={state === "loading" ? "Loading saved terminal output" : "Saved terminal output"} />
+      <div key="terminal" ref={containerRef} className="terminal-container" aria-label={state === "loading" ? "Loading saved terminal output" : "Saved terminal output"} onContextMenuCapture={(event) => {
+          const active = terminalRef.current;
+          if (!active) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.nativeEvent.stopPropagation();
+          setContextMenu({
+            x: event.clientX,
+            y: event.clientY,
+            hasSelection: active.hasSelection(),
+            canPaste: false,
+          });
+        }} />
+      {contextMenu && (
+        <TerminalContextMenu
+          anchor={contextMenu}
+          onDismiss={dismissContextMenu}
+          onCopy={() => {
+            if (terminalRef.current) copyTerminalSelection(terminalRef.current);
+            dismissContextMenu();
+          }}
+          onSelectAll={() => {
+            terminalRef.current?.selectAll();
+            dismissContextMenu();
+          }}
+        />
+      )}
     </div>
   );
 }

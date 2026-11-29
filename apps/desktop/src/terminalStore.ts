@@ -10,6 +10,7 @@ import { markTerminalScrollback } from "./terminalScrollbar";
 import { getTerminalOutput } from "./api";
 import { writeTerminalReplay, recordedReplaySize } from "./terminalReplay";
 import { terminalLinkHandler } from "./terminalLinks";
+import { installTerminalKeyHandler, installTerminalMouseGuards } from "./terminalClipboard";
 import {
   parseTerminalControlMessage,
   shouldReplayTerminalOutputOnClose,
@@ -35,6 +36,7 @@ export interface TerminalHandle {
   pendingInput: string;
   pendingInputOverflowed: boolean;
   resizeObserver: ResizeObserver;
+  disposeMouseGuards: () => void;
 }
 
 const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<TerminalHandle>();
@@ -84,14 +86,6 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
 
   attachWebglAddon(term, () => new WebglAddon());
 
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown") return true;
-    const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.shiftKey && event.key.length === 1) return false;
-    if (mod && event.key === "n" && !event.shiftKey && !event.altKey) return false;
-    return true;
-  });
-
   const wrapper = document.createElement("div");
   wrapper.dataset.sessionId = id;
   wrapper.className = "live-terminal";
@@ -102,6 +96,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const terminalHost = document.createElement("div");
   terminalHost.className = "live-terminal-host";
   wrapper.append(outputStatus, terminalHost);
+  const disposeMouseGuards = installTerminalMouseGuards(terminalHost, term);
 
   const wsUrl = baseUrl.replace("http", "ws") + `/sessions/${id}/terminal`;
   const ws = openBackendSocket(wsUrl);
@@ -134,8 +129,13 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     pendingInput: "",
     pendingInputOverflowed: false,
     resizeObserver,
+    disposeMouseGuards,
   };
   terminals.set(id, handle);
+
+  installTerminalKeyHandler(term, {
+    canPaste: () => !handle.disposed && !handle.ended && !handle.unavailable && !term.options.disableStdin,
+  });
 
   let receivedData = false;
 
@@ -287,6 +287,7 @@ export function disposeTerminal(id: string): void {
 
 function teardownHandle(handle: TerminalHandle): void {
   handle.resizeObserver.disconnect();
+  handle.disposeMouseGuards();
   try {
     handle.ws.close();
   } catch {

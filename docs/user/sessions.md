@@ -113,6 +113,26 @@ process: other sessions keep running while the backend remains alive. Recent
 terminal history is replayed when you return. Closing the application is
 different; live processes do not survive a backend restart.
 
+## Select, copy, and paste in the terminal
+
+In current source builds:
+
+- **Mouse-tracked TUIs:** hold **Shift** and drag on Windows or Linux (or hold
+  **Option** and drag on macOS) to select terminal text even when a CLI enables
+  mouse tracking. Holding **Shift** and dragging with no existing selection also
+  starts a fresh selection on Windows and Linux when mouse tracking is off.
+- **Keyboard copy and paste:** on Windows and Linux, **Ctrl+Shift+C** copies
+  selected text without interrupting the session, **Ctrl+C** copies and clears
+  active selection or sends `SIGINT` when nothing is selected, and
+  **Ctrl+Shift+V** pastes into a live interactive terminal. On macOS, **Cmd+C**
+  copies selection and **Ctrl+C** always sends `SIGINT`.
+- **Context menu:** right-click inside a terminal to **Copy**, **Paste** (live
+  interactive terminals only), or **Select All** without forwarding spurious
+  mouse bytes to mouse-tracked TUIs.
+
+Older published installers may not include these terminal copy and context-menu
+improvements yet.
+
 ## Name a session
 
 In current source builds, open **Details**, expand **Session info**, and choose the pencil beside **Title**

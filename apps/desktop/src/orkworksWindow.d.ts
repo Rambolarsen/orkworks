@@ -229,6 +229,8 @@ declare global {
       inspectSessionApp: (workspacePath: string, sessionId: string, destination?: "native" | "vscode") => Promise<{ label: string; available: boolean; reason?: string; installed?: boolean }>;
       openSessionApp: (workspacePath: string, sessionId: string, destination?: "native" | "vscode") => Promise<void>;
       openExternalLink: (url: string) => Promise<void>;
+      copyToClipboard?: (text: string) => Promise<void>;
+      pasteIntoTerminal?: () => Promise<void>;
       readGitChanges: (request: GitChangesRequest) => Promise<GitChangesResult>;
       sessionTitle: (request: import("./sessionTitleTypes").SessionTitleRequest) => Promise<import("./sessionTitleTypes").SessionTitleResult>;
       sessionAttentionOverride?: (request: import("./sessionAttentionOverrideTypes").SessionAttentionOverrideRequest) => Promise<import("./sessionAttentionOverrideTypes").SessionAttentionOverrideResult>;

@@ -144,6 +144,8 @@ contextBridge.exposeInMainWorld("orkworks", {
   inspectSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<import("./sessionAppOpener").SessionAppAvailability> => ipcRenderer.invoke("inspect-session-app", workspacePath, sessionId, destination),
   openSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<void> => ipcRenderer.invoke("open-session-app", workspacePath, sessionId, destination),
   openExternalLink: (url: string): Promise<void> => ipcRenderer.invoke("open-external-link", url),
+  copyToClipboard: (text: string): Promise<void> => ipcRenderer.invoke("copy-to-clipboard", text),
+  pasteIntoTerminal: (): Promise<void> => ipcRenderer.invoke("paste-into-terminal"),
   readGitChanges: (request: GitChangesRequest): Promise<GitChangesResult> => ipcRenderer.invoke("read-git-changes", request),
   sessionTitle: (request: SessionTitleRequest): Promise<SessionTitleResult> => ipcRenderer.invoke("session-title", request),
   sessionAttentionOverride: (request: SessionAttentionOverrideRequest): Promise<SessionAttentionOverrideResult> => ipcRenderer.invoke("session-attention-override", request),
