@@ -7136,10 +7136,12 @@ async fn resume_session_workflow(
                     stored_meta.ending_observed_status_snapshot = None;
                     stored_meta.final_observed_status_snapshot = None;
                     stored_meta.observed_status = None;
-                    // Agent attention from the previous Antigravity run cannot
+                    // Agent attention from the previous Antigravity run and any
+                    // manual live status override from the previous run cannot
                     // own the empty status of the replacement runtime.
-                    if stored_meta.harness == "antigravity"
-                        && stored_meta.attention_source() == "agent"
+                    if (stored_meta.harness == "antigravity"
+                        && stored_meta.attention_source() == "agent")
+                        || stored_meta.attention_source() == "user"
                     {
                         stored_meta.needs_user_input = None;
                         stored_meta.detected_question = None;

@@ -269,6 +269,7 @@ mod tests {
         );
         meta.lifecycle = "alive".into();
         meta.lifecycle_phase = "active".into();
+        meta.final_observed_status_snapshot = None;
         meta.observed_status = Some("waiting_for_input".into());
         meta.attention = Some("needs_you".into());
         meta.needs_user_input = Some(true);
@@ -545,5 +546,112 @@ mod tests {
             ),
             Err(SessionError::ConflictWithMessage(_))
         ));
+    }
+
+    #[test]
+    fn ending_and_reconciling_clear_manual_attention_ownership_while_preserving_snapshots() {
+        let (_dir, state, workspace, app) = live_fixture("override-lifecycle");
+
+        app.session_attention_override(
+            "override-lifecycle",
+            &workspace,
+            AttentionOverrideAction::Set,
+            Some(ManualAttention::Blocked),
+        )
+        .unwrap();
+
+        // Terminal lifecycle transition preserves the user override in the ending
+        // snapshot while releasing live manual ownership so a later resumed run
+        // does not stay pinned to "user".
+        let mut ending_meta = {
+            let ws_guard = state.workspace.lock().unwrap();
+            ws_guard
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session("override-lifecycle")
+                .unwrap()
+        };
+        let orphaned_meta = ending_meta.clone();
+        assert_eq!(ending_meta.attention_source(), "user");
+
+        let transition = metadata::lifecycle_mutations::LifecycleMutation::Transition {
+            status: "ended".into(),
+            had_live_handle: true,
+            already_ending: false,
+            live_phase: Some("active".into()),
+            resume: None,
+            resumed_from: None,
+            timestamp: "2026-11-29T09:10:00Z".into(),
+        };
+        assert_eq!(
+            transition.apply(&mut ending_meta),
+            Some(WriteScope::ATTENTION)
+        );
+        let ending_snapshot = ending_meta
+            .ending_observed_status_snapshot
+            .clone()
+            .expect("ending snapshot captured");
+        assert_eq!(ending_snapshot.value.as_deref(), Some("blocked"));
+        assert_eq!(ending_snapshot.source, "user");
+        assert_eq!(ending_snapshot.attention_origin.as_deref(), Some("user"));
+        assert_eq!(ending_meta.attention_source(), "unknown");
+
+        // Finalize also clears manual ownership even if an older record still had
+        // user provenance, while retaining the historical final snapshot.
+        ending_meta.provenance.attention_source = Some("user".into());
+        let finalize = metadata::lifecycle_mutations::LifecycleMutation::Finalize {
+            snapshot: ending_snapshot.clone(),
+            fallback_status: "ended".into(),
+            timestamp: "2026-11-29T09:10:01Z".into(),
+        };
+        assert_eq!(
+            finalize.apply(&mut ending_meta),
+            Some(WriteScope::ATTENTION)
+        );
+        assert_eq!(
+            ending_meta
+                .final_observed_status_snapshot
+                .as_ref()
+                .and_then(|s| s.value.as_deref()),
+            Some("blocked")
+        );
+        assert_eq!(
+            ending_meta
+                .final_observed_status_snapshot
+                .as_ref()
+                .map(|s| s.source.as_str()),
+            Some("user")
+        );
+        assert_eq!(ending_meta.attention_source(), "unknown");
+        assert!(metadata::source_priority::can_overwrite(
+            "agent", "unknown", None
+        ));
+        assert!(metadata::source_priority::can_overwrite(
+            "peon", "unknown", None
+        ));
+        assert!(metadata::source_priority::can_overwrite(
+            "process", "unknown", None
+        ));
+
+        // Orphaned session reconciliation likewise preserves the historical final
+        // snapshot and clears manual ownership.
+        let reconciled =
+            metadata::reconcile_orphaned_session(orphaned_meta, "2026-11-29T09:11:00Z");
+        assert_eq!(
+            reconciled
+                .final_observed_status_snapshot
+                .as_ref()
+                .and_then(|s| s.value.as_deref()),
+            Some("blocked")
+        );
+        assert_eq!(
+            reconciled
+                .final_observed_status_snapshot
+                .as_ref()
+                .map(|s| s.source.as_str()),
+            Some("user")
+        );
+        assert_eq!(reconciled.attention_source(), "unknown");
     }
 }
