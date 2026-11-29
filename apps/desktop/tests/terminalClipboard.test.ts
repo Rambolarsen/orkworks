@@ -276,23 +276,23 @@ test("pasteIntoTerminal re-checks canPaste after async clipboard read and prefer
   assert.deepEqual(pasted, []);
 });
 
-test("installTerminalMouseGuards blocks right-click mousedown propagation and fixes non-macOS Shift-drag when mouse tracking is off", () => {
-  let captureListener: ((event: unknown) => void) | null = null;
-  let removed = false;
+test("installTerminalMouseGuards blocks right-click mousedown propagation, fixes non-macOS Shift-drag when mouse tracking is off, and preserves selections under ?1003h hover", () => {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const removed = new Set<string>();
   const host: TerminalMouseGuardTarget = {
     addEventListener(type, listener, capture) {
-      assert.equal(type, "mousedown");
+      assert.ok(type === "mousedown" || type === "mousemove");
       assert.equal(capture, true);
-      captureListener = listener;
+      listeners.set(type, listener as (event: unknown) => void);
     },
     removeEventListener(type, listener, capture) {
-      assert.equal(type, "mousedown");
+      assert.ok(type === "mousedown" || type === "mousemove");
       assert.equal(capture, true);
-      if (listener === captureListener) removed = true;
+      if (listeners.get(type) === listener) removed.add(type);
     },
   };
 
-  let mouseTrackingMode: "none" | "vt200" = "vt200";
+  let mouseTrackingMode: "none" | "vt200" | "any" = "vt200";
   let hasSelection = false;
   const dispatched: Array<{ shiftKey: boolean; button: number }> = [];
   const dispose = installTerminalMouseGuards(
@@ -311,7 +311,10 @@ test("installTerminalMouseGuards blocks right-click mousedown propagation and fi
     },
   );
 
+  const captureListener = listeners.get("mousedown");
+  const moveListener = listeners.get("mousemove");
   assert.ok(captureListener);
+  assert.ok(moveListener);
 
   // 1. Right-click while mouse tracking is active stops propagation so xterm sends zero mouse bytes.
   let rightStopped = 0;
@@ -426,6 +429,28 @@ test("installTerminalMouseGuards blocks right-click mousedown propagation and fi
   assert.equal(extendStopped, 0);
   assert.equal(dispatched.length, 1);
 
+  // 5. Under ?1003h ("any") mouse tracking, hover-only mousemove (buttons === 0) is stopped only while selected.
+  const fireMove = (buttons: number) => {
+    let stopped = 0;
+    moveListener!({
+      buttons,
+      stopPropagation() {
+        stopped += 1;
+      },
+    });
+    return stopped;
+  };
+  mouseTrackingMode = "any";
+  hasSelection = true;
+  assert.equal(fireMove(0), 1, "hover mousemove must stop while selected under ?1003h");
+  assert.equal(fireMove(1), 0, "active drag mousemove must still pass through while selected");
+  hasSelection = false;
+  assert.equal(fireMove(0), 0, "hover mousemove must resume once selection is cleared");
+  mouseTrackingMode = "vt200";
+  hasSelection = true;
+  assert.equal(fireMove(0), 0, "non-any mouse tracking modes do not suppress hover mousemove");
+
   dispose();
-  assert.equal(removed, true);
+  assert.equal(removed.has("mousedown"), true);
+  assert.equal(removed.has("mousemove"), true);
 });
