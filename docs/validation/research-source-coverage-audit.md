@@ -347,3 +347,27 @@ skip-research path, #741 execution role/profile qualification, physical/native/
 authority qualification, migration or activation follows. Earlier technical
 audit statements and validation artifact bytes remain unchanged. Gate 2 remains
 **Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
+
+## Execution launch chain acceptance — 2026-11-29
+
+Scoped owner acceptance of the merged execution launch chain proposal
+([#2340](https://github.com/Rambolarsen/orkworks/pull/2340), merge commit
+`1c3ed78850ea`) recorded canonically in the
+[acceptance appendix](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md#scoped-owner-acceptance--2026-11-29):
+the owner accepted all five choices on 2026-11-29 — positive `executing` run
+state on exact execution approval, the two dedicated execution source codecs
+(`research_execution_reservations` and `research-execution-assignment-source`,
+conditional catalog `63 → 65`), the closed `authority.kind` extension inside
+`research_preparation_authorizations` with internal
+`commandKind = "research-execution-source-attach"` keeping ordinary schema-2
+`orkworksHierarchyPreparation` byte-identical, the execution-launch invariants
+and explicit zero-collection rule, and pre-implementation Format 7 registry,
+discovery, initializer, and command/proof alignment — **for written
+execution-launch-chain work only**.
+
+The scope boundary stays explicit: a bounded offline execution-launch component
+packet may follow in a separate session under supplied/unqualified labels, but
+no executable command tag registry, execution recovery revision, direct-task
+skip path, #741 execution profile qualification, physical/native/authority
+qualification, migration, adapter, or activation follows. Gate 2 remains
+**Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
