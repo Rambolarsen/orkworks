@@ -85,14 +85,81 @@ mod unix {
             }
         }
     }
+    fn read_fixture_pid(dir: &std::path::Path) -> i32 {
+        let path = dir.join("pid");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read fixture pid {}: {err}", path.display()));
+        raw.trim().parse().unwrap_or_else(|err| {
+            panic!(
+                "failed to parse fixture pid {} (len={}): {err}",
+                path.display(),
+                raw.len()
+            )
+        })
+    }
     fn fixture_child(dir: &std::path::Path) -> Cleanup {
-        Cleanup(
-            std::fs::read_to_string(dir.join("pid"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap(),
-        )
+        Cleanup(read_fixture_pid(dir))
+    }
+    async fn wait_for_fixture_pid(dir: &std::path::Path) -> i32 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.join("heartbeat").exists() || !dir.join("pid").exists() {
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "fixture did not publish heartbeat and pid within 5s (heartbeat={}, pid={})",
+                dir.join("heartbeat").exists(),
+                dir.join("pid").exists(),
+            )
+        });
+        read_fixture_pid(dir)
+    }
+    async fn wait_for_fixture_child(dir: &std::path::Path) -> Cleanup {
+        Cleanup(wait_for_fixture_pid(dir).await)
+    }
+
+    #[tokio::test]
+    async fn wait_for_fixture_pid_waits_for_atomic_pid_after_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("heartbeat"), b"x").unwrap();
+        let staging = dir.path().join("pid.staging.tmp");
+        std::fs::write(&staging, b"").unwrap();
+        let final_pid = dir.path().join("pid");
+        let publisher = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::write(&staging, b"4242\n").unwrap();
+            std::fs::rename(&staging, &final_pid).unwrap();
+        });
+        assert_eq!(wait_for_fixture_pid(dir.path()).await, 4242);
+        publisher.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_probe_future_waits_for_delayed_atomic_pid_publication() {
+        let service = Arc::new(ProbeService::new().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let running = service.clone();
+        let path = dir.path().to_owned();
+        let task = tokio::spawn(async move {
+            running
+                .run(
+                    &mut shell(
+                        "(while :; do printf x >> heartbeat; sleep 0.01; done) & sleep 0.05; printf '%s\\n' \"$!\" > pid.$$.tmp && mv pid.$$.tmp pid; wait",
+                        &path,
+                    ),
+                    policy(true, true),
+                    Duration::from_secs(30),
+                )
+                .await
+        });
+        let _cleanup = wait_for_fixture_child(dir.path()).await;
+        task.abort();
+        let _ = task.await;
+        quiet(&dir.path().join("heartbeat")).await;
+        service.shutdown().await;
+        assert_eq!(service.shared.permits.available_permits(), OWNER_LIMIT);
     }
 
     #[cfg(target_os = "macos")]
@@ -322,7 +389,7 @@ mod unix {
             let service = ProbeService::new().unwrap();
             let dir = tempfile::tempdir().unwrap();
             let mut command = shell(
-                "sleep 30 >/dev/null 2>&1 & echo $! > pid; exit 0",
+                "sleep 30 >/dev/null 2>&1 & printf '%s\\n' \"$!\" > pid.$$.tmp && mv pid.$$.tmp pid; exit 0",
                 dir.path(),
             );
             command.process_group(0);
@@ -408,7 +475,17 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let service = ProbeService::new().unwrap();
         let mut sentinel = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let result = service.run(&mut shell("(while :; do printf x >> heartbeat; sleep 0.01; done) >/dev/null 2>&1 & echo $! > pid; while [ ! -f heartbeat ]; do sleep 0.01; done; printf 'version'; exit 0",dir.path()),policy(true,true),Duration::from_secs(3)).await.unwrap();
+        let result = service
+            .run(
+                &mut shell(
+                    "(while :; do printf x >> heartbeat; sleep 0.01; done) >/dev/null 2>&1 & printf '%s\\n' \"$!\" > pid.$$.tmp && mv pid.$$.tmp pid; while [ ! -f heartbeat ]; do sleep 0.01; done; printf 'version'; exit 0",
+                    dir.path(),
+                ),
+                policy(true, true),
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
         let _cleanup = fixture_child(dir.path());
         assert_eq!(result.stdout, b"version");
         quiet(&dir.path().join("heartbeat")).await;
@@ -453,16 +530,18 @@ mod unix {
         let running = service.clone();
         let path = dir.path().to_owned();
         let task = tokio::spawn(async move {
-            running.run(&mut shell("(while :; do printf x >> heartbeat; sleep 0.01; done) & echo $! > pid; wait",&path),policy(true,true),Duration::from_secs(30)).await
+            running
+                .run(
+                    &mut shell(
+                        "(while :; do printf x >> heartbeat; sleep 0.01; done) & printf '%s\\n' \"$!\" > pid.$$.tmp && mv pid.$$.tmp pid; wait",
+                        &path,
+                    ),
+                    policy(true, true),
+                    Duration::from_secs(30),
+                )
+                .await
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !dir.path().join("heartbeat").exists() {
-                tokio::time::sleep(POLL).await;
-            }
-        })
-        .await
-        .unwrap();
-        let _cleanup = fixture_child(dir.path());
+        let _cleanup = wait_for_fixture_child(dir.path()).await;
         task.abort();
         let _ = task.await;
         quiet(&dir.path().join("heartbeat")).await;
@@ -479,7 +558,7 @@ mod unix {
             running
                 .run(
                     &mut shell(
-                        "echo $$ > pid; while :; do printf x >> heartbeat; sleep 0.01; done",
+                        "printf '%s\\n' \"$$\" > pid.$$.tmp && mv pid.$$.tmp pid; while :; do printf x >> heartbeat; sleep 0.01; done",
                         &path,
                     ),
                     policy(true, true),
@@ -487,14 +566,7 @@ mod unix {
                 )
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !dir.path().join("heartbeat").exists() {
-                tokio::time::sleep(POLL).await;
-            }
-        })
-        .await
-        .unwrap();
-        let _cleanup = fixture_child(dir.path());
+        let _cleanup = wait_for_fixture_child(dir.path()).await;
         service.shutdown().await;
         assert_eq!(task.await.unwrap().unwrap_err(), ProbeError::Closed);
         quiet(&dir.path().join("heartbeat")).await;
@@ -682,7 +754,8 @@ if pid == 0:
     fd = os.open(os.devnull, os.O_RDWR)
     os.dup2(fd, 1)
     os.dup2(fd, 2)
-    with open('pid', 'w') as f: f.write(str(os.getpid()))
+    with open('pid.tmp', 'w') as f: f.write(str(os.getpid()))
+    os.replace('pid.tmp', 'pid')
     while True:
         with open('heartbeat', 'a') as f: f.write('x')
         time.sleep(0.01)
