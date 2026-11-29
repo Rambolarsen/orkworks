@@ -538,9 +538,11 @@ fn match_active_registration(
 fn read_bounded_registry_file(path: &Path) -> Result<Option<Vec<u8>>, RepositoryIdentityError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
+        // Open with O_NONBLOCK so a corrupt FIFO at `registry.json` cannot
+        // block open() indefinitely before the regular-file check rejects it.
         let file = match fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
             .open(path)
         {
             Ok(file) => file,
@@ -948,6 +950,36 @@ mod tests {
         assert_eq!(
             store.resolve_existing(&repo).unwrap_err().code(),
             "identity_corrupt"
+        );
+        fs::remove_file(store.registry_path()).unwrap();
+
+        // FIFO at `registry.json` must fail closed immediately as `identity_corrupt`
+        // without blocking open(), and explicit `reset()` must recover cleanly.
+        let fifo_c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(
+            store.registry_path().as_os_str(),
+        ))
+        .unwrap();
+        // SAFETY: `fifo_c` is a valid NUL-terminated path string in our tempdir.
+        let mkfifo_rc = unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) };
+        assert_eq!(
+            mkfifo_rc,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            store.resolve_existing(&repo).unwrap_err().code(),
+            "identity_corrupt"
+        );
+        assert_eq!(
+            store.enroll(&repo, &auth).unwrap_err().code(),
+            "identity_corrupt"
+        );
+        let epoch_after_fifo_reset = store.reset().unwrap();
+        assert_ne!(epoch_after_fifo_reset, epoch_after_restore);
+        assert_eq!(
+            store.resolve_existing(&repo).unwrap_err().code(),
+            "identity_unregistered"
         );
     }
 

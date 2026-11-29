@@ -138,7 +138,7 @@ impl RetainedRegistryLock {
                 .read(true)
                 .write(true)
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
                 .open(&canonical_lock_path)
                 .map_err(|source| map_lock_open_error("open_registry_lock", source))?;
 
@@ -171,7 +171,7 @@ impl RetainedRegistryLock {
                         }
                         let path_check = OpenOptions::new()
                             .read(true)
-                            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
                             .open(&canonical_lock_path)
                             .map_err(|source| {
                                 if source.kind() == std::io::ErrorKind::NotFound {

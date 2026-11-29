@@ -13,6 +13,10 @@ use super::{RepositoryIdentityError, DISCOVERY_TIMEOUT};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -65,7 +69,7 @@ impl TraversalBudget {
         }
     }
 
-    fn read_admin_file(&mut self, path: &Path) -> Result<String, RepositoryIdentityError> {
+    fn read_admin_file(&mut self, path: &Path) -> Result<Vec<u8>, RepositoryIdentityError> {
         self.links_used = self.links_used.saturating_add(1);
         if self.links_used > MAX_ADMIN_LINKS {
             return Err(RepositoryIdentityError::Invalid {
@@ -75,10 +79,28 @@ impl TraversalBudget {
             });
         }
         let remaining = MAX_ADMIN_LINK_BYTES.saturating_sub(self.bytes_used);
-        let file = fs::File::open(path).map_err(|source| RepositoryIdentityError::Io {
-            operation: "open_git_admin_link",
-            source,
-        })?;
+        let file = {
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(unix)]
+            opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+            opts.open(path)
+                .map_err(|source| RepositoryIdentityError::Io {
+                    operation: "open_git_admin_link",
+                    source,
+                })?
+        };
+        let meta = file
+            .metadata()
+            .map_err(|source| RepositoryIdentityError::Io {
+                operation: "stat_git_admin_link",
+                source,
+            })?;
+        if !meta.is_file() {
+            return Err(RepositoryIdentityError::Invalid {
+                reason: "Git administrative link path is not a regular file".into(),
+            });
+        }
         let mut buf = Vec::new();
         file.take((remaining as u64).saturating_add(1))
             .read_to_end(&mut buf)
@@ -94,9 +116,7 @@ impl TraversalBudget {
             });
         }
         self.bytes_used += buf.len();
-        String::from_utf8(buf).map_err(|_| RepositoryIdentityError::Invalid {
-            reason: "Git administrative link file is not valid UTF-8".into(),
-        })
+        Ok(buf)
     }
 }
 
@@ -233,9 +253,9 @@ fn verify_git_linkage(
             });
         }
         let commondir_rel = budget.read_admin_file(&commondir_file)?;
-        let commondir_target = resolve_relative_admin_path(
+        let commondir_target = resolve_relative_admin_path_bytes(
             private_git_dir.canonical_path(),
-            commondir_rel.trim_end_matches(&['\r', '\n'][..]),
+            trim_trailing_line_endings(&commondir_rel),
         )?;
         let commondir_handle = open_directory_identity(&commondir_target)?;
         require_same_dir(
@@ -275,9 +295,9 @@ fn verify_git_linkage(
             });
         }
         let backpointer_raw = budget.read_admin_file(&backpointer_file)?;
-        let backpointer_target = resolve_relative_admin_path(
+        let backpointer_target = resolve_relative_admin_path_bytes(
             private_git_dir.canonical_path(),
-            backpointer_raw.trim_end_matches(&['\r', '\n'][..]),
+            trim_trailing_line_endings(&backpointer_raw),
         )?;
         let backpointer_root =
             backpointer_target
@@ -308,9 +328,9 @@ fn verify_git_linkage(
     // registration must fail closed.
     if commondir_file.is_file() {
         let commondir_rel = budget.read_admin_file(&commondir_file)?;
-        let commondir_target = resolve_relative_admin_path(
+        let commondir_target = resolve_relative_admin_path_bytes(
             private_git_dir.canonical_path(),
-            commondir_rel.trim_end_matches(&['\r', '\n'][..]),
+            trim_trailing_line_endings(&commondir_rel),
         )?;
         let commondir_handle = open_directory_identity(&commondir_target)?;
         require_same_dir(
@@ -334,25 +354,13 @@ fn follow_gitfile_chain(
     let mut current = start_gitfile.to_path_buf();
     loop {
         let content = budget.read_admin_file(&current)?;
-        let line = content
-            .lines()
-            .next()
-            .ok_or_else(|| RepositoryIdentityError::Invalid {
-                reason: "empty .git gitfile".into(),
-            })?;
-        let raw_target = line
-            .strip_prefix("gitdir:")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| RepositoryIdentityError::Invalid {
-                reason: "malformed .git gitfile: missing 'gitdir:' prefix".into(),
-            })?;
+        let raw_target = parse_gitdir_target_bytes(&content)?;
         let base_dir = current
             .parent()
             .ok_or_else(|| RepositoryIdentityError::Invalid {
                 reason: "gitfile has no parent directory".into(),
             })?;
-        let next = resolve_relative_admin_path(base_dir, raw_target)?;
+        let next = resolve_relative_admin_path_bytes(base_dir, raw_target)?;
         let meta = fs::metadata(&next).map_err(|err| RepositoryIdentityError::Invalid {
             reason: format!("gitfile target is inaccessible: {err}"),
         })?;
@@ -369,16 +377,63 @@ fn follow_gitfile_chain(
     }
 }
 
-fn resolve_relative_admin_path(
+fn trim_trailing_line_endings(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'\r' | b'\n') {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
+fn parse_gitdir_target_bytes(content: &[u8]) -> Result<&[u8], RepositoryIdentityError> {
+    let first_line = content
+        .split(|&b| b == b'\n')
+        .next()
+        .map(trim_trailing_line_endings)
+        .filter(|line| !line.is_empty())
+        .ok_or_else(|| RepositoryIdentityError::Invalid {
+            reason: "empty .git gitfile".into(),
+        })?;
+    let after_prefix =
+        first_line
+            .strip_prefix(b"gitdir:")
+            .ok_or_else(|| RepositoryIdentityError::Invalid {
+                reason: "malformed .git gitfile: missing 'gitdir:' prefix".into(),
+            })?;
+    let start = after_prefix
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(after_prefix.len());
+    let end = after_prefix
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(start, |idx| idx + 1);
+    let target = &after_prefix[start..end];
+    if target.is_empty() {
+        return Err(RepositoryIdentityError::Invalid {
+            reason: "malformed .git gitfile: empty gitdir target".into(),
+        });
+    }
+    Ok(target)
+}
+
+fn resolve_relative_admin_path_bytes(
     base_dir: &Path,
-    raw_target: &str,
+    raw_target: &[u8],
 ) -> Result<PathBuf, RepositoryIdentityError> {
-    if raw_target.is_empty() || raw_target.contains('\0') {
+    if raw_target.is_empty() || raw_target.contains(&0) {
         return Err(RepositoryIdentityError::Invalid {
             reason: "Git administrative link target is empty or contains NUL".into(),
         });
     }
-    let target_path = Path::new(raw_target);
+    #[cfg(unix)]
+    let target_path = Path::new(OsStr::from_bytes(raw_target));
+    #[cfg(not(unix))]
+    let target_path = Path::new(std::str::from_utf8(raw_target).map_err(|_| {
+        RepositoryIdentityError::Invalid {
+            reason: "Git administrative link path is not valid UTF-8 on this platform".into(),
+        }
+    })?);
     if target_path.is_absolute() {
         Ok(target_path.to_path_buf())
     } else {
@@ -679,5 +734,21 @@ mod tests {
                 .code(),
             "identity_invalid"
         );
+    }
+
+    #[test]
+    fn admin_link_parser_preserves_non_utf8_unix_bytes_without_utf8_round_trip() {
+        let raw_gitfile = b"gitdir: /tmp/repo-\xff/.git/worktrees/wt-\xfe\n";
+        let target = parse_gitdir_target_bytes(raw_gitfile).unwrap();
+        assert_eq!(target, b"/tmp/repo-\xff/.git/worktrees/wt-\xfe");
+        let resolved = resolve_relative_admin_path_bytes(Path::new("/base"), target).unwrap();
+        assert_eq!(
+            resolved.as_os_str().as_bytes(),
+            b"/tmp/repo-\xff/.git/worktrees/wt-\xfe"
+        );
+
+        let relative =
+            resolve_relative_admin_path_bytes(Path::new("/base"), b"../repo-\xff/.git").unwrap();
+        assert_eq!(relative.as_os_str().as_bytes(), b"/base/../repo-\xff/.git");
     }
 }
