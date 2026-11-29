@@ -84,7 +84,10 @@ pub(crate) async fn get_taskmaster_settings(
     if let Err(status) = authorize_taskmaster_request(&headers) {
         return status.into_response();
     }
-    Json(status_for(&state, &runtime_for(&state))).into_response()
+    match tokio::task::spawn_blocking(move || status_for(&state, &runtime_for(&state))).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -163,21 +166,30 @@ pub(crate) async fn get_taskmaster_run_status(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = runtime_for(&state);
-    match runtime.run_status(workspace_path(&state).as_deref()) {
-        Ok(status) => {
+    let result = tokio::task::spawn_blocking(move || {
+        let runtime = runtime_for(&state);
+        runtime
+            .run_status(workspace_path(&state).as_deref())
+            .map(|status| {
+                let assessment = crate::taskmaster::assessment_access::status_for(&state, &runtime);
+                (status, assessment)
+            })
+    })
+    .await;
+    match result {
+        Ok(Ok((status, assessment))) => {
             let Ok(mut value) = serde_json::to_value(status) else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            value["assessment"] =
-                crate::taskmaster::assessment_access::status_for(&state, &runtime);
+            value["assessment"] = assessment;
             view.json(value)
         }
-        Err(error) => (
+        Ok(Err(error)) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(ErrorResponse { error }),
         )
             .into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -189,10 +201,10 @@ pub(crate) async fn set_taskmaster_settings(
     if let Err(status) = authorize_taskmaster_request(&headers) {
         return status.into_response();
     }
-    let runtime = runtime_for(&state);
-    let trust = super::inference_trust_handlers::trust_store(&state).ok();
-    let validation =
-        provider_catalog::inspect(&state.harness_store, trust.as_ref())
+    let result = tokio::task::spawn_blocking(move || {
+        let runtime = runtime_for(&state);
+        let trust = super::inference_trust_handlers::trust_store(&state).ok();
+        let validation = provider_catalog::inspect(&state.harness_store, trust.as_ref())
             .map_err(|_| "Taskmaster provider configuration is unavailable".to_string())
             .and_then(|providers| {
                 use crate::taskmaster::runtime::SelectionOverride;
@@ -227,13 +239,17 @@ pub(crate) async fn set_taskmaster_settings(
                     crate::taskmaster::assessment_access::reconcile_settings(&state, settings)
                 })
             });
-    match validation {
-        Ok(()) => Json(status_for(&state, &runtime)).into_response(),
-        Err(error) => (
+        validation.map(|()| status_for(&state, &runtime))
+    })
+    .await;
+    match result {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(error)) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(ErrorResponse { error }),
         )
             .into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

@@ -687,8 +687,12 @@ export interface SummaryLogEntry {
 export async function getSummaryLog(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<SummaryLogEntry[]> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/summary-log`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/summary-log`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get summary log failed: ${resp.status}`);
   const data = await resp.json();
   return data.entries ?? [];
@@ -710,8 +714,12 @@ export interface WorkflowObservationEntry {
 export async function getSessionWorkflowObservations(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<WorkflowObservationEntry[]> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/workflow-observations`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/workflow-observations`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get workflow observations failed: ${resp.status}`);
   const data = await resp.json();
   return data.observations ?? [];

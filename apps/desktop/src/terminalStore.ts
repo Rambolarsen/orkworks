@@ -2,6 +2,7 @@ import { openBackendSocket } from "./backendAccess.ts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { attachWebglAddon } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
 import { orkworksTerminalOptions } from "./terminalTheme";
@@ -81,12 +82,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
 
-  try {
-    const webglAddon = new WebglAddon();
-    term.loadAddon(webglAddon);
-  } catch {
-    // WebGL unavailable, canvas renderer fallback
-  }
+  attachWebglAddon(term, () => new WebglAddon());
 
   term.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;

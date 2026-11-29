@@ -9,6 +9,7 @@ import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import type { HarnessConfig } from "../harnessTypes";
 import { nativeVoicePresentation } from "../nativeVoicePresentation";
 import { sessionCodingTool, sessionProviderContext } from "../sessionProviderContext";
+import { startAbortablePolling, type AbortablePoller } from "../sessionPolling";
 import { sessionAttentionStatus } from "../sessionSort";
 import {
   attentionAccessibleLabel,
@@ -110,42 +111,68 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     setWorkflowObservations([]);
   }
 
+  const summaryLogPollerRef = useRef<AbortablePoller | null>(null);
+  const workflowObservationsPollerRef = useRef<AbortablePoller | null>(null);
+  const lastTriggeredActivityRef = useRef<{ id: string; lastActivityAt?: string } | null>(null);
+
   useEffect(() => {
     if (!active) return;
     let current = true;
-    const loadSummaryLog = () => {
-      void window.orkworks.getBackendUrl()
-        .then((baseUrl) => getSummaryLog(baseUrl, active.id))
-        .then((entries) => { if (current) setSummaryLog(entries); })
-        .catch(() => { if (current) setSummaryLog([]); });
-    };
-    loadSummaryLog();
-    const summaryLogTimer = window.setInterval(loadSummaryLog, 5000);
+    const sessionId = active.id;
+    const poller = startAbortablePolling(async (signal) => {
+      try {
+        const baseUrl = await window.orkworks.getBackendUrl();
+        if (!current || signal.aborted) return;
+        const entries = await getSummaryLog(baseUrl, sessionId, { signal });
+        if (current && !signal.aborted) setSummaryLog(entries);
+      } catch {
+        if (current && !signal.aborted) setSummaryLog([]);
+      }
+    }, 5_000, 10_000);
+    summaryLogPollerRef.current = poller;
     return () => {
       current = false;
-      window.clearInterval(summaryLogTimer);
+      poller.stop();
+      if (summaryLogPollerRef.current === poller) summaryLogPollerRef.current = null;
     };
-    // lastActivityAt advances for every summary-checkpoint source (Peon
-    // inference and agent-hook attention reports alike), unlike
-    // peonLastInference, which only advances for Peon's own inferences.
-  }, [active?.id, active?.lastActivityAt]);
+  }, [active?.id]);
 
   useEffect(() => {
     if (!active || !showDebugMetadata) return;
     let current = true;
-    const loadWorkflowObservations = () => {
-      void window.orkworks.getBackendUrl()
-        .then((baseUrl) => getSessionWorkflowObservations(baseUrl, active.id))
-        .then((observations) => { if (current) setWorkflowObservations(observations); })
-        .catch(() => { if (current) setWorkflowObservations([]); });
-    };
-    loadWorkflowObservations();
-    const workflowObservationsTimer = window.setInterval(loadWorkflowObservations, 5000);
+    const sessionId = active.id;
+    const poller = startAbortablePolling(async (signal) => {
+      try {
+        const baseUrl = await window.orkworks.getBackendUrl();
+        if (!current || signal.aborted) return;
+        const observations = await getSessionWorkflowObservations(baseUrl, sessionId, { signal });
+        if (current && !signal.aborted) setWorkflowObservations(observations);
+      } catch {
+        if (current && !signal.aborted) setWorkflowObservations([]);
+      }
+    }, 5_000, 10_000);
+    workflowObservationsPollerRef.current = poller;
     return () => {
       current = false;
-      window.clearInterval(workflowObservationsTimer);
+      poller.stop();
+      if (workflowObservationsPollerRef.current === poller) workflowObservationsPollerRef.current = null;
     };
-  }, [active?.id, active?.lastActivityAt, showDebugMetadata]);
+  }, [active?.id, showDebugMetadata]);
+
+  useEffect(() => {
+    if (!active) {
+      lastTriggeredActivityRef.current = null;
+      return;
+    }
+    const previous = lastTriggeredActivityRef.current;
+    lastTriggeredActivityRef.current = { id: active.id, lastActivityAt: active.lastActivityAt };
+    // The mount effects above already start an immediate fetch for the active session;
+    // only coalesce subsequent lastActivityAt advances onto the single-flight pollers.
+    if (previous?.id === active.id && previous.lastActivityAt !== active.lastActivityAt) {
+      summaryLogPollerRef.current?.trigger();
+      workflowObservationsPollerRef.current?.trigger();
+    }
+  }, [active?.id, active?.lastActivityAt]);
 
   if (!active) {
     return <EmptyState message="Select an agent session to see details." />;

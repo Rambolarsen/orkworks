@@ -804,8 +804,8 @@ test("task history refreshes independently of session metadata timestamps", () =
     "utf8",
   );
 
-  assert.match(panel, /const summaryLogTimer = window\.setInterval/);
-  assert.match(panel, /window\.clearInterval\(summaryLogTimer\)/);
+  assert.match(panel, /const poller = startAbortablePolling\(async \(signal\) => \{[\s\S]*?getSummaryLog/);
+  assert.match(panel, /poller\.stop\(\)/);
 });
 
 test("Recommendations panel exposes evidence, dismissal, and an explicit fix-with-ai action only", () => {

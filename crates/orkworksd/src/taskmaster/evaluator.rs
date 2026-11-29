@@ -68,11 +68,17 @@ pub(crate) fn schedule_evaluation(state: Arc<AppState>) {
     });
 }
 
+fn periodic_evaluation_interval() -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval
+}
+
 /// A bounded background poll keeps analysis current even when no new terminal
 /// observation arrives. Reservations and cache keys decide whether it can
 /// make a provider call, so the poll itself has no inference authority.
 pub(crate) async fn periodic_evaluation(state: Arc<AppState>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+    let mut interval = periodic_evaluation_interval();
     interval.tick().await;
     loop {
         interval.tick().await;
@@ -2545,4 +2551,27 @@ pub(crate) fn schedule_captured_evaluation(
         }
     });
     true
+}
+
+#[cfg(test)]
+mod interval_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn periodic_evaluation_interval_does_not_burst_after_long_idle() {
+        let mut interval = periodic_evaluation_interval();
+        interval.tick().await;
+
+        // Simulate a 1-hour idle/stall gap where 12 five-minute ticks were missed.
+        tokio::time::advance(std::time::Duration::from_secs(60 * 60)).await;
+        // One catch-up tick fires immediately.
+        interval.tick().await;
+        // The very next tick must wait for the next period, not fire immediately in a burst.
+        let second_immediate =
+            tokio::time::timeout(std::time::Duration::from_secs(1), interval.tick()).await;
+        assert!(
+            second_immediate.is_err(),
+            "periodic_evaluation must not burst missed ticks after long idle"
+        );
+    }
 }
