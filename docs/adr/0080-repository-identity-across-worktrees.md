@@ -117,3 +117,15 @@ Repository-local learning may later use this identity only with separately
 approved cohort and retention rules under #745. This decision creates no
 learning-history read/write interface and does not authorize cross-repository
 pooling.
+
+## Implementation status
+
+The crate-internal sidecar substrate (`crates/orkworksd/src/repository_identity/`)
+is implemented under [#810](https://github.com/Rambolarsen/orkworks/issues/810),
+with macOS `apfs` and Linux `ext4` handle-backed qualification recorded in
+[repository identity platform qualification](../validation/repository-identity-platforms.md).
+Unverified filesystems (`hfs`, `ext2`, `ext3`, `xfs`, `btrfs`, network/volatile
+mounts) and Windows fail closed with `identity_unsupported`. No HTTP route,
+`AppState` construction, or `#610` consumer integration is enabled; orchestration
+activation remains gated on `#740`, `#741`, `#742`, and a separate `#610`
+implementation plan.
