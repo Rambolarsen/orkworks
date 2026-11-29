@@ -846,6 +846,8 @@ pub(crate) struct SessionRuntime {
     // approved requests. The owner retains both through accepted bookkeeping.
     pub(crate) input_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) input_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    pub(crate) input_owner_diagnostics: Arc<InputOwnerDiagnostics>,
     pub(crate) output_tx: broadcast::Sender<RuntimeEvent>,
     pub(crate) replay: ReplayBuffer,
     pub(crate) attachment_generation: u64,
@@ -885,6 +887,143 @@ pub(crate) struct SessionRuntime {
     pub(crate) auto_archive_scheduled_at: Option<DateTime<Utc>>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum InputOwnerStage {
+    Idle = 0,
+    InputGateAcquired = 1,
+    PreparationEntered = 2,
+    PreparationExited = 3,
+    WriterAckReceived = 4,
+    BookkeepingEntered = 5,
+    BookkeepingExited = 6,
+    InputGateReleased = 7,
+}
+
+#[cfg(test)]
+impl InputOwnerStage {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::InputGateAcquired,
+            2 => Self::PreparationEntered,
+            3 => Self::PreparationExited,
+            4 => Self::WriterAckReceived,
+            5 => Self::BookkeepingEntered,
+            6 => Self::BookkeepingExited,
+            7 => Self::InputGateReleased,
+            _ => Self::Idle,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum InputGateHolder {
+    None = 0,
+    TerminalInputOwner = 1,
+}
+
+#[cfg(test)]
+impl InputGateHolder {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::TerminalInputOwner,
+            _ => Self::None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InputOwnerDiagnosticsSnapshot {
+    pub(crate) stage: InputOwnerStage,
+    pub(crate) holder: InputGateHolder,
+    pub(crate) writer_ack_received: bool,
+    pub(crate) bookkeeping_entered: bool,
+    pub(crate) bookkeeping_exited: bool,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct InputOwnerDiagnostics {
+    stage: std::sync::atomic::AtomicU8,
+    holder: std::sync::atomic::AtomicU8,
+    writer_ack_received: std::sync::atomic::AtomicBool,
+    bookkeeping_entered: std::sync::atomic::AtomicBool,
+    bookkeeping_exited: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl InputOwnerDiagnostics {
+    pub(crate) fn begin_owner(&self) {
+        self.writer_ack_received
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.bookkeeping_entered
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.bookkeeping_exited
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.holder.store(
+            InputGateHolder::TerminalInputOwner as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+        self.stage.store(
+            InputOwnerStage::InputGateAcquired as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    pub(crate) fn set_stage(&self, stage: InputOwnerStage) {
+        self.stage
+            .store(stage as u8, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn mark_writer_ack(&self) {
+        self.writer_ack_received
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::WriterAckReceived);
+    }
+
+    pub(crate) fn mark_bookkeeping_entered(&self) {
+        self.bookkeeping_entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::BookkeepingEntered);
+    }
+
+    pub(crate) fn mark_bookkeeping_exited(&self) {
+        self.bookkeeping_exited
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::BookkeepingExited);
+    }
+
+    pub(crate) fn release_owner(&self) {
+        self.holder.store(
+            InputGateHolder::None as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+        self.set_stage(InputOwnerStage::InputGateReleased);
+    }
+
+    pub(crate) fn snapshot(&self) -> InputOwnerDiagnosticsSnapshot {
+        InputOwnerDiagnosticsSnapshot {
+            stage: InputOwnerStage::from_u8(self.stage.load(std::sync::atomic::Ordering::Acquire)),
+            holder: InputGateHolder::from_u8(
+                self.holder.load(std::sync::atomic::Ordering::Acquire),
+            ),
+            writer_ack_received: self
+                .writer_ack_received
+                .load(std::sync::atomic::Ordering::Acquire),
+            bookkeeping_entered: self
+                .bookkeeping_entered
+                .load(std::sync::atomic::Ordering::Acquire),
+            bookkeeping_exited: self
+                .bookkeeping_exited
+                .load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+}
+
 impl SessionRuntime {
     pub(crate) fn live(rows: u16, cols: u16) -> (Self, mpsc::Receiver<RuntimeCommand>) {
         let (control_tx, control_rx) = mpsc::channel(CONTROL_CHANNEL_CAPACITY);
@@ -921,6 +1060,8 @@ impl SessionRuntime {
                 control_tx,
                 input_gate: Arc::new(tokio::sync::Mutex::new(())),
                 input_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+                #[cfg(test)]
+                input_owner_diagnostics: Arc::new(InputOwnerDiagnostics::default()),
                 output_tx,
                 replay: ReplayBuffer::new(DEFAULT_REPLAY_CAPACITY),
                 attachment_generation: 0,
@@ -990,6 +1131,7 @@ impl SessionRuntime {
             control_tx,
             input_gate: Arc::new(tokio::sync::Mutex::new(())),
             input_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            input_owner_diagnostics: Arc::new(InputOwnerDiagnostics::default()),
             output_tx,
             replay: ReplayBuffer::new(DEFAULT_REPLAY_CAPACITY),
             attachment_generation: 0,
