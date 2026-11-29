@@ -386,16 +386,14 @@ fn trim_trailing_line_endings(bytes: &[u8]) -> &[u8] {
 }
 
 fn parse_gitdir_target_bytes(content: &[u8]) -> Result<&[u8], RepositoryIdentityError> {
-    let first_line = content
-        .split(|&b| b == b'\n')
-        .next()
-        .map(trim_trailing_line_endings)
-        .filter(|line| !line.is_empty())
-        .ok_or_else(|| RepositoryIdentityError::Invalid {
+    let trimmed = trim_trailing_line_endings(content);
+    if trimmed.is_empty() {
+        return Err(RepositoryIdentityError::Invalid {
             reason: "empty .git gitfile".into(),
-        })?;
+        });
+    }
     let after_prefix =
-        first_line
+        trimmed
             .strip_prefix(b"gitdir:")
             .ok_or_else(|| RepositoryIdentityError::Invalid {
                 reason: "malformed .git gitfile: missing 'gitdir:' prefix".into(),
@@ -404,11 +402,7 @@ fn parse_gitdir_target_bytes(content: &[u8]) -> Result<&[u8], RepositoryIdentity
         .iter()
         .position(|b| !b.is_ascii_whitespace())
         .unwrap_or(after_prefix.len());
-    let end = after_prefix
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map_or(start, |idx| idx + 1);
-    let target = &after_prefix[start..end];
+    let target = &after_prefix[start..];
     if target.is_empty() {
         return Err(RepositoryIdentityError::Invalid {
             reason: "malformed .git gitfile: empty gitdir target".into(),
@@ -750,5 +744,36 @@ mod tests {
         let relative =
             resolve_relative_admin_path_bytes(Path::new("/base"), b"../repo-\xff/.git").unwrap();
         assert_eq!(relative.as_os_str().as_bytes(), b"/base/../repo-\xff/.git");
+
+        let embedded_newline = b"gitdir: /tmp/admin\nname\n";
+        assert_eq!(
+            parse_gitdir_target_bytes(embedded_newline).unwrap(),
+            b"/tmp/admin\nname"
+        );
+    }
+
+    #[test]
+    fn discovery_preserves_embedded_newline_in_separate_git_dir_path() {
+        let Some(root) = qualified_fixture_tempdir() else {
+            return;
+        };
+        let separate_git_dir = root.path().join("admin\nname");
+        let checkout = root.path().join("checkout");
+        init_repo(
+            &checkout,
+            &["--separate-git-dir", separate_git_dir.to_str().unwrap()],
+        );
+
+        let discovered = discover_worktree(&checkout).unwrap();
+        assert_eq!(discovered.kind, WorktreeKind::Primary);
+        let expected_git_dir = open_directory_identity(&separate_git_dir).unwrap();
+        assert_eq!(
+            discovered.common_git_dir.object_identity(),
+            expected_git_dir.object_identity()
+        );
+        assert_eq!(
+            discovered.private_git_dir.object_identity(),
+            expected_git_dir.object_identity()
+        );
     }
 }
