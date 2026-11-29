@@ -30,7 +30,7 @@ The app should help the user understand:
 
 OrkWorks should not own the user’s development workflow by default.
 
-It should observe and recommend before it controls. It does not replace Claude Code, Codex, OpenCode, Gemini CLI, or Aider.
+It should observe and recommend before it controls. It does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, Antigravity CLI, or Aider.
 
 ## Revised Product Principle
 
@@ -663,16 +663,15 @@ The proposed signal contract is harness-specific:
 | GitHub Copilot CLI | `notification` with `notification_type` `permission_prompt` or `elicitation_dialog` means an explicit user prompt. `agent_idle`, `agent_completed`, and shell-completion notifications describe background work, not a prompt for the owning OrkWorks session. | After authority activates, `userPromptSubmitted` clears prior waits and reports `working`. Do not clear permission waits from generic successful `postToolUse`, whose payload has no invocation ID to correlate with the prompt. `agentStop` can be blocked by another configured hook and force continuation, so it does not report `idle` or clear a wait. Elicitation clears on accepted input or session end. The documented contract has no matching notification for a rejected permission decision. Before authority activates, turn events do not write attention. | Only a recognized prompt `notification` report for the matching native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement; Copilot's timestamp must be later than reservation creation. Only bare `/clear` and `/new` are declared; prompt-bearing forms and `/reset` remain outside the accepted scope in ADR 0040 and issue #326. The launch generation is unchanged. The report does not prove root-process origin. `agent_idle` and `agent_completed` are background-subagent notifications; with `agentStop` non-final, the documented hooks provide no safe root-turn idle signal. After `userPromptSubmitted`, `working` may persist until another authorized status event or session end. Treat reliable root-idle reporting as a separate signal-design gap. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Order timestamped reports against accepted reports and committed terminal input; reject older or invalid/missing timestamps. |
 | Aider | No supported event identifies an explicit user question or permission request. Its notification command runs when a response finishes and Aider is ready for another input; that is ordinary turn completion, not proof of Needs You. | The callback is correlated to the owning OrkWorks session through launch environment, but carries no structured Aider event payload or paired prompt lifecycle. Do not write `waiting_for_input` or `idle`: either agent-priority status can suppress Peon's ability to recognize a concrete question. | Aider notifications never activate prompt authority or write attention state. Remove its launch-time static hook flag so Peon and terminal fallback remain available even when the callback is installed. This can miss a question Peon does not recognize, but avoids speculative waits and suppressing Peon with an idle report. |
 
-**Proposed Codex approval extension (#690; not implemented).** The serial
-ADR 0051 capture gate passed, but the shipped PermissionRequest mapping still
-has the automatic-review false-positive gap. The
+**Accepted Codex approval design (#690; implementation and version-specific rollout gated).** The serial
+ADR 0051 capture gate passed, and live OSC 7501 terminal status ([ADR 0093](../docs/adr/0093-codex-terminal-program-status.md)) now supersedes hook attention for emitting Codex runtimes, while legacy non-emitting runtimes retain the PermissionRequest automatic-review false-positive gap. The
 [written native approval design](../docs/superpowers/specs/2026-10-03-codex-native-approval-status-design.md)
-and [proposed ADR 0076](../docs/adr/0076-codex-owned-native-approval-observer.md)
+and [accepted ADR 0076](../docs/adr/0076-codex-owned-native-approval-observer.md)
 add a two-second grace and runtime-owned passive native confirmation/resolution,
 with isolated execution, native terminal approval control, and conservative
-fallback. Written-spec approval and the documented signal, configuration, and
-platform gates are required before implementation/rollout. This proposal does
-not weaken hook authority or authorize OrkWorks to answer approvals.
+fallback. The documented signal, configuration, and platform gates remain
+required before runtime rollout. This design does not weaken hook authority or
+authorize OrkWorks to answer approvals.
 
 The hook-capable integrations report `waiting_for_input` only for the explicit
 prompt events above. Unknown events, malformed payloads, reports for another
@@ -989,7 +988,7 @@ The first useful MVP should include:
   See [native application opening](../docs/agents/harness-integration-contracts.md#native-application-opening)
   and [#1015](https://github.com/Rambolarsen/orkworks/issues/1015).
 - Electron launches Rust backend sidecar
-- frontend communicates with backend over localhost HTTP/WebSocket
+- frontend communicates with backend over authenticated localhost HTTP/WebSocket ([ADR 0117](../docs/adr/0117-authenticated-sidecar-listener.md): listener-wide renderer, desktop, or session credential and allowed-origin checks on every route except `GET /health`)
 - secure preload bridge
 - `nodeIntegration: false`
 - `contextIsolation: true`
@@ -998,8 +997,9 @@ The first useful MVP should include:
 
 - persist app-level settings in Electron user data
 - use a versioned app settings object that can grow over time
-- implement `hotkeys` as the first settings section
-- support the currently implemented shortcuts only:
+- expose an in-app settings entry point in the desktop UI
+- provide a settings modal covering **Coding tools**, **Model providers**, **Recommendations**, **Hotkeys**, **Session retention**, **Notifications** (opt-in desktop background alerts when a session needs you), **Updates** (user-controlled signed release checks and downloads), and **Debug**
+- in the **Hotkeys** section, support the currently implemented shortcuts only:
   - new session
   - Sessions switcher shortcut
   - current-subject Details shortcut
@@ -1008,8 +1008,6 @@ The first useful MVP should include:
   - reset layout shortcut
 - default hotkeys must match the shipped accelerators
 - build Electron menu accelerators from saved settings rather than hard-coded constants
-- expose an in-app settings entry point in the desktop UI
-- provide a settings modal with a Hotkeys section
 - support edit, per-hotkey reset, restore defaults, cancel, and save
 - validate invalid, duplicate, and required hotkey values before persisting changes
 - prevent existing accelerators from firing while a replacement hotkey chord is being captured
@@ -1019,7 +1017,7 @@ The first useful MVP should include:
 #### Rust Backend
 
 - Rust sidecar process
-- Axum HTTP/WebSocket API
+- authenticated Axum HTTP/WebSocket API ([ADR 0117](../docs/adr/0117-authenticated-sidecar-listener.md))
 - dynamic localhost port
 - health endpoint
 - session registry
@@ -1027,7 +1025,7 @@ The first useful MVP should include:
 - terminal output streaming
 - terminal input forwarding
 - terminal resize support
-- kill/archive session support
+- kill, archive, restore, favorite, and permanent delete session support ([ADR 0088](../docs/adr/0088-session-archive-state.md), [ADR 0124](../docs/adr/0124-staged-session-retention-and-favorites.md))
 
 #### Terminal Sessions
 
@@ -1202,13 +1200,15 @@ Sessions should be prioritized:
 #### Harness Configuration
 
 - declarative built-ins plus sparse user overrides and complete custom definitions
-- generic terminal adapter
+- generic terminal adapter (`Shell`)
 - ability to start configured commands such as:
+  - Claude Code
   - OpenCode
   - Codex
-  - Claude Code
+  - GitHub Copilot CLI
   - Antigravity CLI
   - Aider
+  - Shell (with legacy Gemini CLI retained read-only as retired)
 - harness/model labels in UI
 - initial prompt/instruction injection or display
 - small compiled bindings only for verified tool-specific protocols
@@ -1285,55 +1285,60 @@ persisted provider contracts.
 
 ### Should Have
 
-- workspaces
-- Git worktree detection
-- list known worktrees for a repo
-- configurable output patterns
-- configurable waiting/input patterns
+Implemented in source:
+
+- workspaces (pinned/enumerable history under [ADR 0061](../docs/adr/0061-pinned-workspace-history.md))
+- Git worktree detection (plus explicit per-session task-worktree binding under [ADR 0094](../docs/adr/0094-explicit-session-worktree-binding.md) and opt-in managed worktrees under [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md); repo-wide worktree listing was removed as superseded — [#441](https://github.com/Rambolarsen/orkworks/issues/441))
 - basic event timeline
-- session archive
+- session archive (plus favorites and staged retention under [ADR 0088](../docs/adr/0088-session-archive-state.md) and [ADR 0124](../docs/adr/0124-staged-session-retention-and-favorites.md))
 - Peon provider configuration
-- local model option where available
-- manual override for Peon-derived status
-- OpenCode-specific adapter
-- Codex-specific adapter
-- Claude Code-specific adapter
+- local model option where available (Ollama)
+- manual override for Peon-derived live attention status ([#473](https://github.com/Rambolarsen/orkworks/issues/473))
+- harness-specific adapters for Claude Code, Codex, OpenCode, GitHub Copilot CLI, and Antigravity CLI
+
+Still open:
+
+- configurable output patterns ([#440](https://github.com/Rambolarsen/orkworks/issues/440))
+- configurable waiting/input patterns ([#440](https://github.com/Rambolarsen/orkworks/issues/440))
 
 ### Could Have Later
 
-- create worktree from OrkWorks
-- archive worktree from OrkWorks
-- cleanup worktree from OrkWorks
+- general or external worktree management (arbitrary worktree creation, archiving, or force cleanup beyond the narrow opt-in managed worktree launch and clean-only cleanup in [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md))
 - branch management
 - auto-suggest terminal input gated by user approval
-- notifications
+- additional notification channels beyond opt-in desktop background alerts
 - cost history
 - token usage parsing
 - provider API integration
-- PR/diff integration
+- PR integration (read-only selected-session Git diff/changes inspection is implemented under [selected-session Git changes](session-git-changes.md), [ADR 0091](../docs/adr/0091-read-only-session-git-changes.md), and [ADR 0101](../docs/adr/0101-main-window-git-changes.md))
 - multi-machine daemon
 - VS Code extension client
 - mobile dashboard
 - shared team dashboard
 - cloud sync
 
-## Suggested Monorepo Structure
+## Monorepo Structure
 
 ```text
 orkworks/
 ├─ apps/
 │  └─ desktop/
 ├─ crates/
-│  └─ orkworksd/
+│  ├─ orkworksd/
+│  └─ process-ownership-fixture/
 ├─ docs/
-└─ examples/
+├─ scripts/
+├─ skills/
+└─ specs/
 ```
 
-The backend sidecar should be named `orkworksd`.
+The backend sidecar is named `orkworksd`.
 
 ## Updated Milestones
 
 ### Milestone 1 — Shell and Backend
+
+Status: implemented in source (listener authentication added under [ADR 0117](../docs/adr/0117-authenticated-sidecar-listener.md); fixed React/CSS Grid shell under [ADR 0078](../docs/adr/0078-fixed-desktop-shell-and-central-navigation.md) and [ADR 0082](../docs/adr/0082-react-grid-desktop-shell.md)).
 
 Goal: Electron can launch the Rust backend.
 
@@ -1348,6 +1353,8 @@ Deliverables:
 
 ### Milestone 2 — Embedded Terminal
 
+Status: implemented in source (detached PTY lifetime under [ADR 0022](../docs/adr/0022-session-runtime-owned-pty-lifetime.md), responsive input under [ADR 0075](../docs/adr/0075-responsive-pty-input-delivery.md), and live output gap recovery under [ADR 0121](../docs/adr/0121-live-terminal-output-recovery.md)).
+
 Goal: Run one terminal session inside the app.
 
 Deliverables:
@@ -1359,6 +1366,8 @@ Deliverables:
 - kill process
 
 ### Milestone 3 — Multiple Sessions
+
+Status: implemented in source (extended with Archive, Restore, Favorites, and staged retention under [ADR 0088](../docs/adr/0088-session-archive-state.md) and [ADR 0124](../docs/adr/0124-staged-session-retention-and-favorites.md)).
 
 Goal: Run and switch between multiple terminals.
 
@@ -1372,6 +1381,8 @@ Deliverables:
 
 ### Milestone 4 — Session Metadata Protocol
 
+Status: implemented in source (push updates under [ADR 0092](../docs/adr/0092-workspace-update-stream.md); SQLite ordinary-session storage accepted under [ADR 0103](../docs/adr/0103-sqlite-session-storage.md) with rollout pending).
+
 Goal: Show meaningful session metadata.
 
 Deliverables:
@@ -1383,6 +1394,8 @@ Deliverables:
 - show Needs You / Working / Done groups
 
 ### Milestone 5 — Git Context Detection
+
+Status: implemented in source (extended with read-only selected-session changes under [ADR 0091](../docs/adr/0091-read-only-session-git-changes.md)/[ADR 0101](../docs/adr/0101-main-window-git-changes.md), task-worktree binding under [ADR 0094](../docs/adr/0094-explicit-session-worktree-binding.md), and opt-in managed worktrees under [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md)).
 
 Goal: Show where each session is running and whether it is isolated.
 
@@ -1399,6 +1412,8 @@ Deliverables:
 
 ### Milestone 6 — Peon
 
+Status: implemented in source (extended with workflow observations under [ADR 0042](../docs/adr/0042-workflow-observations-replace-summary-checkpoints.md) and contextual titles under [ADR 0098](../docs/adr/0098-contextual-session-titles.md)).
+
 Goal: Use Peon to keep session metadata useful with low-cost observer-only inference.
 
 Deliverables:
@@ -1413,6 +1428,8 @@ Deliverables:
 - no automatic terminal input
 
 ### Milestone 7 — Harness Configuration
+
+Status: implemented in source (versioned capability registry under [ADR 0026](../docs/adr/0026-resolved-harness-capability-registry.md)).
 
 Goal: Start AI harnesses as configured terminal commands.
 
@@ -1433,6 +1450,8 @@ session usage-limit awareness and provider availability behavior; improve
 existing functionality before reconsidering a capacity dashboard.
 
 ### Milestone 9 — Recommendation Engine
+
+Status: implemented in source (Recommendations main view under [ADR 0084](../docs/adr/0084-recommendations-main-view.md), Taskmaster assessment/readiness under [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md) and [ADR 0096](../docs/adr/0096-readiness-workflow-suggestions.md); independent orchestration remains gated under `#610`).
 
 Goal: Recommend which harness/model to use for the next task.
 
@@ -1458,7 +1477,7 @@ The MVP is not:
 - an automatic merge system
 - a cloud sync service
 - a universal billing tracker
-- a replacement for OpenCode, Claude Code, Codex CLI, Antigravity CLI, or Aider
+- a replacement for OpenCode, Claude Code, Codex CLI, GitHub Copilot CLI, Antigravity CLI, or Aider
 
 The separately gated ordinary-child orchestration extension is limited to
 UI-created runs with explicit exact-plan approvals, ordered batches, declared
@@ -1470,10 +1489,13 @@ must pass their review gates before runtime work.
 Gemini CLI is retired for new sessions because its individual Code Assist tier
 is no longer supported. Its legacy `gemini` harness definition remains readable
 only to preserve existing session history and settings; OrkWorks does not launch
-or select it for new sessions. Antigravity CLI is the supported replacement and
-is launched as `agy`; it currently has no compiled integration, signal, voice,
-capacity, or model-selection capability beyond its documented launch and resume
-commands.
+or select it for new sessions. Antigravity CLI (`agy`) is the supported
+replacement: it has compiled static model selection, compiled workspace hook
+integration (`.agents/hooks.json` for conversation ID capture and Working/Idle
+hooks, currently at limited coverage — [#1996](https://github.com/Rambolarsen/orkworks/issues/1996)),
+and limited source-activated native OSC 7501 terminal attention for CLI
+1.5.16–1.5.18 on macOS arm64 ([ADR 0120](../docs/adr/0120-antigravity-native-terminal-attention.md)),
+while voice, Peon, and capacity-pattern bindings remain absent.
 
 ## Workspace update transport (approved 2026-10-24)
 
