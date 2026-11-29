@@ -773,4 +773,4 @@ fn open_directory_identity_linux(
 
 #[cfg(test)]
 #[path = "platform_tests.rs"]
-mod tests;
+pub(super) mod tests;

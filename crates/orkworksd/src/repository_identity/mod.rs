@@ -1,11 +1,15 @@
 //! Local Git repository identity substrate (ADR 0080, #810).
 //!
-//! This module is crate-internal and currently provides only the Task 1 native
-//! handle-backed identity, durable atomic publication, and retained-lock
-//! qualification primitives. It registers no HTTP routes and enables no
-//! orchestration or ordinary-session runtime behavior.
+//! This module is crate-internal and provides the local repository identity
+//! records, handle-backed platform primitives, explicit-CWD Git discovery, and
+//! bounded installation-local registry. It registers no HTTP routes and enables
+//! no orchestration or ordinary-session runtime behavior; consumer integration
+//! remains separately gated under #610 and #740–#742.
 
+pub(crate) mod discovery;
 pub(crate) mod platform;
+pub(crate) mod records;
+pub(crate) mod store;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -17,6 +21,10 @@ pub(crate) const MAX_OBJECT_FIELD_BYTES: usize = 128;
 pub(crate) const MAX_SAFE_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 #[allow(dead_code)]
 pub(crate) const REGISTRY_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum budget for one discovery or revalidation attempt (ADR 0080).
+/// `discover_worktree` and `revalidate` check elapsed time against this bound;
+/// blocking `libgit2` calls still require caller/worker isolation under #610.
+pub(crate) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PathEncoding {
@@ -195,6 +203,26 @@ pub(crate) enum RepositoryIdentityError {
     LockTimeout {
         timeout: Duration,
     },
+    Unregistered {
+        reason: String,
+    },
+    Ambiguous {
+        reason: String,
+    },
+    Drift {
+        reason: String,
+        existing_binding: Option<Box<records::RepositoryBinding>>,
+    },
+    Retired {
+        reason: String,
+        binding: Box<records::RepositoryBinding>,
+    },
+    CapacityExceeded {
+        reason: String,
+    },
+    Corrupt {
+        reason: String,
+    },
 }
 
 #[allow(dead_code)]
@@ -205,6 +233,12 @@ impl RepositoryIdentityError {
             Self::Invalid { .. } => "identity_invalid",
             Self::Io { .. } => "identity_io",
             Self::LockTimeout { .. } => "identity_lock_timeout",
+            Self::Unregistered { .. } => "identity_unregistered",
+            Self::Ambiguous { .. } => "identity_ambiguous",
+            Self::Drift { .. } => "identity_drift",
+            Self::Retired { .. } => "identity_retired",
+            Self::CapacityExceeded { .. } => "identity_capacity_exceeded",
+            Self::Corrupt { .. } => "identity_corrupt",
         }
     }
 }
@@ -220,6 +254,14 @@ impl fmt::Display for RepositoryIdentityError {
                 "identity_lock_timeout: failed to acquire retained registry lock within {} ms",
                 timeout.as_millis()
             ),
+            Self::Unregistered { reason } => write!(f, "identity_unregistered: {reason}"),
+            Self::Ambiguous { reason } => write!(f, "identity_ambiguous: {reason}"),
+            Self::Drift { reason, .. } => write!(f, "identity_drift: {reason}"),
+            Self::Retired { reason, .. } => write!(f, "identity_retired: {reason}"),
+            Self::CapacityExceeded { reason } => {
+                write!(f, "identity_capacity_exceeded: {reason}")
+            }
+            Self::Corrupt { reason } => write!(f, "identity_corrupt: {reason}"),
         }
     }
 }

@@ -164,6 +164,9 @@ fn unqualified_platform_fails_closed_without_path_only_fallback() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use unix_qualification::qualified_fixture_tempdir;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix_qualification {
     use super::*;
     use std::ffi::OsStr;
@@ -240,7 +243,7 @@ mod unix_qualification {
     /// qualified mount. Only returns `None` on non-CI Linux hosts where no
     /// qualified mount is available; macOS, GitHub Actions CI, and runs with
     /// `ORKWORKS_REPO_IDENTITY_REQUIRE_QUALIFIED_FS` set require a qualified FS.
-    fn qualified_fixture_tempdir() -> Option<tempfile::TempDir> {
+    pub(crate) fn qualified_fixture_tempdir() -> Option<tempfile::TempDir> {
         let default_dir = tempfile::tempdir().unwrap();
         match open_directory_identity(default_dir.path()) {
             Ok(_) => return Some(default_dir),
