@@ -150,6 +150,10 @@ impl HarnessStore {
         }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     #[cfg(test)]
     pub(crate) fn with_writer(
         path: PathBuf,

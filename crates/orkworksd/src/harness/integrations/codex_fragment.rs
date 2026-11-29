@@ -66,6 +66,14 @@ struct NativeDocument<'a> {
     hooks: NativeEvents<'a>,
 }
 
+pub(crate) fn expected_standard_posix_codex_fingerprint() -> String {
+    let base = portable_reporter_invocation_from_path(
+        Path::new("$HOME/.orkworks/hook-scripts/report-harness-event.sh"),
+        codex::MARKER,
+    );
+    codex::command_bundle(&base, ReporterPlatform::Posix).0
+}
+
 pub(crate) fn project_standard_posix_codex_fragment(
     bytes: &[u8],
 ) -> Result<Option<OwnedCodexFragment>, CodexFragmentError> {
