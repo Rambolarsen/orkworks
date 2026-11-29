@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Repository identity platform qualification](repository-identity-platforms.md) — Handle-backed canonical path, directory-object identity, durable publication, retained advisory locking, and `git2` layout evidence for ADR 0080 and #810 Task 1.
+
 - [Initial evaluation publication trace in the fresh pair](initial-evaluation-publication-trace.md) — Exact core key and proof map, with the original accepted result as the first unsupported join.
 
 - [Fresh-pair evidence inventory for evaluation publication](evaluation-publication-profile-inventory.md) — Source-only mapping of the accepted pair to #1176 evidence requirements and open qualification gaps.
