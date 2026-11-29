@@ -602,3 +602,177 @@ async fn codex_settings_cancelled_probe_never_admits_config_work() {
     assert!(!fixture.dir.path().join(".codex/hooks.json").exists());
     assert!(fixture.owner.try_integration().is_some());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_reinstall_interleaving_blocks_stale_reports_before_and_during_clear_and_activates_fresh_report(
+) {
+    use crate::session_application::harness_reporting::{
+        report_harness_session, HarnessReportOutcome, HarnessSessionReportCommand,
+        HarnessSessionReportRequest,
+    };
+
+    let fixture = fixture();
+    let session_id = "codex-reinstall-race";
+    let mut meta = crate::test_support::test_session_metadata(
+        session_id,
+        "Codex race",
+        fixture.dir.path().display().to_string(),
+        "running",
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+    );
+    meta.harness = "codex".into();
+    meta.lifecycle = "alive".into();
+    meta.lifecycle_phase = "active".into();
+    let root = {
+        let ws = fixture.state.workspace.lock().unwrap();
+        let ws = ws.as_ref().unwrap();
+        ws.metadata.try_write_session(&meta).unwrap();
+        ws.metadata.root_path()
+    };
+
+    let app = HarnessIntegrationApplication::new(fixture.state.clone());
+    let IntegrationInspection::Harness(initial) = app.mutate(request()).await.unwrap() else {
+        panic!("expected harness status");
+    };
+    assert_eq!(initial.activation, IntegrationActivation::NeedsTrust);
+
+    let reporter = fixture
+        ._home_dir
+        .path()
+        .join(".orkworks/hook-scripts/report-harness-event.sh");
+    let fingerprint =
+        crate::harness::integrations::current_codex_hook_fingerprint(&reporter).unwrap();
+    let report_cmd = |native_id: &str| HarnessSessionReportCommand {
+        id: session_id.into(),
+        auth_token: None,
+        req: HarnessSessionReportRequest {
+            harness_session_id: native_id.into(),
+            source: "codex_hook".into(),
+            confidence: 0.98,
+            hook_fingerprint: Some(fingerprint.clone()),
+            session_start_source: None,
+            session_start_event: None,
+            prompt_hook_generation: None,
+            session_start_observed_at: None,
+        },
+        reported_cwd: None,
+        observation_stamp: None,
+    };
+    let inspect_activation = || async {
+        let IntegrationInspection::Harness(status) = app
+            .inspect(IntegrationTarget::Harness("codex".into()))
+            .await
+            .unwrap()
+        else {
+            panic!("expected harness status");
+        };
+        status.activation
+    };
+
+    // Baseline: matching hook observation transitions NeedsTrust -> Active.
+    assert_eq!(
+        report_harness_session(fixture.state.clone(), report_cmd("native-0")).await,
+        HarnessReportOutcome::Ok
+    );
+    assert_eq!(inspect_activation().await, IntegrationActivation::Active);
+
+    // Phase 1 (before reinstall): report captures pre-reinstall epoch while paused in target read,
+    // reinstall rewrites hooks and clears trust, then the stale report resumes and must not reactivate.
+    std::fs::remove_file(fixture.dir.path().join(".codex/hooks.json")).unwrap();
+    let mut pre_read_pause =
+        crate::session_application::hook_observation::testing::hold_next(root.clone());
+    let state_before = fixture.state.clone();
+    let before_cmd = report_cmd("native-before");
+    let stale_before =
+        tokio::spawn(async move { report_harness_session(state_before, before_cmd).await });
+    tokio::time::timeout(Duration::from_secs(5), pre_read_pause.entered())
+        .await
+        .expect("pre-reinstall report did not enter target read");
+    let IntegrationInspection::Harness(reinstalled_before) = app.mutate(request()).await.unwrap()
+    else {
+        panic!("expected harness status");
+    };
+    assert_eq!(
+        reinstalled_before.activation,
+        IntegrationActivation::NeedsTrust
+    );
+    drop(pre_read_pause);
+    assert_eq!(stale_before.await.unwrap(), HarnessReportOutcome::Ok);
+    assert!(
+        fixture.owner.read().is_none(),
+        "stale report captured before reinstall reactivated the rewritten installation"
+    );
+    assert_eq!(
+        inspect_activation().await,
+        IntegrationActivation::NeedsTrust
+    );
+
+    // Re-activate once so Phase 2 starts from an active observation before a second reinstall.
+    assert_eq!(
+        report_harness_session(fixture.state.clone(), report_cmd("native-active-1")).await,
+        HarnessReportOutcome::Ok
+    );
+    assert_eq!(inspect_activation().await, IntegrationActivation::Active);
+
+    // Phase 2 (during reinstall): install commits rewritten hooks and pauses inside Store::clear().
+    // A report captured during clear() (before clear completes) resumes after clear finishes and
+    // must NOT reactivate the rewritten installation.
+    std::fs::remove_file(fixture.dir.path().join(".codex/hooks.json")).unwrap();
+    let mut clear_pause = crate::metadata::hook_observation::testing::hold_next_clear(root.clone());
+    let install_state = fixture.state.clone();
+    let reinstall = tokio::spawn(async move {
+        HarnessIntegrationApplication::new(install_state)
+            .mutate(request())
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), clear_pause.entered())
+        .await
+        .expect("reinstall did not reach observation clear");
+
+    let mut during_read_pause =
+        crate::session_application::hook_observation::testing::hold_next(root.clone());
+    let state_during = fixture.state.clone();
+    let during_cmd = report_cmd("native-during");
+    let stale_during =
+        tokio::spawn(async move { report_harness_session(state_during, during_cmd).await });
+    tokio::time::timeout(Duration::from_secs(5), during_read_pause.entered())
+        .await
+        .expect("during-clear report did not capture stamp");
+
+    clear_pause.finish().await;
+    let IntegrationInspection::Harness(reinstalled_during) = reinstall.await.unwrap().unwrap()
+    else {
+        panic!("expected harness status");
+    };
+    assert_eq!(
+        reinstalled_during.activation,
+        IntegrationActivation::NeedsTrust
+    );
+    drop(during_read_pause);
+    assert_eq!(stale_during.await.unwrap(), HarnessReportOutcome::Ok);
+    assert!(
+        fixture.owner.read().is_none(),
+        "report captured while reinstall clear was in flight reactivated the rewritten installation"
+    );
+    assert_eq!(
+        inspect_activation().await,
+        IntegrationActivation::NeedsTrust
+    );
+
+    // Phase 3 (after reinstall): a valid fresh report captured after reinstall completes
+    // activates cleanly with no lost trust.
+    assert_eq!(
+        report_harness_session(fixture.state.clone(), report_cmd("native-fresh")).await,
+        HarnessReportOutcome::Ok
+    );
+    assert_eq!(
+        fixture
+            .owner
+            .read()
+            .as_ref()
+            .map(|obs| obs.fingerprint.as_str()),
+        Some(fingerprint.as_str())
+    );
+    assert_eq!(inspect_activation().await, IntegrationActivation::Active);
+}

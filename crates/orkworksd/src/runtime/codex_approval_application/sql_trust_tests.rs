@@ -928,3 +928,99 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
     clear_token();
     store.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sql_trust_relay_retry_captured_during_clear_cannot_reactivate_after_clear() {
+    let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _commands) = fixture(None).await;
+    let root = observation_root(&state);
+    let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
+    let owner = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .metadata
+        .hook_observation_owner();
+    owner
+        .write(&crate::metadata::CodexHookObservation {
+            fingerprint: expected_fingerprint().unwrap(),
+            observed_at: "before-clear".into(),
+        })
+        .unwrap();
+
+    let relay = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
+    let queued = queue_identity(&relay, "root-during");
+
+    let mut clear_pause = crate::metadata::hook_observation::testing::hold_next_clear(root.clone());
+    let clearing = owner.clone();
+    let clear_task = tokio::task::spawn_blocking(move || clearing.clear().unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(5), clear_pause.entered())
+        .await
+        .expect("clear did not reach removal phase");
+
+    // Polling the mailbox while clear() holds the file claim captures a during-clear stamp
+    // and receives Retry (Busy), keeping the packet queued with that stamp.
+    let first = relay
+        .consume_ready_sql(
+            state.clone(),
+            ID,
+            TOKEN,
+            generation,
+            writes.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+    assert!(first.storage_error.is_none());
+    assert_eq!(first.activity.reports_consumed, 0);
+    assert!(
+        queued.exists(),
+        "packet hitting busy clear should remain queued for retry"
+    );
+
+    clear_pause.finish().await;
+    clear_task.await.unwrap();
+
+    // Retrying the packet after clear completes must deliver identity but MUST NOT write
+    // the observation file from the during-clear stamp.
+    let retry = relay
+        .consume_ready_sql(
+            state.clone(),
+            ID,
+            TOKEN,
+            generation,
+            writes.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+    assert!(retry.storage_error.is_none());
+    assert_eq!(retry.activity.reports_accepted, 1);
+    assert!(!queued.exists());
+    assert!(
+        !root.join("codex-hook-observation.json").exists(),
+        "SQL relay retry captured during clear reactivated observation after clear"
+    );
+
+    // A fresh packet queued after clear completes must activate cleanly.
+    let fresh = queue_identity(&relay, "root-during");
+    let after = relay
+        .consume_ready_sql(
+            state.clone(),
+            ID,
+            TOKEN,
+            generation,
+            writes,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+    assert!(after.storage_error.is_none());
+    assert_eq!(after.activity.reports_accepted, 1);
+    assert!(!fresh.exists());
+    assert_eq!(
+        owner.read().as_ref().map(|obs| obs.fingerprint.as_str()),
+        Some(expected_fingerprint().unwrap().as_str())
+    );
+    clear_token();
+    store.close().await.unwrap();
+}
