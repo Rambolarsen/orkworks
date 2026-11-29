@@ -6,6 +6,7 @@ import { getTerminalOutput } from "../api";
 import { loadTerminalReplay } from "../terminalReplay";
 import { computeReplayScale, availableContentBox } from "../terminalReplayScale";
 import { orkworksTerminalOptions } from "../terminalTheme";
+import { getCurrentTerminalTheme, subscribeAppearance } from "../theme";
 import { markTerminalScrollback } from "../terminalScrollbar";
 import { createTerminalPlanLinkProvider, terminalLinkHandler } from "../terminalLinks";
 import {
@@ -45,6 +46,11 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
     let planLinks: { dispose(): void } | undefined;
     let disposeMouseGuards: (() => void) | undefined;
     let loadedSize: { cols: number; rows: number } | null = null;
+    const unsubscribeAppearance = subscribeAppearance((_appearance, nextTheme) => {
+      if (terminal && current) {
+        terminal.options.theme = nextTheme;
+      }
+    });
 
     setContextMenu(null);
     setReplay({ sessionId, state: "loading", size: null });
@@ -61,6 +67,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
           if (hasFixedSize) loadedSize = { cols, rows };
           terminal = new Terminal({
             ...orkworksTerminalOptions,
+            theme: getCurrentTerminalTheme(),
             disableStdin: true,
             cursorBlink: false,
             scrollback: 2000,
@@ -160,6 +167,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
     return () => {
       current = false;
+      unsubscribeAppearance();
       observer?.disconnect();
       disposeMouseGuards?.();
       planLinks?.dispose();

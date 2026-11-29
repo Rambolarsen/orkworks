@@ -6,6 +6,7 @@ import { attachWebglAddon } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
 import { orkworksTerminalOptions } from "./terminalTheme";
+import { getCurrentTerminalTheme, subscribeAppearance } from "./theme";
 import { markTerminalScrollback } from "./terminalScrollbar";
 import { getTerminalOutput } from "./api";
 import { writeTerminalReplay, recordedReplaySize } from "./terminalReplay";
@@ -41,6 +42,14 @@ export interface TerminalHandle {
 
 const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<TerminalHandle>();
 
+subscribeAppearance((_appearance, nextTheme) => {
+  for (const handle of terminals.values()) {
+    if (!handle.disposed) {
+      handle.terminal.options.theme = nextTheme;
+    }
+  }
+});
+
 function sendResize(ws: WebSocket, term: Terminal): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   ws.send(
@@ -68,6 +77,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
 
   const term = new Terminal({
     ...orkworksTerminalOptions,
+    theme: getCurrentTerminalTheme(),
     cursorBlink: true,
     allowProposedApi: true,
     scrollback: 2000,

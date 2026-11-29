@@ -1,6 +1,6 @@
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionAttention, WorkflowRecommendation, WorkspaceInfo } from "./api";
-import type { AppSettings, DebugSettings, HotkeySettings, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
+import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedAppearance, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
 import type { ProviderModelsResponse, RetentionApplyStatus, PeonAppliedState, PeonProviderVerificationResponse, PeonSelectionSaveResult, PeonSelection } from "./providerTypes";
 import type { HarnessConfig, IntegrationStatusResult } from "./harnessTypes";
 
@@ -211,6 +211,9 @@ declare global {
       saveHotkeys: (hotkeys: HotkeySettings) => Promise<SaveHotkeysResult>;
       saveRetention: (retention: RetentionSettings) => Promise<{ ok: boolean; retentionApplyStatus?: RetentionApplyStatus }>;
       saveDebugSettings: (debug: DebugSettings) => Promise<{ ok: true; settings: AppSettings }>;
+      getInitialAppearance?: () => ResolvedAppearance;
+      saveAppearance?: (appearance: AppearanceSettings) => Promise<{ ok: true; settings: AppSettings; resolved: ResolvedAppearance }>;
+      onAppearanceChange?: (callback: (appearance: ResolvedAppearance) => void) => () => void;
       saveDesktopSessionNotifications: (enabled: boolean) => Promise<void>;
       showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning") => Promise<boolean>;
       closeSessionAttentionNotification: (id: string) => Promise<void>;

@@ -1,3 +1,4 @@
+import type { ResolvedAppearance } from "./appearance";
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
 import type {
@@ -122,6 +123,14 @@ contextBridge.exposeInMainWorld("orkworks", {
   saveRetention: (retention: unknown): Promise<{ ok: boolean; retentionApplyStatus?: { appliedRevision: number | null; appliedAt: string | null; lastApplyError: string | null } }> =>
     ipcRenderer.invoke("save-retention", retention),
   saveDebugSettings: (debug: unknown): Promise<unknown> => ipcRenderer.invoke("save-debug-settings", debug),
+  getInitialAppearance: (): ResolvedAppearance => ipcRenderer.sendSync("get-initial-appearance-sync"),
+  saveAppearance: (appearance: unknown): Promise<{ ok: true; settings: unknown; resolved: ResolvedAppearance }> =>
+    ipcRenderer.invoke("save-appearance", appearance),
+  onAppearanceChange: (callback: (appearance: ResolvedAppearance) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, appearance: ResolvedAppearance) => callback(appearance);
+    ipcRenderer.on("orkworks:appearance-changed", handler);
+    return () => ipcRenderer.removeListener("orkworks:appearance-changed", handler);
+  },
   saveDesktopSessionNotifications: (enabled: boolean): Promise<void> => ipcRenderer.invoke("save-desktop-session-notifications", enabled),
   showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning"): Promise<boolean> =>
     kind === undefined
