@@ -51,15 +51,19 @@ pub(crate) fn schedule_evaluation(state: Arc<AppState>) {
     };
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        let current = state.workspace.lock().unwrap();
-        let still_current = current.as_ref().is_some_and(|workspace| {
-            workspace.path.display().to_string() == workspace_id
-                && workspace.workflow_observations.evaluation_generation() == generation
-        });
-        drop(current);
+        let still_current = {
+            let current = state.workspace.lock().unwrap();
+            current.as_ref().is_some_and(|workspace| {
+                workspace.path.display().to_string() == workspace_id
+                    && workspace.workflow_observations.evaluation_generation() == generation
+            })
+        };
         if still_current {
-            refresh_now(&state);
-            schedule_model_evaluation(state);
+            let _ = tokio::task::spawn_blocking(move || {
+                refresh_now(&state);
+                schedule_model_evaluation(state);
+            })
+            .await;
         }
     });
 }
@@ -72,8 +76,12 @@ pub(crate) async fn periodic_evaluation(state: Arc<AppState>) {
     interval.tick().await;
     loop {
         interval.tick().await;
-        refresh_now(&state);
-        schedule_model_evaluation(state.clone());
+        let tick_state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            refresh_now(&tick_state);
+            schedule_model_evaluation(tick_state);
+        })
+        .await;
     }
 }
 

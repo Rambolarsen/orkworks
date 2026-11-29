@@ -17369,6 +17369,77 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     #[test]
+    fn refresh_workflow_recommendations_is_a_noop_when_proposals_are_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().unwrap();
+            for (key, evidence) in [("first", "first failure"), ("second", "second failure")] {
+                workspace
+                    .workflow_observations
+                    .record_observation(
+                        "workflow-noop-session",
+                        crate::workflow_observations::ObservationOrigin::Peon,
+                        key,
+                        crate::workflow_observations::ObservationCandidate {
+                            kind: crate::workflow_observations::ObservationKind::Obstacle,
+                            description: "The setup blocks progress".into(),
+                            evidence: evidence.into(),
+                            problem_area: None,
+                            reported_impact: crate::workflow_observations::Impact::Medium,
+                            confidence: Some(0.8),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        let application = SessionApplication::new(state.clone());
+        application.refresh_workflow_recommendations();
+
+        let (initial, rec_path, aged_mtime) = {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().unwrap();
+            let proposals = workspace.recommendation_store.list().unwrap();
+            assert_eq!(proposals.len(), 1);
+            let rec_dir = workspace.metadata.root_path().join("recommendations");
+            let rec_path = std::fs::read_dir(&rec_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                .expect("recommendation json file");
+            let aged_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(15);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&rec_path)
+                .unwrap()
+                .set_modified(aged_mtime)
+                .unwrap();
+            let recorded_mtime = std::fs::metadata(&rec_path).unwrap().modified().unwrap();
+            (proposals[0].clone(), rec_path, recorded_mtime)
+        };
+
+        application.refresh_workflow_recommendations();
+
+        let workspace = state.workspace.lock().unwrap();
+        let after = workspace
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .list()
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].updated_at, initial.updated_at);
+        let after_mtime = std::fs::metadata(&rec_path).unwrap().modified().unwrap();
+        assert_eq!(
+            after_mtime, aged_mtime,
+            "unchanged recommendation refresh must not rewrite the recommendation file"
+        );
+    }
+
+    #[test]
     fn refresh_workflow_recommendations_refreshes_derived_active_rollup_parent() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
