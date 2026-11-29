@@ -1295,11 +1295,7 @@ Implemented in source:
 - local model option where available (Ollama)
 - manual override for Peon-derived live attention status ([#473](https://github.com/Rambolarsen/orkworks/issues/473))
 - harness-specific adapters for Claude Code, Codex, OpenCode, GitHub Copilot CLI, and Antigravity CLI
-
-Still open:
-
-- configurable output patterns ([#440](https://github.com/Rambolarsen/orkworks/issues/440))
-- configurable waiting/input patterns ([#440](https://github.com/Rambolarsen/orkworks/issues/440))
+- harness capacity limit-pattern overrides in harness definitions (live waiting/input detection uses native coding-tool hooks, Peon inference, process/OSC signals, and manual live status overrides rather than user-configured terminal regexes — [#440](https://github.com/Rambolarsen/orkworks/issues/440))
 
 ### Could Have Later
 
