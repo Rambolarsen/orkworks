@@ -3569,6 +3569,27 @@ if (process.versions.electron) {
           const folderOpens = await evaluate('fixture.workspaceFolderOpens');
           await evaluate('document.querySelector(".workspace-history-other-folder").click()');
           await waitFor(`fixture.workspaceFolderOpens===${folderOpens + 1}`);
+
+          await evaluate(`fixture.workspaceHistoryError=null; fixture.retryHistoryReads=0;
+            window.orkworks.getWorkspaceHistory=async()=> {
+              if (++fixture.retryHistoryReads===1) throw new Error("history read failed");
+              return new Promise(resolve=>{fixture.finishRetryHistory=resolve});
+            };`);
+          await evaluate('document.querySelector(".shell-navigation-menu summary").click(); document.querySelector(".titlebar-switch-button").click()');
+          await waitFor('fixture.workspaceHistoryError!==null');
+          const retryHistory = 'document.querySelector(".workspace-history-retry")';
+          assert.equal(await evaluate(retryHistory + '?.textContent.trim()'), 'Retry history');
+          await evaluate(retryHistory + '.focus(); ' + retryHistory + '.click()');
+          await waitFor('typeof fixture.finishRetryHistory==="function"');
+          assert.equal(await evaluate(retryHistory + '===document.activeElement'), true);
+          assert.equal(await evaluate(retryHistory + '.getAttribute("aria-disabled")'), 'true');
+          await evaluate(retryHistory + '.click()');
+          assert.equal(await evaluate('fixture.retryHistoryReads'), 2, 'repeat clicks do not start another read');
+          assert.equal(await evaluate('!!document.querySelector(".workspace-history-other-folder:enabled")'), true);
+          await evaluate('fixture.finishRetryHistory({pinned:["/tmp/recovered"],recent:[],diagnostic:null})');
+          await waitFor(`document.querySelector('.workspace-history-row-open[title="/tmp/recovered"]')`);
+          assert.equal(await evaluate('!!'+retryHistory), false);
+          await waitFor(otherFolderFocused);
         } else if (scenario === 'short-sidebar') {
           await win.setContentSize(1280,500);
           win.webContents.setZoomFactor(2);

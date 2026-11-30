@@ -23,17 +23,32 @@ export function WorkspaceHistoryList({
   onError,
 }: WorkspaceHistoryListProps) {
   const [snapshot, setSnapshot] = useState<WorkspaceHistorySnapshot | null>(null);
+  const [readPhase, setReadPhase] = useState<"loading" | "retrying" | "failed" | "ready">("loading");
+  const retryHistory = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const openOtherFolder = useRef<HTMLButtonElement>(null);
   const focusAfterChange = useRef<{ invoker: HTMLButtonElement; pinPath?: string } | null>(null);
 
   useEffect(() => {
+    if (readPhase !== "loading" && readPhase !== "retrying") return;
     let cancelled = false;
     window.orkworks.getWorkspaceHistory()
-      .then((next) => { if (!cancelled) setSnapshot(next); })
-      .catch(() => { if (!cancelled) onError("Couldn't load workspace history."); });
+      .then((next) => {
+        if (cancelled) return;
+        const invoker = retryHistory.current;
+        if (invoker && document.activeElement === invoker) {
+          focusAfterChange.current = { invoker };
+        }
+        setSnapshot(next);
+        setReadPhase("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReadPhase("failed");
+        onError("Couldn't load workspace history.");
+      });
     return () => { cancelled = true; };
-  }, [onError]);
+  }, [onError, readPhase]);
 
   const updateHistory = (
     operation: Promise<WorkspaceHistorySnapshot>,
@@ -134,6 +149,19 @@ export function WorkspaceHistoryList({
       )}
       {isEmpty && !diagnostic && (
         <p className="workspace-history-empty">{VOCAB.workspaceHistoryEmpty}</p>
+      )}
+      {(readPhase === "failed" || readPhase === "retrying") && (
+        <button
+          type="button"
+          ref={retryHistory}
+          className="workspace-history-retry ui-button ui-button--sm ui-button--secondary"
+          aria-disabled={isSwitching || readPhase === "retrying"}
+          onClick={() => {
+            if (!isSwitching && readPhase === "failed") setReadPhase("retrying");
+          }}
+        >
+          {readPhase === "retrying" ? VOCAB.workspaceHistoryRetrying : VOCAB.workspaceHistoryRetry}
+        </button>
       )}
       <button
         type="button"
