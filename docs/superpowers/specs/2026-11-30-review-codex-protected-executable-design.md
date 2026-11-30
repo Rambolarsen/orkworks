@@ -303,3 +303,38 @@ observations remain bounded to the original runner account. The authorization
 is spent and the temporary workflow and script were removed. A future proposal
 needs a supported way to select an account without admin or sudo access and
 must get separate run approval.
+
+## Corrected stock probe attempt
+
+The owner approved one corrected run for the same pinned artifact. The
+[macOS job](https://github.com/Rambolarsen/orkworks/actions/runs/46377293341/job/141707706353)
+ran once at `1afcc980463bb30937f119d6bb091fdec4a4e6f3` on macOS 15.8.2
+(24H232) arm64 with SDK 15.5. Both digests matched. Hashing the retained
+304,630,320-byte executable took 461 ms. The corrected strict Apple
+Developer ID and OpenAI team requirement passed.
+
+`spctl --assess --type execute` returned 3 with
+`standalone-assessment-unsupported`. It reported valid code that did
+not appear to be an app. The protected installation was removed without
+running either Codex probe. The run establishes the Developer ID check
+for these bytes. It supplies no positive notarization, Gatekeeper launch
+or stock probe result. The one-time workflow was retired.
+
+[Apple's testing guidance](https://developer.apple.com/forums/thread/130560)
+describes checking notarization of signed code outside an app bundle.
+Apple also explains why
+[standalone binaries cannot have tickets stapled directly](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+For one separately approved fixture, keep the same bytes, strict Developer
+ID check, protected path, limits and cleanup. Use the following check in
+place of the unsupported app assessment:
+
+```text
+/usr/bin/codesign --verify --strict -R '=notarized' --check-notarization <protected-executable>
+```
+
+Require success before either literal probe. Preserve macOS security
+settings and the production size limit. This check supplies notarization
+evidence only. Record actual probe exit and cleanup separately. The broader
+Gatekeeper launch, functional isolation, native profile, SessionStart and
+Stage 3 join criteria remain distinct.
