@@ -139,7 +139,8 @@
   --space-7: 40px;
 
   /* Chrome dimensions */
-  --titlebar-height: 38px;
+  /* Reserve the divider's pixel beyond the 37px native overlay at any page zoom. */
+  --titlebar-height: max(38px, calc(env(titlebar-area-height, 0px) * 38 / 37));
   --tab-height: 34px;
 
   /* Corner radius — softer & rounder than the old 3–6px set */

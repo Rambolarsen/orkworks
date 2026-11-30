@@ -4,7 +4,7 @@ import test from "node:test";
 import type { BrowserWindow } from "electron";
 import { installWindowsApplicationMenu } from "../electron/windowChrome.ts";
 
-function fixture() {
+function fixture(zoomFactor = 2) {
   let onMessage: ((command: Buffer, detail: Buffer) => void) | undefined;
   const state = { focused: true, destroyed: false, capturing: false };
   const calls: Array<{ x?: number; y?: number; callback?: () => void }> = [];
@@ -15,7 +15,7 @@ function fixture() {
     },
     isDestroyed: () => state.destroyed,
     isFocused: () => state.focused,
-    webContents: { getZoomFactor: () => 2 },
+    webContents: { getZoomFactor: () => zoomFactor },
   };
   installWindowsApplicationMenu(
     window as unknown as BrowserWindow,
@@ -54,6 +54,13 @@ test("opens the application menu once beneath the zoomed title bar", async () =>
   send(0xf100);
   await nextTurn();
   assert.equal(calls.length, 2);
+});
+
+test("opens the application menu below the native title bar when zoomed out", async () => {
+  const { send, calls } = fixture(0.5);
+  send(0xf100);
+  await nextTurn();
+  assert.equal(calls[0]?.y, 38);
 });
 
 test("leaves the system menu, letter mnemonics, and window commands alone", async () => {
