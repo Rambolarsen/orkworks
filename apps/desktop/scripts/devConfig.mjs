@@ -42,3 +42,9 @@ export function electronSpawnConfig(root, url, executable) {
     },
   };
 }
+
+export function electronDevExitDiagnostic(code, platform = process.platform) {
+  // Windows exit status can be reported as a signed or unsigned 32-bit value.
+  if (platform !== "win32" || (code >>> 0) !== 0x80000003) return null;
+  return "[dev] Electron exited with Windows breakpoint status 0x80000003. If you started it from a sandboxed shell, retry pnpm dev from a regular Windows PowerShell.";
+}
