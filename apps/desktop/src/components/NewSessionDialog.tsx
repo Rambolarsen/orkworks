@@ -399,8 +399,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
             </span></span>}
             {branchCatalog?.eligible && (
               <>
+                {", "}
                 <span className="new-session-phrase" data-worktree-controls>
-                  , working in <span className="new-session-choice">
+                  working in <span className="new-session-choice">
                     <select
                       id="nsd-location"
                       className="new-session-select"

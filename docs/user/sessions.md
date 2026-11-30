@@ -29,7 +29,10 @@ sentence. The picker starts at the repository’s default branch when available,
 falling back to the current branch. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
 workspaces omit the location picker. Repositories with no commits show a hint
-to create the first commit. Starting the session creates an isolated Git worktree under
+to create the first commit.
+
+With **a new worktree** selected, starting the session creates an isolated Git
+worktree under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
 `orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
 worktree, and reconciles gitignored workspace hook files when safe (degrading
