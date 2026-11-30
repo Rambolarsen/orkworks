@@ -37,7 +37,9 @@ export function shouldShowInstalledConfirmation(
 // unconditionally alongside an otherwise-healthy status, so they must not
 // force the "needs-you" display state.
 const INFORMATIONAL_DIAGNOSTIC_CODES = new Set(["no_native_session_id", "no_deterministic_integration"]);
-const OUTDATED_HOOK_DIAGNOSTIC_CODES = new Set(["owned_fragment_drifted", "reporter_asset_drifted"]);
+const NON_ACTIONABLE_DRIFT_DIAGNOSTIC_CODES = new Set([
+  ...INFORMATIONAL_DIAGNOSTIC_CODES, "owned_fragment_drifted", "reporter_asset_drifted",
+]);
 
 export interface IntegrationDisplayState {
   appearance: "off" | "neutral" | "healthy" | "needs-you" | "error" | "in-progress";
@@ -60,11 +62,10 @@ function hasOwnedHookDriftReport(status: IntegrationStatus): boolean {
 }
 
 function firstActionableDiagnostic(status: IntegrationStatus) {
-  const drifted = status.registration === "drifted";
-  return status.diagnostics.find(({ code }) =>
-    !INFORMATIONAL_DIAGNOSTIC_CODES.has(code)
-      && !(drifted && OUTDATED_HOOK_DIAGNOSTIC_CODES.has(code)),
-  );
+  const ignoredCodes = status.registration === "drifted"
+    ? NON_ACTIONABLE_DRIFT_DIAGNOSTIC_CODES
+    : INFORMATIONAL_DIAGNOSTIC_CODES;
+  return status.diagnostics.find(({ code }) => !ignoredCodes.has(code));
 }
 
 export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]) {
@@ -173,17 +174,6 @@ export function deriveIntegrationDisplayState({
 
   const current = status.status;
   const diagnostic = firstActionableDiagnostic(current);
-  if (enabled && !diagnostic && hasOwnedHookDriftReport(current)) {
-    const description = "Enabled, but the installed OrkWorks hook is out of date.";
-    return displayState(
-      "needs-you",
-      "outdated hook",
-      description,
-      `${harnessName} is enabled, but its installed OrkWorks hook differs from the current version. Toggle off, then on to update it.`,
-      "neutral",
-    );
-  }
-
   if (diagnostic) {
     return displayState(
       "needs-you",
@@ -191,6 +181,17 @@ export function deriveIntegrationDisplayState({
       diagnostic.message,
       `${harnessName}: ${diagnostic.message}`,
       diagnostic.code === "needs_trust" ? "trust" : "warning",
+    );
+  }
+
+  if (enabled && hasOwnedHookDriftReport(current)) {
+    const description = "Enabled, but the installed OrkWorks hook is out of date.";
+    return displayState(
+      "needs-you",
+      "outdated hook",
+      description,
+      `${harnessName} is enabled, but its installed OrkWorks hook differs from the current version. Toggle off, then on to update it.`,
+      "neutral",
     );
   }
 
