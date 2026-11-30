@@ -108,10 +108,25 @@ directory. An ordinary open still resolves to that directory. An open with
 `FILE_FLAG_OPEN_REPARSE_POINT` reports the reparse point and a different file
 ID at the old path.
 
-These tests qualify individual observations. Unsupported-volume refusal,
-other reparse targets, protected registry paths, and survival of an
-acknowledged update across system interruption still need evidence. The
-Windows adapter remains unsupported under ADR 0080.
+### Registry scratch path controls
+
+Run the local suite on non-elevated x64 Windows Python with a fixed NTFS
+temporary directory and permission to create directory and file symlinks.
+
+```powershell
+python -X dev -B scripts/qualification/ntfs_registry_durability.test.py
+```
+
+The suite checks the registry directory before lock acquisition. A retained generic-read
+handle without delete sharing blocks a rename with `ERROR_SHARING_VIOLATION`.
+The same rename succeeds after the handle closes. The recovery reader rejects
+symlinks at either registry directory or at `registry.lock`, `registry.json`,
+or `registry.pending`, even when they lead to valid synthetic fixture data.
+
+These controls use disposable directories under a stable scratch root. Full
+registry ACL admission, unsupported-volume refusal, other reparse targets,
+and survival of an acknowledged update across system interruption still need
+evidence. The Windows adapter remains unsupported under ADR 0080.
 
 ## Remaining explicit limits
 
