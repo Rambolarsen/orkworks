@@ -452,6 +452,29 @@ CSS-pixel viewport at 200% zoom.
   with a different PID from the first. The fixture quit cleanly.
 
 
+## November 30 macOS Jump to Session opens an ended Shell's history
+
+The desktop and sidecar were built from commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used a disposable
+Git workspace on branch `fixture-history` and the same isolated data-directory
+override as the window-reopen walkthrough. One Shell stayed live. The other
+printed a marker and exited before the picker check.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport.
+Command–P opened the native modal within the viewport and focused Search
+sessions. The query `Omega fixture-history` combined a word from the ended
+Shell's title with its branch. The only result displayed the title, Ended
+status and branch.
+
+Enter closed the picker, focused the selected session heading, and displayed
+the marker in Saved terminal output. The replay showed its recorded
+144 × 42 terminal size. The renderer fetched the output and issued zero
+resume requests, opened zero new terminal WebSockets and sent zero terminal
+input frames during selection. The selected Shell stayed ended and the
+other Shell stayed alive. The fixture quit cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
