@@ -30,6 +30,7 @@ rust:
   - 'docs/validation/hierarchy-summary-components.mjs'
   - 'docs/validation/r2-report-components.mjs'
   - '.github/workflows/main-ci.yml'
+  - 'scripts/test-rust.sh'
   - 'crates/orkworksd/**'
   - 'rust-toolchain.toml'
   - '.nvmrc'
