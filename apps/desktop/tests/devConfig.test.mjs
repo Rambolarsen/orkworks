@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { createViteServerOptions, electronSpawnConfig } from "../scripts/devConfig.mjs";
+import { createViteServerOptions, electronDevExitDiagnostic, electronSpawnConfig } from "../scripts/devConfig.mjs";
 
 test("desktop entrypoints rebuild native history locking for Electron's ABI", async () => {
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -118,4 +118,19 @@ test("macOS dev launches its branded executable without the pnpm wrapper", () =>
   assert.equal(config.options.cwd, "/tmp/orkworks/apps/desktop");
   assert.equal(config.options.env.VITE_DEV_SERVER_URL, "http://localhost:5273/");
   assert.equal(config.options.shell, false);
+});
+
+test("Windows Electron breakpoint exits identify the status and suggest regular PowerShell", () => {
+  for (const code of [0x80000003, -2147483645]) {
+    const message = electronDevExitDiagnostic(code, "win32");
+    assert.match(message, /0x80000003/);
+    assert.match(message, /sandboxed shell.*regular Windows PowerShell/i);
+  }
+});
+
+test("the dev launcher adds no breakpoint message for success or unrelated exits", () => {
+  assert.equal(electronDevExitDiagnostic(0, "win32"), null);
+  assert.equal(electronDevExitDiagnostic(1, "win32"), null);
+  assert.equal(electronDevExitDiagnostic(null, "win32"), null);
+  assert.equal(electronDevExitDiagnostic(0x80000003, "darwin"), null);
 });
