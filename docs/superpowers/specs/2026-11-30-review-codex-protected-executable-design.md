@@ -508,27 +508,28 @@ therefore failed, retained scratch and left cleanup unconfirmed. No protected
 executable was installed. The runner was ephemeral, the run allowance is spent
 and the one-shot workflow was retired.
 
-A new cleanup design can have a fresh process verify the local directory,
-home, name and UID after the original account-managing process exits. That
-would change the acceptance criterion, so review the design and obtain
-specific approval before implementation or another native run.
+### Approved post-exit cleanup criterion and proposed fixture
 
-### Proposed fresh verification after account manager exit
+The owner approved confirming cleanup in a fresh verifier after the
+account-managing process exits. The controller verifies the pinned source
+and hands a private scratch directory to the manager. The manager checks
+account identity and sudo policy, then waits for the worker to finish.
+Before one deletion, a separate read-only process must match the fixture
+by POSIX name and UID. The manager also checks the current local directory
+record. After deletion it exits with the bound UID receipt.
 
-Use one separately approved hosted macOS 15 arm64 account-only job with an
-eight-minute limit and zero retries. A bounded account manager uses the
-pinned provisioner and worker. Before it makes one deletion, a separate
-read-only process must resolve the expected identity by name and UID.
-Keep the successful sudo denial and worker checks in the proof. A worker
-failure leaves account cleanup unconfirmed.
+The controller requires a successful manager exit and validates the receipt
+before starting the verifier. It hands the bound home path and UID to the
+verifier over stdin. The fresh verifier must exit successfully and report
+absence in the local directory, at the home path, and in both POSIX lookups.
+A failed or timed-out phase or an inconclusive result leaves cleanup
+unconfirmed and retains scratch on the ephemeral runner.
 
-After the manager exits successfully, start a ten-second read-only
-verifier. Require the local directory record, configured home, POSIX name
-and POSIX UID all to show absence in that verifier. A failed manager,
-indeterminate check, remaining record or home, or unexpected verifier
-output retains supervisor scratch and leaves cleanup unconfirmed. The
-verifier logs coarse results without retaining raw account records. The
-fixture covers account qualification only.
+Use one separately approved hosted macOS 15 arm64 account-only job, capped
+at eight minutes with zero retries. The manager gets 180 seconds. The
+pre-deletion lookup process and the post-exit verifier each get ten seconds.
+Retain only coarse results. Protected executable qualification remains
+a separate step.
 
 ## Corrected stock probe attempt
 

@@ -1,7 +1,7 @@
 """One hosted account-lifecycle qualification for ADR 0127."""
 
 import argparse
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -20,6 +20,7 @@ import tempfile
 ACCOUNT = "orkworkscustodyfixture"
 SUDO = "/usr/bin/sudo"
 STAFF_GID = 20
+CLEAR_REMOVAL = "local_record_present=False home_present=False fresh_name=absent fresh_uid=absent"
 ARCHIVED_FIXTURE = (
     "708ebedd36785e1adca38f57c17e3e3b29af9baa"
     ":scripts/qualify-protected-codex-hosted-account.py"
@@ -91,55 +92,56 @@ def posix_lookup(expected):
     )
 
 
-def fixture_command(*args):
-    return ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), *args]
-
-
-def expected_account(home, uid):
-    return (ACCOUNT, uid, STAFF_GID, str(home), "/usr/bin/false")
-
-
-def fresh_probe(expected, option, count):
+def local_record_matches(expected):
+    fields = ("RecordName", "UniqueID", "PrimaryGroupID", "NFSHomeDirectory", "UserShell")
     try:
         result = subprocess.run(
-            fixture_command(option),
-            input=json.dumps(expected), capture_output=True, text=True, timeout=10,
+            ["/usr/bin/dscl", ".", "-read", f"/Users/{ACCOUNT}", *fields],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
         )
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        raise RuntimeError("fresh account lookup did not complete") from None
-    labels = tuple(result.stdout.split())
-    accepted = {"absent", "fixture", "other", "present", "unavailable"}
-    if result.returncode or result.stderr or len(labels) != count or not set(labels) <= accepted:
-        raise RuntimeError("fresh account lookup output was unconfirmed")
-    return labels
+        return False
+    if result.returncode or result.stderr:
+        return False
+    return sorted(result.stdout.splitlines()) == sorted(
+        f"{field}: {value}" for field, value in zip(fields, expected)
+    )
 
 
-def observe_removal(expected):
-    local = local_account_present()
-    directory = {None: "unavailable", False: "absent", True: "present"}[local]
-    try:
-        Path(expected[3]).lstat()
-    except FileNotFoundError:
-        home = "absent"
-    except OSError:
-        home = "unavailable"
-    else:
-        home = "present"
-    return (directory, home, *posix_lookup(expected))
-
-
-def remove_account(archived, home, uid):
+def delete_account(archived, home, uid):
     record = archived["account"]()
-    expected = expected_account(home, uid)
+    expected = (ACCOUNT, uid, STAFF_GID, str(home), "/usr/bin/false")
     if record is None or account_identity(record) != expected:
         raise RuntimeError("fixture account identity changed")
-    if fresh_probe(expected, "--observe-posix", 2) != ("fixture", "fixture"):
-        raise RuntimeError("fresh account positive control failed")
-    print("PASS fresh process confirmed fixture identity before deletion", flush=True)
+    fresh = run_phase(Path(__file__).resolve(), "--observe-target", expected, 10)
+    if fresh.returncode or fresh.stderr or fresh.stdout.split() != ["fixture", "fixture"]:
+        raise RuntimeError("fresh process did not confirm the fixture identity")
+    if not local_record_matches(expected):
+        raise RuntimeError("fixture account identity changed in the local directory")
+    print("predelete_identity=confirmed", flush=True)
     result = archived["sysadminctl"]("-deleteUser", ACCOUNT)
     print(f"delete_exit={result.returncode}", flush=True)
     if result.returncode:
         raise RuntimeError("fixture account deletion failed")
+
+
+def verify_removal(home, uid):
+    directory = local_account_present()
+    try:
+        home.lstat()
+    except FileNotFoundError:
+        home_present = False
+    except OSError:
+        home_present = None
+    else:
+        home_present = True
+    name, by_uid = posix_lookup((ACCOUNT, uid, STAFF_GID, str(home), "/usr/bin/false"))
+    print(
+        f"local_record_present={directory} home_present={home_present} "
+        f"fresh_name={name} fresh_uid={by_uid}",
+        flush=True,
+    )
+    return directory is False and home_present is False and name == by_uid == "absent"
 
 
 def read_git_object(repo, spec):
@@ -172,7 +174,7 @@ def run_worker(script, uid):
     print(f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed", flush=True)
 
 
-def verify_fixture(commit):
+def verified_fixture(commit):
     if (
         platform.system() != "Darwin"
         or platform.machine() != "arm64"
@@ -192,24 +194,23 @@ def verify_fixture(commit):
     script = script_path.read_bytes()
     if script != read_git_object(repo, f"{commit}:{FIXTURE_PATH}"):
         raise RuntimeError("running fixture does not match the approved commit")
-    return repo, hashlib.sha256(script).hexdigest()
+    return script_path, script
 
 
 def manage_account(commit, folder):
-    repo, _ = verify_fixture(commit)
-    if folder.parent != Path("/private/tmp") or not re.fullmatch(
-        r"orkworks-2353-account-[a-z0-9_]{8}", folder.name,
-    ):
-        raise RuntimeError("unexpected fixture scratch location")
-    directory = folder.lstat()
+    script_path, _ = verified_fixture(commit)
+    if folder.parent != Path("/private/tmp") or not folder.name.startswith("orkworks-2353-account-"):
+        raise RuntimeError("manager scratch path is outside the fixture area")
+    metadata = folder.lstat()
     if (
-        not stat.S_ISDIR(directory.st_mode)
-        or stat.S_IMODE(directory.st_mode) != 0o700
-        or directory.st_uid != os.geteuid()
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_IMODE(metadata.st_mode) != 0o700
+        or metadata.st_uid != os.geteuid()
         or any(folder.iterdir())
     ):
-        raise RuntimeError("fixture scratch identity was not confirmed")
+        raise RuntimeError("manager scratch directory is not private and empty")
 
+    repo = script_path.parent.parent
     provisioner_script = folder / "account_provisioner.py"
     provisioner_script.write_bytes(read_git_object(repo, ARCHIVED_FIXTURE))
     worker_script = folder / "standard_account.py"
@@ -220,39 +221,90 @@ def manage_account(commit, folder):
     if local_account_present() is not False or archived["account"]() is not None:
         raise RuntimeError("fixture account absence was not confirmed before provisioning")
     archived["check_sysadminctl"]()
-
     home = folder / "standard-account-home"
     uid = archived["provision_account"](home)
-    try:
-        check_policy()
-    except (Exception, KeyboardInterrupt):
-        # The worker has not started, so the owned account can be removed.
-        remove_account(archived, home, uid)
-        raise
+    check_policy()
     run_worker(worker_script, uid)
-    remove_account(archived, home, uid)
-    return uid
+    delete_account(archived, home, uid)
+    print(f"managed_uid={uid}", flush=True)
 
 
-def run_manager(commit, folder):
+def run_phase(script, flag, request, timeout):
+    # The child roles are dispatched over the controller's subprocess channel.
+    launch = """
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+
+controller, request = json.load(sys.stdin)
+if os.getppid() != controller:
+    raise RuntimeError("fixture controller is not the parent process")
+fixture = runpy.run_path(sys.argv[1])
+if sys.argv[2] == "--manage-account":
+    fixture["manage_account"](request[0], Path(request[1]))
+elif sys.argv[2] == "--observe-target":
+    print(" ".join(fixture["posix_lookup"](tuple(request))))
+elif sys.argv[2] == "--verify-removal":
+    sys.exit(0 if fixture["verify_removal"](Path(request[0]), request[1]) else 1)
+else:
+    raise RuntimeError("unknown fixture phase")
+"""
     try:
-        result = subprocess.run(
-            fixture_command("--manage-account", commit),
-            input=str(folder), stdout=subprocess.PIPE, text=True, timeout=180,
+        return subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", "-c", launch, str(script), flag],
+            input=json.dumps([os.getpid(), request]), capture_output=True, text=True, timeout=timeout,
         )
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        raise RuntimeError("account manager did not complete") from None
-    if result.returncode or not re.fullmatch(r"[1-9][0-9]{0,9}\n", result.stdout):
-        raise RuntimeError("account manager did not confirm deletion")
-    uid = int(result.stdout)
-    if uid == os.geteuid():
-        raise RuntimeError("account manager did not confirm a distinct UID")
-    return uid
+        raise RuntimeError(f"fixture phase {flag} did not complete") from None
+
+
+def qualify_account(script, commit, folder):
+    # subprocess.run waits for the managing process to exit before returning.
+    managed = run_phase(script, "--manage-account", [commit, str(folder)], 180)
+    print(f"account_manager_exit={managed.returncode}", flush=True)
+    lines = managed.stdout.splitlines()
+    stage_log = (
+        r"sudo_exit=-?[0-9]+ sudo_policy=(?:denied|privileges-present|unexpected)"
+        r"|worker_exit=-?[0-9]+ worker_proof=unconfirmed"
+        rf"|worker_exit=0 worker_uid=[1-9][0-9]{{0,9}} worker_gid={STAFF_GID} worker_scratch=passed"
+        r"|predelete_identity=confirmed|delete_exit=-?[0-9]+"
+    )
+    for line in lines:
+        if re.fullmatch(stage_log, line):
+            print(line, flush=True)
+    receipt = re.fullmatch(r"managed_uid=([1-9][0-9]{0,9})", lines[-1]) if lines else None
+    if managed.returncode or managed.stderr or receipt is None:
+        raise RuntimeError("account manager exit or deletion proof was unconfirmed")
+    uid = int(receipt[1])
+    expected = [
+        "sudo_exit=0 sudo_policy=denied",
+        f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed",
+        "predelete_identity=confirmed",
+        "delete_exit=0",
+        f"managed_uid={uid}",
+    ]
+    if uid > 0xFFFFFFFF or lines != expected:
+        raise RuntimeError("account manager returned an invalid deletion receipt")
+
+    home = folder / "standard-account-home"
+    verified = run_phase(script, "--verify-removal", [str(home), uid], 10)
+    print(f"removal_verifier_exit={verified.returncode}", flush=True)
+    observation = verified.stdout.rstrip("\n")
+    state = r"(?:absent|fixture|other|unavailable)"
+    if re.fullmatch(
+        rf"local_record_present=(?:False|True|None) home_present=(?:False|True|None) "
+        rf"fresh_name={state} fresh_uid={state}", observation,
+    ):
+        print(observation, flush=True)
+    if verified.returncode or verified.stderr or observation != CLEAR_REMOVAL:
+        raise RuntimeError("fresh verifier did not confirm account removal")
 
 
 def qualify(commit):
-    _, digest = verify_fixture(commit)
-    print(f"fixture_commit={commit} fixture_sha256={digest}", flush=True)
+    script_path, script = verified_fixture(commit)
+    print(f"fixture_commit={commit} fixture_sha256={hashlib.sha256(script).hexdigest()}", flush=True)
     for command in (["/usr/bin/sw_vers"], ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"]):
         subprocess.run(command, stdin=subprocess.DEVNULL, check=True, timeout=10)
 
@@ -260,16 +312,7 @@ def qualify(commit):
         folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-account-", dir="/private/tmp"))
         scratch.callback(shutil.rmtree, folder)
         try:
-            uid = run_manager(commit, folder)
-            expected = expected_account(folder / "standard-account-home", uid)
-            directory, home, name, uid_state = fresh_probe(expected, "--observe-removal", 4)
-            print(
-                f"post_exit_local_record={directory} post_exit_home={home} "
-                f"post_exit_name={name} post_exit_uid={uid_state}",
-                flush=True,
-            )
-            if (directory, home, name, uid_state) != ("absent",) * 4:
-                raise RuntimeError("fixture account removal was not confirmed")
+            qualify_account(script_path, commit, folder)
         except (Exception, KeyboardInterrupt):
             scratch.pop_all()
             print("account cleanup unconfirmed; retained fixture scratch", flush=True)
@@ -280,19 +323,5 @@ def qualify(commit):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--commit", help="full approved fixture commit")
-    mode.add_argument("--manage-account", help=argparse.SUPPRESS)
-    mode.add_argument("--observe-posix", action="store_true", help=argparse.SUPPRESS)
-    mode.add_argument("--observe-removal", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    if args.manage_account is not None:
-        with redirect_stdout(sys.stderr):
-            uid = manage_account(args.manage_account, Path(sys.stdin.read()))
-        print(uid)
-    elif args.observe_posix or args.observe_removal:
-        expected = tuple(json.load(sys.stdin))
-        labels = observe_removal(expected) if args.observe_removal else posix_lookup(expected)
-        print(" ".join(labels))
-    else:
-        qualify(args.commit)
+    parser.add_argument("--commit", required=True, help="full approved fixture commit")
+    qualify(parser.parse_args().commit)
