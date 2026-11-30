@@ -45,11 +45,11 @@ pub(crate) static HANDLER: JsonHookHandler = JsonHookHandler::new(
 /// host; `cmd.exe /c` and `CommandLineToArgvW` pass them verbatim, breaking
 /// `powershell.exe -File`, `-Marker`, and `-Event`. Double quotes work under
 /// `cmd.exe /c`, `CreateProcess`, and outer PowerShell alike. Reject
-/// characters that remain active inside double quotes (`"`, `%`, `$`, `` ` ``),
-/// control characters, and trailing backslashes so a malformed path can never
-/// expand or break out of quoting.
+/// shell characters that remain active inside double quotes, including
+/// typographic double quotes in PowerShell and `!` with `cmd` delayed expansion.
+/// Control characters and trailing backslashes are also unsupported.
 fn windows_cmd_quote(value: &str) -> Result<String, IntegrationError> {
-    if value.contains(['"', '%', '$', '`'])
+    if value.contains(['"', '%', '$', '`', '!', '\u{201c}', '\u{201d}', '\u{201e}'])
         || value.chars().any(char::is_control)
         || value.ends_with('\\')
     {
@@ -250,10 +250,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_cmd_quote_rejects_embedded_quotes_control_chars_and_trailing_backslash() {
+    fn windows_cmd_quote_rejects_shell_special_chars_and_trailing_backslash() {
         for bad in [
             r#"C:\bad"path\report.ps1"#,
             r"C:\bad%OS%path\report.ps1",
+            r"C:\bad!PROFILE!path\report.ps1",
+            "C:\\Name \u{201c}Team\\report.ps1",
+            "C:\\Name \u{201d}Team\\report.ps1",
+            "C:\\Name \u{201e}Team\\report.ps1",
             r"C:\bad$env\report.ps1",
             r"C:\bad`path\report.ps1",
             "C:\\bad\npath\\report.ps1",
