@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sources = json.loads((ROOT / 'child-source-vectors.json').read_text())
+sources = json.loads((ROOT / 'child-source-vectors.json').read_text(encoding='utf-8'))
 run = sources['run']
 owner = sources['worker']
 s = owner['source']
