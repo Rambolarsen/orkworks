@@ -1,0 +1,34 @@
+name: 'Stock Codex fixture 0.172.0 corrected'
+"on":
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths:
+      - '.github/workflows/stock-codex-fixture-2353.yml'
+      - 'scripts/qualify-stock-codex-fixture.py'
+permissions:
+  contents: read
+concurrency:
+  group: stock-codex-0-172-0-fixture-2353
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.number == 2378 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex-native-custody-plan' && github.event.before == '1f1f0c9dcdb9173b9c5fc9802a02c18dd5037e55' && github.event.after == github.event.pull_request.head.sha && github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Record host and run exact artifact fixture
+        env:
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          xcrun --show-sdk-version
+          id -u
+          git rev-parse HEAD
+          python3 scripts/qualify-stock-codex-fixture.py
