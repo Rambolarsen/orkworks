@@ -12,7 +12,7 @@ status: draft
 runs the version and help probes to come from the executable OrkWorks pinned.
 The owner agreed to pursue an installation protected from writes by the
 running user. This document proposes the concrete layout, installation
-contract and fixture. The decision to implement this contract remains open.
+contract and fixture. The owner accepted this design for bounded fixture qualification in [ADR 0127](../../adr/0127-protected-codex-review-executable.md). Runtime implementation remains gated.
 
 This extends the [review capture design](2026-11-22-review-codex-capture-design.md)
 and the [isolation evidence contract](2026-11-20-review-codex-isolation-design.md).
@@ -155,3 +155,32 @@ An install with a writable ancestor is ineligible. The plan's dominant
 uncertainty is whether the normal boot-volume layout and default ACLs satisfy
 the selected rules on a supported macOS arm64 host. Verify that before the
 dormant Rust runner is built. This design sets no production availability.
+
+## Native protected installation fixture
+
+The owner approved the layout and bounded fixture on 2026-11-30. The
+[one-time GitHub Actions job](https://github.com/Rambolarsen/orkworks/actions/runs/46371201335/job/141688178167)
+ran on macOS 15.8.2 (24H232), arm64, SDK 15.5. The
+[fixture source](https://github.com/Rambolarsen/orkworks/blob/741f5dc9486a239721795352921d07b2947464ae/scripts/qualify-protected-codex-fixture.py)
+was checked out at `741f5dc9486a239721795352921d07b2947464ae`.
+The fixture saw APFS and `/Library` on the boot Data volume
+`/System/Volumes/Data`.
+
+- Two locally built marker executables ran at their own protected digest
+  paths. The first retained the same identity and still ran after publishing
+  the second. The probe process was unelevated (effective UID 501).
+- Seven unelevated changes were denied: opening the executable for writing,
+  changing its mode or ACL, renaming or deleting it, and renaming either
+  its version directory or the managed root.
+- Eight noncompliant layouts were refused before launch: group-writable
+  parent, extended ACL, non-root ownership, missing file, symlink, FIFO,
+  script wrapper, and a different Mach-O binary under the original digest.
+  The job confirmed cleanup of the owned installation.
+
+This is one native result for the protected directory and marker boundary on
+the stated platform. The fixture used a single trusted provisioner and did
+not exercise concurrent administrator publication, a disallowed mounted
+volume, or the maximum file size. The stock Codex release and probe context,
+production source ownership, bounded version/help runner and the five Stage 3
+capture/status passes remain open. The temporary workflow was removed after
+the run. The fixture source stays available at the pinned commit.
