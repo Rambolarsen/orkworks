@@ -401,3 +401,27 @@ capture, loss of focus, duplicate Windows messages, and other window commands.
 Pointer dragging and edge resizing remain open under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
 Automated title dragging also failed in a stock framed control. Windows
 recognized that control's title bar hit, but the move loop did not start.
+
+
+### Windows keyboard move, minimize and restore
+
+The follow-up used source
+[3b3992ed](https://github.com/Rambolarsen/orkworks/commit/3b3992eda8ce530daab954db4d3b67ad394cf4d3)
+on Windows build 26300 x64 with Electron 45.4.1. The isolated development
+profile opened on the workspace picker. Display scaling was 100%. The window
+started at 1200 × 700, with a 600 × 350 CSS pixel viewport at 200% zoom and
+68 CSS pixels reserved for the native controls.
+
+- **Keyboard Move:** Alt+Space opened the Windows system menu. Selecting Move,
+  pressing Right and then Enter changed the window's position. Electron recorded
+  entry to and exit from the native move loop. The window size, renderer zoom,
+  and control clearance stayed the same.
+- **Minimize and restore:** Alt+Space then N minimized the window. Activating
+  the same window through Windows Computer Use restored its original position,
+  size, zoom, and control clearance. The workspace picker and native Minimize
+  button returned in the accessibility tree.
+
+The walkthrough used automated keyboard input and window activation. A direct
+click on the Minimize caption button was inconclusive because the automation
+tool did not supply usable click coordinates. Physical title bar dragging
+and edge resizing remain open under #836.
