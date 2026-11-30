@@ -283,7 +283,7 @@ class ReplayTests(unittest.TestCase):
             time.sleep(.02)
         if not (self.state/'started').exists():
             phases = command_phase_evidence(self.base.glob('orkworks-replay-*/run.log'))
-            self.fail('The fake engine did not reach the start handler.\n' + phases)
+            self.fail('Timed out waiting for the fake engine start marker.\n' + phases)
         process.send_signal(signal.SIGTERM)
         stdout,stderr=process.communicate(timeout=5)
         self.assertNotEqual(process.returncode,0,stderr.decode())
