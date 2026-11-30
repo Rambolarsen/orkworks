@@ -356,6 +356,13 @@ pub(crate) struct LocationInputs {
 }
 
 impl LocationInputs {
+    fn cwd_probe_pid(&self) -> Option<u32> {
+        if self.binding.is_some() || self.reported_cwd.is_some() {
+            return None;
+        }
+        self.pid
+    }
+
     pub(crate) fn bind_recovery(&self, snapshot: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -612,6 +619,8 @@ struct InspectedWorktree {
 /// pre-discovery Git or binding validation during the final pass.
 #[derive(Default)]
 struct DocumentLocations {
+    // None means a standalone check, while Some(empty) is a completed batch.
+    process_cwds: Option<HashMap<u32, String>>,
     roots: HashMap<PathBuf, Option<InspectedWorktree>>,
     bindings: HashMap<(String, String), Option<PathBuf>>,
     branches: HashMap<PathBuf, Option<crate::branch_documents::Identity>>,
@@ -619,6 +628,18 @@ struct DocumentLocations {
 }
 
 impl DocumentLocations {
+    fn for_projection(captured: &HashMap<String, Option<LocationInputs>>) -> Self {
+        let pids: Vec<_> = captured
+            .values()
+            .flatten()
+            .filter_map(LocationInputs::cwd_probe_pid)
+            .collect();
+        Self {
+            process_cwds: Some(crate::procfs::live_cwds(&pids)),
+            ..Self::default()
+        }
+    }
+
     fn inspect_cwd(&mut self, cwd: &Path) -> Option<InspectedWorktree> {
         if let Some(cached) = self.roots.get(cwd) {
             return cached.clone();
@@ -715,13 +736,12 @@ impl DocumentLocations {
         if let Some(binding) = &inputs.binding {
             return self.binding_root(binding);
         }
-        let process_cwd = if inputs.reported_cwd.is_none() {
-            inputs
-                .pid
-                .and_then(|pid| crate::procfs::live_cwds(&[pid]).remove(&pid))
-        } else {
-            None
-        };
+        let process_cwd = inputs
+            .cwd_probe_pid()
+            .and_then(|pid| match &self.process_cwds {
+                Some(probed) => probed.get(&pid).cloned(),
+                None => crate::procfs::live_cwds(&[pid]).remove(&pid),
+            });
         let cwd = inputs
             .reported_cwd
             .as_ref()
@@ -1274,7 +1294,7 @@ impl SessionProjection {
                         })
                     });
         }
-        let mut locations = DocumentLocations::default();
+        let mut locations = DocumentLocations::for_projection(&captured);
         let contexts: HashMap<_, _> = captured
             .iter()
             .map(|(id, inputs)| {
@@ -1288,7 +1308,7 @@ impl SessionProjection {
             self.enrich_workspace_with_documents(infos, documents, Some(&captured), &mut locations);
         // Reinspect the captured inputs with fresh Git/process caches, then
         // compare those inputs under the fence. No repository I/O runs there.
-        let mut current_locations = DocumentLocations::default();
+        let mut current_locations = DocumentLocations::for_projection(&captured);
         let context_matches = captured.iter().all(|(id, inputs)| {
             inputs
                 .as_ref()
@@ -3529,6 +3549,48 @@ mod tests {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(5),
             "manual real-history projection must complete within five seconds"
+        );
+    }
+
+    #[test]
+    fn enriched_projection_batches_cwd_probes_per_validation_pass() {
+        use crate::procfs::CWD_PROBE_COUNTS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _repo = warning_repo(dir.path());
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut pids = state.session_pids.lock().unwrap();
+            for index in 0..8 {
+                let id = format!("process-cwd-{index}");
+                let mut metadata = test_session_metadata(
+                    &id,
+                    &id,
+                    cwd,
+                    "ended",
+                    "2026-11-19T10:00:00Z",
+                    "2026-11-19T10:00:00Z",
+                );
+                metadata.cwd = cwd.to_owned();
+                store.write_session(&metadata);
+                // Unavailable PIDs exercise the probe and the launch-directory fallback.
+                pids.insert(id, u32::MAX - index);
+            }
+        }
+
+        CWD_PROBE_COUNTS.with(|counts| counts.set((0, 0)));
+        let projection = SessionProjection::new(state)
+            .stream_projection(true)
+            .unwrap();
+        assert_eq!(projection.infos.len(), 8);
+        assert!(projection.infos.iter().all(|session| session.cwd == cwd));
+        assert_eq!(
+            CWD_PROBE_COUNTS.with(|counts| counts.replace((0, 0))),
+            (3, 1),
+            "initial, enrichment and final lookups use distinct batches; document publication rechecks its session"
         );
     }
 
