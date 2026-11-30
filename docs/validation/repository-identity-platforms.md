@@ -86,6 +86,25 @@ exercise abrupt system interruption. Native Git worktree and clone bindings,
 junction and symlink aliases, unsupported volume refusal, private ACLs, and the
 full adapter recovery and durability gates remain open. Windows stays
 `identity_unsupported`.
+### Repeatable Windows identity probes
+
+On Windows x64 with a fixed local NTFS temporary directory, run:
+
+```powershell
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --ignored
+```
+
+The Windows CI job checks discovery and runs these three probes. They use
+disposable paths and the native APIs to compare primary and linked Git
+worktrees with a separate clone, reopen a long non-ASCII path, read a case
+alias, and distinguish relocation from replacement. The fixture uses
+`git2` to create and inspect the Git layouts.
+
+These tests qualify individual observations. Junction and symlink handling,
+unsupported volume refusal, and survival of an acknowledged update across
+system interruption still need evidence for the accepted profile. The
+Windows adapter remains unsupported under ADR 0080.
+
 ## Remaining explicit limits
 
 - **Same-user TOCTOU and identifier reuse:** Opened handles and `O_NOFOLLOW` rechecks detect observable swaps, but cannot provide native filesystem confinement or prove that an unobserved same-user delete/recreate did not reuse an inode number.
