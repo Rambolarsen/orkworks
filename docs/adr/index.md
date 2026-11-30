@@ -180,3 +180,5 @@ Decision records and their original rationale and consequences.
 - [Preserve Activity history during current-summary consolidation](0126-preserve-activity-history.md) — Accepted compatibility slice keeping the event log, route, and recommendation links for #313.
 
 - [Bind terminal launch color to the live runtime](0127-runtime-terminal-launch-color.md) — Accepted launch and attachment protocol for #2348, with production qualification pending.
+
+- [Give the live PTY sole ownership of managed color replies](0128-live-pty-color-reply-ownership.md) — Accepted fixed OSC 10/11 reply exception for #2348, with implementation and production qualification pending.
