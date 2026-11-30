@@ -759,6 +759,11 @@ fn set_inference_environment(command: &mut Command) {
 }
 
 trait ProviderRunner: Send + Sync {
+    #[cfg(test)]
+    fn uses_fake_provider(&self, _id: &str) -> bool {
+        false
+    }
+
     fn run_prepared(
         &self,
         _id: &str,
@@ -2889,6 +2894,8 @@ impl ProviderManager {
                 reasoning_effort,
                 prompt,
                 response_shape,
+                #[cfg(test)]
+                self.runner.uses_fake_provider(provider),
             )?;
             invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
             let result = if let Some(control) = control {
@@ -4222,6 +4229,10 @@ struct FakeRunner {
 
 #[cfg(test)]
 impl ProviderRunner for FakeRunner {
+    fn uses_fake_provider(&self, id: &str) -> bool {
+        self.specs.contains_key(id)
+    }
+
     fn run_prepared(
         &self,
         id: &str,
