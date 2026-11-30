@@ -193,3 +193,59 @@ applied to reruns of a single workflow run. A new matching push could have
 started another run while the workflow was present. The workflow was removed
 after the recorded run. The fixture source stays available at the pinned
 commit.
+
+## Stock Codex 0.172.0 preflight
+
+Examined the official [Codex 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0).
+The release identifies the Apple Silicon archive as asset `785021284`.
+The downloaded archive matched the published SHA-256. The single regular
+tar entry was streamed for static inspection and hashing. No native process
+was started and the temporary download was removed.
+
+| Item | Observed value |
+| --- | --- |
+| Archive | `codex-aarch64-apple-darwin.tar.gz`, 120,160,776 bytes |
+| Archive SHA-256 | `bd121f8abd6b28b3fc476da04a348e25a83e89eda19d39107f68f8e966053092` |
+| Executable | Thin arm64 `MH_EXECUTE`, 304,630,320 bytes |
+| Executable SHA-256 | `f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6` |
+| Existing executable limit | 268,435,456 bytes (256 MiB) |
+| Over the limit | 36,194,864 bytes |
+
+The 30 Mach-O load commands contained a code-signature record, the system
+dynamic linker, and 15 direct libraries or frameworks under `/usr/lib` or
+`/System/Library`. The inspected commands had no rpath or relative
+library entry. Static inspection cannot verify the signature, Gatekeeper
+assessment or runtime loads. GitHub's attestations endpoint returned 404
+for the exact archive digest. The
+[tagged release workflow](https://github.com/openai/codex/blob/rust-v0.172.0/.github/workflows/rust-release.yml)
+describes signing and notarization on macOS. The tagged
+[CLI source](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/cli.rs)
+declares `--no-daemon` as a long option. Actual help output and isolation
+behavior still need their own evidence.
+
+**Disposition: refuse under the accepted limit.** If the owner wants this
+release evaluated, the proposed allowance is one ephemeral macOS arm64 job
+of at most 15 minutes. It admits only the exact 304,630,320-byte executable
+and SHA-256 above, from the pinned archive. The existing 256 MiB rule
+continues to apply to all other inputs and production use. Use streaming
+inspection without buffering the executable. Record the time and byte
+count for hashing outside capture locks before any bigger bound is considered.
+
+Before either probe, require the default macOS signature and execution
+assessment to pass, with the Apple Developer ID requirement and OpenAI Team
+ID `2DC432GLL2` from the
+[official OpenAI signing reference](https://help.openai.com/en/articles/20001159-how-to-add-openai-apps-to-your-macos-application-allowlist).
+Provision the verified bytes through the protected fixture layout, verify
+the opened file and the directory entry, and keep Gatekeeper and quarantine
+policy intact. Require the pinned binary's inspected loader shape and
+a clean fixture home and workspace. Deny on missing provenance, assessment
+failure, dependency ambiguity or a changed object.
+
+Run one literal `--version` followed by at most one literal `--help`,
+with the Stage 4A three-second deadline, 64 KiB per stream and confirmed
+cleanup on each attempt. Retain just the parsed version, advertisement,
+identity and disposition. Use no ambient Codex, user configuration,
+credentials, model calls, or normal Codex session. Run no retries. The job
+would establish only stock probe output for this digest. Functional isolation,
+selected-model evidence, SessionStart context, and the Stage 3 runner join
+remain separate qualification work. The fixture allowance awaits review.
