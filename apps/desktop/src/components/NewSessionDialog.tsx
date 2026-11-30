@@ -104,6 +104,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const selectedEffort = efforts.some((effort) => effort.id === reasoningEffort) ? reasoningEffort : "";
   const [confirmBusy, setConfirmBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
   const handleCancel = useCallback(() => {
     confirmationGeneration.current += 1;
@@ -166,8 +167,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     if (!branchCatalog || !restoreBranchFocus.current) return;
     restoreBranchFocus.current = false;
     if (document.activeElement !== document.body) return;
-    (locationChoice.current ?? promptRef.current)?.focus();
-  }, [branchCatalog]);
+    const target = confirmBusy ? cancelButton.current : locationChoice.current ?? promptRef.current;
+    target?.focus();
+  }, [branchCatalog, confirmBusy]);
 
   async function addImages(files: File[]) {
     if (!files.length || imageBusyRef.current || confirmBusy) return;
@@ -539,7 +541,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
           <footer className="new-session-footer">
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">A prompt is optional. Enter to start · Shift+Enter for a new line</span>
             <div className="new-session-actions">
-              <button type="button" className="new-session-cancel" onClick={handleCancel}>Cancel</button>
+              <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
               <button
                 type="button"
                 className="new-session-confirm"

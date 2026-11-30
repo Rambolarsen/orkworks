@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
 
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import("electron");
@@ -108,7 +109,22 @@ if (process.versions.electron) {
       assert.equal(await evaluate('!!' + retryBranches), false);
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
 
-      // 7) SessionListPanel delete confirmation warns about managed worktree path.
+      // 7) A lookup finishing during Start moves focus to an enabled control.
+      await evaluate('fixture.finishBranchResponse = null; fixture.reopen()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.finishBranchResponse(503)');
+      await wait(retryBranches);
+      await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.deferStart = true; document.querySelector(".new-session-confirm").click()');
+      await wait('typeof fixture.finishStart === "function"');
+      await evaluate('fixture.finishBranchResponse(200)');
+      await wait(location + '?.disabled');
+      assert.equal(await evaluate('document.activeElement.matches(".new-session-cancel")'), true);
+      await evaluate('fixture.finishStart()');
+      await wait('fixture.submitted.length === 3');
+
+      // 8) SessionListPanel delete confirmation warns about managed worktree path.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
       await wait('document.querySelector("[role=menu]")');
       await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
@@ -121,8 +137,7 @@ if (process.versions.electron) {
       app.exit(1);
       return;
     }
-    win.destroy();
-    app.quit();
+    app.exit(0);
   }).catch((error) => {
     console.error(error);
     app.exit(1);
@@ -133,7 +148,6 @@ if (process.versions.electron) {
     const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const { spawnSync } = await import("node:child_process");
     const { createRequire } = await import("node:module");
     const { build } = await import("esbuild");
     const require = createRequire(import.meta.url);
@@ -231,6 +245,7 @@ if (process.versions.electron) {
                     onCancel={() => {}}
                     onConfirm={async (opts) => {
                       if (fixture.fail) throw new Error('worktree creation failed');
+                      if (fixture.deferStart) await new Promise((resolve) => { fixture.finishStart = resolve; });
                       fixture.submitted.push(opts);
                     }}
                   />
@@ -275,9 +290,8 @@ if (process.versions.electron) {
       const args = [fileURLToPath(import.meta.url)];
       if (process.platform === "linux") args.unshift("--no-sandbox");
       if (headless) args.unshift("-a", electron);
-      const result = spawnSync(headless ? "xvfb-run" : electron, args, { env, encoding: "utf8", timeout: 30000 });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const result = await runShellSubprocess(headless ? "xvfb-run" : electron, args, { env, timeout: 30000, logDir: directory });
+      assertShellSubprocess(result);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
