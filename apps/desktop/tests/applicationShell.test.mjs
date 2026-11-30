@@ -549,7 +549,14 @@ if (process.versions.electron) {
         }
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
-        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint coding")');
+        await waitFor('document.querySelectorAll(".detail-task-history-item").length===3');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".detail-task-history-summary")].map(row=>row.textContent)'), [
+          'Checkpoint coding',
+          'Completed previous task',
+          'Late imported checkpoint',
+        ]);
+        await evaluate('document.querySelector(".detail-task-history-recommendation").click()');
+        assert.deepEqual(await evaluate('fixture.openedRecommendations'), ['recommendation-retired-task']);
         await evaluate('fixture.summaryLogMode="error";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:01Z"}})');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not refresh activity checkpoints.")');
         assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), true);
@@ -4391,6 +4398,7 @@ if (process.versions.electron) {
             };
           }
           if (${javascriptLiteral(scenario)}==='session-menu') {
+            fixture.openedRecommendations=[];
             const setTimeout = window.setTimeout.bind(window);
             window.setTimeout = (callback, delay, ...args) => {
               const timer = setTimeout(callback, delay, ...args);
@@ -4406,7 +4414,11 @@ if (process.versions.electron) {
                 fixture.waitingForSummaryLogTimeout=true;
                 return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
               }
-              const entries=fixture.summaryLogMode==='empty'?[]:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'agent_hook',confidence:null}];
+              const entries=fixture.summaryLogMode==='empty'?[]:[
+                {timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'peon',confidence:0.91},
+                {timestamp:'2026-10-31T10:00:00Z',summary:'Completed previous task',source:'agent_hook',confidence:null,recommendationId:'recommendation-retired-task'},
+                {timestamp:'2026-10-31T09:00:00Z',summary:'Late imported checkpoint',source:'agent',confidence:0.8},
+              ];
               const response={ok:true,json:async()=>({entries})};
               if(fixture.summaryLogMode==='deferred')return new Promise(resolve=>fixture.finishCodingSummaryLog=()=>resolve(response));
               return response;
