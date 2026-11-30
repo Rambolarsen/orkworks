@@ -196,7 +196,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: docs
       - run: node --test docs/.vitepress/*.test.mjs scripts/docs-audit-scope.test.mjs
-      - name: Test offline Copilot loopback rehearsal and preflight
+      - &offline-copilot-checks
+        name: Test offline Copilot loopback rehearsal and preflight
         run: >-
           node --test docs/validation/copilot-plan-review-loopback.test.mjs
           docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
@@ -238,6 +239,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: docs/pnpm-lock.yaml
+      - *offline-copilot-checks
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
