@@ -36,24 +36,23 @@ export function trackUnread(
   const signatures = new Map<string, string>();
   const unreadIds = new Set<string>();
   const acknowledgedIds = new Set(prev.acknowledgedIds);
-  const sessionIds = new Set(sessions.map((session) => session.id));
-  for (const id of acknowledgedIds) {
-    if (!sessionIds.has(id)) acknowledgedIds.delete(id);
-  }
   for (const s of sessions) {
     // "working" while still spawning the PTY isn't a real working turn —
     // give it its own signature so settling to alive/idle right after
     // never reads as an unread result.
     const sig = s.lifecycle === "creating" ? "creating" : sessionAttentionStatus(s);
     signatures.set(s.id, sig);
-    if (sig === "working" || sig === "creating") acknowledgedIds.delete(s.id);
-    if (s.id === activeSessionId) continue; // being looked at right now
-    const prevSig = prev.signatures.get(s.id);
-    const becameResult = prevSig === "working" && WORKING_RESULTS.has(sig);
-    if (isSessionAlive(s) && (becameResult || prev.unreadIds.has(s.id))) {
+    const inactive = s.id !== activeSessionId;
+    const becameResult = inactive && prev.signatures.get(s.id) === "working" && WORKING_RESULTS.has(sig);
+    if (sig === "working" || sig === "creating" || becameResult) {
+      acknowledgedIds.delete(s.id);
+    }
+    if (inactive && isSessionAlive(s) && (becameResult || prev.unreadIds.has(s.id))) {
       unreadIds.add(s.id);
     }
-    if (becameResult) acknowledgedIds.delete(s.id);
+  }
+  for (const id of acknowledgedIds) {
+    if (!signatures.has(id)) acknowledgedIds.delete(id);
   }
   // Sessions are re-fetched every couple of seconds; returning the same
   // object when nothing changed lets React setState bail out instead of
