@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -6,7 +7,7 @@ import {readFileSync,mkdtempSync,copyFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {validateResearchInitialization} from './research-initialization-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-initialization.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-initialization.py',import.meta.url))]);
 const baselineBytes=readFileSync(new URL('root-preparation-effects.json',import.meta.url));
 const baseline=()=>JSON.parse(baselineBytes);
 test('independent generator retains fourteen workspace resource values and two branches',()=>{
@@ -27,7 +28,7 @@ test('independent regeneration and validation preserve both retained inputs',()=
 test('generator/input/output paths with spaces and percent signs preserve exact UTF-8 LF bytes',()=>{
   const dir=mkdtempSync(join(tmpdir(),'research init % '));try{
     for(const n of ['generate-research-initialization.py','root-preparation-effects.json'])copyFileSync(fileURLToPath(new URL(n,import.meta.url)),join(dir,n));
-    const output=join(dir,'oracle %.json');execFileSync('python3',[join(dir,'generate-research-initialization.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
+    const output=join(dir,'oracle %.json');execFileSync(pythonCommand,[join(dir,'generate-research-initialization.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 for(const resource of ['evaluation-artifact-bytes','evaluation-artifact-read-bytes','child-source-retained-bytes','child-control-retained-bytes','report-retained-bytes'])test(`workspace creation cannot omit ${resource}`,()=>{

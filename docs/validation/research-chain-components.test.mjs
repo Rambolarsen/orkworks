@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -7,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {validateResearchChain} from './research-chain-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-chain.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-chain.py',import.meta.url))]);
 test('independent generator supplies research-specific original source records',()=>{
   const p=JSON.parse(generate());assert.equal(p.plan?.kind,'single-task-retained-file-research');
   assert.equal(p.reservation.expectedTaskVersion,1);assert.equal(p.reservation.assignmentTaskVersion,2);
@@ -57,7 +58,7 @@ test('generator paths with spaces and percent signs preserve exact UTF-8 LF byte
   const dir=mkdtempSync(join(tmpdir(),'research chain % '));
   try{
     for(const name of ['generate-research-chain.py','research-startup-components.json'])copyFileSync(fileURLToPath(new URL(name,import.meta.url)),join(dir,name));
-    const output=join(dir,'out %.json');execFileSync('python3',[join(dir,'generate-research-chain.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
+    const output=join(dir,'out %.json');execFileSync(pythonCommand,[join(dir,'generate-research-chain.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 for(const [name,mutate] of [

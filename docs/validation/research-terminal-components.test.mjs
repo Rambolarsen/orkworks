@@ -1,9 +1,10 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateResearchTerminal,checkTerminalCompletion,checkTerminalRetry} from './research-terminal-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-terminal.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-terminal.py',import.meta.url))]);
 test('generator supplies prestate, turn gate, coordination, completion, terminal transition, retirement and failure views',()=>{
  const p=JSON.parse(generate());assert.equal(p.effects?.length,8);assert.equal(p.catalog.candidate,63);
 });
