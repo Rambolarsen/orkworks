@@ -174,8 +174,7 @@ export default function GitChangesPanel({
         throw new Error("Inspection source changed; refresh.");
       }
       const saved = pendingRestoreRef.current;
-      const decision = saved
-        && saved.comparison === comparison
+      const decision = saved?.comparison === comparison
         && (comparison === "uncommitted" || (saved.baseRef === comparisonBase && (saved.commitOid ?? "") === comparisonCommit))
         ? evaluateChangesCaptureReturn(saved, c)
         : null;
