@@ -312,3 +312,22 @@ in the wide viewport in all three preference states.
 This covers the sampled Actions path and status cues with the host preference.
 Physical-keyboard and screen-reader use, live attention state transitions, and
 the remaining native walkthroughs are tracked in #836.
+
+## November 30 macOS native Close at 200% zoom
+
+The renderer came from commit `aa01c09e4abf63f37e7ae9a157252bb2ae929364`
+and ran in Electron 45.4.1 on macOS 26.6.2 (25G83), arm64. A disposable
+window used the production macOS `hiddenInset` chrome, a synthetic selected
+session, and a mock terminal connection. Electron reported 200% zoom and
+1000 × 600 logical content pixels. The renderer measured a 500 × 300
+CSS-pixel viewport in compact mode with Terminal visible.
+
+Native accessibility automation clicked the red Close button. The fixture
+recorded `close`, `closed`, and `window-all-closed` in that order. The window
+was destroyed and the same process remained alive with zero windows for
+the two-second observation interval. The fixture then exited successfully
+through its test shutdown.
+
+This covers the red-button close path in the sampled macOS fixture.
+Minimize, restore, window reopening, and live session persistence remain
+separate checks under #836.
