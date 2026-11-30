@@ -4,7 +4,7 @@ title: Research reporting across stage cancellation and continuation
 description: Proposed original-cancellation source roles, retained report-input history and version-bound continuation under unchanged child and Main authority.
 tags: [orkworks, research, reports, cancellation, continuation, source-contract]
 status: draft
-workflow_status: proposed-for-scoped-stage-report-review
+workflow_status: accepted-for-offline-components-only
 ---
 
 # Research reporting across stage cancellation and continuation
@@ -15,10 +15,10 @@ Inspection base: `947733ee` (origin/main, including #1802).
 
 This is the next written prerequisite after the
 [post-rejection report packet](../../validation/research-post-report-components.md#reproduction-and-next-qualification-gate).
-Existing acceptance remains valid at its recorded scope. The three new choices
-below are **proposed for offline components only**; merging this document does
-not accept them. No dependent fixture or product/runtime/native/model/database
-execution, adapter, migration, physical format or activation follows. Gate 2 stays
+Existing acceptance remains valid at its recorded scope. The three choices below were proposed for offline components only. See the
+[scoped acceptance](#scoped-acceptance-for-offline-components) and the resulting
+offline witnesses. Product execution, adapters, migrations, physical format
+and activation remain separately gated. Gate 2 stays
 **Investigate**.
 
 ## Established behavior and remaining gap
@@ -239,7 +239,7 @@ physical/store/index/scratch limits. Necessary small component measurements prov
 no complete command/job/store fit. Candidate 57/counts 28/25 remain conditional;
 actual initializer/catalog/authority/ordinary/native/history qualification is open.
 
-Accept or revise these **new choices for offline components only**:
+The review considered these three choices for offline components:
 
 1. Prove cancelled A's sole collecting role through its original approved source,
    Main cancellation and retained reservation, independently of null currentPlan;
@@ -277,9 +277,19 @@ contexts, capped at two reviewers: correctness against the cited accepted
 contracts, and builder/completeness questions for the finite offline handoff.
 Neither found a material issue or missing choice. Review ran no code/test/
 runtime/native/database operation and supplied no actual authority or source
-qualification. No additional local review round or dependent fixture follows.
+qualification. This review covered the original written proposal.
 
 All previous non-Markdown validation artifacts remain byte-identical; the
 coverage audit is append-only and its earlier statements remain historical.
 Verification and exact-head hosted review/CI evidence belong to this proposal's
 PR; neither a clean review nor a merged proposal accepts its three choices.
+
+## Scoped acceptance for offline components
+
+The owner replied “go ahead” after reviewing the three choices above. This
+accepts the original cancelled-plan collecting role, the first/corrected
+report effects on current input, and the current-context Main continuation
+with original cancellation provenance for the
+[four offline witnesses](../../validation/research-stage-report-components.md).
+Product activation and full source, authority, native and storage qualification
+remain separately gated.
