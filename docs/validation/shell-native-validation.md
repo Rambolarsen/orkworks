@@ -378,6 +378,27 @@ This samples live session continuity across closing and reopening the last
 window within one app and sidecar lifetime.
 
 
+## November 30 macOS native green button fullscreen at 200% zoom
+
+The disposable app ran on macOS 27.2.1 (26B131), arm64, with Electron
+45.4.1. It reused the desktop and sidecar built from commit
+`fe70d7cb2c2dec203b9615fd656a92147ad8345d` and the fixture-only data
+directory override from the close and reopen walkthrough. The check selected
+the ordinary Shell before setting the window to 200% zoom.
+
+Clicking the native green button entered fullscreen. The viewport moved from
+500 × 300 to 756 × 474 CSS pixels. Control–Command–F exited fullscreen and
+restored the original 1000 × 600 logical content area and 500 × 300 CSS-pixel
+viewport. Electron reported zoom factor 2 at all three checkpoints. All
+three had a compact layout with the Terminal visible. The bounds of Sessions,
+Actions, Show next action and Details fit inside each viewport.
+
+The same Electron window, xterm element and live Shell session survived both
+transitions. The terminal displayed its original marker at each checkpoint.
+After return, a new command printed a second marker from the same Shell PID.
+The disposable Shell and app exited cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
