@@ -53,14 +53,16 @@ publisher, credential validator, or runtime implementation. Gate 2 remains
   wrapper/joint-job width cap, pool attribution (`research_preparation_authorizations`
   in `child-source-retained-bytes`), and supplied-fact oracle helper.
 - [Tests](research-execution-launch-components.test.mjs) regenerate exact
-  UTF-8/LF JSON bytes, check validator non-mutation, exercise 32 semantic
+  UTF-8/LF JSON bytes, check validator non-mutation, exercise 51 semantic
   mutation denials, enforce the 1 MiB ordinary joint-job and 4 KiB runtime
   caps, and verify the supplied-fact reservation, allocation, precedence,
   ordinary-end, and resume-classification oracles.
   Spawn and UI resume checks require the full session runtime reference to match
   the attachment row key and digest. Ordinary preparation must match the frozen
   assignment and attachment, and the initial runtime key and body must both
-  match the reserved spawn generation.
+  match the reserved spawn generation. The assignment, preparation intent,
+  and runtime attachment records resolve their exact retained sources even
+  when the changed records and dependent digests are internally consistent.
 
 ## What the packet establishes
 
@@ -109,7 +111,7 @@ native/model probe, adapter, or product code is supplied.
 
 ## Verification and measurements
 
-Node `node --test` runs this packet's 36 regressions alongside all prior
+Node `node --test` runs this packet's 55 regressions alongside all prior
 documentation validation packets through `pnpm --dir docs docs:check` and
 `pnpm --dir docs docs:build`. Generator-derived measurements record exact
 canonical key plus committed-value projections (excluding outer `lastCommit`)

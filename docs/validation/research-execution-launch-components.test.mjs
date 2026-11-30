@@ -182,6 +182,69 @@ for (const [name, mutate] of [
   });
 }
 
+for (const [field, mutate] of [
+  ['assignment identity', body => { body.assignmentIdentity.taskVersion = 9; }],
+  ['plan', body => { body.plan.planDefinitionDigest = '0'.repeat(64); }],
+  ['configuration', body => { body.configuration.configurationDigest = '0'.repeat(64); }],
+  ['research binding', body => { body.researchBinding.summary.summaryDigest = '0'.repeat(64); }],
+  ['approval', body => { body.approval.approvalDigest = '0'.repeat(64); }],
+  ['reservation', body => { body.reservation.reservationDigest = '0'.repeat(64); }],
+  ['allocation', body => { body.allocation.allocationDigest = '0'.repeat(64); }],
+  ['attachment', body => { body.attachmentId = 'execution-attachment-9'; }],
+  ['criteria', body => { body.criteria[0].requirement = 'optional'; }],
+  ['rubric', body => { body.rubric.version = 9; }],
+]) {
+  test(`assignment source rejects a rehashed ${field} drift`, () => {
+    const p = packet();
+    const {assignmentObjectRow, authorizationRow, ordinaryMember, ordinaryLineage} = p.phase3AttachmentPreparation;
+    mutate(assignmentObjectRow.value.body);
+    const assignmentDigest = hash('orkworks.research-execution-assignment-source.v1\n' + canonical(assignmentObjectRow.value.body));
+    assignmentObjectRow.value.digest = assignmentDigest;
+    ordinaryMember.assignmentSourceDigest = ordinaryLineage.linkage.assignmentSourceDigest = assignmentDigest;
+    authorizationRow.value.body.intent.producerSource.digest = assignmentDigest;
+    authorizationRow.value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(authorizationRow.value.body));
+    assert.throws(() => validateResearchExecutionLaunch(p), /assignment source retained records/);
+  });
+}
+
+for (const [field, mutate] of [
+  ['attachment', intent => { intent.attachment.attachmentDigest = '0'.repeat(64); }],
+  ['assignment', intent => { intent.assignmentIdentity.taskVersion = 9; }],
+  ['controls', intent => { intent.controls.run.value.body.runVersion = 59; }],
+]) {
+  test(`preparation authorization rejects rehashed ${field} drift`, () => {
+    const p = packet();
+    const {value} = p.phase3AttachmentPreparation.authorizationRow;
+    mutate(value.body.intent);
+    value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(value.body));
+    assert.throws(() => validateResearchExecutionLaunch(p), /preparation intent retained/);
+  });
+}
+
+for (const [phase, select] of [
+  ['spawn', p => p.phase4SpawnRunning.outcome],
+  ['resume', p => p.ordinaryLifecycle.uiResume],
+]) {
+  for (const [field, mutate] of [
+    ['assignment', row => { row.value.body.assignmentIdentity.taskVersion = 9; }],
+    ['attachment', row => { row.value.body.attachmentId = 'execution-attachment-9'; }],
+    ['key', row => { row.key.sessionId = 'execution-child-9'; }],
+  ]) {
+    test(`${phase} runtime rejects rehashed prepared-child ${field} drift`, () => {
+      const p = packet();
+      const {runtimeRow, sessionAfter} = select(p);
+      const recorded = p.measurements.find(({table, key}) =>
+        table === runtimeRow.table && canonical(key) === canonical(runtimeRow.key));
+      assert(recorded);
+      mutate(runtimeRow);
+      recorded.key = runtimeRow.key;
+      runtimeRow.value.digest = hash('orkworks.research-source-runtime-attachment.v1\n' + canonical(runtimeRow.value.body));
+      sessionAfter.value.body.runtime = {...runtimeRow.key, attachmentDigest: runtimeRow.value.digest};
+      assert.throws(() => validateResearchExecutionLaunch(p), /runtime (body|key) prepared child/);
+    });
+  }
+}
+
 test('ordinary preparation rejects jointly changed frozen assignment identities', () => {
   const p = packet();
   const {ordinaryMember, ordinaryLineage} = p.phase3AttachmentPreparation;

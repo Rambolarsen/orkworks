@@ -51,6 +51,22 @@ export function validateExecutionLaunchWidths(r, jobBytes) {
   );
 }
 
+function validatePreparedRuntime(row, session, assignmentIdentity, attachmentId, phase) {
+  const {sidecarGeneration, launchGeneration} = row.value.body;
+  same(row.value.body, {
+    schemaVersion: 1, kind: 'child', assignmentIdentity, attachmentId, sidecarGeneration, launchGeneration,
+  }, `${phase} runtime body prepared child`);
+  const key = {
+    kind: 'child', workspaceId: assignmentIdentity.workspaceId, runId: assignmentIdentity.runId,
+    sessionId: assignmentIdentity.childSessionId, sidecarGeneration, launchGeneration,
+  };
+  same(row.key, key, `${phase} runtime key prepared child`);
+  assert.equal(row.table, 'research_runtime_attachments');
+  const attachmentDigest = digest('orkworks.research-source-runtime-attachment.v1', row.value.body);
+  assert.equal(row.value.digest, attachmentDigest);
+  same(session.value.body.runtime, {...key, attachmentDigest}, `${phase} session runtime attachment`);
+}
+
 export function validateResearchExecutionLaunch(p) {
   exact(
     p,
@@ -201,9 +217,11 @@ export function validateResearchExecutionLaunch(p) {
   // 3. Phase 3 — Paired attachment & preparation authorization
   const p3 = p.phase3AttachmentPreparation;
   const idP = p3.assignmentIdentity;
-  assert.equal(idP.taskVersion, 2, 'frozen P.taskVersion stays assignmentTaskVersion=2, never live 4/5');
-  assert.equal(idP.childSessionId, resBody.childSessionId);
-  assert.equal(idP.reservationId, resBody.reservationId);
+  same(idP, {
+    kind: 'child', ...execTask, taskVersion: resBody.assignmentTaskVersion,
+    reservationId: resBody.reservationId, parentSessionId: parentRef.sessionId,
+    childSessionId: resBody.childSessionId, ...proposal.task.configuration,
+  }, 'frozen assignment identity from the retained reservation and configuration');
 
   const attachBody = p3.attachmentRow.value.body;
   exact(attachBody, 'schemaVersion attachmentId reservation allocation assignmentIdentity attachmentDigest');
@@ -220,12 +238,13 @@ export function validateResearchExecutionLaunch(p) {
   );
 
   const assignBody = p3.assignmentObjectRow.value.body;
-  exact(
-    assignBody,
-    'schemaVersion assignmentIdentity plan configuration researchBinding approval ' +
-      'reservation allocation attachmentId criteria rubric',
-  );
-  assert(!('scope' in assignBody), 'execution assignment source carries no ResearchScopeRef');
+  same(assignBody, {
+    schemaVersion: 1, assignmentIdentity: idP, plan: execPlanRef,
+    configuration: proposal.task.configuration, researchBinding: resBody.researchBinding,
+    approval: resBody.approval, reservation: resRef, allocation: allocRef,
+    attachmentId: attachBody.attachmentId,
+    criteria: prefix.chain.assignment.criteria, rubric: prefix.chain.assignment.rubric,
+  }, 'assignment source retained records');
   same(p3.assignmentObjectRow.key, {kind: 'research-execution-assignment-source', identity: idP});
   const expectedAssignDigest = digest('orkworks.research-execution-assignment-source.v1', assignBody);
   assert.equal(p3.assignmentObjectRow.value.digest, expectedAssignDigest, 'execution assignment digest');
@@ -240,6 +259,14 @@ export function validateResearchExecutionLaunch(p) {
     'workspaceId storageEpoch admissionEpoch expectedCommit ordinary assignmentIdentity ' +
       'authority attachment producerSource controls',
   );
+  same(intent.assignmentIdentity, idP, 'preparation intent retained assignment');
+  same(intent.attachment, {
+    childSessionId: idP.childSessionId, attachmentId: attachBody.attachmentId,
+    attachmentDigest: attachBody.attachmentDigest,
+  }, 'preparation intent retained attachment');
+  same(intent.controls, {
+    run: p2.outcome.runAfter, plan: ae.planAfter, task: p2.outcome.taskAfter, launch: p2.outcome.launchAfter,
+  }, 'preparation intent retained control snapshots');
   assert.equal(intent.authority.kind, 'original-parent-research-execution-source');
   same(intent.authority.parentRuntime, parentRef);
   same(
@@ -298,14 +325,9 @@ export function validateResearchExecutionLaunch(p) {
   ]) {
     same({sidecarGeneration, launchGeneration}, reservedSpawn, `initial runtime ${representation} and reserved spawn`);
   }
-  assert.equal(rt1.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt1.value.body));
   assert(size({key: rt1.key, value: rt1.value}) <= 4096, '4 KiB runtime attachment wrapper cap');
   assert.equal(p4.outcome.sessionAfter.value.body.state, 'nonterminal');
-  same(
-    p4.outcome.sessionAfter.value.body.runtime,
-    {...rt1.key, attachmentDigest: rt1.value.digest},
-    'spawn session runtime attachment',
-  );
+  validatePreparedRuntime(rt1, p4.outcome.sessionAfter, idP, attachBody.attachmentId, 'spawn');
   assert.equal(p4.outcome.sessionAfter.value.body.producerRevision, '2');
   assert.equal(p4.outcome.launchAfter.value.body.phase, 'running');
   same(p4.outcome.launchAfter.value.body.spawnRuntime, reservedSpawn);
@@ -333,14 +355,9 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(ol.interruptedEnd.requiredRecovery, 'observe-terminal');
 
   const rt2 = ol.uiResume.runtimeRow;
-  assert.equal(rt2.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt2.value.body));
   assert.notEqual(rt2.key.launchGeneration, rt1.key.launchGeneration, 'UI resume gets a fresh launchGeneration');
   assert.equal(ol.uiResume.sessionAfter.value.body.state, 'nonterminal');
-  same(
-    ol.uiResume.sessionAfter.value.body.runtime,
-    {...rt2.key, attachmentDigest: rt2.value.digest},
-    'UI resume session runtime attachment',
-  );
+  validatePreparedRuntime(rt2, ol.uiResume.sessionAfter, idP, attachBody.attachmentId, 'UI resume');
   assert.equal(ol.uiResume.sessionAfter.value.body.producerRevision, '4');
   same(
     ol.uiResume.launchAfter.value.body.spawnRuntime,
