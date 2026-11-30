@@ -4,6 +4,8 @@ Decision records and their original rationale and consequences.
 
 ## Documents
 
+- [0127: Protected Codex review executable](0127-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
+
 - [Shared branch design and implementation documents](0102-branch-document-association.md) — Accepted durable branch selections and Git-assisted two-step discovery.
 
 - [Durable session archive state](0088-session-archive-state.md) — Identity-bound organization and close-first actions.

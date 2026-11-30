@@ -27,6 +27,14 @@ The source audit used base `a4d3cd25`, including merged
 
 ## Scope and approval
 
+The owner accepted [ADR 0127](../../adr/0127-protected-codex-review-executable.md)
+for fixture qualification. It selects the protected boot-volume pathname
+instead of the unresolved descriptor launch or suspended-image checks below.
+Use the [protected installation design](../specs/2026-11-30-review-codex-protected-executable-design.md)
+for the replacement native step. The rest of this plan still governs the
+dormant probe and capture joins after the installation proof. The first native
+fixture runs marker binaries and does not qualify a stock Codex release.
+
 Keep this operation private to the Rust sidecar and callable only by controlled
 qualification fixtures in this slice. Production routes, UI, startup, manual
 `isolate_session`, prepared Start, durable admission, and `main.rs` / `build.rs`
