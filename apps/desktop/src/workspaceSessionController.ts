@@ -18,7 +18,7 @@ import {
 } from "./api.ts";
 import type { CreateSessionOptions } from "./harnessTypes.ts";
 import { resolvePendingCreates, trackPendingCreate } from "./pendingCreate.ts";
-import { startSessionPolling, type PollScheduler } from "./sessionPolling.ts";
+import { browserScheduler, startSessionPolling, type PollScheduler } from "./sessionPolling.ts";
 import { mergeSessionsById } from "./sessionSort.ts";
 import { startupFailureMessage } from "./startupDiagnostics.ts";
 
@@ -35,6 +35,10 @@ export interface WorkspaceSessionControllerDeps {
   pruneTerminals: (keepLiveSessionIds: ReadonlySet<string>) => void;
   disposeTerminal: (id: string) => void;
 }
+
+type SessionListSource = "fallback" | "workspace" | "post-action" | "explicit";
+
+const RECONNECT_GRACE_MS = 1_500;
 
 export interface ControllerError {
   key: string;
@@ -189,8 +193,14 @@ export function createWorkspaceSessionController(
     allowDuringTransition = false,
     resyncConnecting = false,
   }: { allowDuringTransition?: boolean; resyncConnecting?: boolean } = {}): Promise<readonly SessionInfo[] | null> {
+    const source = allowDuringTransition ? "workspace" : resyncConnecting ? "post-action" : "explicit";
     const updates = streamHealthy || resyncConnecting ? stream : null;
-    if (!updates) return requestSessionList(undefined, allowDuringTransition);
+    const hadReconnectGrace = cancelReconnectGrace();
+    if (!updates) {
+      const refresh = requestSessionList(source, undefined, allowDuringTransition);
+      if (hadReconnectGrace) startFallback(refresh);
+      return refresh;
+    }
 
     // resync synchronously reports the socket as unhealthy. Its explicit read
     // can serve as the first fallback poll while the replacement connects.
@@ -200,12 +210,16 @@ export function createWorkspaceSessionController(
     } finally {
       reconnectingForRefresh = false;
     }
-    const refresh = requestSessionList(undefined, allowDuringTransition);
+    const refresh = requestSessionList(source, undefined, allowDuringTransition);
     startFallback(refresh);
     return refresh;
   }
 
-  async function requestSessionList(epoch: number | undefined, allowDuringTransition: boolean): Promise<readonly SessionInfo[] | null> {
+  async function requestSessionList(
+    source: SessionListSource,
+    epoch: number | undefined,
+    allowDuringTransition: boolean,
+  ): Promise<readonly SessionInfo[] | null> {
     const admissionToken = admissionGeneration;
     if (!allowDuringTransition && !admissionEnabled) return null;
     const token = foregroundGeneration;
@@ -216,6 +230,7 @@ export function createWorkspaceSessionController(
       && (epoch === undefined || epoch === pollingEpoch);
     try {
       const baseUrl = await deps.getBackendUrl();
+      if (import.meta.env?.DEV) console.debug("[session-list] GET /sessions", source);
       const list = await deps.listSessions(baseUrl);
       if (!canPublish()) return null;
 
@@ -228,17 +243,41 @@ export function createWorkspaceSessionController(
 
   const scheduler = options.scheduler ?? (typeof window === "undefined"
     ? { set: () => 0, clear: () => {} }
-    : undefined);
+    : browserScheduler);
   let stopPolling: (() => void) | null = null;
+  let reconnectGrace: { timer?: unknown } | null = null;
+
+  function cancelReconnectGrace(): boolean {
+    if (!reconnectGrace) return false;
+    scheduler.clear(reconnectGrace.timer);
+    reconnectGrace = null;
+    return true;
+  }
 
   function stopFallback(): void {
+    cancelReconnectGrace();
     pollingEpoch++; stopPolling?.(); stopPolling = null;
   }
-  function startFallback(initialRefresh?: Promise<unknown>): void {
-    if (!disposed && synchronizationEnabled && admissionEnabled && !streamHealthy && !reconnectingForRefresh && stopPolling === null) {
-      const epoch = ++pollingEpoch;
-      stopPolling = startSessionPolling(() => requestSessionList(epoch, false), options.pollDelayMs, scheduler, initialRefresh);
+  function startFallback(initialRefresh?: Promise<unknown>, deferForReconnect = false): void {
+    if (disposed || !synchronizationEnabled || !admissionEnabled || streamHealthy ||
+        reconnectingForRefresh || stopPolling || reconnectGrace) return;
+
+    if (deferForReconnect) {
+      const grace: { timer?: unknown } = {};
+      reconnectGrace = grace;
+      grace.timer = scheduler.set(() => {
+        if (reconnectGrace !== grace) return;
+        reconnectGrace = null;
+        startFallback();
+      }, RECONNECT_GRACE_MS);
+      return;
     }
+
+    const epoch = ++pollingEpoch;
+    stopPolling = startSessionPolling(
+      () => requestSessionList("fallback", epoch, false),
+      options.pollDelayMs, scheduler, initialRefresh,
+    );
   }
   function setPollingEnabled(enabled: boolean): void {
     if (disposed) return;
@@ -260,8 +299,10 @@ export function createWorkspaceSessionController(
         workspacePath: selected.workspaceIdentity, getBackendUrl: deps.getBackendUrl,
         onHealthy(healthy) {
           if (!current()) return;
+          const reconnectingWithRows = streamHealthy && sessions.length > 0;
           streamHealthy = healthy;
-          if (healthy) { sourceGeneration++; stopFallback(); } else startFallback();
+          if (healthy) { sourceGeneration++; stopFallback(); }
+          else startFallback(undefined, reconnectingWithRows);
           publishWorkspaceUpdateSignal(selected.path, healthy);
         },
         onSessions(list) {
