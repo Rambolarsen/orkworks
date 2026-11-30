@@ -51,7 +51,7 @@ export function validateExecutionLaunchWidths(r, jobBytes) {
   );
 }
 
-function validatePreparedRuntime(row, session, assignmentIdentity, attachmentId, phase) {
+function validatePreparedRuntime(row, assignmentIdentity, attachmentId, phase) {
   const {sidecarGeneration, launchGeneration} = row.value.body;
   same(row.value.body, {
     schemaVersion: 1, kind: 'child', assignmentIdentity, attachmentId, sidecarGeneration, launchGeneration,
@@ -64,7 +64,15 @@ function validatePreparedRuntime(row, session, assignmentIdentity, attachmentId,
   assert.equal(row.table, 'research_runtime_attachments');
   const attachmentDigest = digest('orkworks.research-source-runtime-attachment.v1', row.value.body);
   assert.equal(row.value.digest, attachmentDigest);
-  same(session.value.body.runtime, {...key, attachmentDigest}, `${phase} session runtime attachment`);
+  return {...key, attachmentDigest};
+}
+
+function validatePreparedSession(row, preparedChild, {state, producerRevision, runtime}, phase) {
+  assert.equal(row.table, 'research_session_states');
+  same(row.key, preparedChild.task, `${phase} session key prepared child`);
+  const {runtime: actualRuntime, ...body} = row.value.body;
+  same(body, {...preparedChild, state, producerRevision}, `${phase} session body prepared child`);
+  same(actualRuntime, runtime, `${phase} session runtime attachment`);
 }
 
 export function validateResearchExecutionLaunch(p) {
@@ -121,7 +129,6 @@ export function validateResearchExecutionLaunch(p) {
 
   // 1. Phase 1 — Execution reservation
   const p1 = p.phase1Reservation;
-  exact(p1.logicalInput, 'task configuration expectedRunVersion expectedTaskVersion');
   assert.equal(p1.domain, 'orkworks.research-execution-source-reservation.v1');
   const resBody = p1.reservationRow.value.body;
   exact(
@@ -136,7 +143,11 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(resBody.configurationId, proposal.task.configuration.configurationId);
   assert.equal(resBody.configurationDigest, proposal.task.configuration.configurationDigest);
   same(resBody.approval, execApprovalRef);
-  assert.equal(resBody.expectedTaskVersion, 1);
+  assert.equal(resBody.expectedTaskVersion, execPkg.publicationEffects.taskControl.value.body.taskVersion);
+  same(p1.logicalInput, {
+    task: resBody.task, configuration: proposal.task.configuration,
+    expectedRunVersion: ae.runAfter.value.body.runVersion, expectedTaskVersion: resBody.expectedTaskVersion,
+  }, 'reservation input retained approval and reservation');
   assert.equal(resBody.assignmentTaskVersion, resBody.expectedTaskVersion + 1);
   const resForHash = clone(resBody);
   delete resForHash.reservationDigest;
@@ -167,7 +178,12 @@ export function validateResearchExecutionLaunch(p) {
     {collectionsTouched: false, expectationsCreated: 0, researchReportCapabilityIssued: false},
     'explicit zero-collection rule for execution tasks',
   );
-  same(p1.idempotentRetry.returnedReservation, resBody, 'idempotent retry returns original reservation');
+  const retry = p1.idempotentRetry;
+  exact(retry.submittedInput, 'task configuration expectedRunVersion expectedTaskVersion');
+  same(checkExecutionReservation(retry.submittedInput, resBody, {
+    parentBearer: 'supplied-current-parent', grantState: 'active', grantMatchesPlan: true,
+    grantApproval: execApprovalRef, planResearchBinding: proposal.researchBinding,
+  }), {kind: 'idempotent-retry', reservation: retry.returnedReservation}, 'read-only original reservation retry');
 
   // 2. Phase 2 — Plan-owned worktree allocation (intent -> outcome)
   const p2 = p.phase2Allocation;
@@ -299,9 +315,13 @@ export function validateResearchExecutionLaunch(p) {
     assert.equal(l.used, '0');
     assert.equal(l.reserved, '0');
   }
-  assert.equal(p3.sessionAfter.value.body.state, 'prepared');
-  assert.equal(p3.sessionAfter.value.body.producerRevision, '1');
-  assert.equal(p3.sessionAfter.value.body.runtime, null);
+  const preparedChild = {
+    schemaVersion: 1, task: execTask, reservation: resRef, assignmentIdentity: idP,
+    attachmentId: attachBody.attachmentId, sessionId: idP.childSessionId,
+  };
+  validatePreparedSession(p3.sessionAfter, preparedChild, {
+    state: 'prepared', producerRevision: '1', runtime: null,
+  }, 'prepared');
   assert.equal(p3.launchAfter.value.body.phase, 'prepared');
   assert.equal(p3.launchAfter.value.body.attachmentId, attachBody.attachmentId);
   assert.equal(p3.launchAfter.value.body.spawnRuntime, null);
@@ -326,14 +346,18 @@ export function validateResearchExecutionLaunch(p) {
     same({sidecarGeneration, launchGeneration}, reservedSpawn, `initial runtime ${representation} and reserved spawn`);
   }
   assert(size({key: rt1.key, value: rt1.value}) <= 4096, '4 KiB runtime attachment wrapper cap');
-  assert.equal(p4.outcome.sessionAfter.value.body.state, 'nonterminal');
-  validatePreparedRuntime(rt1, p4.outcome.sessionAfter, idP, attachBody.attachmentId, 'spawn');
-  assert.equal(p4.outcome.sessionAfter.value.body.producerRevision, '2');
+  const spawnRuntime = validatePreparedRuntime(rt1, idP, attachBody.attachmentId, 'spawn');
+  validatePreparedSession(p4.outcome.sessionAfter, preparedChild, {
+    state: 'nonterminal', producerRevision: '2', runtime: spawnRuntime,
+  }, 'spawned');
   assert.equal(p4.outcome.launchAfter.value.body.phase, 'running');
   same(p4.outcome.launchAfter.value.body.spawnRuntime, reservedSpawn);
   assert.equal(p4.outcome.taskAfter.value.body.status, 'running');
   assert.equal(p4.outcome.taskAfter.value.body.taskVersion, 7);
   assert.equal(p4.outcome.runAfter.value.body.runVersion, 58);
+  same([retry.liveRunVersionAtRetry, retry.liveTaskVersionAtRetry], [
+    p4.outcome.runAfter.value.body.runVersion, p4.outcome.taskAfter.value.body.taskVersion,
+  ], 'reservation retry captures the advanced live versions');
   same(p4.outcome.startupDelivery, {
     framing: 'ORKWORKS CHILD INSTRUCTIONS v1',
     retainedResearchInputIncluded: false,
@@ -343,8 +367,9 @@ export function validateResearchExecutionLaunch(p) {
 
   // 5. Ordinary lifecycle (normal end, interrupted end, UI resume)
   const ol = p.ordinaryLifecycle;
-  assert.equal(ol.normalEnd.sessionAfter.value.body.state, 'terminal');
-  assert.equal(ol.normalEnd.sessionAfter.value.body.producerRevision, '3');
+  validatePreparedSession(ol.normalEnd.sessionAfter, preparedChild, {
+    state: 'terminal', producerRevision: '3', runtime: spawnRuntime,
+  }, 'ended');
   assert.equal(ol.normalEnd.launchAfter.value.body.phase, 'ended');
   assert.equal(ol.normalEnd.capacityReleased, true);
   assert.equal(ol.normalEnd.impliesReportedComplete, false);
@@ -356,9 +381,10 @@ export function validateResearchExecutionLaunch(p) {
 
   const rt2 = ol.uiResume.runtimeRow;
   assert.notEqual(rt2.key.launchGeneration, rt1.key.launchGeneration, 'UI resume gets a fresh launchGeneration');
-  assert.equal(ol.uiResume.sessionAfter.value.body.state, 'nonterminal');
-  validatePreparedRuntime(rt2, ol.uiResume.sessionAfter, idP, attachBody.attachmentId, 'UI resume');
-  assert.equal(ol.uiResume.sessionAfter.value.body.producerRevision, '4');
+  const resumedRuntime = validatePreparedRuntime(rt2, idP, attachBody.attachmentId, 'UI resume');
+  validatePreparedSession(ol.uiResume.sessionAfter, preparedChild, {
+    state: 'nonterminal', producerRevision: '4', runtime: resumedRuntime,
+  }, 'resumed');
   same(
     ol.uiResume.launchAfter.value.body.spawnRuntime,
     p4.outcome.launchAfter.value.body.spawnRuntime,

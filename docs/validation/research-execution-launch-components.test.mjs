@@ -293,6 +293,59 @@ for (const [phase, select] of [
   }
 }
 
+const sessionSnapshots = [
+  ['prepared', p => p.phase3AttachmentPreparation.sessionAfter],
+  ['spawned', p => p.phase4SpawnRunning.outcome.sessionAfter],
+  ['ended', p => p.ordinaryLifecycle.normalEnd.sessionAfter],
+  ['resumed', p => p.ordinaryLifecycle.uiResume.sessionAfter],
+];
+for (const [index, [phase, select]] of sessionSnapshots.entries()) {
+  for (const [field, mutate] of [
+    ['assignment', row => { row.value.body.assignmentIdentity.taskVersion = 9; }],
+    ['attachment', row => { row.value.body.attachmentId = 'execution-attachment-9'; }],
+    ['session ID', row => { row.value.body.sessionId = 'execution-child-9'; }],
+    ['reservation', row => { row.value.body.reservation.reservationDigest = '0'.repeat(64); }],
+    ['task', row => { row.value.body.task.taskId = 'different-task'; }],
+    ['row key', row => { row.key.taskId = 'different-task'; }],
+  ]) {
+    test(`${phase} session rejects a mismatched prepared-child ${field}`, () => {
+      const p = packet();
+      const session = select(p);
+      mutate(session);
+      const recorded = p.measurements.filter(row => row.table === 'research_session_states')[index];
+      recorded.key = session.key;
+      assert.throws(() => validateResearchExecutionLaunch(p), /session (key|body) prepared child/);
+    });
+  }
+}
+
+for (const [field, mutate] of [
+  ['task', req => { req.task.taskId = 'different-task'; }],
+  ['configuration', req => { req.configuration.configurationDigest = '0'.repeat(64); }],
+  ['run version', req => { req.expectedRunVersion++; }],
+  ['task version', req => { req.expectedTaskVersion++; }],
+]) {
+  test(`new reservation rejects a mismatched input ${field}`, () => {
+    const p = packet();
+    mutate(p.phase1Reservation.logicalInput);
+    assert.throws(() => validateResearchExecutionLaunch(p), /reservation input retained approval/);
+  });
+
+  if (field !== 'run version') {
+    test(`reservation retry rejects a mismatched input ${field}`, () => {
+      const p = packet();
+      mutate(p.phase1Reservation.idempotentRetry.submittedInput);
+      assert.throws(() => validateResearchExecutionLaunch(p), /retry conflict/);
+    });
+  }
+}
+
+test('reservation retry checks frozen coordinates before live run-version CAS', () => {
+  const p = packet();
+  p.phase1Reservation.idempotentRetry.submittedInput.expectedRunVersion++;
+  assert.doesNotThrow(() => validateResearchExecutionLaunch(p));
+});
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;
