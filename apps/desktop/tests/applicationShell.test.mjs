@@ -2394,8 +2394,23 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-        await evaluate('fixture.failCreation=true;document.querySelector(".new-session-confirm").click()');
-        await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+        await evaluate(`(() => {
+          for (const method of ['setItem', 'removeItem']) {
+            const original = Storage.prototype[method];
+            Storage.prototype[method] = function (key, ...args) {
+              if (key.startsWith('orkworks-new-session-')) {
+                fixture.preferenceWriteFailed = true;
+                throw new DOMException('Fixture storage write refused', 'SecurityError');
+              }
+              return original.call(this, key, ...args);
+            };
+          }
+          fixture.failCreation = true;
+          document.querySelector('.new-session-confirm').click();
+        })()`);
+        await waitFor('fixture.preferenceWriteFailed&&!document.querySelector(".new-session-confirm").disabled');
+        assert.equal(await evaluate('fixture.posts'),1,'failed preference persistence still submits creation');
+        assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),'My initial task');
         assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'My initial task','failed creation retains the prompt');
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('document.querySelector("#nsd-prompt").value===""');
@@ -4181,6 +4196,7 @@ if (process.versions.electron) {
               const response=value=>({ok:true,status:200,json:async()=>value});
               if(path==='/sessions' && options.method==='POST'){
                 fixture.posts++;
+                fixture.creationRequest = JSON.parse(options.body);
                 if(fixture.failCreation)return {ok:false,status:500};
                 const created={id:fixture.createdId||'created',label:fixture.createdId||'created',hasOpenablePlan:${javascriptLiteral(scenario)}==='app-review-create-persistence',harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none'};
                 fixture.sessionList=[created];return response(created);

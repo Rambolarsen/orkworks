@@ -256,11 +256,15 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       if (generation !== confirmationGeneration.current) return;
       const harnessId = draft.harnessId || undefined;
       const model = modelChoice.model;
-      if (harnessId) localStorage.setItem(LS_HARNESS_KEY, harnessId);
-      if (model) localStorage.setItem(LS_MODEL_KEY, model);
-      else localStorage.removeItem(LS_MODEL_KEY);
-      if (modelChoice.custom && model) localStorage.setItem(LS_MODEL_CUSTOM_KEY, "1");
-      else localStorage.removeItem(LS_MODEL_CUSTOM_KEY);
+      try {
+        if (harnessId) localStorage.setItem(LS_HARNESS_KEY, harnessId);
+        if (model) localStorage.setItem(LS_MODEL_KEY, model);
+        else localStorage.removeItem(LS_MODEL_KEY);
+        if (modelChoice.custom && model) localStorage.setItem(LS_MODEL_CUSTOM_KEY, "1");
+        else localStorage.removeItem(LS_MODEL_CUSTOM_KEY);
+      } catch {
+        // Remembering the selection is optional; submit the current draft.
+      }
       setImageError("");
       await onConfirm({
         harnessId,
