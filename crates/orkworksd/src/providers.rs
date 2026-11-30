@@ -6238,20 +6238,7 @@ for line in sys.stdin:
         break
 "#
         .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION"));
-        // A concurrent test fork can inherit a writable descriptor opened by
-        // this process and make the fixture executable busy on Linux. Write
-        // the script in a child and wait for it to close the descriptor.
-        let setup = Command::new("python3")
-            .arg("-c")
-            .arg(
-                "from pathlib import Path\nfrom sys import argv\npath = Path(argv[1])\n\
-                 path.write_text(argv[2], encoding='utf-8')\npath.chmod(0o700)",
-            )
-            .arg(&command)
-            .arg(script)
-            .status()
-            .expect("run the Codex discovery fixture installer");
-        assert!(setup.success(), "fixture installer exited with {setup}");
+        crate::test_support::write_test_executable(&command, &script);
 
         let manager = ProviderManager::for_tests_with_registry(
             vec![ProviderDefinition {
