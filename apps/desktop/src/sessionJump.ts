@@ -15,15 +15,25 @@ export function orderedSessionsForList(sessions: SessionInfo[], filter: SessionL
   return groupSessionList(filterSessionsForList(sessions, filter), now).flatMap(group => group.items);
 }
 
+export function sessionJumpLocation(session: SessionInfo) {
+  const roots = [session.managedWorktree?.root, session.worktreeBinding?.root];
+  const names = roots.map(root => root?.split(/[\\/]/).pop());
+  return {
+    branch: session.branch,
+    worktrees: [...new Set(names.filter((name): name is string => Boolean(name)))],
+  };
+}
+
 export function jumpCandidates(visible: SessionInfo[], query: string, recentIds: string[]): SessionInfo[] {
   const byId = new Map(visible.map(session => [session.id, session]));
   const ordered = [...recentIds.map(id => byId.get(id)).filter((session): session is SessionInfo => !!session),
     ...visible.filter(session => !recentIds.includes(session.id))];
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return ordered;
-  return ordered.filter(session => [session.label, session.branch,
-    session.managedWorktree?.root?.split(/[\\/]/).pop(), session.worktreeBinding?.root?.split(/[\\/]/).pop()]
-    .some(value => value?.toLocaleLowerCase().includes(needle)));
+  return ordered.filter(session => {
+    const { branch, worktrees } = sessionJumpLocation(session);
+    return [session.label, branch, ...worktrees].some(value => value?.toLocaleLowerCase().includes(needle));
+  });
 }
 
 export function rememberJumpSelection(recentIds: string[], id: string, visible: SessionInfo[]): string[] {
