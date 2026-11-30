@@ -122,5 +122,48 @@ qualification plan needs three observations from the same attempt.
 A source match alone would still need verification of ownership and ordering.
 Gate 2 remains Investigate. Once a specific route can name both evidence owners
 and its publication boundary, the next written plan can pin the execution
-budget, race controls and retained evidence. The owner decision above remains
-pending.
+budget, race controls and retained evidence. The owner decision was pending at
+this baseline.
+
+## Scoped approval and qualification plan
+
+When asked to approve the written evidence requirements from
+[#2481](https://github.com/Rambolarsen/orkworks/pull/2481), the owner answered
+“keep going.” That response was interpreted as approval to draft the plan for
+one retained-file research task and one local report collection. Execution,
+retention and activation require their own approved scope.
+
+**Disposition: Investigate.** On `843415ce573bf344182489e00bdf24ec67b850ab`,
+the production opener still refuses the unqualified profile before path I/O.
+The source preflight identifies no route joining all three observations. An
+executable plan needs the following decisions and evidence in order.
+
+1. **Identify the route and owners.** Pin the revision, platform, child launch
+   route and report entry point. Identify the ordinary owner's authoritative
+   original preparation and current runtime reads and the hierarchy owner's
+   publication and recovery reads. Verify that each source is available for
+   the same child, assignment and attempt. Stop with the missing owner or
+   qualified dependency if any source is absent.
+2. **Specify how to observe ordering.** Name the owner-controlled points for
+   capture, actual child end/revocation or resume, revalidation, publication
+   and recovery. Map the required observations above to those points, covering
+   both orderings near the durable boundary, delayed notification, generation
+   changes, conflicts, retry and unknown disposition. Verify the observation
+   points preserve ordinary input, stop and end independence. If ordering
+   cannot be proven through the outcome, the attempt is unavailable.
+3. **Bound the run and retained evidence.** State the maximum attempts and
+   elapsed time, approved fault controls, isolated roots, stop conditions,
+   retention duration and cleanup owner. Tie each case to its expected owner
+   verdict and proof of a complete original H-to-C outcome or absence of
+   attempted report effects. Preserve only the redacted versioned references,
+   origins and verdicts specified above. An unresolved outcome retains its
+   original owner and conservative capacity until owning recovery resolves it.
+   Review that route-specific plan before any run.
+
+The qualification passes when the owning evidence ties original ordinary
+lineage and live authority to the same complete durable first acceptance and
+accounts for each required denial, retry and recovery case. For the future run,
+coordination risk is high because two independent owners must prove ordering.
+Blast radius, state changes and reversibility depend on the isolated route and
+recovery controls, which remain unknown. Confidence in an executable plan
+remains low until the owner-provided observation points are verified.
