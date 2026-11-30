@@ -7,6 +7,7 @@ import {
   type ManagedWorktreeRemoveResult,
   type PreservedWorktreeNotice,
   type SessionAction,
+  CreateSessionError,
   createSession as apiCreateSession,
   listSessions as apiListSessions,
   resumeSession as apiResumeSession,
@@ -404,7 +405,10 @@ export function createWorkspaceSessionController(
       return true;
     } catch (error) {
       const preserveLaunchDraft = Boolean(optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new");
-      if (isCurrent(token)) publishError("create", error instanceof Error && preserveLaunchDraft ? error.message : "Couldn't start a new session.");
+      if (isCurrent(token)) {
+        const showMessage = error instanceof CreateSessionError || (error instanceof Error && preserveLaunchDraft);
+        publishError("create", showMessage ? error.message : "Couldn't start a new session.");
+      }
       if (preserveLaunchDraft) throw error;
       return false;
     }

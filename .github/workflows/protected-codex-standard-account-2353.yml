@@ -14,7 +14,7 @@ concurrency:
 jobs:
   fixture:
     # The approved push advances this exact predecessor once.
-    if: github.event.pull_request.number == 2378 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex-native-custody-plan' && github.event.before == '64dfbb8ea872f696cc9feefa88b384355751ea0a' && github.event.after == github.event.pull_request.head.sha && github.run_attempt == '1'
+    if: github.event.pull_request.number == 2378 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex-native-custody-plan' && github.event.before == '725a09bfa23cb6d00fe9b8c8e5a29841d014c4cb' && github.event.after == github.event.pull_request.head.sha && github.run_attempt == '1'
     runs-on: macos-15
     timeout-minutes: 8
     steps:
@@ -28,7 +28,7 @@ jobs:
           LC_ALL: C
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = '64dfbb8ea872f696cc9feefa88b384355751ea0a'
+          test "$(git rev-parse HEAD^)" = '725a09bfa23cb6d00fe9b8c8e5a29841d014c4cb'
           uname -m
           sw_vers
           xcrun --show-sdk-version

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -37,7 +37,7 @@ function fixture(t) {
   chmodSync(join(root, 'bin/cargo'), 0o755);
   const result = (...args) => spawnSync('bash', [join(root, 'scripts/verify-repo.sh'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH, VERIFIER_CARGO_MARKER: join(root, 'cargo-reached') },
+    env: { ...process.env, PATH: [join(root, 'bin'), process.env.PATH].join(delimiter), VERIFIER_CARGO_MARKER: join(root, 'cargo-reached') },
   });
   return { root, write, result, reached: () => existsSync(join(root, 'cargo-reached')) };
 }
