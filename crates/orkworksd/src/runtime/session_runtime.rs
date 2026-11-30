@@ -1304,21 +1304,26 @@ impl SessionRuntime {
         now: tokio::time::Instant,
     ) -> Option<String> {
         self.pending_output_at = Some(timestamp);
+        // A scheduled flush owns the pending timestamp even if its deadline
+        // has passed while the blocking worker waits to run.
+        if self.output_flush_scheduled {
+            return None;
+        }
         let due = self
             .last_output_persisted_at
-            .map(|previous| now.duration_since(previous) >= OUTPUT_RECENCY_PERSIST_INTERVAL)
-            .unwrap_or(true);
-        due.then(|| {
-            self.last_output_persisted_at = Some(now);
-            self.pending_output_at
-                .take()
-                .expect("pending output timestamp set above")
-        })
+            .is_none_or(|previous| now.duration_since(previous) >= OUTPUT_RECENCY_PERSIST_INTERVAL);
+        if due {
+            self.flush_output_recency(now)
+        } else {
+            None
+        }
     }
 
-    fn flush_output_recency(&mut self) -> Option<String> {
+    fn flush_output_recency(&mut self, now: tokio::time::Instant) -> Option<String> {
         self.output_flush_scheduled = false;
-        self.pending_output_at.take()
+        let timestamp = self.pending_output_at.take()?;
+        self.last_output_persisted_at = Some(now);
+        Some(timestamp)
     }
 
     fn schedule_output_recency_flush(
@@ -1375,7 +1380,11 @@ fn persist_pending_output_recency(
         .unwrap()
         .get_mut(&target.id)
         .filter(|handle| handle.runtime.owns_output_recency(&target))
-        .and_then(|handle| handle.runtime.flush_output_recency());
+        .and_then(|handle| {
+            handle
+                .runtime
+                .flush_output_recency(tokio::time::Instant::now())
+        });
     if let Some(timestamp) = timestamp {
         crate::session_application::SessionApplication::new(state.clone())
             .persist_output_recency(target, timestamp);
@@ -3703,14 +3712,16 @@ async fn run_session_runtime(
                                         let output_persist_at = tokio::time::Instant::now();
                                         handle.info.last_output_at = Some(output_at.clone());
                                         driver_state.updates.output_changed();
-                                        output_recency_to_persist = handle
-                                            .runtime
-                                            .record_output_recency(output_at, output_persist_at);
-                                        output_flush_delay = handle
-                                            .runtime
-                                            .schedule_output_recency_flush(output_persist_at);
-                                        if output_recency_to_persist.is_some() || output_flush_delay.is_some() {
-                                            output_recency_target = handle.runtime.output_recency_target(&driver_id);
+                                        if handle.runtime.output_recency_reader.is_some() {
+                                            output_recency_to_persist = handle
+                                                .runtime
+                                                .record_output_recency(output_at, output_persist_at);
+                                            output_flush_delay = handle
+                                                .runtime
+                                                .schedule_output_recency_flush(output_persist_at);
+                                            if output_recency_to_persist.is_some() || output_flush_delay.is_some() {
+                                                output_recency_target = handle.runtime.output_recency_target(&driver_id);
+                                            }
                                         }
                                     }
                                     // ADR 0065: reassemble hard-wrapped rows
@@ -5463,7 +5474,66 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             runtime.schedule_output_recency_flush(start + std::time::Duration::from_secs(1)),
             Some(std::time::Duration::from_secs(4))
         );
-        assert_eq!(runtime.flush_output_recency(), Some(second));
+        assert_eq!(
+            runtime.flush_output_recency(start + OUTPUT_RECENCY_PERSIST_INTERVAL),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn output_recency_timer_owns_the_write_when_output_arrives_at_the_deadline() {
+        use std::time::Duration;
+
+        let mut runtime = SessionRuntime::detached_test();
+        let start = tokio::time::Instant::now();
+        runtime
+            .record_output_recency("first".into(), start)
+            .unwrap();
+        let next = start + Duration::from_secs(1);
+        assert_eq!(runtime.record_output_recency("next".into(), next), None);
+        assert_eq!(
+            runtime.schedule_output_recency_flush(next),
+            Some(Duration::from_secs(4))
+        );
+
+        let deadline = start + OUTPUT_RECENCY_PERSIST_INTERVAL;
+        assert_eq!(
+            runtime.record_output_recency("newest".into(), deadline),
+            None
+        );
+        assert_eq!(
+            runtime.flush_output_recency(deadline).as_deref(),
+            Some("newest")
+        );
+    }
+
+    #[test]
+    fn output_recency_timer_starts_a_new_persistence_interval() {
+        use std::time::Duration;
+
+        let mut runtime = SessionRuntime::detached_test();
+        let start = tokio::time::Instant::now();
+        runtime
+            .record_output_recency("first".into(), start)
+            .unwrap();
+        let next = start + Duration::from_secs(1);
+        assert_eq!(runtime.record_output_recency("next".into(), next), None);
+        assert!(runtime.schedule_output_recency_flush(next).is_some());
+        let flushed_at = start + OUTPUT_RECENCY_PERSIST_INTERVAL + Duration::from_secs(2);
+        assert_eq!(
+            runtime.flush_output_recency(flushed_at).as_deref(),
+            Some("next")
+        );
+
+        let following = flushed_at + Duration::from_millis(250);
+        assert_eq!(
+            runtime.record_output_recency("following".into(), following),
+            None
+        );
+        assert_eq!(
+            runtime.schedule_output_recency_flush(following),
+            Some(OUTPUT_RECENCY_PERSIST_INTERVAL - Duration::from_millis(250))
+        );
     }
 
     #[test]
