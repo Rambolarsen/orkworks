@@ -92,19 +92,26 @@ launch seam required by the accepted mechanism. The existing
 timeout, cancellation and cleanup. Reuse that machinery only where it can
 consume the qualified launch identity and provide confirmed cleanup.
 
-- [ ] Take one `ConfigurationCaptureOwner::snapshot_if_available_matching_env`
-  at admission. Bind the live owner, checked epoch, workspace generation and
-  canonical root, build, stock Codex tool ID, explicit model, and independently
-  supplied profile evidence identity and revision. Recheck before both launches
-  and at final publication. Refuse busy, tainted, mismatched or exhausted owners.
 - [ ] Admit at most one in-flight attempt and retain at most one qualified
   executable descriptor per capture owner. Reject another attempt as busy
-  while execution or cleanup is unresolved. The fixture investigation and
-  subsequent runner use fixed probe flags and no retry. Explicit replacement
-  withdraws the previous evidence under the shared fence before entry reuse.
+  while execution or cleanup is unresolved. Check the current owner,
+  environment, workspace generation and availability before admission. For an
+  explicit replacement, withdraw the old pair and advance the checked epoch,
+  invalidating its previews. Then reserve the new attempt and take its snapshot
+  in the same fence acquisition. Use the same availability checks as
+  `ConfigurationCaptureOwner::snapshot_if_available_matching_env`. Epoch
+  exhaustion denies admission. Dispose of withdrawn custody outside the fence.
+- [ ] Bind the new attempt to the live owner, checked epoch, workspace generation
+  and canonical root, build, stock Codex tool ID, explicit model, and
+  independently supplied profile evidence identity and revision. Recheck the
+  admitted attempt and snapshot before both launches and at final publication.
+  Only the matching attempt may settle its reservation. A stale failure or
+  cleanup result leaves later attempts and registrations intact. Use fixed
+  probe flags and no retry.
 - [ ] Run one literal `--version` and, only after success, one literal
   `--help`, each with a three-second probe deadline, null stdin, and a
-  64 KiB inclusive combined stdout/stderr cap. Use the exact approved
+  64 KiB inclusive cap on each of stdout and stderr, preserving the accepted
+  help probe limit. Use the exact approved
   executable and workspace directory, an empty inherited environment and a
   fixed, explicitly reviewed subset of the existing filtered probe context.
   Fixture runs use no environment variables. Require successful exit and
@@ -130,17 +137,19 @@ consume the qualified launch identity and provide confirmed cleanup.
 - [ ] Keep the ownable evidence record and original descriptor together. The
   pair of `EvidenceOwnerToken` values identifies this record and custody
   instance. Stage 3 currently compares cloned identities. Add a same-owner
-  registration under the existing fence so a clone can identify the pair but
-  cannot establish liveness after withdrawal, replacement or owner drop. Use
-  the existing checked epoch and `invalidate_external_evidence` semantics.
-  Revoke before disposing of the registered custody. Failed replacement never
-  restores the old pair. Preserve bounded registration without a durable store.
+  registration under the existing fence and check live registration before
+  accepting a cloned pair. Revoke before disposing of the registered custody,
+  and reject withdrawn, replaced or dropped owners. Failed replacement leaves
+  the registration empty. Keep the registration bounded and in memory.
 - [ ] Thread live native custody through `capture_codex_configuration` and
   `PublishedCodexCapture::status_revalidate`. Observe descriptor/path
   currentness outside application locks before capture or status acceptance.
   Recheck the same registered pair, owner, epoch and workspace generation at
   final fenced publication or verification. A detected external mismatch
   withdraws the pair and invalidates the capture, even if the old path returns.
+  Apply withdrawal and the epoch advance only if the observed pair and its
+  epoch still match the registration under the fence. A stale observation
+  invalidates its own capture without withdrawing newer evidence.
   Stage 3 continues releasing invalid captures and retaining the original
   30-second expiry. Neither path runs a probe. The accepted residual boundary
   for external changes between observations remains in force for later status.
@@ -157,8 +166,10 @@ consume the qualified launch identity and provide confirmed cleanup.
   verify the minimal correction. Cover valid thresholds and exact argv;
   below-minimum, suffixed and ambiguous versions; wrong binary type,
   architecture, link, replacement, mode and timestamps; absent isolation
-  advertisement; timeout, overflow and unconfirmed cleanup; exact caps and
-  one-over cases; old and foreign tokens; epoch/workspace/environment drift;
+  advertisement; timeout and unconfirmed cleanup; output at both stream caps
+  and one byte over on either stream; old and foreign tokens; replacement
+  admission with the new epoch; late old failure or observation after a new
+  registration; epoch/workspace/environment drift;
   delayed probes; lock contention; secret markers absent from results, Debug
   and captured diagnostics. Assert both refusal and the absence of published
   evidence on each failure. Prove a valid later explicit attempt can succeed
