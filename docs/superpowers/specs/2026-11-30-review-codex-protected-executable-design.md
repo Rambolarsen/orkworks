@@ -281,3 +281,25 @@ before either probe.
 
 The single attempt is spent and its temporary workflow has been removed.
 There is no successful stock probe or Stage 3 join evidence from this run.
+
+## Separate standard account follow-up
+
+The owner authorized one eight-minute macOS arm64 attempt with no retries.
+[Run 46377067068, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46377067068/job/141706972539)
+used [the pinned fixture](https://github.com/Rambolarsen/orkworks/blob/1f1f0c9dcdb9173b9c5fc9802a02c18dd5037e55/scripts/qualify-protected-codex-standard-account.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5. The earlier push encountered a
+plans index merge conflict and did not schedule the fixture. The resolved
+merge triggered the job once.
+
+Directory Services returned `eDSPermissionError` (-14120) when the runner
+attempted to set `GeneratedUID` on the temporary standard account. The run
+stopped before checking the new account's sudo policy, provisioning a marker
+under `/Library/OrkWorks`, or launching the worker. The fixture registered an
+account deletion callback before setting attributes. The job retained no
+separate confirmation of account cleanup. The runner was ephemeral.
+
+This attempt supplies no separate-account qualification. The earlier marker
+observations remain bounded to the original runner account. The authorization
+is spent and the temporary workflow and script were removed. A future proposal
+needs a supported way to select an account without admin or sudo access and
+must get separate run approval.
