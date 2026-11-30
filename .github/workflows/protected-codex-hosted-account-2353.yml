@@ -1,0 +1,35 @@
+name: 'Protected Codex hosted Standard account fixture #2353'
+"on":
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths:
+      - '.github/workflows/protected-codex-hosted-account-2353.yml'
+      - 'scripts/qualify-protected-codex-hosted-account.py'
+permissions:
+  contents: read
+concurrency:
+  group: protected-codex-hosted-account-2353
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.number == 2378 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex-native-custody-plan' && github.event.before == '2e17a848586078f862c0dedad232133b36196dd0' && github.event.after == github.event.pull_request.head.sha && github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 24
+          persist-credentials: false
+      - name: Qualify the hosted Standard account
+        env:
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = '2e17a848586078f862c0dedad232133b36196dd0'
+          uname -m
+          sw_vers
+          xcrun --show-sdk-version
+          git rev-parse HEAD
+          python3 scripts/qualify-protected-codex-hosted-account.py
