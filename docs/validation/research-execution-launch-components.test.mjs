@@ -346,6 +346,81 @@ test('reservation retry checks frozen coordinates before live run-version CAS', 
   assert.doesNotThrow(() => validateResearchExecutionLaunch(p));
 });
 
+for (const [name, mutate] of [
+  ['running attachment', p => { p.phase4SpawnRunning.outcome.launchAfter.value.body.attachmentId = 'execution-attachment-9'; }],
+  ['running task reservation', p => { p.phase4SpawnRunning.outcome.taskAfter.value.body.reservation.reservationDigest = '0'.repeat(64); }],
+  ['resumed allocation', p => { p.ordinaryLifecycle.uiResume.launchAfter.value.body.allocation.allocationDigest = '0'.repeat(64); }],
+  ['interrupted launch task', p => { p.interruptionsAndPrecedence.spawnUnknownWhilePaused.launchAfter.value.body.task.taskId = 'different-task'; }],
+]) {
+  test(`launch chain rejects mismatched ${name}`, () => {
+    const p = packet();
+    mutate(p);
+    assert.throws(() => validateResearchExecutionLaunch(p), /retained (launch|task) control/);
+  });
+}
+
+for (const [kind, mutate] of [
+  ['root', observation => { observation.object.fileId = '9999'; }],
+  ['private-git', observation => { observation.path.base64 = 'A' + observation.path.base64.slice(1); }],
+]) {
+  test(`allocation rejects rehashed ${kind} observation drift`, () => {
+    const p = packet();
+    const {value} = p.phase3AttachmentPreparation.authorizationRow;
+    for (const launch of [p.phase2Allocation.outcome.launchAfter, value.body.intent.controls.launch]) {
+      mutate(launch.value.body.observedDirectories.find(observation => observation.kind === kind));
+    }
+    value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(value.body));
+    assert.throws(() => validateResearchExecutionLaunch(p), /allocation directory observations/);
+  });
+}
+
+for (const [name, mutate] of [
+  ['duplicate', rows => { rows[1].resource = rows[0].resource; }],
+  ['missing', rows => { rows.pop(); }],
+]) {
+  test(`assignment zero ledgers reject a ${name} resource`, () => {
+    const p = packet();
+    mutate(p.phase3AttachmentPreparation.assignmentZeroLedgers);
+    assert.throws(() => validateResearchExecutionLaunch(p), /assignment zero ledger resources/);
+  });
+}
+
+for (const [name, mutate] of [
+  ['run parent', p => { p.phase4SpawnRunning.outcome.runAfter.value.body.parentSessionId = 'parent-9'; }],
+  ['approval plan task', p => {
+    p.approvalExecuting.planAfter.value.body.task.taskId = 'different-task';
+    const {value} = p.phase3AttachmentPreparation.authorizationRow;
+    value.body.intent.controls.plan = p.approvalExecuting.planAfter;
+    value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(value.body));
+  }],
+  ['ordinary creation', p => { p.phase3AttachmentPreparation.ordinaryLineage.createdAt += ' drift'; }],
+  ['attachment commit', p => { p.phase3AttachmentPreparation.attachmentRow.value.lastCommit.commitSequence = '9'; }],
+]) {
+  test(`source audit rejects mismatched ${name}`, () => {
+    const p = packet();
+    mutate(p);
+    assert.throws(() => validateResearchExecutionLaunch(p), /retained (run|plan|ordinary creation|preparation commit)/);
+  });
+}
+
+for (const [name, message, mutate] of [
+  ['capacity witness', /retained capacity witness/, p => {
+    p.phase1Reservation.capacityBlockedByLiveResearchChild.liveCompletedResearchChild.task.taskId = 'different-task';
+  }],
+  ['source pool family', /retained catalog pool membership/, p => {
+    p.catalogAlignment.poolAttribution.childSourceRetainedBytes[0] = 'research_allocations';
+  }],
+  ['control pool family', /retained catalog pool membership/, p => {
+    p.catalogAlignment.poolAttribution.childControlRetainedBytes.pop();
+  }],
+]) {
+  test(`source audit rejects mismatched ${name}`, () => {
+    const p = packet();
+    mutate(p);
+    assert.throws(() => validateResearchExecutionLaunch(p), message);
+  });
+}
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;

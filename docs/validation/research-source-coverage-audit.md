@@ -387,7 +387,7 @@ exercises the five accepted choices from
 [#2340](https://github.com/Rambolarsen/orkworks/pull/2340) /
 [#2344](https://github.com/Rambolarsen/orkworks/pull/2344) via an independent
 Python generator, retained UTF-8/LF JSON oracle, data-only JavaScript checker,
-and 87 regression tests wired into `docs:check`. It covers positive `executing`
+and 102 regression tests wired into `docs:check`. It covers positive `executing`
 approval and same-plan reapproval, `ResearchExecutionReservationSourceV1` and
 `ResearchExecutionAssignmentSourceV1` (`63 → 65`), byte-unchanged reuse of
 `research_allocations`/`research_attachments`/controls, proof-owned

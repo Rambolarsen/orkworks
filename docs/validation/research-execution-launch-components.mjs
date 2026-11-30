@@ -75,6 +75,10 @@ function validatePreparedSession(row, preparedChild, {state, producerRevision, r
   same(actualRuntime, runtime, `${phase} session runtime attachment`);
 }
 
+function validateControlRow(row, family, key, body, label) {
+  same({table: row.table, key: row.key, body: row.value.body}, {table: family, key, body}, label);
+}
+
 export function validateResearchExecutionLaunch(p) {
   exact(
     p,
@@ -178,6 +182,14 @@ export function validateResearchExecutionLaunch(p) {
     {collectionsTouched: false, expectationsCreated: 0, researchReportCapabilityIssued: false},
     'explicit zero-collection rule for execution tasks',
   );
+  same(p1.capacityBlockedByLiveResearchChild, {
+    runMaxParallelChildren: prefix.chain.startup.context.run.maxParallelChildren,
+    planMaxParallelChildren: proposal.maxParallelChildren,
+    liveCompletedResearchChild: {
+      task: prefix.chain.reservation.task, taskStatus: 'reported_complete', sessionState: 'nonterminal',
+    },
+    expected: 'deny-capacity-exceeded/never-terminate-live-research-child',
+  }, 'retained capacity witness');
   const retry = p1.idempotentRetry;
   exact(retry.submittedInput, 'task configuration expectedRunVersion expectedTaskVersion');
   same(checkExecutionReservation(retry.submittedInput, resBody, {
@@ -222,11 +234,12 @@ export function validateResearchExecutionLaunch(p) {
   };
   assert.equal(p2.outcome.launchAfter.value.body.phase, 'allocated');
   same(p2.outcome.launchAfter.value.body.allocation, allocRef);
-  assert.deepEqual(
-    p2.outcome.launchAfter.value.body.observedDirectories.map(d => d.kind),
-    ['private-git', 'root'],
-    'sorted observedDirectories (<=2)',
-  );
+  const worktree = allocBody.allocatedWorktree;
+  const observedDirectories = [
+    {kind: 'private-git', path: worktree.canonicalPrivateGitDirectory, object: worktree.privateGitDirectoryObject},
+    {kind: 'root', path: worktree.canonicalRoot, object: worktree.rootObject},
+  ];
+  same(p2.outcome.launchAfter.value.body.observedDirectories, observedDirectories, 'allocation directory observations');
   assert.equal(p2.outcome.taskAfter.value.body.taskVersion, 4);
   assert.equal(p2.outcome.runAfter.value.body.runVersion, 55);
 
@@ -309,12 +322,18 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(p3.ordinaryMember.attachmentId, attachBody.attachmentId, 'ordinary member attachment');
   assert.equal(p3.ordinaryMember.assignmentSourceDigest, expectedAssignDigest);
   same(p3.ordinaryMember.preparationCommit, authVal.lastCommit);
-  same(p3.ordinaryLineage.linkage, p3.ordinaryMember);
-  assert.equal(p3.assignmentZeroLedgers.length, 5);
-  for (const l of p3.assignmentZeroLedgers) {
-    assert.equal(l.used, '0');
-    assert.equal(l.reserved, '0');
+  same(p3.ordinaryLineage, {
+    createdAt: intent.ordinary.createdAt, linkage: p3.ordinaryMember,
+  }, 'retained ordinary creation and preparation lineage');
+  for (const row of [p3.attachmentRow, p3.assignmentObjectRow, p3.sessionAfter, p3.launchAfter, p3.taskAfter, p3.runAfter]) {
+    same(row.value.lastCommit, authVal.lastCommit, 'retained preparation commit');
   }
+  const ledgerResources = [
+    'assignment-record-bytes', 'evaluation-artifact-bytes', 'evaluation-artifact-read-bytes',
+    'reporting-receipt-bytes', 'result-payload-bytes',
+  ];
+  const ledgers = [...p3.assignmentZeroLedgers].sort((a, b) => Buffer.compare(Buffer.from(a.resource), Buffer.from(b.resource)));
+  same(ledgers, ledgerResources.map(resource => ({resource, used: '0', reserved: '0'})), 'assignment zero ledger resources');
   const preparedChild = {
     schemaVersion: 1, task: execTask, reservation: resRef, assignmentIdentity: idP,
     attachmentId: attachBody.attachmentId, sessionId: idP.childSessionId,
@@ -411,6 +430,72 @@ export function validateResearchExecutionLaunch(p) {
     spawnPending: 'spawn',
   });
 
+  // Anchor every decoded control snapshot to the same original admission and retained child.
+  const admission = {
+    approval: execApprovalRef, parentRuntime: parentRef,
+    expectedTaskVersion: resBody.expectedTaskVersion, assignmentTaskVersion: resBody.assignmentTaskVersion,
+  };
+  const reserved = {
+    schemaVersion: 1, task: execTask, reservation: resRef, admission,
+    allocation: null, attachmentId: null, spawnRuntime: null, observedDirectories: [],
+    interruptedAt: null, reasonCode: null,
+  };
+  const allocated = {...reserved, allocation: allocRef, observedDirectories};
+  const prepared = {...allocated, attachmentId: attachBody.attachmentId};
+  const spawned = {...prepared, spawnRuntime: reservedSpawn};
+  const launchRows = [
+    [p1.launchAfter, reserved, 'reserved'],
+    [p2.intent.launchAfter, reserved, 'allocating'],
+    [p2.outcome.launchAfter, allocated, 'allocated'],
+    [p3.launchAfter, prepared, 'prepared'],
+    [p4.intent.launchAfter, spawned, 'spawn-pending'],
+    [p4.outcome.launchAfter, spawned, 'running'],
+    [ol.normalEnd.launchAfter, spawned, 'ended'],
+    [ol.uiResume.launchAfter, spawned, 'running'],
+    [ip.allocationFailureWhileActive.launchAfter, {...reserved, interruptedAt: 'allocation', reasonCode: 'native-failure'}, 'interrupted'],
+    [ip.spawnUnknownWhileCancelled.launchAfter, {...spawned, interruptedAt: 'spawn', reasonCode: 'disposition-unknown'}, 'interrupted'],
+    [ip.spawnUnknownWhilePaused.launchAfter, {...spawned, interruptedAt: 'spawn', reasonCode: 'disposition-unknown'}, 'interrupted'],
+  ];
+  for (const [row, fields, phase] of launchRows) {
+    validateControlRow(row, 'research_launch_controls', execTask, {...fields, phase}, `retained launch control: ${phase}`);
+  }
+  for (const [index, row] of [
+    p1.taskAfter, p2.intent.taskAfter, p2.outcome.taskAfter,
+    p3.taskAfter, p4.intent.taskAfter, p4.outcome.taskAfter,
+  ].entries()) {
+    validateControlRow(row, 'research_task_controls', execTask, {
+      schemaVersion: 1, task: execTask, reservation: resRef, coordinationResult: null,
+      taskVersion: resBody.assignmentTaskVersion + index, status: row === p4.outcome.taskAfter ? 'running' : 'launching',
+    }, 'retained task control');
+  }
+  for (const [row, planVersion, latestApproval] of [
+    [ae.planAfter, 2, execApprovalRef], [re.planAfter, 3, re.newApprovalRef],
+  ]) {
+    same(latestApproval.plan, execPlanRef, 'retained plan approval');
+    validateControlRow(row, 'research_plan_controls', execPlanRef, {
+      schemaVersion: 1, plan: execPlanRef, planVersion, status: 'active', latestApproval, task: execTask, replaces: null,
+    }, 'retained plan control');
+  }
+  const runOrigin = prefix.chain.startup.context.run;
+  const runKey = {workspaceId: runOrigin.workspaceId, runId: runOrigin.runId};
+  const originFields = [
+    'workspaceId', 'runId', 'parentSessionId', 'runDefinitionDigest',
+    'bootstrapConfigurationDigest', 'repositoryBindingDigest', 'sourceWorktreeBindingDigest',
+  ];
+  for (const row of [
+    ae.runAfter, re.runAfter, p1.runAfter, p2.intent.runAfter, p2.outcome.runAfter, p3.runAfter,
+    p4.intent.runAfter, p4.outcome.runAfter, ip.allocationFailureWhileActive.runAfter,
+    ip.spawnUnknownWhileCancelled.runAfter, ip.spawnUnknownWhilePaused.runAfter, ip.lateReportAfterExecutionLaunch.runAfter,
+  ]) {
+    const {body} = row.value;
+    same([row.table, row.key], ['research_run_controls', runKey], 'retained run control address');
+    same(originFields.map(field => body[field]), originFields.map(field => runOrigin[field]), 'retained run identity');
+    same(body.currentInput, proposal.researchBinding.input, 'retained run input');
+    same(body.planReferences, [proposal.researchBinding.completedPlan, execPlanRef], 'retained run plans');
+    same(body.currentPlan, row === ip.spawnUnknownWhileCancelled.runAfter ? null : execPlanRef, 'retained run current plan');
+    same(body.parentRuntime, parentRef, 'retained run parent runtime');
+  }
+
   const ca = p.catalogAlignment;
   assert.equal(ca.previousConditionalTotal, 63);
   assert.equal(ca.newConditionalTotal, 65);
@@ -418,14 +503,16 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(ca.researchMetadataFamilies, 25);
   assert.equal(ca.sharedReportRegistry, 2);
   assert.equal(ca.formatVersion, 7);
-  assert(
-    ca.poolAttribution.childSourceRetainedBytes.includes('research_preparation_authorizations'),
-    'research_preparation_authorizations belongs in child-source-retained-bytes',
-  );
-  assert(
-    !ca.poolAttribution.childControlRetainedBytes.includes('research_preparation_authorizations'),
-    'research_preparation_authorizations must never be assigned to child-control-retained-bytes',
-  );
+  same(ca.poolAttribution, {
+    childSourceRetainedBytes: [
+      'research_execution_reservations', 'research_allocations', 'research_attachments',
+      'research-execution-assignment-source', 'research_preparation_authorizations',
+    ],
+    childControlRetainedBytes: [
+      'research_run_controls', 'research_plan_controls', 'research_task_controls',
+      'research_launch_controls', 'research_session_states', 'research_runtime_attachments',
+    ],
+  }, 'retained catalog pool membership');
 
   const measuredRows = [
     ae.runAfter,
