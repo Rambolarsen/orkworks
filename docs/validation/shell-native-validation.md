@@ -569,3 +569,42 @@ interrupted by detected user input before an action result; no resize outcome
 is attributed to it. The isolated development process was stopped and its
 window disappeared. The 200% zoom, human pointer and live-terminal resize
 walkthroughs remain open under #836.
+
+## November 30 Windows pointer resize at enlarged zoom
+
+The desktop and sidecar were built from `843415ce573bf344182489e00bdf24ec67b850ab`
+in an owned sibling checkout with Node 22.22.2 and Electron 45.4.1. The host
+reported Windows build 26300.9974, x64. An isolated development profile on
+port 5294 opened only the workspace picker; no workspace, coding tool, or live
+terminal was opened. The separate OrkWorks window on port 5173 was untouched.
+
+At the fresh profile's default zoom, Windows Computer Use captured the window
+at screen origin `(1019, 246)` with a `1402 x 901` screenshot. A drag from the
+outermost bottom pixel `(700, 900)` to `(700, 720)` reduced its captured height
+to 721 pixels. A drag from the outermost right pixel `(1401, 360)` to
+`(1211, 360)` reduced its captured width to 1212 pixels. The origin stayed
+fixed. This identifies the resize hit area missed by the earlier inset-edge
+attempts.
+
+The native View menu and its Zoom In accelerator were used for eight Zoom In
+actions. The picker's captured width grew by approximately 2.07 times, but
+the renderer zoom factor was not directly measured in this run. At that zoom,
+dragging the outermost right pixel from `(1211, 360)` to `(900, 360)` reduced
+the captured width from 1212 to 902 pixels. Dragging the outermost bottom
+pixel from `(450, 720)` to `(450, 490)` reduced the captured height from 721
+to 501 pixels. The origin stayed fixed at `(1019, 246)`. The resulting capture
+was `902 x 501`, consistent with the window's 900 x 500 minimum plus its
+captured border.
+
+At the narrow size, a title-bar drag from `(500, 40)` to `(390, 110)` moved
+the window origin to `(909, 316)`, exactly 110 pixels left and 70 pixels down,
+without changing its size. The native Minimize button minimized the window;
+activating it restored the `902 x 501` picker with its caption controls.
+The native Maximize button expanded it to a `3440 x 1392` capture; the Restore
+button returned it to `902 x 501`. The picker and native caption controls
+remained present in the accessibility tree after each restore. The isolated
+development process was then stopped and port 5294 no longer listened.
+
+These injected pointer actions support native move and resize behavior at an
+enlarged zoom. Exact 200% zoom, human pointer operation, and live-terminal
+resize behavior remain unverified under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
