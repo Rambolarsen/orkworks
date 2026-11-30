@@ -1134,6 +1134,87 @@ test("recovery, workspace replacement and an explicit refresh cancel the deferre
 });
 
 for (const opening of ["adopt", "open"] as const) {
+  for (const enableInCallback of [true, false]) {
+    test(`workspace startup shares the initial list with fallback: ${opening}, synchronous enable=${enableInCallback}`, async t => {
+      const response = deferred<SessionInfo[]>();
+      const poll = scheduler();
+      let reads = 0;
+      const controller = createWorkspaceSessionController({
+        scheduler: poll.scheduler,
+        deps: deps({ listSessions: () => { reads++; return response.promise; } }),
+        onWorkspace: info => { if (info && enableInCallback) controller.setPollingEnabled(true); },
+      });
+      t.after(() => { response.resolve([]); controller.dispose(); });
+
+      const startup = opening === "adopt"
+        ? controller.adoptRestoredWorkspace(workspace("/workspace"))
+        : controller.openWorkspace("/workspace");
+      await new Promise(resolve => setImmediate(resolve));
+      if (!enableInCallback) controller.setPollingEnabled(true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, 1, "the pending startup read is the first fallback read");
+      assert.equal(poll.callbacks.length, 0, "fallback waits for the startup read to settle");
+
+      response.resolve([session("selected")]);
+      await startup;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(poll.callbacks.length, 1);
+      poll.callbacks.shift()!();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, 2, "fallback can read again after its normal delay");
+    });
+  }
+}
+
+test("workspace replacement cancels the previous startup before backend discovery dispatches it", async t => {
+  const oldBackend = deferred<string>();
+  let urlLookups = 0;
+  const reads: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      getBackendUrl: () => ++urlLookups === 1 ? oldBackend.promise : Promise.resolve("http://new"),
+      listSessions: async url => { reads.push(url); return []; },
+    }),
+  });
+  t.after(() => { oldBackend.resolve("http://old"); controller.dispose(); });
+
+  const previous = controller.adoptRestoredWorkspace(workspace("/old"));
+  await new Promise(resolve => setImmediate(resolve));
+  await controller.adoptRestoredWorkspace(workspace("/new"));
+  oldBackend.resolve("http://old");
+  await previous;
+  assert.deepEqual(reads, ["http://new"]);
+});
+
+test("workspace replacement never reuses or publishes the previous startup read", async t => {
+  const old = deferred<SessionInfo[]>();
+  const current = deferred<SessionInfo[]>();
+  let reads = 0;
+  const snapshots: string[][] = [];
+  const controller = createWorkspaceSessionController({
+    scheduler: scheduler().scheduler,
+    deps: deps({ listSessions: () => (++reads === 1 ? old : current).promise }),
+    onWorkspace: info => { if (info) controller.setPollingEnabled(true); },
+    onSessions: rows => snapshots.push(rows.map(row => row.id)),
+  });
+  t.after(() => { old.resolve([]); current.resolve([]); controller.dispose(); });
+
+  const previous = controller.adoptRestoredWorkspace(workspace("/old"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  const replacement = controller.adoptRestoredWorkspace(workspace("/new"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+
+  old.resolve([session("stale")]);
+  await previous;
+  assert.deepEqual(snapshots.at(-1), []);
+  current.resolve([session("current")]);
+  await replacement;
+  assert.deepEqual(snapshots.at(-1), ["current"]);
+});
+
+for (const opening of ["adopt", "open"] as const) {
   for (const userNavigates of [false, true]) {
     test(`${opening}: stream winning initial REST restores the remembered session; navigation=${userNavigates}`, async () => {
       const delayed = deferred<SessionInfo[]>();
