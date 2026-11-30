@@ -84,6 +84,10 @@ establish GUI or loopback-socket access: sandbox restrictions remain visible tes
 failures and require an authorized execution environment. The later native ABI
 repair, builds and tests retain their existing behavior.
 
+On POSIX, local verification and the hosted Rust jobs run the 12-publisher
+completion test before the bulk Rust suite. The test uses the real publisher and
+file syncs, with the rest of the unit fixtures scheduled separately.
+
 The PR documentation job runs the verifier's isolated prerequisite and ordering
 fixtures on Linux. The Windows workspace reporting job runs the same fixtures
 under Git Bash. These checks require no desktop dependency installation or

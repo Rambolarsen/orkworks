@@ -360,7 +360,7 @@ jobs:
         run: cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check
 
       - name: Run Rust tests
-        run: cargo test --manifest-path crates/orkworksd/Cargo.toml
+        run: bash scripts/test-rust.sh
 
       - name: Test OpenCode session reporter
         run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs

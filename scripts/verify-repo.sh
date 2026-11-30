@@ -67,7 +67,7 @@ run_step 'Rust formatting' \
 run_step 'Rust build' \
   cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
 run_step 'Rust tests' \
-  cargo test --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
+  bash "$repo_root/scripts/test-rust.sh"
 run_step 'OpenCode reporter tests' \
   run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
 run_step 'Desktop type-check' \
