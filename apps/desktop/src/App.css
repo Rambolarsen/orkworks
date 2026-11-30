@@ -853,6 +853,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .provider-label {
+  display: block;
   color: var(--text-secondary);
   font-weight: 600;
   margin-bottom: 6px;

@@ -115,6 +115,27 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Model providers").click()');
+        const peonDropdowns = '.provider-card select.provider-model-select';
+        await waitFor('document.querySelectorAll(' + javascriptLiteral(peonDropdowns) + ').length === 3');
+        const debuggerClient = win.webContents.debugger;
+        debuggerClient.attach('1.3');
+        try {
+          const { root } = await debuggerClient.sendCommand('DOM.getDocument');
+          const { nodeIds } = await debuggerClient.sendCommand('DOM.querySelectorAll', {
+            nodeId: root.nodeId, selector: peonDropdowns,
+          });
+          const names = [];
+          for (const nodeId of nodeIds) {
+            const { nodes } = await debuggerClient.sendCommand('Accessibility.getPartialAXTree', {
+              nodeId, fetchRelatives: false,
+            });
+            names.push(nodes.find(node => !node.ignored && node.role.value === 'combobox')?.name?.value);
+          }
+          assert.deepEqual(names, ['Peon provider', 'Peon model', 'Reasoning effort']);
+        } finally {
+          debuggerClient.detach();
+        }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Appearance").click()');
         const terminalToggle = '.settings-modal [role="switch"][aria-label="Match terminal to Light mode"]';
         await waitFor('document.querySelector(' + javascriptLiteral(terminalToggle) + ')');
@@ -4377,9 +4398,17 @@ if (process.versions.electron) {
               window.orkworks.getSettings=async()=>({
                 hotkeys:{},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
-                providers:{version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:[]}
+                providers:{
+                  version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:[],
+                  peonSelection:${scenario === 'app-settings-keyboard' ? '{ provider:"codex", model:"fixture-model" }' : 'null'},
+                }
               });
-              window.orkworks.verifyPeonProvider=async()=>({ok:false});
+              window.orkworks.verifyPeonProvider=async provider=>${scenario === 'app-settings-keyboard'} ? {
+                ok:true,provider,generation:1,ollamaBaseUrl:null,
+                capabilities:{connectivity:true,modelDiscovery:true,providerDefault:true,testInference:true},
+                models:["fixture-model"],
+                modelOptions:[{id:"fixture-model",displayName:"Fixture model",reasoningEfforts:[{id:"low",description:"Low"}],defaultReasoningEffort:"low"}],
+              } : {ok:false};
               window.orkworks.getAppliedPeonProvider=async()=>({provider:null});
             }
             window.fetch=async (url,options={})=>{
