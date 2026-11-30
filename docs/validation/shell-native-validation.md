@@ -475,6 +475,28 @@ input frames during selection. The selected Shell stayed ended and the
 other Shell stayed alive. The fixture quit cleanly.
 
 
+## November 30 macOS Jump to Session dismissal at 200% zoom
+
+The desktop and sidecar used commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74`, Electron 45.4.1, and macOS
+27.2.1 (26B131), arm64. The fixture used a disposable Git workspace and the
+same isolated data-directory override as the window-reopen walkthrough.
+Two real Shells stayed live, with the selected Shell attached to the terminal.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport in
+compact mode. Command–P opened the native modal with two results and focused
+Search sessions. Tab and Shift–Tab each cycled from Search sessions to Close
+and back. A query with no matches displayed “No matching sessions.” Pressing
+Return in the search field kept the dialog open and the selected Shell in place.
+
+Escape restored focus to the original terminal input. Opening the dialog again,
+tabbing to Close and pressing Return restored focus to the same input. The
+selected Shell kept its original terminal connection. The second Shell stayed
+unattached, and neither terminal received input frames during either dialog
+interaction. A command entered afterward ran in the original shell process.
+The fixture quit cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
