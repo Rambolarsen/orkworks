@@ -107,3 +107,20 @@ recovery controls, and the finite execution and retention budget. The
 [physical profile boundary](2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24)
 continues to track its independent authority, custody, storage activation and
 native bridge gates.
+
+## Qualification route preflight
+
+Source inspected at `d28eee10127adab17fdadcfaf7278392c147c419`. A runnable
+qualification plan needs three observations from the same attempt.
+
+| Required observation | Source evidence and remaining prerequisite |
+| --- | --- |
+| Report authority and cutoff | A scoped text search in `crates/orkworksd/src` and `apps/desktop/electron` found no match for `submitResearchReport`, `ResearchReportCapability` or the proposed research reports route. Identify the supported child route and the owners of its lifecycle and revocation observations. |
+| Original ordinary child lineage | The same directories have no matches for `orkworksHierarchyPreparation` or `ordinary_child_lineage`. The [ordinary storage contract](https://github.com/Rambolarsen/orkworks/blob/d28eee10127adab17fdadcfaf7278392c147c419/specs/session-storage.md) records pending implementation and rollout. The [planned ordinary bridge](2026-11-12-research-input-control-prefix-design.md#inspected-owners-and-proposed-responsibilities) needs evidence of preparation and current runtime from their ordinary source owner. |
+| One durable hierarchy publication | The [production storage opener](https://github.com/Rambolarsen/orkworks/blob/d28eee10127adab17fdadcfaf7278392c147c419/crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs#L12-L15) returns `unqualified profile` before inspecting the path. Identify a qualified owning publication boundary that can supply H, C and recovery evidence. |
+
+A source match alone would still need verification of ownership and ordering.
+Gate 2 remains Investigate. Once a specific route can name both evidence owners
+and its publication boundary, the next written plan can pin the execution
+budget, race controls and retained evidence. The owner decision above remains
+pending.
