@@ -108,6 +108,20 @@ test("existing app shell shortcuts stay suppressed on all platforms", () => {
   }
 });
 
+test("Alt and Meta combinations keep copy and paste in shell shortcut handling", () => {
+  const context = { isMac: false, hasSelection: true, canPaste: true };
+  for (const modifier of [{ altKey: true }, { metaKey: true }]) {
+    for (const key of ["c", "v"]) {
+      const event = keyEvent({ ...modifier, ctrlKey: true, key });
+      assert.deepEqual(classifyTerminalKeyEvent(event, context), { kind: "passthrough" });
+      assert.deepEqual(
+        classifyTerminalKeyEvent({ ...event, shiftKey: true }, context),
+        { kind: "suppress", preventDefault: false },
+      );
+    }
+  }
+});
+
 test("non-keydown events pass through without duplicating copy or paste", () => {
   const keyup = keyEvent({ type: "keyup", ctrlKey: true, shiftKey: true, key: "C" });
   assert.deepEqual(

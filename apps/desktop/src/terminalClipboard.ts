@@ -60,20 +60,16 @@ export function classifyTerminalKeyEvent(
   if (event.type !== "keydown") return { kind: "passthrough" };
   const key = event.key.toLowerCase();
 
-  if (!context.isMac && event.ctrlKey && !event.altKey && !event.metaKey) {
-    if (event.shiftKey && key === "c") {
-      return context.hasSelection
-        ? { kind: "copy", clearSelection: false }
-        : { kind: "suppress", preventDefault: true };
-    }
-    if (event.shiftKey && key === "v") {
-      return context.canPaste ? { kind: "paste" } : { kind: "suppress", preventDefault: true };
-    }
-    if (!event.shiftKey && key === "c") {
-      return context.hasSelection
-        ? { kind: "copy", clearSelection: true }
-        : { kind: "passthrough" };
-    }
+  const terminalControl = !context.isMac && event.ctrlKey && !event.altKey && !event.metaKey;
+  const shiftedTerminalControl = terminalControl && event.shiftKey;
+  if (terminalControl && key === "c" && context.hasSelection) {
+    return { kind: "copy", clearSelection: !event.shiftKey };
+  }
+  if (shiftedTerminalControl && key === "v" && context.canPaste) {
+    return { kind: "paste" };
+  }
+  if (shiftedTerminalControl && (key === "c" || key === "v")) {
+    return { kind: "suppress", preventDefault: true };
   }
 
   const mod = event.metaKey || event.ctrlKey;
