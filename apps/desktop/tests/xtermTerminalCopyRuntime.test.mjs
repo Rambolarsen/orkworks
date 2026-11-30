@@ -197,13 +197,19 @@ if (process.versions.electron) {
         fixture,
         `<!doctype html><html><body><script>${bundle.outputFiles[0].text}</script></body></html>`,
       );
-      const result = spawnSync(require('electron'), [fileURLToPath(import.meta.url)], {
-        cwd: root,
-        env: { ...process.env, ORKWORKS_XTERM_COPY_FIXTURE: fixture },
-        encoding: 'utf8',
-        timeout: 20000,
+      const electron = require('electron');
+      const env = { ...process.env, ORKWORKS_XTERM_COPY_FIXTURE: fixture };
+      delete env.ELECTRON_RUN_AS_NODE;
+      // Give parallel Electron tests independent Chromium session and GPU caches.
+      const args = ['--user-data-dir=' + join(directory, 'profile'), fileURLToPath(import.meta.url)];
+      if (process.platform === 'linux') args.unshift('--no-sandbox');
+      const headlessLinux = process.platform === 'linux' && !env.DISPLAY;
+      if (headlessLinux) args.unshift('-a', electron);
+      const result = spawnSync(headlessLinux ? 'xvfb-run' : electron, args, {
+        cwd: root, env, encoding: 'utf8', timeout: 30000, windowsHide: true,
       });
-      assert.equal(result.status, 0, `Electron exited with ${result.status}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, `Electron exit status ${result.status}, signal ${result.signal}\n${result.stdout}${result.stderr}`);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
