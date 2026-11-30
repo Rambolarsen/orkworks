@@ -487,11 +487,13 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content] img")'), null);
         assert.equal(await evaluate('document.querySelectorAll("[data-document-preview-content] .document-preview-inert-link").length'), 2);
         assert.equal(await evaluate('window.previewScriptRan || false'), false);
-        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
+        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading) [Punctuated](#a--b)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## A & B\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
         await waitFor('document.querySelector("[data-document-preview-content] [data-preview-anchor=target-heading]")');
         assert.equal(await evaluate('document.querySelectorAll("#sessions-list").length'), 1);
         await evaluate('document.querySelector("[data-document-preview-content] a").click()');
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true);
+        await evaluate('document.querySelector("[data-document-preview-content]").scrollTop=0;document.querySelectorAll("[data-document-preview-content] a")[1].click()');
+        assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true, 'punctuated heading fragment scrolls locally');
         assert.equal(await evaluate('window.location.hash'), '');
         await evaluate('fixture.previewMarkup=null');
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=terminal]")'), true);

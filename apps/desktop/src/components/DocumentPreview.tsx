@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import GithubSlugger from "github-slugger";
 import type { PreviewState } from "../shellNavigation";
 import { normalizeMarkdownLinkDestinations } from "../markdownLinks";
 import { classifyPreviewLink } from "../documentPreviewLinks";
@@ -40,14 +41,11 @@ export default function DocumentPreview({ preview, position, onRefresh, onOpenRe
   useLayoutEffect(() => {
     const scroller = contentRef.current;
     if (!scroller || !document) return;
-    const headingCounts = new Map<string, number>();
+    const slugger = new GithubSlugger();
     scroller.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6").forEach(heading => {
-      const slug = (heading.textContent ?? "").trim().toLowerCase()
-        .replace(/[^\p{L}\p{N}_\s-]/gu, "").replace(/\s+/g, "-");
+      const slug = slugger.slug((heading.textContent ?? "").trim());
       if (!slug) return;
-      const count = headingCounts.get(slug) ?? 0;
-      headingCounts.set(slug, count + 1);
-      heading.dataset.previewAnchor = count ? `${slug}-${count}` : slug;
+      heading.dataset.previewAnchor = slug;
     });
     const saved = position.current;
     scroller.scrollTop = saved?.key === key && saved.artifactId === document.artifactId

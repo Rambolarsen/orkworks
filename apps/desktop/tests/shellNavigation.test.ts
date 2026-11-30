@@ -823,6 +823,26 @@ test("closing the inspector supersedes a pending terminal document selection", a
   assert.equal(f.controller.getSnapshot().preview.target, null);
 });
 
+test("a branch change supersedes a pending terminal document selection", async () => {
+  const pending = deferred<{ kind: PlanDocumentKind; selectionId: string; branch: string }>();
+  const f = createControllerFixture({ selectTerminalPlan: () => pending.promise });
+  const session = makeSession({ branch: "feature" });
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await flushMicrotasks();
+
+  const selecting = f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  await flushMicrotasks();
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [{ ...session, branch: "next" }] });
+  pending.resolve({ kind: "design", selectionId: "old", branch: "feature" });
+  await selecting;
+  assert.equal(f.controller.getSnapshot().navigation.inspector, null);
+  assert.equal(f.controller.getSnapshot().preview.target, null);
+  assert.equal(f.reads.length, 0);
+});
+
 test("closing the inspector fences a pending preview content read", async () => {
   const pending = deferred<string>();
   const f = createControllerFixture({ getPlanContent: () => pending.promise });
@@ -843,6 +863,27 @@ test("closing the inspector fences a pending preview content read", async () => 
   await opening;
   assert.equal(f.controller.getSnapshot().navigation.inspector, null);
   assert.equal(f.controller.getSnapshot().preview.document, null);
+});
+
+test("a sidebar-only navigation intent preserves a pending document read", async () => {
+  const pending = deferred<string>();
+  const f = createControllerFixture({ getPlanContent: () => pending.promise });
+  const session = makeSession({ planDocuments: {
+    branch: "feature", sharedSessions: 1,
+    steps: [{ kind: "design", available: true, pinned: false, selectionId: "design-7" }],
+  } });
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await flushMicrotasks();
+
+  const opening = f.controller.openDocumentPreview("design");
+  f.controller.beginNavigationIntent();
+  pending.resolve("# Document");
+  await opening;
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "document");
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# Document");
 });
 
 test("activating preview cancels a pending central Review load", async () => {

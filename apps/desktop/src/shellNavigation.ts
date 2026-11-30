@@ -767,7 +767,7 @@ export function createShellNavigationController(
     if (disposed || !runtime.backendConnected || navigation.activeSessionId !== target.sessionId
       || navigation.workspaceGeneration !== target.generation) return;
     const token = ++previewRequest;
-    const intent = activate ? ++navigationIntent : navigationIntent;
+    if (activate) ++navigationIntent;
     if (activate) ++previewActivation;
     previewNeedsRevalidation = false;
     previewTarget = target;
@@ -788,14 +788,14 @@ export function createShellNavigationController(
     try {
       const content = await port.getPlanContent(target.sessionId, target.kind, target.selectionId);
       const artifactId = await digestFn(`${target.kind}\0${content}`);
-      if (disposed || previewRequest !== token || (activate && navigationIntent !== intent)
+      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")
         || navigation.activeSessionId !== target.sessionId
         || navigation.workspaceGeneration !== target.generation || !runtime.backendConnected) return;
       previewDocument = { ...target, content, artifactId };
       previewError = null;
       options.onPlanObserved?.(target.sessionId);
     } catch (error) {
-      if (disposed || previewRequest !== token || (activate && navigationIntent !== intent)) return;
+      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")) return;
       previewDocument = null;
       previewError = error instanceof Error && /may have moved or is no longer available|Missing plan/i.test(error.message)
         ? "unavailable" : "unexpected";
@@ -1294,10 +1294,12 @@ export function createShellNavigationController(
       }
       const generation = navigation.workspaceGeneration;
       const intent = navigationIntent;
+      const ownerBranch = activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null;
       const token = ++previewSelectionRequest;
       const selection = previewSelectionQueue.then(async () => {
         if (disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
-          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled) {
+          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
+          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) {
           return { current: false } as const;
         }
         return { current: true, value: await port.selectTerminalPlan(sessionId, printedPath) } as const;
@@ -1305,7 +1307,8 @@ export function createShellNavigationController(
       previewSelectionQueue = selection.then(() => {}, () => {});
       return selection.then(async result => {
         if (!result.current || disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
-          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled) return;
+          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
+          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) return;
         const selected = result.value;
         if (!selected) {
           resetPreviewState();
@@ -1317,7 +1320,7 @@ export function createShellNavigationController(
         const target: PreviewTarget = {
           sessionId, generation, kind: selected.kind, selectionId: selected.selectionId,
           branch: selected.branch,
-          ownerBranch: activeSession()?.planDocuments?.branch ?? activeSession()?.branch,
+          ownerBranch,
           title: previewTitle(selected.kind, selected.selectionId),
         };
         if (previewTarget?.sessionId === target.sessionId && previewTarget.kind === target.kind
