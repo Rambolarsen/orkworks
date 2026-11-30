@@ -338,3 +338,42 @@ settings and the production size limit. This check supplies notarization
 evidence only. Record actual probe exit and cleanup separately. The broader
 Gatekeeper launch, functional isolation, native profile, SessionStart and
 Stage 3 join criteria remain distinct.
+
+## Standalone notarization attempt
+
+The owner approved one fixture with Apple's standalone notarization check.
+The [macOS job](https://github.com/Rambolarsen/orkworks/actions/runs/46378135952/job/141710458481)
+ran once at `11df0c23fd444a5d3985b18f205be88c633a3dd0`, on macOS 15.8.2
+(24H232) arm64 with SDK 15.5. Both digests matched. The protected 304,630,320-byte
+file hashed in 373 ms. Strict OpenAI Developer ID, the exact standalone
+notarization check, and 14 platform library references passed.
+
+`--version` returned success within the fixture's deadline and output caps.
+The fixture confirmed process group cleanup and rechecked file identity
+before examining its output. It denied the result as
+`version-record-unexpected` because it requires one exact stdout record and
+empty stderr. It retained neither stream, so no exact record or mismatch
+reason is established. `--help` did not run. The protected installation
+was removed, and the single-use workflow was retired.
+
+The [tagged Codex startup source](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/arg0/src/lib.rs)
+shows a plausible fixture interaction. Its release build refuses to create
+helper aliases when Codex home is under Rust's system temporary root, and
+then warns on stderr while continuing. The fixture creates its isolated
+home under Python's default temporary directory and requires stderr to be
+empty. This source evidence informs the next test. It does not identify the
+unretained bytes or prove the reason for this denial.
+
+For a separately approved attempt, create a fresh private temporary home
+and workspace under the ephemeral runner account's home, outside the
+OS temporary root, and remove them at close. Keep the same protected
+executable, signature, notarization, deadlines and strict version grammar.
+On version mismatch retain only byte counts and fixed labels identifying
+whether stdout is the exact expected record and whether stderr is empty,
+contains the known alias warning, or contains other bytes. Retain no raw
+output or user path. This attempt would test the fixture home hypothesis
+without widening accepted version or warning behavior.
+
+The observed signature and notarization apply to this exact binary. General
+Gatekeeper compatibility, version parsing, isolation advertisement, the
+native profile and the Stage 3 join remain open.
