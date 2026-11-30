@@ -284,3 +284,31 @@ screen-reader or release gates in #836.
   remaining keyboard/modal/shortcut variants, remaining live attention motion,
   and Windows/Linux qualification are still pending. The successful 100% Quit
   path above does not complete the native chrome checkbox.
+
+## November 30 Actions walkthrough with macOS Reduce Motion
+
+The renderer came from commit `ca5d86e0ef968a9bb13cf3a62d8918e2062614d5`
+and ran in Electron 45.4.1 on macOS 26.6.2 (25G83), arm64. The disposable
+fixture used the production shell and styles, a synthetic Working session,
+and a separate unread session needing attention. It drove keyboard input
+through Electron. The run changed Reduce Motion through System Settings
+and read the renderer's media query without emulation.
+
+| macOS Reduce Motion | Renderer and Working spinner | Actions and keyboard |
+| --- | --- | --- |
+| Off at baseline | The media query was false. The Working icon ran one repeating animation with a one-second duration. | Passed at both viewport widths. |
+| On | The media query was true. The Working icon stayed visible with animation name `none` and zero active animations. | Passed at both viewport widths. |
+| Off after restoration | System Settings showed Off again. The media query was false and the same animation resumed. | Passed again at both viewport widths. |
+
+At 100% zoom, the 1280 × 700 CSS-pixel viewport opened Actions in the inspector
+and the 640 × 700 viewport opened it as the central utility. In all six
+combinations, the visible session attention count was 1. Tab moved from Actions
+to Show next action. Space opened Actions and focused the session needing
+attention. Escape closed Actions and restored focus to Show next action.
+The active session stayed selected and the mock terminal received zero input.
+The visible status icons exposed the labels `Working` and `Unread: Needs you`
+in the wide viewport in all three preference states.
+
+This covers the sampled Actions path and status cues with the host preference.
+Physical-keyboard and screen-reader use, live attention state transitions, and
+the remaining native walkthroughs are tracked in #836.
