@@ -375,3 +375,38 @@ candidate family count becomes 51 only conditionally and selects no format or
 actual publisher. Catalog/index/proof/source/ordinary/native and complete history
 qualification remain open. Gate 2 stays Investigate; accepted report/request/
 head/receipt protocols and earlier artifacts remain unchanged.
+
+## First-report readiness on current main
+
+Inspected main at [`52c49f47`](https://github.com/Rambolarsen/orkworks/commit/52c49f475bb124016385c438c2ead8d6559bdfbd).
+This checkpoint is limited to the accepted single retained-file research task
+and its first child report. Gate 2 remains **Investigate**.
+
+| Area | Verified evidence | Missing qualification |
+| --- | --- | --- |
+| Original child and live version | The [prefix](research-prefix-components.md) links the approved source, reservation, attachment, original child runtime, and before-selection controls. The [membership packet](research-membership-components.md#synthetic-registry-and-finite-effect-comparison) uses live task version 7 and preserves frozen assignment version 2. | The actual child producer must supply current authority, ownership, and cutoff. The retained R2 request with expectedTaskVersion 1 remains a separate synthetic example. |
+| Request and first selection | The membership packet retains a normalized first request, compact head, and original receipt example. Its finite comparison moves run 10→11, input 2→3, and collection and expectation 2→3. Task version stays 7. | Prove absent report history and derive the complete consumer set from owning indexes, including prospective expectations. New input, report, head, receipt, custody, and every affected fence must publish in the same outcome. |
+| Preparation and resources | The [authorization packet](research-authorization-components.md) checks original intent and ordinary lineage with supplied provenance. The [initializer contract](../superpowers/specs/2026-11-23-research-initializer-manifest-design.md#scoped-owner-acceptance--2026-11-23) requires resource creation at the original owning outcomes. | Resolve actual prepared-child lineage and each original ledger. Derive full occurrence charges from the publication's before and after records, including required indexes and proof links. |
+| Command and storage | The [accepted command recipe](../superpowers/specs/2026-11-23-research-command-proof-design.md#scoped-owner-acceptance--2026-11-24) covers capture, revalidation, one atomic publication, and operation-specific historical retry. The [accepted format 7 boundary](../superpowers/specs/2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24) supplies the written storage and proof mapping. | A complete history must join the original admission and first acceptance to real before and after commits, retain direct proofs and the original receipt, and account for the complete command. Physical storage cost and crash recovery remain unqualified. |
+
+The [stage-cancelled report witnesses](research-stage-report-components.md)
+show report selection and explicit continuation under a supplied historical
+cancellation. The [execution-launch packet](research-execution-launch-components.md)
+exercises the later execution branch after separately approved research.
+Neither establishes the original research child or the first report's atomic
+publication. The component packets preserve the accepted request, head, and
+receipt bytes. Their measurements cover represented records, so they establish
+no complete command budget.
+
+The inspected [production storage opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+returns `unqualified profile` before reading the storage path. The exact names
+`submitResearchReport`, `research_expectations`, and `research_collections` had
+no matches in the inspected Rust and Electron-main source. This is a bounded
+source observation.
+
+The next qualification decision is how the real child report cutoff and
+original ordinary-session lineage can be observed and tied to the same first
+acceptance. A written design for that check should name the owning cutoff,
+the before and after commit evidence, and the denial when the child ends or
+its authority changes before publication. Keep runtime, native work, complete
+history fixtures, and activation behind their existing approvals.
