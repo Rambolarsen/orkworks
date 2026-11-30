@@ -56,9 +56,21 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. Its read-only first
-step checks the Node major from `.nvmrc`, the installed direct dependencies of
-both `apps/desktop/` and `docs/`, and whether `fs-ext` loads in host Node. Select
+Run `bash scripts/verify-repo.sh` from an owned checkout. In Windows PowerShell,
+put the Git for Windows `bin` directory first in the current process's `PATH`
+before running the verifier or its fixtures. For a default installation:
+
+```powershell
+$gitBin = Join-Path $env:ProgramFiles 'Git\bin'
+$env:Path = "$gitBin;$env:Path"
+bash scripts/verify-repo.sh --dry-run
+```
+
+Use your installation's `bin` directory if Git is installed elsewhere.
+
+The verifier's read-only first step checks the Node major from `.nvmrc`, the
+installed direct dependencies of both `apps/desktop/` and `docs/`, and whether
+`fs-ext` loads in host Node. Select
 the pinned Node version, then prepare both surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for
@@ -73,7 +85,9 @@ failures and require an authorized execution environment. The later native ABI
 repair, builds and tests retain their existing behavior.
 
 The PR documentation job runs the verifier's isolated prerequisite and ordering
-fixtures without installing desktop dependencies or rebuilding native modules.
+fixtures on Linux. The Windows workspace reporting job runs the same fixtures
+under Git Bash. These checks require no desktop dependency installation or
+native rebuild.
 
 ### Hosted checks
 
