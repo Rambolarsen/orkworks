@@ -81,12 +81,14 @@ scratch directory, supplied initial component observations:
   fresh lock, the before-move cases had an intact stage and the expected absent
   or old target. The after-move cases had the exact new bytes and no stage.
 
-The probes exercised process exit and local visibility on one host. They did not
-exercise abrupt system interruption. Native Git worktree and clone bindings,
-junction and symlink aliases, unsupported volume refusal, private ACLs, and the
-full adapter recovery and durability gates remain open. Windows stays
-`identity_unsupported`.
+These initial probes established writer-process recovery and local visibility
+on one host.
+
 ### Repeatable Windows identity probes
+
+Repeatable fixtures cover Git layouts, path handling, junctions, and directory
+symlinks. [PR #2400](https://github.com/Rambolarsen/orkworks/pull/2400) ·
+[PR #2496](https://github.com/Rambolarsen/orkworks/pull/2496)
 
 On Windows x64 with a fixed local NTFS temporary directory and permission
 to create directory symlinks, run:
@@ -125,8 +127,9 @@ or `registry.pending`, even when they lead to valid synthetic fixture data.
 
 These controls use disposable directories under a stable scratch root. Full
 registry ACL admission, unsupported-volume refusal, other reparse targets,
-and survival of an acknowledged update across system interruption still need
-evidence. The Windows adapter remains unsupported under ADR 0080.
+full adapter recovery, and survival of an acknowledged update across system
+interruption still need evidence. Windows continues to return
+`identity_unsupported` under ADR 0080.
 
 ## Remaining explicit limits
 
