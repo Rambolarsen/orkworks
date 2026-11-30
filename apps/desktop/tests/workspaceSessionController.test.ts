@@ -721,6 +721,36 @@ test("foreground session submission returns stale after admission closes during 
   controller.dispose();
 });
 
+test("a text launch rejected with an explicit effort offers a safe retry", async (t) => {
+  const requests: Array<CreateSessionOptions> = [];
+  let status = 400;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    assert.equal(input, "http://backend/sessions");
+    assert.equal(init?.method, "POST");
+    requests.push(JSON.parse(String(init?.body)));
+    return new Response("Backend-only diagnostic", { status });
+  });
+  const draft = { harnessId: "codex", model: "fixture-model", initialPrompt: "Keep my draft" };
+  for (const [responseStatus, options, message] of [
+    [400, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session. Try selecting tool default effort."],
+    [400, draft, "Couldn't start a new session."],
+    [500, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session."],
+  ] as const) {
+    status = responseStatus;
+    const errors: string[] = [];
+    const controller = createWorkspaceSessionController({
+      deps: { getBackendUrl: async () => "http://backend" },
+      onError: error => errors.push(error.message),
+      scheduler: scheduler().scheduler,
+    });
+    assert.equal(await controller.createSession(options), false);
+    assert.deepEqual(requests.at(-1), options);
+    assert.deepEqual(errors, [message]);
+    controller.dispose();
+  }
+  assert.equal(requests.length, 3);
+});
+
 test("failed session creation reports failure so the composer can preserve its draft", async () => {
   const errors: string[] = [];
   const controller = createWorkspaceSessionController({
