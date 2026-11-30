@@ -402,6 +402,22 @@ the writable-home control and account removal unverified. No protected marker
 or filesystem mutation check ran. The allowance is spent and the temporary
 trigger was removed.
 
+### Proposed hosted worker scratch check
+
+For one separately approved hosted macOS 15 arm64 job, retain the
+eight-minute limit and zero retries. The revised account-only candidate
+reuses the [pinned Standard-account worker](https://github.com/Rambolarsen/orkworks/blob/805dd03957e36dd6f8cec6d421750e9a8a021b86/scripts/qualify-protected-codex-standard-account.py)
+without a marker digest. The worker creates and removes a private scratch
+directory under the system temporary directory. The configured account home
+remains an independent check during removal. Allow 45 seconds for the
+worker wrapper to start and finish within the same job limit. The prior log
+showed output after 20 seconds and did not establish the reason for the delay.
+The parent captures both streams and requires exit 0, the exact credentials
+and scratch results, and empty stderr before attempting account removal.
+An unconfirmed worker or removal result retains scratch pending runner
+disposal. Publish only coarse outcomes. This proposal covers account
+qualification only.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The

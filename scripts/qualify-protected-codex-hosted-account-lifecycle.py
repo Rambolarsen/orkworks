@@ -16,9 +16,14 @@ import tempfile
 
 ACCOUNT = "orkworkscustodyfixture"
 SUDO = "/usr/bin/sudo"
+STAFF_GID = 20
 ARCHIVED_FIXTURE = (
     "708ebedd36785e1adca38f57c17e3e3b29af9baa"
     ":scripts/qualify-protected-codex-hosted-account.py"
+)
+SCRATCH_WORKER = (
+    "805dd03957e36dd6f8cec6d421750e9a8a021b86"
+    ":scripts/qualify-protected-codex-standard-account.py"
 )
 FIXTURE_PATH = "scripts/qualify-protected-codex-hosted-account-lifecycle.py"
 
@@ -97,6 +102,29 @@ def read_git_object(repo, spec):
     )
 
 
+def run_worker(script, uid):
+    # The pinned worker's mode without a digest only checks identity and scratch.
+    try:
+        result = subprocess.run(
+            [SUDO, "-n", "-u", ACCOUNT, "--", "/usr/bin/env", "-i", "LC_ALL=C",
+             "/usr/bin/python3", "-I", "-B", str(script), "--worker",
+             str(uid), str(STAFF_GID)],
+            cwd=script.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("worker timed out before confirmed completion") from None
+    except OSError:
+        raise RuntimeError("worker launch was unavailable") from None
+    expected = [
+        f"PASS worker real/effective uid={uid} gid={STAFF_GID} without admin or wheel".encode("ascii"),
+        b"PASS worker scratch creation and removal",
+    ]
+    if result.returncode or result.stdout.splitlines() != expected or result.stderr:
+        print(f"worker_exit={result.returncode} worker_proof=unconfirmed", flush=True)
+        raise RuntimeError("worker completion and scratch proof were not confirmed")
+    print(f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed", flush=True)
+
+
 def qualify(commit):
     if (
         platform.system() != "Darwin"
@@ -124,11 +152,13 @@ def qualify(commit):
     with ExitStack() as scratch:
         folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-account-", dir="/private/tmp"))
         scratch.callback(shutil.rmtree, folder)
-        worker_script = folder / "account_worker.py"
-        worker_script.write_bytes(read_git_object(repo, ARCHIVED_FIXTURE))
+        provisioner_script = folder / "account_provisioner.py"
+        provisioner_script.write_bytes(read_git_object(repo, ARCHIVED_FIXTURE))
+        worker_script = folder / "standard_account.py"
+        worker_script.write_bytes(read_git_object(repo, SCRATCH_WORKER))
         worker_script.chmod(0o644)
         folder.chmod(0o755)
-        archived = runpy.run_path(str(worker_script))
+        archived = runpy.run_path(str(provisioner_script))
         if local_account_present() is not False or archived["account"]() is not None:
             raise RuntimeError("fixture account absence was not confirmed before provisioning")
         archived["check_sysadminctl"]()
@@ -154,7 +184,7 @@ def qualify(commit):
                 raise
             raise
         try:
-            archived["run_worker"](folder, worker_script, "--preflight", str(uid))
+            run_worker(worker_script, uid)
             remove_account(archived, home, uid)
         except (Exception, KeyboardInterrupt):
             keep_scratch()
