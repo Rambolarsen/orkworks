@@ -3953,7 +3953,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-jump-heading button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
 .session-jump-dialog input { width: 100%; padding: 9px 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); }
 .session-jump-dialog ul { overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
-.session-jump-dialog li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: 5px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
+/* Match the native button font used before rows became listbox options. */
+.session-jump-dialog li { font: -webkit-small-control; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: 5px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
 .session-jump-dialog li[aria-selected="true"], .session-jump-dialog li:hover { background: var(--surface-2); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
 .session-jump-location { overflow-wrap: anywhere; }
