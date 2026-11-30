@@ -27,6 +27,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
   return <div className="session-jump-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="session-jump-dialog" role="dialog" aria-modal="true" aria-labelledby="session-jump-title"
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
         if (event.key === "Tab") {
           const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button:not(:disabled)'));

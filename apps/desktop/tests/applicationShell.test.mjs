@@ -517,6 +517,8 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true);
         await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",isComposing:true,bubbles:true}))');
         assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'IME arrow does not move highlight');
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",isComposing:true,bubbles:true}))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true, 'IME Escape does not close the picker');
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'ArrowUp'});
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'ArrowUp'});
         await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
