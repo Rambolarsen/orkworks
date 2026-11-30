@@ -67,3 +67,6 @@ the exact bundle directory while its manifest is retired. Recovery can use the
 receipt to remove only an empty matching directory. This preserves retryability
 without an existing-session format migration. The initial Windows x64 route
 pins native Codex 0.172.0 through launch and requires fixed local NTFS.
+
+The [Windows upgrade compatibility proposal](../superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
+is pending review. The accepted Windows decision above remains in force.

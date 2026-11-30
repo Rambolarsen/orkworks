@@ -140,6 +140,11 @@ attachments produce a visible failure before launch. Record the model's
 visual answer for diagnosis. Follow the [Windows qualification plan](../docs/superpowers/plans/2026-11-26-windows-codex-image-storage.md)
 for the remaining native storage evidence.
 
+The [Windows upgrade compatibility proposal](../docs/superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
+tracks broader admission under #2375. It requires owner approval and newer
+Windows x64 native delivery evidence before activation. The qualified source
+route remains at native Codex 0.172.0.
+
 Any unverified route remains disabled with an honest reason. Record exact tool
 version, platform, fixture outcome, and provider/model with delivery evidence.
 A provider rejection becomes an actionable startup/runtime error; never silently
