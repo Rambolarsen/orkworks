@@ -212,7 +212,7 @@ was started and the temporary download was removed.
 | Over the limit | 36,194,864 bytes |
 
 The 30 Mach-O load commands contained a code-signature record, the system
-dynamic linker, and 15 direct libraries or frameworks under `/usr/lib` or
+dynamic linker, and 14 direct libraries or frameworks under `/usr/lib` or
 `/System/Library`. The inspected commands had no rpath or relative
 library entry. Static inspection cannot verify the signature, Gatekeeper
 assessment or runtime loads. GitHub's attestations endpoint returned 404
