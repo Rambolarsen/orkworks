@@ -430,6 +430,18 @@ function mutateMeasuredRun(p, row, ordinal, mutate) {
   Object.assign(record, measureExecutionLaunchRow(row));
 }
 
+for (const [name, mutate] of [
+  ['blocker', body => { body.blockers.push({kind: 'source-changed'}); }],
+  ['stage gate', body => { body.stageContinueRequired = true; }],
+  ['clarification gate', body => { body.pendingClarification = {unanswered: true}; }],
+]) {
+  test(`initial approval rejects a retained ${name}`, () => {
+    const p = packet();
+    mutateMeasuredRun(p, p.approvalExecuting.runAfter, 0, mutate);
+    assert.throws(() => validateResearchExecutionLaunch(p), /initial approval requires an executing run with clear gates/);
+  });
+}
+
 for (const [phase, ordinal, select] of [
   ['allocation', 3, p => p.phase2Allocation.intent.runAfter],
   ['spawn', 6, p => p.phase4SpawnRunning.intent.runAfter],

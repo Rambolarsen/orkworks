@@ -118,7 +118,7 @@ export function validateResearchExecutionLaunch(p) {
 
   // 0. Exact approval -> positive `executing` state + same-plan reapproval
   const ae = p.approvalExecuting;
-  assert.equal(ae.runAfter.value.body.state, 'executing', 'positive executing writer on approval');
+  validateExecutingGates(ae.runAfter, 'initial approval');
   assert.equal(ae.runAfter.value.body.runVersion, 52);
   same(ae.runAfter.value.body.currentPlan, execPlanRef);
   assert.equal(ae.runAfter.value.body.pendingPlan, null);

@@ -53,7 +53,7 @@ publisher, credential validator, or runtime implementation. Gate 2 remains
   wrapper/joint-job width cap, pool attribution (`research_preparation_authorizations`
   in `child-source-retained-bytes`), and supplied-fact oracle helper.
 - [Tests](research-execution-launch-components.test.mjs) regenerate exact
-  UTF-8/LF JSON bytes, check validator non-mutation, exercise 131 semantic
+  UTF-8/LF JSON bytes, check validator non-mutation, exercise 134 semantic
   mutation denials, enforce the 1 MiB ordinary joint-job and 4 KiB runtime
   caps, and verify the supplied-fact reservation, allocation, precedence,
   ordinary-end, and resume-classification oracles.
@@ -69,7 +69,8 @@ publisher, credential validator, or runtime implementation. Gate 2 remains
   checks. Control snapshots match the retained task, plan, run and child.
   Directory observations match the allocation, and preparation carries one
   zero-balance row for each required assignment resource.
-  Allocation and spawn intents require an executing run with all gates clear.
+  Initial approval and same-plan reapproval produce an executing run with
+  all gates clear. Allocation and spawn intents require the same conditions.
   Nonterminal interruptions retain the exact task blocker, and the allocated
   root and repository binding match the approved group path and retained repository. The preparation permit, workspace, and
   storage epoch agree with their corresponding retained records. Preparation
@@ -125,7 +126,7 @@ native/model probe, adapter, or product code is supplied.
 
 ## Verification and measurements
 
-Node `node --test` runs this packet's 136 regressions alongside all prior
+Node `node --test` runs this packet's 139 regressions alongside all prior
 documentation validation packets through `pnpm --dir docs docs:check` and
 `pnpm --dir docs docs:build`. Generator-derived measurements record exact
 canonical key plus committed-value projections (excluding outer `lastCommit`)
