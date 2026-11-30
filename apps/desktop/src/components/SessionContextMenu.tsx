@@ -22,22 +22,40 @@ const actionIcons = {
   resume: Play,
 };
 
+function sessionMenuActions(session: SessionInfo) {
+  const actions: Array<{ action: SessionAction | "resume"; label: string }> = [];
+  const state = session.sessionState;
+  switch (state) {
+    case "active":
+      actions.push({ action: "close", label: "Close" }, { action: "archive", label: "Archive (close first)" });
+      break;
+    case "closed":
+      if (session.managedWorktree?.cleanupStatus !== "removed" && resumeChoices(session).some(choice => !choice.unavailable)) {
+        actions.push({ action: "resume", label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" });
+      }
+      actions.push({ action: "archive", label: "Archive" });
+      break;
+    case "archived":
+      actions.push({ action: "restore", label: "Restore to Closed" });
+      break;
+    default:
+      return actions;
+  }
+
+  actions.push(
+    session.favorited ? { action: "unfavorite", label: "Unfavorite" } : { action: "favorite", label: "Favorite" },
+    { action: "delete", label: state === "active" ? "Delete… (close first)" : "Delete…" },
+  );
+  return actions;
+}
+
 export default function SessionContextMenu({ anchor, disabled, onDismiss, onAction }: Props) {
   const restoreWarningId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: anchor.x, top: anchor.y });
   const session = anchor.session;
   const state = session.sessionState;
-  const favoriteItem: { action: SessionAction; label: string } = session.favorited
-    ? { action: "unfavorite", label: "Unfavorite" }
-    : { action: "favorite", label: "Favorite" };
-  const actions: Array<{ action: SessionAction | "resume"; label: string }> = state === "active"
-    ? [{ action: "close", label: "Close" }, { action: "archive", label: "Archive (close first)" }, favoriteItem, { action: "delete", label: "Delete… (close first)" }]
-    : state === "archived"
-      ? [{ action: "restore", label: "Restore to Closed" }, favoriteItem, { action: "delete", label: "Delete…" }]
-      : state === "closed"
-        ? [...(session.managedWorktree?.cleanupStatus !== "removed" && resumeChoices(session).some(choice => !choice.unavailable) ? [{ action: "resume" as const, label: session.resumeStrategy === "exact" ? "Resume" : "Resume options…" }] : []), { action: "archive", label: "Archive" }, favoriteItem, { action: "delete", label: "Delete…" }]
-        : [];
+  const actions = sessionMenuActions(session);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
