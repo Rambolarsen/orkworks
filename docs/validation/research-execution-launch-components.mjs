@@ -291,7 +291,16 @@ export function validateResearchExecutionLaunch(p) {
   exact(authVal, 'body digest lastCommit');
   same(p3.authorizationRow.key, idP);
   assert.equal(authVal.digest, digest('orkworks.research-preparation-authorization.v1', authVal.body));
-  const intent = authVal.body.intent;
+  exact(authVal.body, 'schemaVersion permit intent');
+  assert.equal(authVal.body.schemaVersion, 1);
+  const {permit, intent} = authVal.body;
+  exact(permit, 'sidecarGeneration sequence');
+  assert.equal(permit.sidecarGeneration, parentRef.sidecarGeneration, 'preparation permit parent generation');
+  assert.match(permit.sequence, /^[1-9][0-9]{0,19}$/, 'preparation permit positive canonical sequence');
+  assert(BigInt(permit.sequence) <= 18446744073709551615n, 'preparation permit sequence range');
+  assert.equal(intent.workspaceId, idP.workspaceId, 'preparation workspace matches the retained assignment');
+  same([intent.expectedCommit.storageEpoch, authVal.lastCommit.storageEpoch],
+    [intent.storageEpoch, intent.storageEpoch], 'preparation captured storage epoch');
   exact(
     intent,
     'workspaceId storageEpoch admissionEpoch expectedCommit ordinary assignmentIdentity ' +

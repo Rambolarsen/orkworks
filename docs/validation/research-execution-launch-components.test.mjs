@@ -497,6 +497,21 @@ test('allocation rejects a rehashed root outside the approved group path', () =>
   assert.throws(() => validateResearchExecutionLaunch(p), /allocated worktree approved group path/);
 });
 
+for (const [name, mutate] of [
+  ['permit generation', body => { body.permit.sidecarGeneration = '0'.repeat(64); }],
+  ['permit sequence', body => { body.permit.sequence = '0'; }],
+  ['workspace', body => { body.intent.workspaceId = 'workspace-9'; }],
+  ['captured storage epoch', body => { body.intent.expectedCommit.storageEpoch = '0'.repeat(64); }],
+]) {
+  test(`preparation rejects inconsistent rehashed ${name}`, () => {
+    const p = packet();
+    const {value} = p.phase3AttachmentPreparation.authorizationRow;
+    mutate(value.body);
+    value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(value.body));
+    assert.throws(() => validateResearchExecutionLaunch(p), /preparation (permit|workspace|captured storage epoch)/);
+  });
+}
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;
