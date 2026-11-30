@@ -1702,8 +1702,10 @@ impl SessionApplication {
             timestamp,
             None,
         )
+        .expect("the test observation has no attempt to supersede")
     }
 
+    /// Returns None when the output attempt or capture has been superseded.
     pub(crate) fn persist_peon_observation(
         &self,
         context: &AttemptContextView,
@@ -1712,7 +1714,7 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         self.persist_peon_observation_inner(
             context.session_id(),
             inference,
@@ -1731,7 +1733,7 @@ impl SessionApplication {
         history_summary: Option<&str>,
         timestamp: &str,
         output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         let result = self.persist_peon_observation_inner_locked(
             session_id,
             inference,
@@ -1739,7 +1741,7 @@ impl SessionApplication {
             history_summary,
             timestamp,
             output_attempt,
-        );
+        )?;
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1751,7 +1753,7 @@ impl SessionApplication {
         if authority.reset_commit_pending(session_id) && !clear_pending {
             self.commit_prompt_identity_reset(session_id);
         }
-        result
+        Some(result)
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1762,17 +1764,17 @@ impl SessionApplication {
         history_summary: Option<&str>,
         timestamp: &str,
         output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         let label_epochs = self.state.peon.label_epochs.read().unwrap();
         let captured_label_epoch = label_epochs.get(session_id).copied().unwrap_or(0);
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path: None,
-            };
+            });
         };
         let workspace_path = Some(workspace.path.clone());
 
@@ -1791,12 +1793,7 @@ impl SessionApplication {
                     )
             })
         }) {
-            return PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path: None,
-            };
+            return None;
         }
 
         if let Some(handle) = sessions_guard
@@ -1814,12 +1811,12 @@ impl SessionApplication {
                         | metadata::AttentionMergeResult::Ignored
                 )
             {
-                return PeonInferencePersistenceResult {
+                return Some(PeonInferencePersistenceResult {
                     inference_persisted: false,
                     permanent_hold: false,
                     label_update: None,
                     workspace_path,
-                };
+                });
             }
             handle.runtime.prompt_tuple_clear_pending = false;
         }
@@ -1887,12 +1884,12 @@ impl SessionApplication {
         }
 
         let Some(inference) = inference else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path,
-            };
+            });
         };
 
         // The merge enforces the source-priority ladder itself (issue #400);
@@ -1918,7 +1915,7 @@ impl SessionApplication {
                 attention_policy,
             );
 
-        match merge_result {
+        Some(match merge_result {
             Ok((metadata::PeonMergeOutcome::Applied, attention_written)) => {
                 if let (Some(handle), Some(stored)) = (
                     sessions_guard.get_mut(session_id),
@@ -1960,7 +1957,7 @@ impl SessionApplication {
                     workspace_path,
                 }
             }
-        }
+        })
     }
 
     fn hook_attention_policy(

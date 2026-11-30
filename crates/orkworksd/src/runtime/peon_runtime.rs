@@ -663,7 +663,13 @@ fn apply_output_label_update(context: &AttemptContextView, label_update: (String
 }
 
 pub(crate) async fn peon_loop(state: Arc<AppState>) {
-    peon_loop_until(state, std::future::pending::<()>()).await;
+    peon_loop_until(
+        state,
+        std::future::pending::<()>(),
+        #[cfg(test)]
+        |_, _| {},
+    )
+    .await;
 }
 
 async fn shutdown_inference_tasks(
@@ -683,9 +689,13 @@ async fn shutdown_inference_tasks(
 
 #[cfg(test)]
 async fn peon_loop_for_test(state: Arc<AppState>, shutdown: tokio::sync::oneshot::Receiver<()>) {
-    peon_loop_until(state, async {
-        let _ = shutdown.await;
-    })
+    peon_loop_until(
+        state,
+        async {
+            let _ = shutdown.await;
+        },
+        |_, _| {},
+    )
     .await;
 }
 
@@ -990,8 +1000,11 @@ fn prepare_idle_candidates(
     silent_ids
 }
 
-async fn peon_loop_until<F>(state: Arc<AppState>, shutdown: F)
-where
+async fn peon_loop_until<F>(
+    state: Arc<AppState>,
+    shutdown: F,
+    #[cfg(test)] before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
+) where
     F: std::future::Future<Output = ()> + Send,
 {
     let interval = state.peon.config.interval_secs;
@@ -1033,6 +1046,8 @@ where
                 .as_ref()
                 .map(|h| vec![format!("[User input]: {}", h.text)])
                 .unwrap_or_else(|| peon::rejoin_hard_wrapped_lines(&output_snapshot, output_cols));
+            #[cfg(test)]
+            let before_output_persist = before_output_persist.clone();
             inference_tasks.spawn(async move {
                 if !attempt_context.is_current() {
                     return;
@@ -1192,7 +1207,9 @@ where
                     let history_summary = inference.as_ref().and_then(|inf| {
                         peon::work_history_summary(&output_snapshot, inf.summary.as_deref())
                     });
-                    let persistence =
+                    #[cfg(test)]
+                    before_output_persist(&state_clone, &id);
+                    let Some(persistence) =
                         crate::session_application::SessionApplication::new(state_clone.clone())
                             .persist_peon_observation(
                                 &post_context,
@@ -1201,7 +1218,10 @@ where
                                 provider_result.observation.as_ref(),
                                 history_summary.as_deref(),
                                 &now_iso,
-                            );
+                            )
+                    else {
+                        return;
+                    };
                     if !post_context.is_current() {
                         return;
                     }
@@ -2024,13 +2044,9 @@ mod tests {
         }
     }
 
-    fn output_attempt_fixture(
-        path: &std::path::Path,
-        session_id: &str,
-    ) -> (Arc<AppState>, AttemptContext) {
-        let state = crate::test_support::test_app_state_with_workspace(path);
+    fn output_session_fixture(path: &std::path::Path, session_id: &str) -> Arc<AppState> {
+        let state = test_app_state_with_workspace(path);
         let runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
-        let runtime_identity = runtime.identity();
         let (kill_tx, _) = tokio::sync::watch::channel(false);
         state.sessions.lock().unwrap().insert(
             session_id.to_string(),
@@ -2068,6 +2084,17 @@ mod tests {
                 "now",
                 "now",
             ));
+        state
+    }
+
+    fn output_attempt_fixture(
+        path: &std::path::Path,
+        session_id: &str,
+    ) -> (Arc<AppState>, AttemptContext) {
+        let state = output_session_fixture(path, session_id);
+        let runtime_identity = state.sessions.lock().unwrap()[session_id]
+            .runtime
+            .identity();
         state
             .peon
             .in_flight
@@ -2153,7 +2180,7 @@ mod tests {
             Some("Pre-input output"),
             "2026-11-30T10:00:00Z",
         );
-        assert!(!stale.inference_persisted);
+        assert!(stale.is_none());
         assert_eq!(stored_summary(), None);
         assert!(state.sessions.lock().unwrap()[session_id]
             .info
@@ -2173,14 +2200,16 @@ mod tests {
             .begin_attempt(session_id, runtime_identity)
             .expect("fresh output attempt should start");
         let fresh_context = attempt_context(state.clone(), session_id, &fresh_attempt);
-        let fresh = application.persist_peon_observation(
-            &fresh_context.view(),
-            &fresh_capture,
-            inference.as_ref(),
-            None,
-            Some("Post-input output"),
-            "2026-11-30T10:00:01Z",
-        );
+        let fresh = application
+            .persist_peon_observation(
+                &fresh_context.view(),
+                &fresh_capture,
+                inference.as_ref(),
+                None,
+                Some("Post-input output"),
+                "2026-11-30T10:00:01Z",
+            )
+            .expect("fresh output should be admitted");
         assert!(fresh.inference_persisted);
         assert_eq!(stored_summary().as_deref(), Some("Post-input output"));
         assert_eq!(
@@ -2193,6 +2222,107 @@ mod tests {
         let history = application.get_summary_log(session_id);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].summary, "Post-input output");
+    }
+
+    #[tokio::test]
+    async fn superseded_output_leaves_peon_scheduling_intact() {
+        use crate::runtime::observed_status::{mark_committed_input_working, CommittedInput};
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let id = "superseded-output-scheduling";
+        let mut state = output_session_fixture(dir.path(), id);
+        let mutable = Arc::get_mut(&mut state).unwrap();
+        mutable.peon.config.interval_secs = 1;
+        mutable.providers = providers::ProviderManager::for_tests(
+            providers::ProviderSettingsPayload {
+                providers: vec![providers::ProviderSettingsEntry {
+                    id: "ollama".into(),
+                    enabled: true,
+                    fallback_order: 0,
+                    model: None,
+                    default_state: providers::ProviderCapacityState::Healthy,
+                    override_state: None,
+                }],
+                ..Default::default()
+            },
+            vec![providers::FakeProvider::new("ollama")
+                .stdout(r#"{"status":"working","summary":"Old output","confidence":0.9}"#)],
+        );
+        mutable
+            .providers
+            .mark_applied_for_tests("ollama", Some("test-model"));
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .output_buffer
+            .push("Finished the previous task".into());
+        state
+            .peon
+            .last_output
+            .write()
+            .unwrap()
+            .insert(id.into(), Instant::now() - Duration::from_secs(2));
+        state
+            .peon
+            .last_inference
+            .write()
+            .unwrap()
+            .insert(id.into(), "previous inference".into());
+
+        let new_output_at = Instant::now() + Duration::from_secs(60);
+        let staged = Arc::new(AtomicBool::new(false));
+        let staged_input = staged.clone();
+        let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(peon_loop_until(
+            state.clone(),
+            async {
+                let _ = shutdown_rx.await;
+            },
+            move |state, session_id| {
+                let revision = state.sessions.lock().unwrap()[session_id]
+                    .output_buffer
+                    .revision();
+                mark_committed_input_working(
+                    state,
+                    session_id,
+                    CommittedInput {
+                        output_boundary: Some(revision),
+                        line_completed: true,
+                        printable_keystroke: false,
+                        mouse_button_event: false,
+                    },
+                );
+                state
+                    .peon
+                    .last_output
+                    .write()
+                    .unwrap()
+                    .insert(session_id.into(), new_output_at);
+                staged_input.store(true, Ordering::SeqCst);
+            },
+        ));
+        let finished = tokio::time::timeout(Duration::from_secs(5), async {
+            while !staged.load(Ordering::SeqCst)
+                || state.peon.in_flight.read().unwrap().contains(id)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        stop_test_peon_loop(task, shutdown).await;
+        finished.expect("the captured result should reach the write boundary and finish");
+
+        assert_eq!(
+            state.peon.last_inference.read().unwrap()[id],
+            "previous inference"
+        );
+        assert_eq!(state.peon.last_output.read().unwrap()[id], new_output_at);
     }
 
     #[test]
@@ -2210,7 +2340,8 @@ mod tests {
                 None,
                 Some("Old inferred topic"),
                 "later",
-            );
+            )
+            .expect("current output should be admitted");
         let label_update = persistence
             .label_update
             .expect("output inference should return a label update");
@@ -2765,7 +2896,7 @@ mod tests {
             Some("cancelled attempt summary"),
             "later",
         );
-        assert!(!persisted.inference_persisted);
+        assert!(persisted.is_none());
         metadata = state
             .workspace
             .lock()
@@ -3008,18 +3139,16 @@ mod tests {
             crate::session_types::PeonSchedulerState::InFlight
         );
         let application = crate::session_application::SessionApplication::new(state.clone());
-        assert!(
-            !application
-                .persist_peon_observation(
-                    &old_context.view(),
-                    &test_output_capture(&new_attempt.runtime_identity),
-                    result.inference.as_ref(),
-                    None,
-                    None,
-                    "later",
-                )
-                .inference_persisted
-        );
+        assert!(application
+            .persist_peon_observation(
+                &old_context.view(),
+                &test_output_capture(&new_attempt.runtime_identity),
+                result.inference.as_ref(),
+                None,
+                None,
+                "later",
+            )
+            .is_none());
         state
             .workspace
             .lock()
