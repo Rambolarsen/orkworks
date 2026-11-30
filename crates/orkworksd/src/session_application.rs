@@ -2302,34 +2302,59 @@ impl SessionApplication {
         id: &str,
         label_line: &str,
         label_worthy: bool,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
     ) -> bool {
         let mut seeded_label = false;
+        let mut summary_cleared = false;
         let workspace_guard = self.state.workspace.lock().unwrap();
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
         if let Some(workspace) = workspace_guard.as_ref() {
-            let saved = workspace
-                .metadata
-                .mutate_session(id, WriteScope::NONE, |metadata| {
-                    if label_worthy
-                        && (is_placeholder_label(&metadata.label, id)
-                            || metadata.label_from_initial_prompt)
-                        && metadata.label_source.accepts_peon()
-                    {
-                        metadata.label = label_line.to_string();
-                        metadata.label_source = metadata::LabelSource::TerminalInput;
-                        metadata.label_from_initial_prompt = false;
-                        metadata.label_context_refined = false;
-                        seeded_label = true;
+            let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
+                summary_cleared = workspace
+                    .metadata
+                    .clear_summary_at_position(metadata, expected_summary);
+                if label_worthy
+                    && (is_placeholder_label(&metadata.label, id)
+                        || metadata.label_from_initial_prompt)
+                    && metadata.label_source.accepts_peon()
+                {
+                    metadata.label = label_line.to_string();
+                    metadata.label_source = metadata::LabelSource::TerminalInput;
+                    metadata.label_from_initial_prompt = false;
+                    metadata.label_context_refined = false;
+                    seeded_label = true;
+                }
+                metadata.last_user_input = Some(label_line.to_string());
+                Ok(Some(WriteScope {
+                    summary: summary_cleared,
+                    ..WriteScope::NONE
+                }))
+            });
+            let Ok(Some(saved)) = saved else {
+                return false;
+            };
+            if seeded_label || summary_cleared {
+                if let Some(handle) = summary_sessions
+                    .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+                    .get_mut(id)
+                {
+                    if seeded_label {
+                        handle.info.label = saved.metadata.label.clone();
                     }
-                    metadata.last_user_input = Some(label_line.to_string());
-                    Ok(())
-                });
-            if saved.is_err() {
-                seeded_label = false;
-            }
-        }
-        if seeded_label {
-            if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-                handle.info.label = label_line.to_string();
+                    if summary_cleared {
+                        crate::runtime::observed_status::mirror_current_summary(
+                            &mut handle.info,
+                            &saved.metadata,
+                        );
+                    }
+                }
             }
         }
         seeded_label
@@ -2737,7 +2762,11 @@ impl SessionApplication {
     /// a harness-declared reset command. The label epoch write guard spans the
     /// epoch bump, queued-work clearing, and both label projections so an
     /// older refinement cannot restore the previous conversation's label.
-    pub(crate) fn reset_session_topic(&self, id: &str) -> bool {
+    pub(crate) fn reset_session_topic(
+        &self,
+        id: &str,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
+    ) -> bool {
         let mut placeholder = crate::session_types::placeholder_label(id);
         let harness_identity = self
             .state
@@ -2770,29 +2799,50 @@ impl SessionApplication {
         self.state.peon.label_hint.write().unwrap().remove(id);
         self.state.peon.label_pending.write().unwrap().remove(id);
 
-        {
-            let ws_guard = self.state.workspace.lock().unwrap();
-            if let Some(ref ws) = *ws_guard {
-                if let Err(error) = ws.metadata.mutate_session(id, WriteScope::NONE, |meta| {
-                    if meta.label_source == metadata::LabelSource::User {
-                        placeholder = meta.label.clone();
-                        return Ok(());
-                    }
+        let ws_guard = self.state.workspace.lock().unwrap();
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
+        let mut cleared_summary = None;
+        if let Some(ref ws) = *ws_guard {
+            let mut summary_cleared = false;
+            match ws.metadata.mutate_session_decided(id, |meta| {
+                summary_cleared = ws
+                    .metadata
+                    .clear_summary_at_position(meta, expected_summary);
+                if meta.label_source == metadata::LabelSource::User {
+                    placeholder = meta.label.clone();
+                } else {
                     meta.label = placeholder.clone();
                     meta.label_source = metadata::LabelSource::Placeholder;
                     meta.label_from_initial_prompt = false;
                     meta.label_context_refined = false;
-                    Ok(())
-                }) {
-                    if !matches!(error, SessionTransactionError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound)
-                    {
-                        return false;
-                    }
                 }
+                Ok(Some(WriteScope {
+                    summary: summary_cleared,
+                    ..WriteScope::NONE
+                }))
+            }) {
+                Ok(Some(saved)) if summary_cleared => cleared_summary = Some(saved.metadata),
+                Err(SessionTransactionError::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+                Ok(_) => {}
             }
         }
-        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
+        if let Some(handle) = summary_sessions
+            .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+            .get_mut(id)
+        {
             handle.info.label = placeholder;
+            if let Some(saved) = cleared_summary {
+                crate::runtime::observed_status::mirror_current_summary(&mut handle.info, &saved);
+            }
         }
 
         true
@@ -11832,7 +11882,7 @@ mod tests {
             .unwrap(),
             metadata::HarnessSessionMergeResult::Accepted
         );
-        assert!(app.reset_session_topic(id));
+        assert!(app.reset_session_topic(id, None));
 
         let stored_id = state
             .workspace
@@ -16161,7 +16211,8 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             !SessionApplication::new(state.clone()).record_user_input_topic(
                 id,
                 "A new topic",
-                true
+                true,
+                None
             )
         );
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16558,7 +16609,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .write_session(&meta);
             crate::codex_session_store::block_native_label_refresh(&id, "previous-native");
 
-            assert!(SessionApplication::new(state).reset_session_topic(&id));
+            assert!(SessionApplication::new(state).reset_session_topic(&id, None));
             assert_eq!(
                 crate::codex_session_store::native_label_refresh_is_blocked(&id, "previous-native"),
                 keeps_previous,
@@ -16615,7 +16666,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         );
         state.peon.label_pending.write().unwrap().insert(id.into());
 
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(id, None));
 
         let placeholder = crate::session_types::placeholder_label(id);
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16665,7 +16716,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write()
             .unwrap()
             .insert(metadata_only_id.into(), 2);
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id, None));
         assert_eq!(
             state
                 .workspace
@@ -16696,7 +16747,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .unwrap()
             .insert(live_only_id.into(), 7);
         crate::codex_session_store::block_native_label_refresh(live_only_id, "retained-native");
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id, None));
         assert!(crate::codex_session_store::native_label_refresh_is_blocked(
             live_only_id,
             "retained-native",
@@ -17238,8 +17289,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&metadata);
 
-        let queued =
-            SessionApplication::new(state.clone()).record_user_input_topic(id, "follow up", false);
+        let queued = SessionApplication::new(state.clone()).record_user_input_topic(
+            id,
+            "follow up",
+            false,
+            None,
+        );
 
         assert!(!queued);
         let stored = state
@@ -17288,6 +17343,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "add retry logic",
                 true,
+                None
             )
         );
         assert_eq!(
@@ -17299,6 +17355,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "replace topic",
                 true,
+                None
             )
         );
         let stored = state
@@ -17323,6 +17380,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             "missing-input-topic",
             "describe work",
             true,
+            None
         ));
     }
 

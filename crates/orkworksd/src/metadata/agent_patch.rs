@@ -271,6 +271,7 @@ impl AgentPatch {
                 .agent_metadata
                 .as_ref()
                 .is_some_and(|agent| agent.work_fields.is_some()),
+            summary: self.updates_summary(),
         }
     }
 
@@ -449,17 +450,9 @@ impl AgentPatch {
             }
             match &agent.summary {
                 FieldUpdate::Omitted => {}
-                FieldUpdate::Clear => {
-                    meta.summary = None;
-                    meta.provenance.summary_source = None;
-                    meta.provenance.summary_confidence = None;
-                    meta.provenance.summary_observed_at = None;
-                }
+                FieldUpdate::Clear => meta.clear_current_summary(),
                 FieldUpdate::Set(value) => {
-                    meta.summary = Some(value.clone());
-                    meta.provenance.summary_source = Some("agent".into());
-                    meta.provenance.summary_confidence = Some(1.0);
-                    meta.provenance.summary_observed_at = Some(iso_now());
+                    meta.replace_current_summary(value, "agent", 1.0, &iso_now())
                 }
             }
             match &agent.plan_path {

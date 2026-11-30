@@ -54,25 +54,31 @@ pub(crate) struct RevisionedSession {
 pub(crate) struct WriteScope {
     pub(crate) attention: bool,
     pub(crate) work: bool,
+    #[serde(skip)]
+    pub(crate) summary: bool,
 }
 
 impl WriteScope {
     pub(crate) const ALL: Self = Self {
         attention: true,
         work: true,
+        summary: true,
     };
     pub(crate) const ATTENTION: Self = Self {
         attention: true,
         work: false,
+        summary: false,
     };
     #[cfg(test)]
     pub(crate) const WORK: Self = Self {
         attention: false,
         work: true,
+        summary: false,
     };
     pub(crate) const NONE: Self = Self {
         attention: false,
         work: false,
+        summary: false,
     };
 }
 
@@ -275,20 +281,19 @@ impl MetadataStore {
     /// Stage the record, run a required side effect under the same session
     /// lane, then publish. A side-effect failure leaves the original record,
     /// revision, clocks, and attention ownership intact.
-    pub(crate) fn mutate_session_optional_before_replace(
+    pub(crate) fn mutate_session_decided_before_replace(
         &self,
         id: &str,
-        scope: WriteScope,
-        mutate: impl FnOnce(&mut SessionMetadata) -> io::Result<bool>,
+        mutate: impl FnOnce(&mut SessionMetadata) -> io::Result<Option<WriteScope>>,
         before_replace: impl FnOnce(&SessionMetadata) -> io::Result<()>,
     ) -> Result<Option<RevisionedSession>, SessionTransactionError> {
         self.with_session_write_lock(id, || {
             let mut record = self
                 .try_read_revisioned_session(id)?
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "session record missing"))?;
-            if !mutate(&mut record.metadata)? {
+            let Some(scope) = mutate(&mut record.metadata)? else {
                 return Ok(None);
-            }
+            };
             let next_revision = record.revision.next()?;
             self.commit_session_record_with_revision_before_replace(
                 id,
@@ -405,6 +410,9 @@ impl MetadataStore {
         super::atomic_write::publish(staged, &path, || {
             if scope.attention {
                 let _ = self.accept_session_write(id);
+            }
+            if scope.summary {
+                self.accept_summary_write(id);
             }
         })?;
         Ok(())

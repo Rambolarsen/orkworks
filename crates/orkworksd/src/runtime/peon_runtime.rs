@@ -2355,7 +2355,7 @@ mod tests {
             .expect("output inference should return a label update");
 
         crate::session_application::SessionApplication::new(state.clone())
-            .reset_session_topic(session_id);
+            .reset_session_topic(session_id, None);
         apply_output_label_update(&context.view(), label_update);
 
         let placeholder = crate::session_types::placeholder_label(session_id);
@@ -2446,7 +2446,7 @@ mod tests {
 
         assert!(
             crate::session_application::SessionApplication::new(state.clone())
-                .record_user_input_topic(session_id, "fix the child-specific task", true)
+                .record_user_input_topic(session_id, "fix the child-specific task", true, None)
         );
         assert!(
             !crate::session_application::SessionApplication::new(state.clone())
