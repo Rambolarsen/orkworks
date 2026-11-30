@@ -52,6 +52,19 @@ test("nextAutoArchiveCountdownRefreshMs aligns to hour and minute boundaries", (
   assert.equal(nextAutoArchiveCountdownRefreshMs(null, now), null);
 });
 
+test("notification keys only identify current eligible archive warnings", () => {
+  const warning = {
+    warnedAt: "2026-11-26T00:00:00Z",
+    scheduledAt: "2026-11-27T00:00:00Z",
+  };
+  const session = activeSession("session", { autoArchiveWarning: warning });
+  assert.equal(autoArchiveWarningKey(session), "session:2026-11-26T00:00:00Z");
+  assert.equal(autoArchiveWarningKey({ ...session, favorited: true }), null);
+  assert.equal(autoArchiveWarningKey({ ...session, sessionState: "closed" }), null);
+  assert.equal(autoArchiveWarningKey({ ...session, sessionState: undefined }), null);
+  assert.equal(autoArchiveWarningKey({ ...session, autoArchiveWarning: undefined }), null);
+});
+
 test("collectNewAutoArchiveWarnings deduplicates per (scope, sessionId, warnedAt) cycle", () => {
   const s1 = activeSession("s1", {
     autoArchiveWarning: {
