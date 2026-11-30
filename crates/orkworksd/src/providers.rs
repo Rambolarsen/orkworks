@@ -6218,13 +6218,9 @@ exit 17
     #[cfg(unix)]
     #[test]
     fn codex_app_server_discovery_performs_handshake_and_returns_capabilities() {
-        use crate::test_support::make_test_executable;
-
         let dir = tempfile::tempdir().unwrap();
         let command = dir.path().join("codex");
-        std::fs::write(
-            &command,
-            r#"#!/usr/bin/env python3
+        let script = r#"#!/usr/bin/env python3
 import json
 import select
 import sys
@@ -6241,10 +6237,22 @@ for line in sys.stdin:
         print('{"id":2,"result":{"data":[{"id":"gpt-live","displayName":"GPT Live","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"high"}]}}', flush=True)
         break
 "#
-            .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION")),
-        )
-        .unwrap();
-        make_test_executable(&command);
+        .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION"));
+        // A concurrent test fork can inherit a writable descriptor opened by
+        // this process and make the fixture executable busy on Linux. Write
+        // the script in a child and wait for it to close the descriptor.
+        let setup = Command::new("python3")
+            .arg("-c")
+            .arg(
+                "from pathlib import Path\nfrom sys import argv\npath = Path(argv[1])\n\
+                 path.write_text(argv[2], encoding='utf-8')\npath.chmod(0o700)",
+            )
+            .arg(&command)
+            .arg(script)
+            .status()
+            .expect("run the Codex discovery fixture installer");
+        assert!(setup.success(), "fixture installer exited with {setup}");
+
         let manager = ProviderManager::for_tests_with_registry(
             vec![ProviderDefinition {
                 id: "codex".into(),
