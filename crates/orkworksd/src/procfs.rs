@@ -1,6 +1,11 @@
 use std::collections::HashMap;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CWD_PROBE_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Resolves the current working directory of every given pid in one
 /// `sysinfo` scan, cross-platform (Linux/macOS/Windows) — so a poll covering
 /// N sessions costs one OS process-table probe rather than N. Pids that are
@@ -9,6 +14,15 @@ pub fn live_cwds(pids: &[u32]) -> HashMap<u32, String> {
     if pids.is_empty() {
         return HashMap::new();
     }
+    #[cfg(test)]
+    CWD_PROBE_COUNTS.with(|counts| {
+        let (batches, singles) = counts.get();
+        counts.set(if pids.len() == 1 {
+            (batches, singles + 1)
+        } else {
+            (batches + 1, singles)
+        });
+    });
     let targets: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
     let mut system = System::new();
     // `cwd` isn't collected by default; opt in explicitly rather than paying
