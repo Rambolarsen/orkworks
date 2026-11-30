@@ -33,13 +33,16 @@ Native execution requires separate approval of that complete packet.
 - [ ] Pin the published SDK and matching Windows native package to
   `@microsoft/copilot-sdk@2.0.4` and `@microsoft/copilot-sdk-win32-x64@2.0.4`.
   Verify the registry integrity values in #2443 against the packages actually
-  staged, then hash the resolved runtime executable and record the dependency
-  lock. Match the portable CLI archive `copilot-win32-x64.zip` from release
+  staged and record the dependency lock. The pinned SDK resolver checks both
+  the Windows wrapper `copilot-runtime.exe` and its adjacent `runtime.node`.
+  Hash both from the launch path.
+  Match the portable CLI archive `copilot-win32-x64.zip` from release
   `v1.0.117` to asset ID `800522544` and SHA-256
   `57a7101fb6d7e3fc43b34f35c58a527c2a42762fb493a75630a17a47c3f115e7`.
   Hash the extracted CLI executable separately. Retain the exact launch
   arguments, environment allowlist, provider settings, and source digests.
   [Pinned SDK reference](https://github.com/microsoft/copilot-sdk/blob/b37e9a311f9fb6a7c31a568af13369ea059aa3e9/nodejs/README.md)
+  · [Pinned runtime resolver](https://github.com/microsoft/copilot-sdk/blob/b37e9a311f9fb6a7c31a568af13369ea059aa3e9/nodejs/src/runtimeArtifacts.ts)
   · [Portable CLI release](https://github.com/github/copilot-cli/releases/tag/v1.0.117)
 - [ ] Select the same explicit model ID and `wireApi: completions` for the
   OpenAI-compatible loopback endpoint in both arms. For the SDK, disable its
