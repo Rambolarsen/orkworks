@@ -604,6 +604,11 @@ mode to the live runtime and sends it on its initial replay marker. The
 [launch-color ADR](../adr/0127-runtime-terminal-launch-color.md) records the
 protocol and its empty production qualification list.
 
+[ADR 0128](../adr/0128-live-pty-color-reply-ownership.md) accepts a separate
+managed OSC color-reply path. The live PTY driver owns replies and the
+renderer suppresses its own foreground and background replies for the same
+runtime. Implementation and production qualification are pending.
+
 ### API access
 
 Every route except `GET /health` requires a credential

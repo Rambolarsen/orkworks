@@ -11,7 +11,9 @@ status: draft
 [Issue #2348](https://github.com/Rambolarsen/orkworks/issues/2348) follows the
 [appearance settings change](https://github.com/Rambolarsen/orkworks/pull/2350).
 The launch-hint delivery is accepted under
-[ADR 0127](../../adr/0127-runtime-terminal-launch-color.md). The OSC delivery
+[ADR 0127](../../adr/0127-runtime-terminal-launch-color.md). The fixed OSC
+reply exception is accepted under
+[ADR 0128](../../adr/0128-live-pty-color-reply-ownership.md). OSC implementation
 and the first production qualification remain open.
 
 ## Evidence
@@ -116,12 +118,11 @@ carry-over, queued reply bytes and reply rate. Preserve all original output
 bytes, replay cursors and existing recovery behavior. Retain the current
 human-input gate.
 
-This proposal requires the owner to accept a narrow terminal-protocol reply
-exception to the [MVP input boundary](../../../specs/orkworks-mvp.md#control-boundary)
-before implementing sidecar replies. The exception covers only fixed-format
-responses to exact OSC 10/11 queries from the matching live PTY. It supplies
-no renderer-controlled input or command authority. Record the accepted
-protocol ownership decision in an ADR before the dependent code.
+The owner accepted the narrow terminal-protocol reply exception to the
+[MVP input boundary](../../../specs/orkworks-mvp.md#control-boundary).
+[ADR 0128](../../adr/0128-live-pty-color-reply-ownership.md) records the
+matching live PTY's authority, renderer suppression, and the conditions
+for dropping a reply. Production qualification remains empty.
 
 ## Qualification and acceptance
 

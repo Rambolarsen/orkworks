@@ -25,4 +25,8 @@ Applications that select their own truecolor scheme can render low-contrast text
 
 ## Consequences
 
-The process environment and its embedded terminal agree even when the desktop reconnects or changes its appearance. The empty production allowlist keeps the legacy launch and presentation path in service until actual readers qualify. [Live replay recovery](0121-live-terminal-output-recovery.md) and [listener access](0117-authenticated-sidecar-listener.md) retain their existing ownership. The draft's OSC reply path is awaiting its own decision.
+The process environment and its embedded terminal agree even when the desktop reconnects or changes its appearance. The empty production allowlist keeps the legacy launch and presentation path in service until actual readers qualify. [Live replay recovery](0121-live-terminal-output-recovery.md) and [listener access](0117-authenticated-sidecar-listener.md) retain their existing ownership.
+
+## Amendment on 2026-11-30
+
+[ADR 0128](0128-live-pty-color-reply-ownership.md) records the separate owner decision for managed OSC replies. The launch-hint contract and its qualification gate remain in effect.
