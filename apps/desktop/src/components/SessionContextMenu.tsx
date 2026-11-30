@@ -87,7 +87,7 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
         return;
       }
       if (event.key === "End") {
-        items[items.length - 1].focus();
+        items.at(-1)?.focus();
         return;
       }
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
