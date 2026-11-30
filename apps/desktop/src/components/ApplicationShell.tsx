@@ -10,6 +10,7 @@ import type {
   ShellCommandHandler,
   ShellDestination,
   ShellNavigationController,
+  PreviewState,
 } from "../shellNavigation";
 import type { ManagedWorktreeRemoveResult, PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, WorkflowRecommendation, WorkspaceInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
@@ -37,6 +38,7 @@ import SessionAppMenu from "./SessionAppMenu";
 import ResumeChooser from "./ResumeChooser";
 import GitChangesPanel from "./GitChangesPanel";
 import SessionDetailPanel from "./SessionDetailPanel";
+import DocumentPreview, { type PreviewReadingPosition } from "./DocumentPreview";
 import SessionTitleEditor from "./SessionTitleEditor";
 import TerminalPanel from "./TerminalPanel";
 import RecommendationsPanel from "./RecommendationsPanel";
@@ -140,6 +142,14 @@ export interface ShellReviewProps {
   onClose?: () => void;
 }
 
+export interface ShellDocumentPreviewProps {
+  state: PreviewState;
+  onOpen: (kind: PlanDocumentKind) => Promise<void>;
+  onRefresh: () => void;
+  onOpenReview: () => Promise<void>;
+  onClear: () => void;
+}
+
 export interface ShellComposerProps {
   content?: ReactNode;
   onCreate: () => void;
@@ -169,15 +179,16 @@ interface Props {
   sessions: ShellSessionsProps;
   navigation: ShellNavigationProps;
   review: ShellReviewProps;
+  preview: ShellDocumentPreviewProps;
   composer: ShellComposerProps;
   recommendations: ShellRecommendationsProps;
   preferences: ShellPreferencesProps;
 }
 
-const TITLES = { changes: "Changes", actions: "Actions", details: "Details", recommendations: "Recommendations", skills: "Skills" };
+const TITLES = { changes: "Changes", actions: "Actions", details: "Details", document: "Document", recommendations: "Recommendations", skills: "Skills" };
 
 export default function ApplicationShell(props: Props) {
-  const { workspace, sessions, navigation, review, composer, recommendations, preferences } = props;
+  const { workspace, sessions, navigation, review, preview, composer, recommendations, preferences } = props;
   const { backendStatus, generation: workspaceGeneration, isSwitching: isSwitchingWorkspace } = workspace;
   const { inspector, centralSurface, focusTarget } = navigation;
   const controller = navigation.controller;
@@ -193,6 +204,9 @@ export default function ApplicationShell(props: Props) {
   const invokerRef = useRef<HTMLElement | null>(null);
   const invokerSelectorRef = useRef<string | null>(null);
   const reviewInvoker = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
+  const documentInvokerSessionId = useRef<string | null>(null);
+  const previewReadingPosition = useRef<PreviewReadingPosition | null>(null);
+  useEffect(() => { previewReadingPosition.current = null; }, [workspaceGeneration, sessions.activeId]);
   const fallbackIntent = useRef(0);
   const creationReturn = useRef<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>(null);
   const roundTripRef = useRef<RoundTripState>(createRoundTripState());
@@ -253,7 +267,7 @@ export default function ApplicationShell(props: Props) {
   }, [sessions.onSelect, endRoundTrip]);
   const workspaceGenerationRef = useRef(workspaceGeneration);
   workspaceGenerationRef.current = workspaceGeneration;
-  const focusIntent = useRef<"composer" | "page" | "return" | "review-return" | "sessions" | TerminalFocusIntent | null>(null);
+  const focusIntent = useRef<"composer" | "page" | "return" | "review-return" | "document-return" | "terminal-heading" | "sessions" | TerminalFocusIntent | null>(null);
   const [width, setWidth] = useState(() => window.innerWidth);
   const [sessionsPage, setSessionsPage] = useState(false);
   const [toolbarResumeWarningOpen, setToolbarResumeWarningOpen] = useState(false);
@@ -328,7 +342,9 @@ export default function ApplicationShell(props: Props) {
     setSessionsPage(false);
     navigation.onInspect(null);
     if (changesPage) review.onClose?.();
-    requestFocus(changesPage ? "terminal" : "return");
+    requestFocus(inspector === "document"
+      ? documentInvokerSessionId.current === sessions.activeId ? "document-return" : "terminal-heading"
+      : changesPage ? "terminal" : "return");
   };
   const closeReviewPage = () => {
     endRoundTrip();
@@ -372,6 +388,8 @@ export default function ApplicationShell(props: Props) {
         if (!completed || !isNavigationCurrent(intent, generation)) return;
         setSessionsPage(false);
         navigation.onInspect(null);
+        preview.onClear();
+        previewReadingPosition.current = null;
         requestFocus("terminal");
       });
     } else if (command === "review") {
@@ -437,6 +455,13 @@ export default function ApplicationShell(props: Props) {
       }
     } else {
       if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(session)) return;
+      if (command === "document") {
+        if (!preview.state.target) return;
+        navigation.onInspect("document");
+        if (backendStatus === "connected") void preview.onRefresh();
+        requestFocus("page");
+        return;
+      }
       if (inspector === command && !reveal) { closePage(); return; }
       // Preserve the original invoker when changing utilities inside a temporary page.
       if (!inspector && !sessionsPage) captureInvoker(command);
@@ -579,12 +604,14 @@ export default function ApplicationShell(props: Props) {
     };
     if (intent === "composer" && showComposer) {
       root.querySelector<HTMLElement>("[data-shell-composer-focus]")?.focus({ preventScroll: true });
-    } else if ((intent === "return" || intent === "review-return") && returnTarget?.getClientRects().length) {
+    } else if ((intent === "return" || intent === "review-return" || intent === "document-return") && returnTarget?.getClientRects().length) {
       returnTarget.focus({ preventScroll: true });
       invokerRef.current = null;
       invokerSelectorRef.current = null;
     } else if (intent === "sessions") {
       (document.getElementById("sessions-list") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))?.focus({ preventScroll: true });
+    } else if (intent === "terminal-heading" || intent === "document-return") {
+      (root.querySelector<HTMLElement>("[data-shell-terminal-focus]") ?? root.querySelector<HTMLElement>(".shell-toolbar button"))?.focus({ preventScroll: true });
     } else if (intent === "terminal" || intent === "review-return" || typeof intent === "object") {
       if (typeof intent === "object" && intent.workspaceGeneration === workspaceGeneration && intent.resumeSessionId === session?.id) {
         // Compact Sessions replaces the toolbar. Activate Resume after Terminal is visible.
@@ -625,6 +652,11 @@ export default function ApplicationShell(props: Props) {
     if (reviewing) rootRef.current?.querySelector<HTMLElement>("[data-shell-review-heading]")?.focus({ preventScroll: true });
   }, [reviewing]);
   useLayoutEffect(() => {
+    if (inspector === "document" && (showInspector || temporaryUtility)) {
+      rootRef.current?.querySelector<HTMLElement>("[data-shell-page-heading]")?.focus({ preventScroll: true });
+    }
+  }, [inspector, preview.state.activation, showInspector, temporaryUtility]);
+  useLayoutEffect(() => {
     // Retry removes its focused button; recover focus without stealing it from an inspector.
     if (reviewing && !review.error && document.activeElement === document.body)
       rootRef.current?.querySelector<HTMLElement>("[data-shell-review-heading]")?.focus({ preventScroll: true });
@@ -645,6 +677,12 @@ export default function ApplicationShell(props: Props) {
 
   const renderUtility = () => {
     if (skillsPage) return <SkillsSettings currentWorkspacePath={isSwitchingWorkspace ? null : workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null} />;
+    if (inspector === "document") return <DocumentPreview preview={preview.state} position={previewReadingPosition}
+      onRefresh={preview.onRefresh} onOpenReview={() => {
+        captureInvoker("review");
+        reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
+        void preview.onOpenReview().catch(() => pushToast("error", "This document is no longer available for Review."));
+      }} />;
     if (inspector === "changes") return <GitChangesPanel
       key={`${workspaceGeneration}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}:${changesRestoreHandoff.attemptKey}`}
       session={sessions.items.find(s => s.id === sessions.activeId) ?? null}
@@ -667,6 +705,11 @@ export default function ApplicationShell(props: Props) {
         composer.onCancel?.();
         if (layout.inspectorPage) navigation.onInspect(null);
         review.onOpen(kind);
+      }} onPreviewPlan={kind => {
+        if (backendStatus !== "connected" || isSwitchingWorkspace) return;
+        captureInvoker("document");
+        documentInvokerSessionId.current = sessions.activeId;
+        void preview.onOpen(kind).catch(() => pushToast("error", "This document is unavailable."));
       }} onRequestPlanReview={review.onRequestPlanReview}
       resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume} onApplyDebugAttention={sessions.onApplyDebugAttention}
       actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
@@ -694,7 +737,13 @@ export default function ApplicationShell(props: Props) {
       focusedRecommendationId={recommendations.focusedId} />;
   };
   const utilityHeader = (temporary: boolean) => <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
-    <h2 data-shell-page-heading tabIndex={-1}>{inspector ? TITLES[inspector] : "Details"}</h2>
+    <h2 data-shell-page-heading tabIndex={-1}>{inspector === "document" && preview.state.target
+      ? `${preview.state.target.kind === "design" ? "Design" : preview.state.target.kind === "implementation" ? "Plan" : "Document"}: ${preview.state.target.title}`
+      : inspector ? TITLES[inspector] : "Details"}</h2>
+    {(inspector === "details" || inspector === "document") && <div className="shell-panel-modes" role="group" aria-label="Right panel content">
+      <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => runCommand("details", true)}>Details</button>
+      {preview.state.target && <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => runCommand("document", true)}>Document</button>}
+    </div>}
     {(inspector === "recommendations" || inspector === "actions") &&
       <span className="shell-utility-scope">Workspace: {workspace.info?.path ?? "No workspace"}</span>}
     {!temporary && <button type="button" data-shell-pin aria-pressed={!!preferences.value.inspectorPinned}
@@ -880,7 +929,10 @@ export default function ApplicationShell(props: Props) {
             );
           })()}
           <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={backendStatus} session={session}
-            onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={review.onSelectPlan} />
+            onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
+              documentInvokerSessionId.current = null;
+              return review.onSelectPlan?.(id, path) ?? Promise.reject(new Error("Document selection is unavailable."));
+            }} />
         </section>}
         {showReview && <section className="shell-region shell-region--central" aria-label="Review" data-shell-region="review">
           <header className="shell-region-header">

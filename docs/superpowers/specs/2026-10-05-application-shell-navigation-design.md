@@ -633,3 +633,18 @@ fixed right inspector. Default to a subtly translucent overlay, with a persisted
 pin toggle for an opaque region reserving central layout space. Keep the narrow
 temporary-page fallback. Escape inside either inspector mode or its temporary
 page closes it and restores focus, respecting nested dialogs.
+
+## Document preview refinement — approved 2026-11-30
+
+The [Markdown side preview design](2026-11-30-markdown-side-preview-design.md)
+extends the one fixed inspector with a transient Document mode. Clicking an
+eligible printed plan/spec link now opens that validated selection in the
+inspector while Terminal remains central; the Details step retains its central
+Review action and gains a separate preview action. Document can promote its
+exact selection to central Review, where independent review remains a separate
+explicit user action. The shared panel retains ADR 0083 layout and focus rules;
+its temporary page hides Terminal visually at narrow CSS widths without
+selecting another session or changing the PTY runtime. Document target and
+reading position do not enter persisted central navigation.
+Validated legacy links without an opaque branch selection retain their
+existing central Review fallback.

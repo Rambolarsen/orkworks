@@ -1,17 +1,18 @@
 ---
 type: Design
 title: Read-only Markdown preview in the shared right panel
-description: Proposed bounded plan and specification preview beside the selected terminal, with shared inspector, focus, and artifact-access contracts.
+description: Bounded plan and specification preview beside the selected terminal, with shared inspector, focus, and artifact-access contracts.
 tags: [orkworks, desktop, markdown, shell, review]
-status: draft
+status: stable
 ---
 
 # Read-only Markdown preview in the shared right panel
 
 [Issue #18](https://github.com/Rambolarsen/orkworks/issues/18) records the
 owner's side-view direction and the decision to share the fixed right panel
-with Details and the future local app preview. This document proposes the first
-delivery and needs owner approval before runtime work. The earlier
+with Details and the future local app preview. The owner approved continuing
+with the plan/spec-only first delivery in the originating conversation on
+2026-11-30. The earlier
 [document-tab design](2026-07-23-terminal-markdown-document-tabs-design.md) is
 historical, not an implementation plan.
 
@@ -37,6 +38,12 @@ existing artifact authority and 1 MiB per-document read limit. Other workspace
 Markdown needs a separately reviewed eligibility and selection contract. No
 renderer-provided arbitrary path is accepted for reading, and no general file
 browser or filesystem-read IPC is added.
+
+The existing terminal selection endpoint can also return no opaque branch
+selection for a validated legacy session association. Keep that link's current
+central Review behavior, since this profile cannot promise exact side-preview
+identity or exact promotion without a selection ID. This compatibility path
+does not expand file eligibility or grant review-prompt authority.
 
 The alternatives were (1) allow every workspace Markdown path immediately,
 which would need new link resolution and read authority; and (2) use a central
@@ -157,7 +164,7 @@ another content mode of the fixed inspector, its narrow presentation, and its
 exact-session read/review boundary. ADR 0083's geometry and preference decision
 remain intact. Update the accepted
 [application-shell navigation design](2026-10-05-application-shell-navigation-design.md)
-only where its terminal-link and focus wording conflicts; keep this draft as
+only where its terminal-link and focus wording conflicts; keep this design as
 the detailed design record. These amendments precede runtime implementation.
 
 Implementation is scoped to three reviewable steps:
@@ -177,8 +184,8 @@ Implementation is scoped to three reviewable steps:
    attachment/replay. Run the repository verification and required desktop code
    review before PR merge.
 
-Plan review disposition: **Ready for owner design review**, with runtime work
-gated. Dependencies 3/5 (shared shell and existing sidecar document API);
+Plan review disposition: **Ready for implementation** after owner approval.
+Dependencies 3/5 (shared shell and existing sidecar document API);
 blast radius 3/5 (shared inspector and terminal-link route); state changes 2/5
 (transient target plus existing explicit document pin); reversibility 2/5
 (source/UI revert, no migration); uncertainty 3/5 (responsive and focus
@@ -187,6 +194,5 @@ must confirm that exact-selection Review promotion can use the existing
 document read and review routes without a new filesystem authority. If it
 cannot, revise this design before adding an endpoint.
 
-No runtime, filesystem, schema, or protocol change is authorized by this draft.
-Owner approval of this concrete design and scoped plan is the gate for the
-canonical amendments and implementation.
+The approved scope adds no general filesystem authority or new document
+protocol. Any need for one requires a separate review before dependent work.

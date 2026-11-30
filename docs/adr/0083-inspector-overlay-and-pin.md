@@ -50,3 +50,15 @@ available for sustained reading. One central context and terminal remain.
 Responsive pages, selection, acknowledgement, execution, and grants retain their
 existing contracts. Tests must cover geometry, transparency, pin transitions,
 resize bounds, persistence, legacy reads, and focus-scoped dismissal.
+
+## Shared document content extension (2026-11-30)
+
+The owner-approved [Markdown side preview](../superpowers/specs/2026-11-30-markdown-side-preview-design.md)
+adds Document as an alternative content mode of this same fixed inspector,
+alongside Details and the separately scoped local app preview. It uses the
+existing width, overlay/pin preference, and temporary page below 1180 CSS px;
+no second right panel or durable document tabs are added. At narrow widths,
+the temporary page hides the attached terminal visually until Back returns to
+it. The selected session and terminal runtime stay unchanged. Document target
+and reading position are transient and do not extend the persisted layout
+record. Focus-scoped Escape and safe return apply to Document as well.

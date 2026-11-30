@@ -10,6 +10,7 @@ import {
   reduceShellNavigation,
   resolveInspectorSubject,
   resolveVisibleReviewDocument,
+  resolveVisiblePreview,
   type ShellNavigationPort,
 } from "../src/shellNavigation.ts";
 
@@ -696,13 +697,275 @@ test("controller handles initial Review error, read-only Retry, and terminal pla
 
   await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
   assert.deepEqual(f.observedPlans, [session.id, session.id]);
-  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
-  assert.deepEqual(f.savedSurfaces, ["terminal", "review"]);
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "terminal");
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "document");
+  assert.deepEqual(f.savedSurfaces, ["terminal"]);
 
   await assert.rejects(
     f.controller.selectTerminalPlan("other-session", "specs/plan.md"),
     /Select the session again/,
   );
+});
+
+test("printed plan selection previews beside the same terminal without review or PTY action", async () => {
+  const f = createControllerFixture();
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  const snapshot = f.controller.getSnapshot();
+  assert.equal(snapshot.navigation.centralSurface.kind, "terminal");
+  assert.equal(snapshot.navigation.inspector, "document");
+  assert.equal(snapshot.preview.document?.content, "# Current plan");
+  assert.equal(snapshot.preview.document?.selectionId, "sel-1");
+  assert.deepEqual(f.reads.at(-1), { sessionId: session.id, kind: "implementation", selectionId: "sel-1" });
+  assert.deepEqual(f.savedSurfaces, ["terminal"]);
+  assert.deepEqual(f.reviewPrompts, []);
+});
+
+test("legacy validated printed plan keeps its central Review fallback without a branch selection ID", async () => {
+  const f = createControllerFixture({ selectTerminalPlan: async () => undefined });
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/legacy.md");
+  assert.equal(f.controller.getSnapshot().review.document?.content, "# Current plan");
+  assert.deepEqual(f.reads.at(-1), { sessionId: session.id, kind: undefined, selectionId: undefined });
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
+});
+
+test("repeating a preview keeps its bytes while a new selection replaces it", async () => {
+  let selected = "first";
+  const f = createControllerFixture({
+    selectTerminalPlan: async () => ({ kind: "design", selectionId: selected, branch: "feature" }),
+    getPlanContent: async (_id, _kind, selectionId) => `# ${selectionId}`,
+  });
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+
+  await f.controller.selectTerminalPlan(session.id, "specs/first.md");
+  const first = f.controller.getSnapshot().preview.document;
+  await f.controller.selectTerminalPlan(session.id, "specs/first.md");
+  assert.equal(f.controller.getSnapshot().preview.document, first);
+  selected = "second";
+  await f.controller.selectTerminalPlan(session.id, "specs/second.md");
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# second");
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "terminal");
+});
+
+test("a rejected later link leaves an in-flight preview read intact", async () => {
+  const pending = deferred<string>();
+  let selections = 0;
+  const f = createControllerFixture({
+    selectTerminalPlan: async () => {
+      if (++selections === 2) throw new Error("invalid link");
+      return { kind: "design", selectionId: "first", branch: "feature" };
+    },
+    getPlanContent: () => pending.promise,
+  });
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+
+  const first = f.controller.selectTerminalPlan(session.id, "specs/first.md");
+  await flushMicrotasks();
+  await assert.rejects(f.controller.selectTerminalPlan(session.id, "specs/invalid.md"), /invalid link/);
+  pending.resolve("# First");
+  await first;
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# First");
+});
+
+test("document preview uses exact Details selection and late reads cannot cross sessions", async () => {
+  const pending = deferred<string>();
+  let requested: { sessionId: string; kind?: PlanDocumentKind; selectionId?: string } | null = null;
+  const f = createControllerFixture({ getPlanContent: (sessionId, kind, selectionId) => {
+    requested = { sessionId, kind, selectionId };
+    return pending.promise;
+  } });
+  const sessionA = makeSession({ planDocuments: {
+    branch: "feature", sharedSessions: 1,
+    steps: [{ kind: "design", available: true, pinned: false, selectionId: "design-7", title: "Design A" }],
+  } });
+  const sessionB = makeSession({ id: "session-b" });
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(sessionA.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [sessionA, sessionB] });
+  await flushMicrotasks();
+
+  const opening = f.controller.openDocumentPreview("design");
+  assert.equal(f.controller.getSnapshot().preview.loading, true);
+  assert.deepEqual(requested, { sessionId: sessionA.id, kind: "design", selectionId: "design-7" });
+  f.controller.selectSession(sessionB.id);
+  pending.resolve("# Stale design");
+  await opening;
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  assert.notEqual(f.controller.getSnapshot().navigation.inspector, "document");
+});
+
+test("preview promotion opens central Review for the exact selected document", async () => {
+  const f = createControllerFixture();
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  await f.controller.openPreviewInReview();
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
+  assert.deepEqual(f.reads.at(-1), { sessionId: session.id, kind: "implementation", selectionId: "sel-1" });
+  assert.deepEqual(f.reviewPrompts, []);
+});
+
+test("preview refresh removes old bytes before a failed revalidation", async () => {
+  const pending = deferred<string>();
+  let reads = 0;
+  const f = createControllerFixture({ getPlanContent: () => ++reads === 1 ? Promise.resolve("# First") : pending.promise });
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# First");
+
+  const refreshing = f.controller.refreshDocumentPreview();
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  assert.equal(f.controller.getSnapshot().preview.loading, true);
+  pending.reject(new Error("Missing plan"));
+  await refreshing;
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  assert.equal(f.controller.getSnapshot().preview.error, "unavailable");
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "terminal");
+});
+
+test("preview clears when its owning branch changes", async () => {
+  const f = createControllerFixture();
+  const session = makeSession({ branch: "feature", planDocuments: {
+    branch: "feature", sharedSessions: 1,
+    steps: [{ kind: "design", available: true, pinned: false, selectionId: "design-7" }],
+  } });
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.openDocumentPreview("design");
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "document");
+
+  const next = { ...session, branch: "next", planDocuments: { ...session.planDocuments!, branch: "next" } };
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [next] });
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "details");
+});
+
+test("preview hides bytes while disconnected and revalidates on reconnect", async () => {
+  const pending = deferred<string>();
+  let reads = 0;
+  const f = createControllerFixture({ getPlanContent: () => ++reads === 1 ? Promise.resolve("# First") : pending.promise });
+  const session = makeSession();
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# First");
+
+  f.controller.syncRuntime({ backendConnected: false, admissionEnabled: false, workspace, sessions: [session] });
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  assert.equal(f.controller.getSnapshot().preview.disconnected, true);
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "document");
+
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  assert.equal(f.controller.getSnapshot().preview.loading, true);
+  pending.resolve("# Revalidated");
+  await flushMicrotasks();
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# Revalidated");
+  assert.equal(f.controller.getSnapshot().preview.disconnected, false);
+});
+
+test("fenced disconnect clears preview bytes and reconnect does not reopen a closed panel", async () => {
+  const pending = deferred<string>();
+  let reads = 0;
+  const f = createControllerFixture({ getPlanContent: () => ++reads === 1 ? Promise.resolve("# First") : pending.promise });
+  const session = makeSession();
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  f.controller.inspect(null);
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# First");
+
+  f.controller.fenceRuntime({ backendConnected: false });
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  f.controller.syncRuntime({ backendConnected: false, admissionEnabled: false, workspace, sessions: [session] });
+  f.controller.fenceRuntime({ backendConnected: true });
+  assert.equal(f.controller.getSnapshot().preview.document, null);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  assert.equal(f.controller.getSnapshot().navigation.inspector, null);
+  assert.equal(f.controller.getSnapshot().preview.loading, true);
+  pending.resolve("# Revalidated");
+  await flushMicrotasks();
+  assert.equal(f.controller.getSnapshot().preview.document?.content, "# Revalidated");
+  assert.equal(f.controller.getSnapshot().navigation.inspector, null);
+});
+
+test("background preview revalidation does not replace central Review", async () => {
+  const pending = deferred<string>();
+  let reads = 0;
+  const f = createControllerFixture({ getPlanContent: () => ++reads < 3 ? Promise.resolve("# Current") : pending.promise });
+  const session = makeSession();
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  await f.controller.openPreviewInReview();
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
+
+  f.controller.fenceRuntime({ backendConnected: false });
+  f.controller.syncRuntime({ backendConnected: false, admissionEnabled: false, workspace, sessions: [session] });
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
+  pending.resolve("# Revalidated");
+  await flushMicrotasks();
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "review");
+});
+
+test("preview distinguishes unexpected read errors", async () => {
+  const f = createControllerFixture({ getPlanContent: () => Promise.reject(new Error("Malformed response")) });
+  const session = makeSession();
+  f.controller.handleLifecycleTransition(1, "ready", makeWorkspace());
+  f.controller.selectSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [session] });
+  await flushMicrotasks();
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  assert.equal(f.controller.getSnapshot().preview.error, "unexpected");
+});
+
+test("render-time preview gate hides bytes before a branch update effect runs", () => {
+  const session = makeSession({ branch: "next", planDocuments: { branch: "next", sharedSessions: 1, steps: [] } });
+  const preview = {
+    target: { sessionId: session.id, generation: 1, kind: "design" as const, selectionId: "id", ownerBranch: "old", title: "Old" },
+    document: { sessionId: session.id, generation: 1, kind: "design" as const, selectionId: "id", ownerBranch: "old", title: "Old", artifactId: "digest", content: "# Old" },
+    loading: false, error: null, disconnected: false, activation: 1,
+  };
+  assert.equal(resolveVisiblePreview(preview, session, 1, true).document, null);
+  assert.equal(resolveVisiblePreview(preview, session, 1, false).document, null);
+  assert.equal(resolveVisiblePreview(preview, makeSession({ branch: undefined, planDocuments: undefined }), 1, true).document, null);
 });
 
 test("controller synchronously fences lifecycle transitions, scope updates, selectSession+openReview, and reconnect hydration", async () => {

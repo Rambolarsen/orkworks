@@ -6,7 +6,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Read-only Markdown preview in the shared right panel](2026-11-30-markdown-side-preview-design.md) — Proposed plan/spec preview, shared-panel behavior, and read/review boundaries under #18.
+- [Read-only Markdown preview in the shared right panel](2026-11-30-markdown-side-preview-design.md) — Approved plan/spec preview, shared-panel behavior, and read/review boundaries under #18.
 
 - [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
 

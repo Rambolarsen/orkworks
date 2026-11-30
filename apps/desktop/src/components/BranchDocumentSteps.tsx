@@ -12,12 +12,13 @@ interface Props {
   sessionId: string;
   documents: BranchDocuments;
   onOpen: (kind: PlanDocumentKind) => void;
+  onPreview?: (kind: PlanDocumentKind) => void;
   onUseLatest: (kind: PlanDocumentKind, selectionId?: string) => Promise<void>;
   onReset?: (recoveryId: string) => Promise<void>;
   onRetry?: () => void;
 }
 
-export default function BranchDocumentSteps({ sessionId, documents, onOpen, onUseLatest, onReset, onRetry }: Props) {
+export default function BranchDocumentSteps({ sessionId, documents, onOpen, onPreview, onUseLatest, onReset, onRetry }: Props) {
   const [pending, setPending] = useState<PlanDocumentKind | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
@@ -61,6 +62,10 @@ export default function BranchDocumentSteps({ sessionId, documents, onOpen, onUs
                 </span>
                 {step?.available && <ChevronRight size={14} aria-hidden="true" />}
               </button>
+              {step?.available && onPreview && <button type="button" className="branch-document-preview"
+                data-document-preview={kind} disabled={resetPending} onClick={() => onPreview(kind)}>
+                Preview beside terminal
+              </button>}
               {step?.source && <details className="branch-document-source">
                 <summary>{sources[step.source] || "Saved document"}{step.pinned ? " · Pinned" : ""}</summary>
                 {step.fileName && <p>{step.fileName}</p>}

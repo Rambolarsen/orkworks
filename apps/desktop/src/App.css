@@ -1487,6 +1487,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .branch-document-source { margin: 0 var(--space-3) var(--space-2); overflow-wrap: anywhere; }
 .branch-document-source p { margin: var(--space-2) 0; }
 .branch-document-latest { margin: 0 var(--space-3) var(--space-3); font-size: var(--text-xs); }
+.branch-document-preview { margin: 0 var(--space-3) var(--space-2); font-size: var(--text-xs); }
 
 .review-plan-content {
   box-sizing: border-box;
@@ -2802,6 +2803,15 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .shell-navigation-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: min(280px, calc(100vw - 72px)); max-height: calc(100vh - 140px); overflow-y: auto; padding: var(--space-2); background: var(--surface-1); border: 1px solid var(--border-default); border-radius: var(--radius-md); box-shadow: var(--shadow-modal); }
 .shell-utility-scope { min-width: 0; overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--text-sm); }
 .shell-region-header h1, .shell-region-header h2 { margin: 0; font-size: var(--text-sm); font-weight: 500; }
+.shell-panel-modes { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.shell-region-header .shell-panel-modes { grid-area: 2 / 1 / auto / -1; }
+.shell-panel-modes button[aria-pressed="true"] { color: var(--text-primary); background: var(--surface-3); }
+.document-preview { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; }
+.document-preview-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+.document-preview-actions button { min-height: 34px; }
+.document-preview-status, .document-preview-note { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); }
+.document-preview-content { flex: 1; height: auto; min-height: 0; overflow-wrap: anywhere; }
+.document-preview-inert-link { color: var(--text-muted); text-decoration: underline dotted; }
 .shell-sessions-header h2 { color: var(--text-secondary); font: inherit; font-size: var(--text-sm); }
 .shell-region > .panel-content, .shell-region > .terminal-panel, .shell-region > .terminal-shell { flex: 1; min-height: 0; min-width: 0; }
 .shell-layout[data-density="high"] .session-row { padding-block: 4px; }
