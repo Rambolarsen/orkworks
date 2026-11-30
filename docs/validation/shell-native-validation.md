@@ -427,6 +427,31 @@ return printed a second marker from the same Shell PID. The fixture
 exited cleanly.
 
 
+## November 30 macOS saved Jump to Session shortcut at 200%
+
+The desktop and sidecar were built from
+`82e4ffb4abd53dbad7fbe03333636e24dbd1398a` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used two live Shell
+PTYs in a disposable workspace and the same isolated data-directory override
+as the window-reopen walkthrough. It saved Command–Shift–J through the normal
+settings IPC in the disposable profile, read it back, and verified the native
+View menu accelerator. The 900 × 500 logical window exposed a 450 × 250
+CSS-pixel viewport at 200% zoom.
+
+- Command–Shift–J opened the picker within the viewport and focused Search
+  sessions. Tab moved to Close, and the next Tab returned to search. Arrow
+  Down changed the highlighted result while the original session stayed
+  selected.
+- Searching for the short ID in the second Shell's generated title filtered
+  to one result. Escape closed the picker and restored focus to the original
+  terminal input. Its output was still visible.
+- Opening and filtering again, then pressing Enter, selected the matching
+  session and focused its terminal input. Both sessions stayed alive.
+  WebSocket observation counted zero terminal input frames from either picker
+  interaction. A deliberate command after selection ran in the second Shell,
+  with a different PID from the first. The fixture quit cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
