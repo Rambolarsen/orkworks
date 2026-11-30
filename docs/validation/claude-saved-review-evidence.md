@@ -33,6 +33,7 @@ store a delivery audit event. They lack an approval- and revision-bound native
 turn or tool-call reference. The [requested spec update](https://github.com/Rambolarsen/orkworks/issues/2505#issuecomment-7291284209)
 calls for trusted evidence tying the approved revision, selected workspace and
 native invocation to a unique completed child output. The
+[proposed attribution extension](../../specs/session-plan-review.md#proposed-claude-saved-review-attribution) records these evidence requirements. The
 [selected-session review spec](../../specs/session-plan-review.md) continues
 to govern product behavior.
 
