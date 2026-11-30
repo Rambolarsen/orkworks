@@ -40,7 +40,7 @@ function normalizeKey(key: string): string | null {
   if (mapped.length === 1) {
     return mapped.toUpperCase();
   }
-  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(mapped)) {
+  if (isFunctionKey(mapped)) {
     return mapped;
   }
   if (/^[A-Za-z]+$/.test(mapped)) {
