@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal } from "../terminalStore";
+import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, syncTerminalSurface } from "../terminalStore";
 import { computeTerminalInteractivity } from "../terminalPresentation";
 import { attachTerminalAfterBackendReady } from "../terminalAttach";
 import { createTerminalPlanLinkProvider } from "../terminalLinks";
@@ -56,6 +56,7 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
       if (!(child instanceof HTMLDivElement)) continue;
       child.style.visibility = child === handle.wrapper ? "visible" : "hidden";
     }
+    syncTerminalSurface(handle);
 
     handle.resizeObserver.observe(handle.terminalHost);
     activeIdRef.current = id;

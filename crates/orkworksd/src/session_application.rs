@@ -336,6 +336,7 @@ pub(crate) enum WorktreeMode {
 
 #[derive(Default)]
 pub(crate) struct CreateSessionCommand {
+    pub(crate) terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
     pub(crate) initial_images: Vec<crate::image_context::ImageInput>,
     pub(crate) expected_workspace_path: Option<String>,
     pub(crate) harness_id: Option<String>,
@@ -4033,8 +4034,15 @@ impl SessionApplication {
         &self,
         id: &str,
         requested_strategy: Option<harness::ResumeStrategy>,
+        terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
     ) -> Result<SessionInfo, SessionError> {
-        resume_session_workflow(self.state.clone(), id, requested_strategy).await
+        resume_session_workflow(
+            self.state.clone(),
+            id,
+            requested_strategy,
+            terminal_color_mode,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -6865,6 +6873,7 @@ async fn resume_session_workflow(
     state: Arc<AppState>,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
+    terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = id.to_string();
     let now = iso_now();
@@ -7115,6 +7124,11 @@ async fn resume_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
     runtime.managed_worktree_root = managed_worktree_root.clone();
+    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
+        terminal_color_mode,
+        Some(meta.harness.as_str()),
+        &command,
+    );
     if let (Some(native_id), Some(harness)) = (
         resume_native_session_id.as_ref(),
         registry.get(&meta.harness),
@@ -8009,6 +8023,11 @@ async fn create_session_workflow(
     runtime.managed_worktree_root = provisioned_worktree
         .as_ref()
         .map(|provisioned| provisioned.record.root.clone());
+    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
+        req.terminal_color_mode,
+        info.harness_id.as_deref(),
+        &resolved_launch.command,
+    );
     if let Some(harness) = session_harness {
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
@@ -12953,7 +12972,7 @@ mod tests {
         let application = SessionApplication::new(state);
 
         assert!(matches!(
-            application.resume_session("missing", None).await,
+            application.resume_session("missing", None, None).await,
             Err(SessionError::Conflict)
         ));
     }
@@ -12991,7 +13010,7 @@ mod tests {
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex has no saved local session for this ID"
@@ -13091,7 +13110,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         match &result {
             Err(SessionError::BadRequest(
@@ -13168,7 +13187,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex session has no captured native ID"
@@ -13234,7 +13253,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         state.sessions.lock().unwrap().insert(id.into(), handle);
 
         let result = SessionApplication::new(state)
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         assert!(matches!(
@@ -13290,7 +13309,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         drop(ws);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         let error = result.unwrap_err();
@@ -13610,7 +13629,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let app = SessionApplication::new(state.clone());
-        app.resume_session(id, Some(harness::ResumeStrategy::Exact))
+        app.resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await
             .unwrap();
         let generation = {
@@ -22905,7 +22924,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -22965,7 +22984,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .unwrap();
         }
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -23005,7 +23024,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             ws.metadata.organization.reserve(id).unwrap()
         };
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         drop(reservation);
         assert!(matches!(
@@ -23053,7 +23072,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             let state = state.clone();
             async move {
                 SessionApplication::new(state)
-                    .resume_session(id, Some(harness::ResumeStrategy::Exact))
+                    .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
                     .await
             }
         });
@@ -23137,21 +23156,21 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         let app = SessionApplication::new(state.clone());
         assert!(matches!(
-            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::ConflictWithMessage(
                 crate::resume_diagnostics::REASON_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, None).await,
+            app.resume_session(codex_id, None, None).await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
@@ -23191,7 +23210,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo))
+            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo), None)
             .await;
         assert!(matches!(
             result,

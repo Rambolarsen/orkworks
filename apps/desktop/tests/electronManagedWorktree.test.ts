@@ -30,6 +30,8 @@ test("normalizeManagedWorktreeCreation validates worktreeMode, workspace path, b
     initialImages: [{ name: "shot.png", mimeType: "image/png", dataBase64: png }],
   });
   assert.equal(withImages.initialImages?.length, 1);
+  assert.equal(normalizeManagedWorktreeCreation({ ...basic, terminalColorMode: "dark" }).terminalColorMode, "dark");
+  assert.equal(normalizeManagedWorktreeCreation({ ...basic, terminalColorMode: ["dark"] }).terminalColorMode, undefined);
 
   assert.throws(() => normalizeManagedWorktreeCreation({ worktreeMode: "current", expectedWorkspacePath: "/tmp/repo" }));
   assert.throws(() => normalizeManagedWorktreeCreation({ worktreeMode: "new", expectedWorkspacePath: "" }));

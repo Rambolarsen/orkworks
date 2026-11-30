@@ -116,7 +116,7 @@ async fn resumed_runtime_keeps_task_binding_and_launch_directory() {
         })
         .unwrap();
     let info = crate::session_application::SessionApplication::new(state.clone())
-        .resume_session(SESSION, Some(ResumeStrategy::LatestCwd))
+        .resume_session(SESSION, Some(ResumeStrategy::LatestCwd), None)
         .await
         .unwrap();
     let live_location = subject(&state, SESSION);

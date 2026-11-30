@@ -10,6 +10,7 @@ import {
   CreateSessionError,
   createSession as apiCreateSession,
   listSessions as apiListSessions,
+  negotiateTerminalColorMode,
   resumeSession as apiResumeSession,
   setActiveWorkspaceSession as apiSetActiveWorkspaceSession,
   setWorkspace as apiSetWorkspace,
@@ -28,6 +29,7 @@ export interface WorkspaceSessionControllerDeps {
   startUpdates?: typeof startWorkspaceUpdates;
   setWorkspace: typeof apiSetWorkspace;
   listSessions: typeof apiListSessions;
+  negotiateTerminalColorMode: typeof negotiateTerminalColorMode;
   createSession: typeof apiCreateSession;
   resumeSession: typeof apiResumeSession;
   sessionAction: typeof apiSessionAction;
@@ -81,6 +83,7 @@ const defaultDeps: WorkspaceSessionControllerDeps = {
   getBackendUrl: () => window.orkworks.getBackendUrl(),
   setWorkspace: apiSetWorkspace,
   listSessions: apiListSessions,
+  negotiateTerminalColorMode,
   createSession: apiCreateSession,
   resumeSession: apiResumeSession,
   sessionAction: apiSessionAction,
@@ -98,6 +101,7 @@ export function createWorkspaceSessionController(
   let admissionEnabled = options.initialAdmissionEnabled ?? true;
   let admissionGeneration = 0;
   let foregroundGeneration = 0;
+  let createGeneration = 0;
   let selectionGeneration = 0;
   let pollingEpoch = 0;
   let sourceGeneration = 0;
@@ -379,11 +383,18 @@ export function createWorkspaceSessionController(
 
   async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
     const admissionToken = requireAdmission();
+    const workspaceToken = workspaceGeneration;
+    const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
-      const created = await deps.createSession(baseUrl, optionsForCreate);
+      const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
+      const terminalColorMode = colorModeRequest && await colorModeRequest;
+      // A newer create supersedes this request. Unrelated row actions only fence its receipt.
+      if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
+      const launchOptions = terminalColorMode ? { ...optionsForCreate, terminalColorMode } : optionsForCreate;
+      const created = await deps.createSession(baseUrl, launchOptions);
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       // A list started while creation was pending may not include this record.
       // Fence it before publishing so it cannot drop the card or prune its terminal.
@@ -430,7 +441,12 @@ export function createWorkspaceSessionController(
       const baseUrl = await deps.getBackendUrl();
       // Workspace replacement clears the reservation even if admission stays open.
       if (!ownsResume()) return;
-      const resumed = await deps.resumeSession(baseUrl, id, strategy);
+      const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
+      const terminalColorMode = colorModeRequest && await colorModeRequest;
+      if (!ownsResume()) return;
+      const resumed = await (terminalColorMode
+        ? deps.resumeSession(baseUrl, id, strategy, terminalColorMode)
+        : deps.resumeSession(baseUrl, id, strategy));
       if (!ownsResume()) return;
       // Reads begun during resume can still carry the previous runtime.
       sourceGeneration++;

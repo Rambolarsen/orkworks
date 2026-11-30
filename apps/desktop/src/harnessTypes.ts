@@ -1,4 +1,5 @@
 import { validateInferenceDefinition, type InferenceDefinition } from "./inferenceDefinition.ts";
+import type { ResolvedTheme } from "./appSettingsTypes.ts";
 
 /** Mirrors crates/orkworksd/src/harness/definition.rs LaunchCapability. */
 export type HarnessLaunch =
@@ -48,6 +49,7 @@ export interface HarnessConfigEntry extends HarnessConfig {
 export interface HarnessListResponse {
   documentRevision: string | null;
   harnesses: HarnessConfigEntry[];
+  terminalColorHintVersion?: number;
 }
 
 export type HarnessEditorMode = "create" | "custom" | "override";
@@ -565,6 +567,7 @@ function findDuplicateJsonKey(text: string): { key: string; offset: number } | n
 }
 
 export interface CreateSessionOptions {
+  terminalColorMode?: ResolvedTheme;
   reasoningEffort?: string;
   initialImages?: Array<{name: string; mimeType: string; dataBase64: string}>;
   imageWorkspacePath?: string;
