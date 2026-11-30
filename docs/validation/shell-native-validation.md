@@ -399,6 +399,34 @@ After return, a new command printed a second marker from the same Shell PID.
 The disposable Shell and app exited cleanly.
 
 
+## November 30 macOS native Zoom and edge-drag comparison at 200%
+
+Tested on macOS 27.2.1 (26B131), arm64, with Electron 45.4.1 and the
+OrkWorks build from `fe70d7cb2c2dec203b9615fd656a92147ad8345d`. The
+OrkWorks fixture used the same data directory override and real Shell PTY
+as the earlier fullscreen check.
+
+The edge-drag comparison started both OrkWorks and a stock framed Electron
+window at the same 1000 × 600 outer size and screen position. At 200% text
+zoom, the same inward right-edge and bottom-edge drags emitted resize
+completion events in both windows. Both windows retained their original
+bounds. The stock window expanded and returned through its native
+Zoom action. Pointer-edge resizing at exact 200% remains open under #836.
+
+The OrkWorks Zoom walkthrough started at the 900 × 500 native minimum
+and used the green control's **zoom the window** accessibility action.
+The first invocation expanded the window to 1512 × 870. The second returned
+it to its original bounds. Text zoom stayed at 200% and the compact
+viewport changed from 450 × 250 to 756 × 435 CSS pixels and back.
+Sessions, Actions, Show next action and Details were within the viewport
+and passed pointer hit testing at their centers at each size.
+
+The same window, xterm element and live Shell session survived both
+resizes. The original output marker stayed visible. A new command after
+return printed a second marker from the same Shell PID. The fixture
+exited cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
