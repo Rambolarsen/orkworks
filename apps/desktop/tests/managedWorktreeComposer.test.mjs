@@ -75,7 +75,22 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-ineligible]")'), false, `${reason} hides hint`);
       }
 
-      // 6) SessionListPanel delete confirmation warns about managed worktree path.
+      // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
+      await evaluate('fixture.deferBranchFailure = true; fixture.reopen()');
+      await wait('typeof fixture.finishBranchFailure === "function"');
+      await evaluate('fixture.setPrompt("Investigate from the current workspace"); fixture.finishBranchFailure()');
+      const branchNotice = 'document.querySelector(".new-session-worktree-hint[role=status]")';
+      await wait(branchNotice);
+      assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
+      assert.match(await evaluate(branchNotice + '.textContent'), /start in the current workspace/i);
+      assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
+      await evaluate('document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length === 2');
+      assert.equal(await evaluate('fixture.submitted[1].initialPrompt'), "Investigate from the current workspace");
+      assert.equal(await evaluate('Object.hasOwn(fixture.submitted[1], "worktreeMode")'), false);
+
+      // 7) SessionListPanel delete confirmation warns about managed worktree path.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
       await wait('document.querySelector("[role=menu]")');
       await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
@@ -156,6 +171,10 @@ if (process.versions.electron) {
             };
             window.fetch = async (url) => {
               if (String(url).endsWith('/workspace/git/branches')) {
+                if (fixture.deferBranchFailure) {
+                  await new Promise((resolve) => { fixture.finishBranchFailure = resolve; });
+                  return new Response(null, { status: 503 });
+                }
                 return new Response(JSON.stringify(fixture.branchResponse), { status: 200 });
               }
               return new Response(JSON.stringify({ version: 1, supportedHarnesses: ['codex'] }), { status: 200 });
