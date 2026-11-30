@@ -4,8 +4,6 @@ Decision records and their original rationale and consequences.
 
 ## Documents
 
-- [Qualify Windows NTFS repository identity](0127-windows-ntfs-repository-identity.md) — Proposed volume GUID locator and retained directory publication qualification under ADR 0080.
-
 - [Shared branch design and implementation documents](0102-branch-document-association.md) — Accepted durable branch selections and Git-assisted two-step discovery.
 
 - [Durable session archive state](0088-session-archive-state.md) — Identity-bound organization and close-first actions.

@@ -58,6 +58,34 @@ cargo test --manifest-path crates/orkworksd/Cargo.toml repository_identity -- --
 - **`PR CI / Rust` (Ubuntu Linux `x86_64`, `GITHUB_ACTIONS=true`):** Mandatory positive qualification passed on Linux `ext4` (enforcing `fstatfs` `0xEF53`, `/proc/self/fdinfo/<fd>` `mnt_id`, `/proc/self/mountinfo` `major:minor` + `fstype == "ext4"`, `/proc/self/fd/<fd>`, `O_NOFOLLOW` re-check, durable atomic publication, retained lock, and all 7 `git2` layouts).
 - **`PR CI / Windows custom inference` (Windows `x86_64`):** Compiled cleanly with fail-closed `identity_unsupported` stubs; full Windows native handle/durability qualification remains deferred to a dedicated Windows-host task.
 
+### Windows x64 NTFS component observations (2026-11-30)
+
+[#2384](https://github.com/Rambolarsen/orkworks/pull/2384) accepted the
+[drive-letter profile and qualification plan](https://github.com/Rambolarsen/orkworks/blob/79e8b5bf9aade30cd07fe6491948281cb71e272b/docs/superpowers/specs/2026-11-30-windows-repository-identity-design.md)
+for [#2376](https://github.com/Rambolarsen/orkworks/issues/2376).
+Non-elevated synthetic probes on Windows build 26300, with a fixed local NTFS
+scratch directory, supplied initial component observations:
+
+- A case alias returned the same normalized DOS path and complete
+  `FileIdInfo` identity. The canonical path reopened with final-component
+  reparse suppression and matched that identity. Separate handle observations
+  distinguished a moved directory from a replacement at its former path.
+- A second process received lock violation while the first held its exclusive
+  one-byte `LockFileEx` lock. The exact file reopened with the same ID and
+  resisted replacement while the handle denied delete sharing. A fresh
+  process acquired the lock after release.
+- Four synthetic writers flushed and closed a same-directory stage, then exited
+  before or after `MoveFileExW` for initial creation and replacement. The move
+  used `MOVEFILE_WRITE_THROUGH`, with `MOVEFILE_REPLACE_EXISTING` only for
+  replacement. A completed move exposed the exact staged file ID. Under a
+  fresh lock, the before-move cases had an intact stage and the expected absent
+  or old target. The after-move cases had the exact new bytes and no stage.
+
+The probes exercised process exit and local visibility on one host. They did not
+exercise abrupt system interruption. Native Git worktree and clone bindings,
+junction and symlink aliases, unsupported volume refusal, private ACLs, and the
+full adapter recovery and durability gates remain open. Windows stays
+`identity_unsupported`.
 ## Remaining explicit limits
 
 - **Same-user TOCTOU and identifier reuse:** Opened handles and `O_NOFOLLOW` rechecks detect observable swaps, but cannot provide native filesystem confinement or prove that an unobserved same-user delete/recreate did not reuse an inode number.

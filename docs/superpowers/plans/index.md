@@ -4,8 +4,6 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Qualify repository identity on Windows x64 NTFS](2026-11-30-windows-repository-identity.md) — Proposed native identity, retained locking, and registry publication qualification for #2376.
-
 - [Qualify dormant Codex typed join and capture publication](2026-11-29-review-codex-typed-join-publication.md) — Stage 3 bounded dormant producer plan joining canonical leaves, five-resource custody, strict workspace/readiness reads, prequalified evidence, and race-fenced publication under #2327.
 
 - [Qualify controlled mutation coverage and shared capture-epoch enrollment](2026-11-28-review-codex-mutation-enrollment.md) — Stage 2 six-surface caller audit, zero-inversion lock-order proof, and bounded dormant enrollment plan under #2317.
