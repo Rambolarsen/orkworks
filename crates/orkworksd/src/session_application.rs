@@ -22,6 +22,7 @@ use crate::plan_handoff::{
     resolve_printed_plan_path_with_home,
 };
 use crate::runtime::observed_status::apply_live_attention_fields;
+use crate::runtime::peon_runtime::{AttemptContextView, PeonOutputCaptureIdentity};
 use crate::session_types::{MemoryState, SessionInfo};
 use crate::session_view::{connectivity_for_status, terminal_outcome_for_status};
 use crate::taskmaster::completion::CompletionMutationRequest;
@@ -1701,23 +1702,26 @@ impl SessionApplication {
             timestamp,
             None,
         )
+        .expect("the test observation has no attempt to supersede")
     }
 
+    /// Returns None when the output attempt or capture has been superseded.
     pub(crate) fn persist_peon_observation(
         &self,
-        context: &crate::runtime::peon_runtime::AttemptContextView,
+        context: &AttemptContextView,
+        capture: &PeonOutputCaptureIdentity,
         inference: Option<&peon::PeonInference>,
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         self.persist_peon_observation_inner(
             context.session_id(),
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            Some(context),
+            Some((context, capture)),
         )
     }
 
@@ -1728,16 +1732,16 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let result = self.persist_peon_observation_inner_locked(
             session_id,
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            attempt,
-        );
+            output_attempt,
+        )?;
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1749,7 +1753,7 @@ impl SessionApplication {
         if authority.reset_commit_pending(session_id) && !clear_pending {
             self.commit_prompt_identity_reset(session_id);
         }
-        result
+        Some(result)
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1759,38 +1763,38 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let label_epochs = self.state.peon.label_epochs.read().unwrap();
         let captured_label_epoch = label_epochs.get(session_id).copied().unwrap_or(0);
         let workspace_guard = self.state.workspace.lock().unwrap();
+        // The workspace lock is acquired before the sessions lock to match
+        // the rest of the application layer. Validate the attempt and capture
+        // while holding both locks so neither runtime replacement nor accepted
+        // input can move the boundary before the durable inference write.
+        let mut sessions_guard = self.state.sessions.lock().unwrap();
+        if output_attempt.is_some_and(|(context, capture)| {
+            !sessions_guard.get(session_id).is_some_and(|handle| {
+                context.is_current_with_session(handle)
+                    && capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &context.attempt().runtime_identity,
+                    )
+            })
+        }) {
+            return None;
+        }
+
         let Some(workspace) = workspace_guard.as_ref() else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path: None,
-            };
+            });
         };
         let workspace_path = Some(workspace.path.clone());
-
-        // The workspace lock is acquired before the sessions lock to match
-        // the rest of the application layer. Keep the validation guard while
-        // persisting so a replacement cannot pass the check and then receive
-        // the old runtime's durable inference.
-        let mut sessions_guard = self.state.sessions.lock().unwrap();
-        if attempt.is_some_and(|context| {
-            !sessions_guard
-                .get(session_id)
-                .is_some_and(|handle| context.is_current_with_session(handle))
-        }) {
-            return PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path: None,
-            };
-        }
 
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
@@ -1807,12 +1811,12 @@ impl SessionApplication {
                         | metadata::AttentionMergeResult::Ignored
                 )
             {
-                return PeonInferencePersistenceResult {
+                return Some(PeonInferencePersistenceResult {
                     inference_persisted: false,
                     permanent_hold: false,
                     label_update: None,
                     workspace_path,
-                };
+                });
             }
             handle.runtime.prompt_tuple_clear_pending = false;
         }
@@ -1880,12 +1884,12 @@ impl SessionApplication {
         }
 
         let Some(inference) = inference else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path,
-            };
+            });
         };
 
         // The merge enforces the source-priority ladder itself (issue #400);
@@ -1911,7 +1915,7 @@ impl SessionApplication {
                 attention_policy,
             );
 
-        match merge_result {
+        Some(match merge_result {
             Ok((metadata::PeonMergeOutcome::Applied, attention_written)) => {
                 if let (Some(handle), Some(stored)) = (
                     sessions_guard.get_mut(session_id),
@@ -1953,7 +1957,7 @@ impl SessionApplication {
                     workspace_path,
                 }
             }
-        }
+        })
     }
 
     fn hook_attention_policy(
