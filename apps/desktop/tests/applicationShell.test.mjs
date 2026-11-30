@@ -232,6 +232,11 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'app-review-terminal-fill') {
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        assert.equal(
+          await evaluate('getComputedStyle(document.querySelector(".terminal-container"), "::before").backgroundImage'),
+          'none',
+          'no watermark is painted beneath the live terminal grid',
+        );
         await evaluate('document.getElementById("root").style.height="100vh"');
         const density = await evaluate(`new Promise(resolve=>{
           const term=fixture.runtime().terminal;
