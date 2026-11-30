@@ -112,6 +112,11 @@ export function createWorkspaceSessionController(
   let stream: ReturnType<typeof startWorkspaceUpdates> | null = null;
   let streamHealthy = false;
   let reconnectingForRefresh = false;
+  let workspaceListRead: {
+    foreground: number;
+    source: number;
+    result: Promise<readonly SessionInfo[] | null>;
+  } | null = null;
   let workspaceGeneration = 0;
   let activeSessionWrites = {
     admission: admissionGeneration,
@@ -194,15 +199,31 @@ export function createWorkspaceSessionController(
     return next;
   }
 
+  function requestWorkspaceList(foreground: number): Promise<readonly SessionInfo[] | null> {
+    const source = sourceGeneration;
+    const refresh = refreshGeneration;
+    // Reserve the first read before notifying consumers that can enable fallback.
+    // Start it after those callbacks so loading and selection publish first.
+    const result = Promise.resolve().then(() =>
+      isCurrent(foreground) && source === sourceGeneration && refresh === refreshGeneration
+        ? requestSessionList("workspace")
+        : null);
+    workspaceListRead = { foreground, source, result };
+    const clear = () => {
+      if (workspaceListRead?.result === result) workspaceListRead = null;
+    };
+    void result.then(clear, clear);
+    return result;
+  }
+
   async function refreshSessions({
-    allowDuringTransition = false,
     resyncConnecting = false,
-  }: { allowDuringTransition?: boolean; resyncConnecting?: boolean } = {}): Promise<readonly SessionInfo[] | null> {
-    const source = allowDuringTransition ? "workspace" : resyncConnecting ? "post-action" : "explicit";
+  }: { resyncConnecting?: boolean } = {}): Promise<readonly SessionInfo[] | null> {
+    const source = resyncConnecting ? "post-action" : "explicit";
     const updates = streamHealthy || resyncConnecting ? stream : null;
     const hadReconnectGrace = cancelReconnectGrace();
     if (!updates) {
-      const refresh = requestSessionList(source, undefined, allowDuringTransition);
+      const refresh = requestSessionList(source);
       if (hadReconnectGrace) startFallback(refresh);
       return refresh;
     }
@@ -215,16 +236,16 @@ export function createWorkspaceSessionController(
     } finally {
       reconnectingForRefresh = false;
     }
-    const refresh = requestSessionList(source, undefined, allowDuringTransition);
+    const refresh = requestSessionList(source);
     startFallback(refresh);
     return refresh;
   }
 
   async function requestSessionList(
     source: SessionListSource,
-    epoch: number | undefined,
-    allowDuringTransition: boolean,
+    epoch?: number,
   ): Promise<readonly SessionInfo[] | null> {
+    const allowDuringTransition = source === "workspace";
     const admissionToken = admissionGeneration;
     if (!allowDuringTransition && !admissionEnabled) return null;
     const token = foregroundGeneration;
@@ -235,6 +256,7 @@ export function createWorkspaceSessionController(
       && (epoch === undefined || epoch === pollingEpoch);
     try {
       const baseUrl = await deps.getBackendUrl();
+      if (allowDuringTransition && !canPublish()) return null;
       if (import.meta.env?.DEV) console.debug("[session-list] GET /sessions", source);
       const list = await deps.listSessions(baseUrl);
       if (!canPublish()) return null;
@@ -278,10 +300,13 @@ export function createWorkspaceSessionController(
       return;
     }
 
+    const startup = workspaceListRead;
+    const firstRead = initialRefresh ?? (startup?.foreground === foregroundGeneration
+      && startup.source === sourceGeneration ? startup.result : undefined);
     const epoch = ++pollingEpoch;
     stopPolling = startSessionPolling(
-      () => requestSessionList("fallback", epoch, false),
-      options.pollDelayMs, scheduler, initialRefresh,
+      () => requestSessionList("fallback", epoch),
+      options.pollDelayMs, scheduler, firstRead,
     );
   }
   function setPollingEnabled(enabled: boolean): void {
@@ -349,13 +374,14 @@ export function createWorkspaceSessionController(
       if (!isCurrent(token)) return;
       selectedWorkspace = info;
       pendingRestoration = { id: info.lastActiveSessionId ?? null, foreground: token };
+      const initialList = requestWorkspaceList(token);
       options.onWorkspace?.(info);
       activeSessionId = null;
       options.onActiveSession?.(null);
       publishSessions([]);
       options.onSessionSourceStatus?.("loading");
       if (synchronizationEnabled) setPollingEnabled(true);
-      await refreshSessions({ allowDuringTransition: true });
+      await initialList;
     } catch {
       if (isCurrent(token)) publishError("workspace", "Couldn't open workspace.");
     }
@@ -370,15 +396,14 @@ export function createWorkspaceSessionController(
     const token = ++foregroundGeneration;
     pendingCreateIds = new Set();
     pendingRestoration = workspace ? { id: workspace.lastActiveSessionId ?? null, foreground: token } : null;
+    const initialList = workspace ? requestWorkspaceList(token) : null;
     reportedErrors.clear();
     activeSessionId = null;
     options.onActiveSession?.(null);
     publishSessions([]);
     options.onSessionSourceStatus?.("loading");
     options.onWorkspace?.(workspace);
-    if (!workspace || !isCurrent(token)) return;
-
-    await refreshSessions({ allowDuringTransition: true });
+    await initialList;
   }
 
   async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
