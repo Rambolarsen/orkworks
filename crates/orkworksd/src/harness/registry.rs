@@ -1292,6 +1292,47 @@ mod tests {
     }
 
     #[test]
+    fn opencode_free_message_banner_requires_a_status_row_and_preserves_the_literal_hint() {
+        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+        let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+        let patterns = registry.get("opencode").unwrap().capacity_patterns();
+        for (row, expected_hint) in [
+            (
+                "│ You've used today's free messages. They reset at 21:00.",
+                Some("They reset at 21:00"),
+            ),
+            ("You've used today's free messages.", None),
+            (
+                "You've used today's free messages. They reset at 25:99.",
+                None,
+            ),
+            (
+                "You've used today's free messages. They reset at 21.00.",
+                None,
+            ),
+            ("You've used today's free messages. They reset at ?.", None),
+        ] {
+            let lines = vec![row.to_string()];
+            assert!(crate::peon::detect_usage_limit(patterns, &lines), "{row}");
+            assert!(crate::peon::detect_usage_limit_raw(patterns, row), "{row}");
+            assert_eq!(
+                crate::peon::detect_usage_limit_hint_raw(patterns, row).as_deref(),
+                expected_hint,
+                "{row}"
+            );
+        }
+        for row in [
+            r#""You've used today's free messages. They reset at 21:00.""#,
+            "The CLI said You've used today's free messages.",
+            "You've used today's free messages. This is a parser fixture.",
+            "You've used today's free messages. They reset at 21:00. That was yesterday.",
+            "HTTP 429. Reset at 21:00.",
+        ] {
+            assert!(!crate::peon::detect_usage_limit_raw(patterns, row), "{row}");
+        }
+    }
+
+    #[test]
     fn opencode_go_weekly_banner_latches_capacity() {
         let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
         let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();

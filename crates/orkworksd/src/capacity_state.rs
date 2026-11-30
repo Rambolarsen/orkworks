@@ -27,6 +27,8 @@ pub(crate) struct CapacityState {
     /// Sticky: once a usage limit is detected it stays true until the
     /// session is killed/resumed or explicitly cleared.
     pub(crate) at_usage_limit_latched: bool,
+    /// An own-session cap never widens while the same latch is retained.
+    pub(crate) session_only_latch: bool,
     pub(crate) analysis_revision: u64,
     pub(crate) analysis_exhausted: bool,
     pub(crate) capacity_check_pending: bool,
@@ -52,6 +54,7 @@ pub(crate) struct UsageLimitLatchMatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapacityObservation {
     pub(crate) at_usage_limit: bool,
+    pub(crate) session_only_latch: bool,
     pub(crate) reset_hint: Option<String>,
     pub(crate) latch_match: Option<UsageLimitLatchMatch>,
     /// `Some(origin)` when a scoped recheck (stale-latch or baseline) ran
@@ -123,6 +126,7 @@ impl CapacityState {
     pub(crate) fn clear_latch_and_rearm(&mut self) {
         self.invalidate_analysis();
         self.at_usage_limit_latched = false;
+        self.session_only_latch = false;
         self.resume_scan_origin = Some((self.output_lines_seen, self.scan_bytes_seen));
     }
 
@@ -171,13 +175,34 @@ impl CapacityState {
         };
         let (latch_match, reset_hint) = scan(range, raw);
         let detected = latch_match.is_some();
-        CapacityObservation {
-            at_usage_limit: if stale_recheck || baseline {
-                detected
+        let at_usage_limit = if stale_recheck || baseline {
+            detected
+        } else {
+            self.at_usage_limit_latched || detected
+        };
+        let free_message = latch_match.as_ref().filter(|matched| {
+            matched
+                .pattern
+                .eq_ignore_ascii_case(crate::peon::OPENCODE_FREE_MESSAGES_LIMIT)
+        });
+        // Ordinary scans cannot widen a retained cap. A fresh scoped recheck
+        // can replace it with independent evidence such as the Go weekly banner.
+        let session_only_latch = at_usage_limit
+            && if !self.at_usage_limit_latched || stale_recheck {
+                free_message.is_some()
             } else {
-                self.at_usage_limit_latched || detected
+                self.session_only_latch
+            };
+        CapacityObservation {
+            at_usage_limit,
+            session_only_latch,
+            reset_hint: if session_only_latch {
+                free_message.and_then(|matched| {
+                    crate::peon::opencode_free_message_reset_hint(&matched.matched_row)
+                })
+            } else {
+                reset_hint
             },
-            reset_hint,
             latch_match,
             origin_update: (stale_recheck || (baseline && detected))
                 .then_some((self.output_lines_seen, self.scan_bytes_seen)),
@@ -228,18 +253,38 @@ impl CapacityState {
     /// (the caller stamps `usage_limit_latched_at` from `SessionRuntime` in
     /// that case, since the timestamp source lives outside this state).
     pub(crate) fn apply_observation(&mut self, observation: &CapacityObservation) -> bool {
-        let previous = (self.at_usage_limit_latched, self.resume_scan_origin);
+        let previous = (
+            self.at_usage_limit_latched,
+            self.session_only_latch,
+            self.resume_scan_origin,
+        );
         let newly_latched = observation.at_usage_limit && !self.at_usage_limit_latched;
         if observation.at_usage_limit {
             self.at_usage_limit_latched = true;
+            self.session_only_latch = observation.session_only_latch;
         }
         if let Some(origin) = observation.origin_update {
             self.resume_scan_origin = Some(origin);
             if observation.clear_latch {
                 self.at_usage_limit_latched = false;
+                self.session_only_latch = false;
             }
         }
-        if previous != (self.at_usage_limit_latched, self.resume_scan_origin) {
+        // A local cap consumes the scan origin on first detection or
+        // reconfirmation. Only accepted input may arm its next recheck.
+        if self.session_only_latch
+            && !self.capacity_check_pending
+            && (newly_latched || observation.origin_update.is_some())
+        {
+            self.resume_scan_origin = None;
+        }
+        if previous
+            != (
+                self.at_usage_limit_latched,
+                self.session_only_latch,
+                self.resume_scan_origin,
+            )
+        {
             self.invalidate_analysis();
         }
         newly_latched
@@ -441,6 +486,7 @@ mod tests {
         let mut state = CapacityState::default();
         let obs = CapacityObservation {
             at_usage_limit: true,
+            session_only_latch: false,
             reset_hint: None,
             latch_match: None,
             origin_update: None,
@@ -458,6 +504,7 @@ mod tests {
         state.at_usage_limit_latched = true;
         let obs = CapacityObservation {
             at_usage_limit: false,
+            session_only_latch: false,
             reset_hint: None,
             latch_match: None,
             origin_update: Some((3, 4)),
