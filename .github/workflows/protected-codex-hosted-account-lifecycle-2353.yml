@@ -1,0 +1,29 @@
+name: 'Protected Codex hosted lookup comparison #2353'
+"on":
+  push:
+    branches: [codex-native-custody-plan]
+    paths:
+      - '.github/workflows/protected-codex-hosted-account-lifecycle-2353.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.event.before == '9a71889e6d64658f4345aa9ad0a9730f98c49c80' &&
+      github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 9a71889e6d64658f4345aa9ad0a9730f98c49c80
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Qualify account admission and removal
+        env:
+          LC_ALL: C
+        run: >-
+          /usr/bin/python3 -I -B
+          scripts/qualify-protected-codex-hosted-account-lifecycle.py
+          --commit 9a71889e6d64658f4345aa9ad0a9730f98c49c80
