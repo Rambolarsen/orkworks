@@ -1039,10 +1039,68 @@ test("healthy update stream fences an older REST response and disconnect restore
   streamOptions.onHealthy(true); streamOptions.onSessions([session("new")]);
   stale.resolve([session("stale")]); await Promise.resolve(); await Promise.resolve();
   assert.deepEqual(lists.at(-1), ["new"]);
-  const before = calls; streamOptions.onHealthy(false);
-  await Promise.resolve(); await Promise.resolve();
-  assert.ok(calls > before);
+  const before = calls;
+  streamOptions.onHealthy(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, before, "a populated list gives the replacement stream time to recover");
+  const reconnectGrace = timing.callbacks.at(-1);
+  assert.ok(reconnectGrace);
+  reconnectGrace();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, before + 1, "a slow reconnect starts one fallback read");
   controller.dispose();
+});
+
+test("recovery, workspace replacement and an explicit refresh cancel the deferred fallback read", async t => {
+  for (const next of ["recovery", "workspace replacement", "explicit refresh"] as const) {
+    await t.test(next, async t => {
+      let stream!: Parameters<NonNullable<WorkspaceSessionControllerDeps["startUpdates"]>>[0];
+      const timers = new Set<() => void>();
+      const pending = deferred<SessionInfo[]>();
+      let reads = 0;
+      const controller = createWorkspaceSessionController({
+        scheduler: {
+          set(callback) { timers.add(callback); return callback; },
+          clear(handle) { timers.delete(handle as () => void); },
+        },
+        deps: deps({
+          listSessions: async () => ++reads === 3 ? pending.promise : [session("current")],
+          startUpdates: options => {
+            stream = options;
+            return { dispose() {}, resync() { options.onHealthy(false); } };
+          },
+        }),
+      });
+      t.after(() => controller.dispose());
+      await controller.adoptRestoredWorkspace(workspace("/workspace"));
+      controller.setPollingEnabled(true);
+      await new Promise(resolve => setImmediate(resolve));
+      stream.onHealthy(true);
+      stream.onSessions([session("current")]);
+      const before = reads;
+
+      stream.onHealthy(false);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, before);
+      assert.equal(timers.size, 1);
+      const grace = [...timers][0];
+
+      if (next === "recovery") {
+        stream.onHealthy(true);
+        stream.onSessions([session("recovered")]);
+      } else if (next === "workspace replacement") {
+        await controller.adoptRestoredWorkspace(null);
+      } else {
+        void controller.refreshSessions();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(timers.size, 0);
+      grace(); // Also cover a callback already queued when it was canceled.
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, before + (next === "explicit refresh" ? 1 : 0));
+      pending.resolve([session("current")]);
+    });
+  }
 });
 
 for (const opening of ["adopt", "open"] as const) {
