@@ -79,11 +79,11 @@ function validateControlRow(row, family, key, body, label) {
   same({table: row.table, key: row.key, body: row.value.body}, {table: family, key, body}, label);
 }
 
-function validateLaunchIntent(row, phase) {
+function validateExecutingGates(row, phase) {
   const {state, blockers, stageContinueRequired, pendingClarification} = row.value.body;
   same({state, blockers, stageContinueRequired, pendingClarification}, {
     state: 'executing', blockers: [], stageContinueRequired: false, pendingClarification: null,
-  }, `${phase} intent requires an executing run with clear gates`);
+  }, `${phase} requires an executing run with clear gates`);
 }
 
 export function validateResearchExecutionLaunch(p) {
@@ -141,6 +141,7 @@ export function validateResearchExecutionLaunch(p) {
   // 1. Phase 1 — Execution reservation
   const p1 = p.phase1Reservation;
   assert.equal(p1.domain, 'orkworks.research-execution-source-reservation.v1');
+  assert.equal(p1.reservationRow.table, 'research_execution_reservations', 'reservation metadata family');
   const resBody = p1.reservationRow.value.body;
   exact(
     resBody,
@@ -206,11 +207,12 @@ export function validateResearchExecutionLaunch(p) {
 
   // 2. Phase 2 — Plan-owned worktree allocation (intent -> outcome)
   const p2 = p.phase2Allocation;
-  validateLaunchIntent(p2.intent.runAfter, 'allocation');
+  validateExecutingGates(p2.intent.runAfter, 'allocation intent');
   assert.equal(p2.intent.launchAfter.value.body.phase, 'allocating');
   assert.equal(p2.intent.taskAfter.value.body.taskVersion, 3);
   assert.equal(p2.intent.runAfter.value.body.runVersion, 54);
 
+  assert.equal(p2.outcome.allocationRow.table, 'research_allocations', 'allocation metadata family');
   const allocBody = p2.outcome.allocationRow.value.body;
   exact(allocBody, 'schemaVersion reservation allocationId group allocatedWorktree allocationDigest');
   same(p2.outcome.allocationRow.key, resRef);
@@ -261,6 +263,7 @@ export function validateResearchExecutionLaunch(p) {
     childSessionId: resBody.childSessionId, ...proposal.task.configuration,
   }, 'frozen assignment identity from the retained reservation and configuration');
 
+  assert.equal(p3.attachmentRow.table, 'research_attachments', 'attachment metadata family');
   const attachBody = p3.attachmentRow.value.body;
   exact(attachBody, 'schemaVersion attachmentId reservation allocation assignmentIdentity attachmentDigest');
   assert.equal(p3.attachmentRow.key, idP.childSessionId);
@@ -275,6 +278,7 @@ export function validateResearchExecutionLaunch(p) {
     'reused research-source-attachment digest',
   );
 
+  assert.equal(p3.assignmentObjectRow.table, 'research_objects', 'assignment object metadata family');
   const assignBody = p3.assignmentObjectRow.value.body;
   same(assignBody, {
     schemaVersion: 1, assignmentIdentity: idP, plan: execPlanRef,
@@ -287,6 +291,7 @@ export function validateResearchExecutionLaunch(p) {
   const expectedAssignDigest = digest('orkworks.research-execution-assignment-source.v1', assignBody);
   assert.equal(p3.assignmentObjectRow.value.digest, expectedAssignDigest, 'execution assignment digest');
 
+  assert.equal(p3.authorizationRow.table, 'research_preparation_authorizations', 'authorization metadata family');
   const authVal = p3.authorizationRow.value;
   exact(authVal, 'body digest lastCommit');
   same(p3.authorizationRow.key, idP);
@@ -321,7 +326,7 @@ export function validateResearchExecutionLaunch(p) {
     {key: {kind: 'research-execution-assignment-source', identity: idP}, digest: expectedAssignDigest},
     'nested ObjectRef {key:{kind,identity},digest} for producerSource',
   );
-  assert.equal(intent.controls.run.value.body.state, 'executing');
+  validateExecutingGates(intent.controls.run, 'preparation');
   assert.equal(intent.controls.plan.value.body.status, 'active');
   assert.equal(intent.controls.task.value.body.status, 'launching');
   assert.equal(intent.controls.launch.value.body.phase, 'allocated');
@@ -370,7 +375,7 @@ export function validateResearchExecutionLaunch(p) {
 
   // 4. Phase 4 — Spawn intent & running-bridge outcome
   const p4 = p.phase4SpawnRunning;
-  validateLaunchIntent(p4.intent.runAfter, 'spawn');
+  validateExecutingGates(p4.intent.runAfter, 'spawn intent');
   assert.equal(p4.intent.runtimeAttachmentInserted, false, 'no runtime attachment at intent time');
   assert.equal(p4.intent.launchAfter.value.body.phase, 'spawn-pending');
   assert.equal(p4.intent.taskAfter.value.body.taskVersion, 6);

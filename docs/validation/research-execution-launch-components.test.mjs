@@ -512,6 +512,43 @@ for (const [name, mutate] of [
   });
 }
 
+for (const [name, mutate] of [
+  ['blocker', body => { body.blockers.push({kind: 'source-changed', task: null}); }],
+  ['stage gate', body => { body.stageContinueRequired = true; }],
+  ['clarification gate', body => { body.pendingClarification = {unanswered: true}; }],
+]) {
+  test(`preparation rejects a rehashed captured run with a retained ${name}`, () => {
+    const p = packet();
+    const phase = p.phase3AttachmentPreparation;
+    const run = p.phase2Allocation.outcome.runAfter;
+    mutateMeasuredRun(p, run, 4, mutate);
+    const authorization = phase.authorizationRow.value;
+    authorization.body.intent.controls.run = run;
+    authorization.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(authorization.body));
+    phase.suppliedJointPartsBytes = Buffer.byteLength(canonical({authorization, ordinaryMember: phase.ordinaryMember}));
+    Object.assign(p.measurements.find(row => row.table === phase.authorizationRow.table),
+      measureExecutionLaunchRow(phase.authorizationRow));
+    assert.throws(() => validateResearchExecutionLaunch(p), /preparation requires an executing run with clear gates/);
+  });
+}
+
+for (const [name, select] of [
+  ['reservation', p => p.phase1Reservation.reservationRow],
+  ['allocation', p => p.phase2Allocation.outcome.allocationRow],
+  ['attachment', p => p.phase3AttachmentPreparation.attachmentRow],
+  ['assignment object', p => p.phase3AttachmentPreparation.assignmentObjectRow],
+  ['authorization', p => p.phase3AttachmentPreparation.authorizationRow],
+]) {
+  test(`retained ${name} rejects the wrong metadata family`, () => {
+    const p = packet();
+    const row = select(p);
+    const measured = p.measurements.find(entry => entry.table === row.table);
+    row.table = 'research_session_states';
+    measured.table = row.table;
+    assert.throws(() => validateResearchExecutionLaunch(p), /metadata family/);
+  });
+}
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;
