@@ -8,8 +8,6 @@ import type {
   SkillTool,
 } from "../skillTypes";
 
-const UNKNOWN_PLUGIN = "Plugin (name unknown)";
-
 const toolNames: Record<SkillTool, string> = {
   codex: "Codex",
   claude: "Claude Code",
@@ -133,7 +131,7 @@ export default function SkillsSettings({
   const localSkills: SkillEntry[] = [];
   for (const skill of filtered) {
     const plugins = new Set(skill.plugins);
-    if (plugins.size === 0 && skill.management === "plugin") plugins.add(UNKNOWN_PLUGIN);
+    if (plugins.size === 0 && skill.management === "plugin") plugins.add("Plugin (name unknown)");
     if (plugins.size === 0) localSkills.push(skill);
     for (const plugin of plugins) {
       const entries = pluginEntries.get(plugin) || [];
@@ -141,9 +139,7 @@ export default function SkillsSettings({
       pluginEntries.set(plugin, entries);
     }
   }
-  const pluginGroups = [...pluginEntries]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([plugin, entries]) => ({ plugin, groups: skillNameGroups(entries) }));
+  const pluginGroups = [...pluginEntries].sort(([a], [b]) => a.localeCompare(b));
   const localGroups = skillNameGroups(localSkills);
   const overlappingNames = new Set(
     skillNameGroups(inventory?.skills || [])
@@ -182,7 +178,7 @@ export default function SkillsSettings({
               <section key={skill.id} data-skill-source={skill.id} className="skills-source" aria-label={`${name} source: ${skill.paths[0]}`}>
                 <h4>
                   <span className="skills-badge">{skill.scope === "workspace" ? "Workspace" : "Personal"}</span>
-                  <span>{skill.plugins?.join(" · ") || (skill.management === "apm" ? `APM · ${skill.packageSource || "package unknown"}` : skill.management === "plugin" ? UNKNOWN_PLUGIN : "Local file · ownership unknown")}</span>
+                  <span>{skill.plugins?.join(" · ") || (skill.management === "apm" ? `APM · ${skill.packageSource || "package unknown"}` : skill.management === "plugin" ? "Plugin (name unknown)" : "Local file · ownership unknown")}</span>
                   {skill.plugins?.length && skill.management === "apm" ? <span className="skills-badge">APM · {skill.packageSource || "package unknown"}</span> : null}
                 </h4>
                 <p>{skill.description}</p>
@@ -471,15 +467,18 @@ export default function SkillsSettings({
               <Package size={16} aria-hidden="true" />
               <h3>Plugins <span>{pluginGroups.length}</span></h3>
             </summary>
-            {pluginGroups.map(({ plugin, groups }) => (
-              <details key={plugin} data-skill-plugin={plugin} className="skills-plugin" aria-label={`Plugin: ${plugin}`}>
-                <summary className="skills-plugin-heading">
-                  <ChevronRight className="skills-chevron" size={15} aria-hidden="true" />
-                  <h4><Package size={14} aria-hidden="true" />{plugin}<span className="skills-badge">{groups.length} {groups.length === 1 ? "skill" : "skills"}</span></h4>
-                </summary>
-                {renderRows(groups)}
-              </details>
-            ))}
+            {pluginGroups.map(([plugin, entries]) => {
+              const groups = skillNameGroups(entries);
+              return (
+                <details key={plugin} data-skill-plugin={plugin} className="skills-plugin" aria-label={`Plugin: ${plugin}`}>
+                  <summary className="skills-plugin-heading">
+                    <ChevronRight className="skills-chevron" size={15} aria-hidden="true" />
+                    <h4><Package size={14} aria-hidden="true" />{plugin}<span className="skills-badge">{groups.length} {groups.length === 1 ? "skill" : "skills"}</span></h4>
+                  </summary>
+                  {renderRows(groups)}
+                </details>
+              );
+            })}
           </details>
         )}
         {localGroups.length > 0 && (
