@@ -380,6 +380,28 @@ scratch until the ephemeral runner is disposed. This run covers account
 setup and removal only. The protected marker and mutation checks require
 a later independently approved run.
 
+### Hosted account lifecycle result
+
+The owner approved one eight-minute run with no retries.
+[Run 46482535717, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46482535717/job/142073393196)
+ran [the pinned lifecycle fixture](https://github.com/Rambolarsen/orkworks/blob/5a657d5da8321b20e3c835fe9daf33ec0baa36d3/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+at trigger commit `7a60269966411eedea4f2af91e7990fe20a27ba5` on macOS 15.8.2 (24H232), arm64, SDK 15.5.
+
+The account provisioning and secure token checks completed. The policy query
+returned `sudo_exit=0 sudo_policy=denied`, confirming the intended denial
+from the selected host's policy. The parent then exceeded the worker's
+20-second timeout. After the timeout, the worker logged UID 502 and GID 20,
+then failed to create the positive-control file because the configured home
+directory did not exist. The retained logs do not establish why the worker
+took longer than its deadline.
+
+The parent retained scratch because worker completion was unconfirmed. It
+did not attempt account removal. The host was ephemeral. This run confirms
+the sudo policy observation and the worker's reported credentials. It leaves
+the writable-home control and account removal unverified. No protected marker
+or filesystem mutation check ran. The allowance is spent and the temporary
+trigger was removed.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
