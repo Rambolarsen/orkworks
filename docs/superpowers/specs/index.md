@@ -415,3 +415,5 @@ Dated design records; these do not establish current product behavior.
 - [Current summary consistency and Activity history preservation](2026-11-30-current-summary-and-activity-history-design.md) — Proposed compatibility migration for #313, preserving the event history and recommendation links.
 
 - [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Accepted narrow Windows x64 identity, alias, lock and durability profile for #2376; native qualification remains required.
+
+- [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
