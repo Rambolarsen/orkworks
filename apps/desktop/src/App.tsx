@@ -43,6 +43,7 @@ import {
 import { buildRecommendationAcceptOptions, buildFixPromptDraft } from "./taskmaster";
 import { readImprovementReference } from "./improvement";
 import { handleAcceptedFixWithAi } from "./taskmasterFixHandoff";
+import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
 import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
 import type { AppSettings } from "./appSettingsTypes";
@@ -405,9 +406,19 @@ function App() {
   }, []);
 
   useEffect(() => {
-    window.orkworks.getSettings().then(setSettings).catch(() => {
+    window.orkworks.getSettings().then((loaded) => {
+      setSettings(loaded);
+      const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+      const initial = window.orkworks.getInitialAppearance?.()
+        ?? resolveAppearance(normalizeAppearanceSettings(loaded.appearance), osPrefersDark);
+      applyMainProcessAppearance(initial);
+    }).catch(() => {
       pushToast("error", "Couldn't load app settings.");
     });
+  }, []);
+
+  useEffect(() => {
+    return window.orkworks.onAppearanceChange?.(applyMainProcessAppearance);
   }, []);
 
   const openSettings = useCallback(async (section: SettingsSection = "tools") => {

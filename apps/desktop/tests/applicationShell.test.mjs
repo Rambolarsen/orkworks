@@ -110,6 +110,39 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Appearance").click()');
+        const terminalToggle = '.settings-modal [role="switch"][aria-label="Match terminal to Light mode"]';
+        await waitFor('document.querySelector(' + javascriptLiteral(terminalToggle) + ')');
+        await evaluate('document.querySelector(' + javascriptLiteral(terminalToggle) + ').click()');
+        await waitFor('document.querySelector(' + javascriptLiteral(terminalToggle) + ').getAttribute("aria-checked")==="true"');
+        const switchContrasts = await evaluate("(" + function (selector) {
+          const root = document.documentElement;
+          const toggle = document.querySelector(selector);
+          const thumb = toggle.querySelector(".ui-toggle-thumb");
+          const previous = { theme: root.dataset.theme, palette: root.dataset.palette };
+          toggle.style.transition = "none";
+          thumb.style.transition = "none";
+          const luminance = (color) => {
+            const channels = color.match(/[0-9]+/g).map(Number).map(value => {
+              const channel = value / 255;
+              return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+          };
+          const result = {};
+          for (const [mode, palette] of [["dark", "phosphor"], ["light", "primer"]]) {
+            root.dataset.theme = mode;
+            root.dataset.palette = palette;
+            const trackLuma = luminance(getComputedStyle(toggle).backgroundColor);
+            const thumbLuma = luminance(getComputedStyle(thumb).backgroundColor);
+            result[mode] = (Math.max(trackLuma, thumbLuma) + 0.05) / (Math.min(trackLuma, thumbLuma) + 0.05);
+          }
+          Object.assign(root.dataset, previous);
+          return result;
+        }.toString() + ")(" + javascriptLiteral(terminalToggle) + ")");
+        for (const [mode, contrast] of Object.entries(switchContrasts)) {
+          assert.ok(contrast >= 3, "checked terminal light switch contrast in " + mode + ": " + contrast.toFixed(2) + " < 3");
+        }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Session retention").click()');
         await waitFor('document.querySelector(".retention-row:last-child input")');
         await evaluate('document.querySelector(".retention-row:last-child input").focus()');

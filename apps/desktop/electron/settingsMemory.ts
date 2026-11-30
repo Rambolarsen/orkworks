@@ -1,7 +1,26 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  normalizeAppearanceSettings,
+  type AppearanceMode,
+  type AppearancePaletteId,
+  type AppearanceSettings,
+  type ResolvedAppearance,
+  type ResolvedTheme,
+} from "./appearance.ts";
 import { peonSelectionMatchesAppliedState, type PeonAppliedState, type PeonSelection, type ProviderId, type ProviderCapacityState, type ProviderSettings, type ProviderSettingsEntry } from "./providerTypes.ts";
+
+export {
+  DEFAULT_APPEARANCE_SETTINGS,
+  normalizeAppearanceSettings,
+  type AppearanceMode,
+  type AppearancePaletteId,
+  type AppearanceSettings,
+  type ResolvedAppearance,
+  type ResolvedTheme,
+};
 
 export interface RetentionSettings {
   version: 2;
@@ -20,6 +39,7 @@ export interface AppSettings {
   version: 1;
   apmExecutablePath?: string | null;
   desktopSessionNotifications?: boolean;
+  appearance: AppearanceSettings;
   hotkeys: HotkeySettings;
   retention: RetentionSettings;
   debug: DebugSettings;
@@ -149,6 +169,7 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 export const DEFAULT_SETTINGS: AppSettings = {
   version: 1,
   apmExecutablePath: null,
+  appearance: { ...DEFAULT_APPEARANCE_SETTINGS },
   hotkeys: { ...DEFAULT_HOTKEYS },
   retention: { ...DEFAULT_RETENTION },
   debug: { ...DEFAULT_DEBUG_SETTINGS },
@@ -247,6 +268,7 @@ function normalizeSettingsWithDefinitions(
     ...(desktopSessionNotifications === true ? { desktopSessionNotifications: true } : {}),
     version: 1,
     apmExecutablePath: typeof parsed.apmExecutablePath === "string" && parsed.apmExecutablePath.length <= 4096 && !/[\x00-\x1f]/.test(parsed.apmExecutablePath) && isAbsolute(parsed.apmExecutablePath) ? parsed.apmExecutablePath : null,
+    appearance: normalizeAppearanceSettings(parsed.appearance),
     hotkeys: normalizeHotkeys(parsed.hotkeys),
     retention: normalizeRetention(parsed.retention),
     debug: normalizeDebugSettings(parsed.debug),
@@ -757,6 +779,7 @@ function defaultSettings(): AppSettings {
   return {
     version: 1,
     apmExecutablePath: null,
+    appearance: { ...DEFAULT_APPEARANCE_SETTINGS },
     hotkeys: { ...DEFAULT_HOTKEYS },
     retention: { ...DEFAULT_RETENTION },
     debug: { ...DEFAULT_DEBUG_SETTINGS },

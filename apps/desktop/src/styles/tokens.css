@@ -1,21 +1,23 @@
 /* ============================================================
-   OrkWorks — design tokens  ·  "Phosphor" (2026 refresh)
-   Cool-neutral graphite surfaces, vibrant ork-lime as the real
-   UI accent, a clean Primer-style state palette, roomier 4px
-   spacing, softer radii, and subtle elevation/motion/focus.
+   OrkWorks — design tokens  ·  Semantic palettes (Dark + Light)
+   Default is Phosphor Dark (:root). Appearance mode flips via
+   <html data-theme="dark" | "light"> and color palette presets
+   apply via <html data-palette="..."> (phosphor, primer,
+   tokyo-night, nord, gruvbox, catppuccin, dracula, high-contrast).
 
    Author against the SEMANTIC aliases, never the raw ramps.
-   Dark is the default (:root). Light is opt-in via
-   [data-theme="light"] (apps map this to the OS preference
-   themselves — not wired up yet). Terminals stay dark in both.
+   Typography, spacing, radii, geometry, and motion stay invariant
+   across all presets.
 
    Kept as a single file on purpose: main.tsx imports this
    directly and the token tests read definitions from here.
    ============================================================ */
 
 :root {
+  color-scheme: dark;
+
   /* ---- Brand --------------------------------------------------------- */
-  --ork-lime: #9dc520;        /* the helmet visor — now the UI accent */
+  --ork-lime: #9dc520;        /* the helmet visor — Phosphor accent */
   --ork-lime-bright: #b4dd33; /* hover / emphasis */
   --ork-lime-dim: #1d2708;    /* low-alpha tinted fills */
   --ork-olive: #3a5a18;       /* helmet shell (logo) */
@@ -44,11 +46,11 @@
   --azure: #58a6ff;   --azure-bg: #10243e;
 
   /* ====================================================================
-     SEMANTIC ALIASES — DARK (default)
+     SEMANTIC ALIASES — PHOSPHOR DARK (default)
      ==================================================================== */
 
   /* Surfaces — 0 is furthest back, ascends toward the user */
-  --surface-0: var(--graphite-0);      /* app background, terminal */
+  --surface-0: var(--graphite-0);      /* app background, chrome */
   --surface-1: var(--graphite-1);      /* panel body */
   --surface-2: var(--graphite-2);      /* tab strips, inputs, raised cards */
   --surface-3: var(--graphite-3);      /* hover fills, controls */
@@ -73,28 +75,28 @@
   --state-error-border: var(--coral-border);
   --state-info: var(--azure);     --state-info-bg: var(--azure-bg);
 
-  /* Attention — what each session needs from you */
-  --attention-needs-you: var(--state-info);   /* your turn — calm, not an alarm */
-  --attention-blocked: var(--state-warn);
-  --attention-failed: var(--state-error);     /* failure reads as an error, distinct from needs-you */
-  --attention-done: var(--state-ok);
-  --attention-working: var(--ork-lime);   /* the ork is working */
-  --attention-idle: #4b5563;
-  --attention-neutral: var(--line-strong);
-
-  /* Metadata source */
-  --source-agent: var(--ork-lime);
-  --source-peon: var(--state-info);
-  --source-codex: var(--state-warn);
-  --source-other: var(--text-muted);
-
-  /* Accent / focus — vibrant lime is the primary action color */
+  /* Accent / focus — vibrant lime is Phosphor's primary action color */
   --accent: var(--ork-lime);
   --accent-strong: var(--ork-lime-bright);
   --accent-bg: var(--ork-lime);          /* SOLID fill for primary buttons */
   --accent-bg-hover: var(--ork-lime-bright);
   --accent-subtle: var(--ork-lime-dim);  /* tinted background wash */
   --accent-focus: var(--ork-lime);
+
+  /* Attention — what each session needs from you */
+  --attention-needs-you: var(--state-info);   /* your turn — calm, not an alarm */
+  --attention-blocked: var(--state-warn);
+  --attention-failed: var(--state-error);     /* failure reads as an error, distinct from needs-you */
+  --attention-done: var(--state-ok);
+  --attention-working: var(--accent);         /* active work follows the palette accent */
+  --attention-idle: #4b5563;
+  --attention-neutral: var(--border-default);
+
+  /* Metadata source */
+  --source-agent: var(--accent);
+  --source-peon: var(--state-info);
+  --source-codex: var(--state-warn);
+  --source-other: var(--text-muted);
 
   /* ====================================================================
      TYPOGRAPHY  ·  system stacks only, no webfonts. 14px body base.
@@ -155,11 +157,12 @@
      ==================================================================== */
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 6px 24px rgba(0, 0, 0, 0.34);
   --shadow-toast: 0 6px 20px rgba(0, 0, 0, 0.42);
   --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.52);
   --scrim: rgba(8, 9, 12, 0.62);
 
-  /* A subtle lime glow for the focused/active accent surfaces. */
+  /* A subtle accent glow for the focused/active accent surfaces. */
   --glow-accent: 0 0 0 1px var(--accent), 0 0 16px -4px var(--accent);
 
   /* Motion — short, eased, functional. No bounce, no flourish. */
@@ -170,11 +173,11 @@
                         color var(--duration-fast) var(--ease-standard),
                         box-shadow var(--duration-fast) var(--ease-standard);
 
-  /* Focus ring — one rule, app-wide, in vibrant lime. */
+  /* Focus ring — one rule, app-wide, in the active palette focus color. */
   --focus-ring: 2px solid var(--accent-focus);
   --focus-offset: 2px;
 
-  /* ---- Terminal ANSI palette (xterm) — dark in BOTH themes ----------- */
+  /* ---- Terminal ANSI defaults (updated dynamically by theme.ts) ------ */
   --term-bg: #111319;
   --term-fg: #c9ced6;
   --term-cursor: var(--ork-lime);
@@ -191,44 +194,514 @@
 }
 
 /* ====================================================================
-   SEMANTIC ALIASES — LIGHT
-   Manual opt-in via <html data-theme="light">. Only the semantic
-   surface/text/border/state tokens flip; the raw ramps and the
-   terminal palette stay put. (No runtime toggle wired up yet — see
-   the light-theme follow-up issue.)
+   SEMANTIC ALIASES — PHOSPHOR LIGHT
    ==================================================================== */
 :root[data-theme="light"] {
+  color-scheme: light;
+
   --surface-0: #ffffff;
   --surface-1: #f7f8f9;
   --surface-2: #eef0f3;
   --surface-3: #e3e6ea;
-  --surface-active: #eef4dd;          /* lime-tinted selection */
+  --surface-active: #e6efd0;          /* lime-tinted selection */
   --surface-titlebar: #f1f3f5;
 
   --text-primary: #15181c;
   --text-secondary: #3a3f47;
-  --text-muted: #626974;
-  --text-faint: #8b919c;
+  --text-muted: #59606b;
+  --text-faint: #767d89;
   --text-on-accent: #15180a;
 
-  --border-default: #d7dbe1;
-  --border-subtle: #e8ebee;
+  --border-default: #cfd5dd;
+  --border-subtle: #e4e8ed;
 
-  --state-ok: #1f9d44;    --state-ok-bg: #e3f6e8;
-  --state-warn: #b7791f;  --state-warn-bg: #f9f0d8;
-  --state-error: #d12d23; --state-error-bg: #fbe5e4; --state-error-border: #f3b6b2;
-  --state-info: #1f6feb;  --state-info-bg: #ddeaff;
+  --state-ok: #1a7f37;    --state-ok-bg: #e3f6e8;
+  --state-warn: #9a6700;  --state-warn-bg: #f9f0d8;
+  --state-error: #cf222e; --state-error-bg: #fbe5e4; --state-error-border: #f3b6b2;
+  --state-info: #0969da;  --state-info-bg: #ddeaff;
 
-  --attention-idle: #9aa1ad;
-  --attention-needs-you: #1f6feb;     /* deeper azure for contrast on white */
+  --attention-idle: #767d89;
 
-  --accent: #6f9908;
-  --accent-strong: #5f8a00;
+  --accent: #557900;
+  --accent-strong: #466400;
   --accent-bg: #9dc520;               /* lime fill, dark text — still punchy */
   --accent-bg-hover: #8fb81d;
   --accent-subtle: #eef4dd;
-  --accent-focus: #5f8a00;            /* darker lime for contrast on white */
+  --accent-focus: #466400;
 
-  --source-agent: #6f9908;
-  --source-codex: #b7791f;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.10);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.14);
+  --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.16);
+  --shadow-modal: 0 20px 52px rgba(15, 23, 42, 0.22);
+  --scrim: rgba(15, 23, 42, 0.36);
+}
+
+/* ====================================================================
+   PALETTE: PRIMER (Git / GitHub-inspired neutral slate + cobalt blue)
+   ==================================================================== */
+:root[data-palette="primer"] {
+  --surface-0: #0d1117;
+  --surface-1: #161b22;
+  --surface-2: #21262d;
+  --surface-3: #2a313a;
+  --surface-active: #1f334d;
+  --surface-titlebar: #010409;
+
+  --text-primary: #e6edf3;
+  --text-secondary: #c9d1d9;
+  --text-muted: #8b949e;
+  --text-faint: #6e7681;
+  --text-on-accent: #ffffff;
+
+  --border-default: #30363d;
+  --border-subtle: #21262d;
+
+  --state-ok: #3fb950;    --state-ok-bg: #12261e;
+  --state-warn: #d29922;  --state-warn-bg: #2e2310;
+  --state-error: #f85149; --state-error-bg: #321619; --state-error-border: #6e2d2b;
+  --state-info: #58a6ff;  --state-info-bg: #122845;
+
+  --attention-idle: #6e7681;
+
+  --accent: #58a6ff;
+  --accent-strong: #79c0ff;
+  --accent-bg: #1f6feb;
+  --accent-bg-hover: #195dc9;
+  --accent-subtle: #122845;
+  --accent-focus: #58a6ff;
+}
+
+:root[data-theme="light"][data-palette="primer"] {
+  --surface-0: #ffffff;
+  --surface-1: #f6f8fa;
+  --surface-2: #eef1f4;
+  --surface-3: #e3e7ec;
+  --surface-active: #ddf4ff;
+  --surface-titlebar: #f6f8fa;
+
+  --text-primary: #1f2328;
+  --text-secondary: #3b434b;
+  --text-muted: #59636e;
+  --text-faint: #78828e;
+  --text-on-accent: #ffffff;
+
+  --border-default: #d0d7de;
+  --border-subtle: #e5e9ee;
+
+  --state-ok: #1a7f37;    --state-ok-bg: #dafbe1;
+  --state-warn: #9a6700;  --state-warn-bg: #fff8c5;
+  --state-error: #cf222e; --state-error-bg: #ffebe9; --state-error-border: #f3b6b2;
+  --state-info: #0969da;  --state-info-bg: #ddf4ff;
+
+  --attention-idle: #6e7781;
+
+  --accent: #0969da;
+  --accent-strong: #0550ae;
+  --accent-bg: #0969da;
+  --accent-bg-hover: #0550ae;
+  --accent-subtle: #ddf4ff;
+  --accent-focus: #0969da;
+}
+
+/* ====================================================================
+   PALETTE: TOKYO NIGHT (Indigo-navy dark / cool daylight light)
+   ==================================================================== */
+:root[data-palette="tokyo-night"] {
+  --surface-0: #16161e;
+  --surface-1: #1a1b26;
+  --surface-2: #24283b;
+  --surface-3: #2f3549;
+  --surface-active: #29355a;
+  --surface-titlebar: #13131a;
+
+  --text-primary: #c0caf5;
+  --text-secondary: #a9b1d6;
+  --text-muted: #969dc2;
+  --text-faint: #565f89;
+  --text-on-accent: #f0f4ff;
+
+  --border-default: #3b4261;
+  --border-subtle: #24283b;
+
+  --state-ok: #9ece6a;    --state-ok-bg: #1e2e20;
+  --state-warn: #e0af68;  --state-warn-bg: #31271a;
+  --state-error: #f7768e; --state-error-bg: #341a24; --state-error-border: #693044;
+  --state-info: #7dcfff;  --state-info-bg: #182c3f;
+
+  --attention-idle: #565f89;
+
+  --accent: #7aa2f7;
+  --accent-strong: #9ab8fa;
+  --accent-bg: #3d59a1;
+  --accent-bg-hover: #4565b2;
+  --accent-subtle: #232d4b;
+  --accent-focus: #7aa2f7;
+}
+
+:root[data-theme="light"][data-palette="tokyo-night"] {
+  --surface-0: #e1e2e7;
+  --surface-1: #ebecf0;
+  --surface-2: #d5d6db;
+  --surface-3: #c7c9d1;
+  --surface-active: #c4d0f0;
+  --surface-titlebar: #d5d6db;
+
+  --text-primary: #343b58;
+  --text-secondary: #434a69;
+  --text-muted: #565a6e;
+  --text-faint: #72778d;
+  --text-on-accent: #ffffff;
+
+  --border-default: #b4b6c2;
+  --border-subtle: #cfd1da;
+
+  --state-ok: #33635c;    --state-ok-bg: #d1e6e1;
+  --state-warn: #7c5c2e;  --state-warn-bg: #efe3ce;
+  --state-error: #b82c42; --state-error-bg: #f5d7dc; --state-error-border: #e1a6b0;
+  --state-info: #006a83;  --state-info-bg: #cce6ee;
+
+  --attention-idle: #6f748c;
+
+  --accent: #2e59b8;
+  --accent-strong: #1f4496;
+  --accent-bg: #2e59b8;
+  --accent-bg-hover: #244899;
+  --accent-subtle: #cfd9f2;
+  --accent-focus: #2e59b8;
+}
+
+/* ====================================================================
+   PALETTE: NORD (Arctic polar night / snow storm + frost cyan)
+   ==================================================================== */
+:root[data-palette="nord"] {
+  --surface-0: #242933;
+  --surface-1: #2e3440;
+  --surface-2: #3b4252;
+  --surface-3: #434c5e;
+  --surface-active: #3f4b61;
+  --surface-titlebar: #1f242d;
+
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #b0bccf;
+  --text-faint: #738098;
+  --text-on-accent: #ffffff;
+
+  --border-default: #4c566a;
+  --border-subtle: #373e4c;
+
+  --state-ok: #a3be8c;    --state-ok-bg: #2a3a30;
+  --state-warn: #ebcb8b;  --state-warn-bg: #3d3629;
+  --state-error: #e88993; --state-error-bg: #3d262b; --state-error-border: #763f47;
+  --state-info: #88c0d0;  --state-info-bg: #253b46;
+
+  --attention-idle: #738098;
+
+  --accent: #88c0d0;
+  --accent-strong: #a3d2df;
+  --accent-bg: #4a6b94;
+  --accent-bg-hover: #527499;
+  --accent-subtle: #283d4a;
+  --accent-focus: #88c0d0;
+}
+
+:root[data-theme="light"][data-palette="nord"] {
+  --surface-0: #eceff4;
+  --surface-1: #f4f6fa;
+  --surface-2: #e5e9f0;
+  --surface-3: #d8dee9;
+  --surface-active: #cddae8;
+  --surface-titlebar: #e5e9f0;
+
+  --text-primary: #2e3440;
+  --text-secondary: #3b4252;
+  --text-muted: #4c566a;
+  --text-faint: #677389;
+  --text-on-accent: #ffffff;
+
+  --border-default: #c2cbd9;
+  --border-subtle: #d8dee9;
+
+  --state-ok: #4d7c3f;    --state-ok-bg: #dcecd7;
+  --state-warn: #8a6219;  --state-warn-bg: #f3e7ce;
+  --state-error: #a54242; --state-error-bg: #f4dada; --state-error-border: #dfa9a9;
+  --state-info: #2c7487;  --state-info-bg: #d4e9ef;
+
+  --attention-idle: #677389;
+
+  --accent: #3b6ea5;
+  --accent-strong: #2d598a;
+  --accent-bg: #3b6ea5;
+  --accent-bg-hover: #2d598a;
+  --accent-subtle: #d2e2f2;
+  --accent-focus: #3b6ea5;
+}
+
+/* ====================================================================
+   PALETTE: GRUVBOX (Warm charcoal / soft parchment + amber)
+   ==================================================================== */
+:root[data-palette="gruvbox"] {
+  --surface-0: #1d2021;
+  --surface-1: #282828;
+  --surface-2: #32302f;
+  --surface-3: #3c3836;
+  --surface-active: #46403c;
+  --surface-titlebar: #17191a;
+
+  --text-primary: #ebdbb2;
+  --text-secondary: #d5c4a1;
+  --text-muted: #b8aa96;
+  --text-faint: #7c6f64;
+  --text-on-accent: #1d2021;
+
+  --border-default: #504945;
+  --border-subtle: #3c3836;
+
+  --state-ok: #b8bb26;    --state-ok-bg: #2e3018;
+  --state-warn: #fe8019;  --state-warn-bg: #3c2614;
+  --state-error: #ff6e5e; --state-error-bg: #3c1b18; --state-error-border: #7c3029;
+  --state-info: #83a598;  --state-info-bg: #20312d;
+
+  --attention-idle: #7c6f64;
+
+  --accent: #fabd2f;
+  --accent-strong: #fccd59;
+  --accent-bg: #d79921;
+  --accent-bg-hover: #fabd2f;
+  --accent-subtle: #3a2f15;
+  --accent-focus: #fabd2f;
+}
+
+:root[data-theme="light"][data-palette="gruvbox"] {
+  --surface-0: #fbf1c7;
+  --surface-1: #f9f5d7;
+  --surface-2: #f2e5bc;
+  --surface-3: #ebdbb2;
+  --surface-active: #e2cfa1;
+  --surface-titlebar: #ebdbb2;
+
+  --text-primary: #3c3836;
+  --text-secondary: #504945;
+  --text-muted: #665c54;
+  --text-faint: #7c6f64;
+  --text-on-accent: #ffffff;
+
+  --border-default: #cbb994;
+  --border-subtle: #e0cfa9;
+
+  --state-ok: #5e630c;    --state-ok-bg: #e7e8c3;
+  --state-warn: #af3a03;  --state-warn-bg: #f7dfc7;
+  --state-error: #9d0006; --state-error-bg: #f6d5d3; --state-error-border: #dda4a0;
+  --state-info: #076678;  --state-info-bg: #d2e8eb;
+
+  --attention-idle: #7c6f64;
+
+  --accent: #9d5c06;
+  --accent-strong: #7e4904;
+  --accent-bg: #9a5a05;
+  --accent-bg-hover: #7e4904;
+  --accent-subtle: #efe0b4;
+  --accent-focus: #9d5c06;
+}
+
+/* ====================================================================
+   PALETTE: CATPPUCCIN (Mocha dark / Latte light + mauve)
+   ==================================================================== */
+:root[data-palette="catppuccin"] {
+  --surface-0: #11111b;
+  --surface-1: #1e1e2e;
+  --surface-2: #262637;
+  --surface-3: #313244;
+  --surface-active: #3a3d52;
+  --surface-titlebar: #11111b;
+
+  --text-primary: #cdd6f4;
+  --text-secondary: #bac2de;
+  --text-muted: #a6adc8;
+  --text-faint: #6c7086;
+  --text-on-accent: #ffffff;
+
+  --border-default: #45475a;
+  --border-subtle: #313244;
+
+  --state-ok: #a6e3a1;    --state-ok-bg: #1e3229;
+  --state-warn: #f9e2af;  --state-warn-bg: #362f21;
+  --state-error: #f38ba8; --state-error-bg: #381f2a; --state-error-border: #763a4f;
+  --state-info: #89b4fa;  --state-info-bg: #1d2a45;
+
+  --attention-idle: #6c7086;
+
+  --accent: #cba6f7;
+  --accent-strong: #d9beff;
+  --accent-bg: #8839ef;
+  --accent-bg-hover: #9145ed;
+  --accent-subtle: #2e2445;
+  --accent-focus: #cba6f7;
+}
+
+:root[data-theme="light"][data-palette="catppuccin"] {
+  --surface-0: #eff1f5;
+  --surface-1: #f5f7fa;
+  --surface-2: #e6e9ef;
+  --surface-3: #dce0e8;
+  --surface-active: #dfd4f5;
+  --surface-titlebar: #dce0e8;
+
+  --text-primary: #4c4f69;
+  --text-secondary: #5c5f77;
+  --text-muted: #5f637a;
+  --text-faint: #7c7f93;
+  --text-on-accent: #ffffff;
+
+  --border-default: #bcc0cc;
+  --border-subtle: #d6dae3;
+
+  --state-ok: #2b7519;    --state-ok-bg: #daf0d4;
+  --state-warn: #965806;  --state-warn-bg: #f6e7cc;
+  --state-error: #d20f39; --state-error-bg: #f8d7df; --state-error-border: #e7a4b5;
+  --state-info: #1e66f5;  --state-info-bg: #d9e5fd;
+
+  --attention-idle: #7c7f93;
+
+  --accent: #7c2ae8;
+  --accent-strong: #6720c4;
+  --accent-bg: #7c2ae8;
+  --accent-bg-hover: #6720c4;
+  --accent-subtle: #e7dbfb;
+  --accent-focus: #7c2ae8;
+}
+
+/* ====================================================================
+   PALETTE: DRACULA (Violet charcoal dark / crisp Alucard-inspired light)
+   ==================================================================== */
+:root[data-palette="dracula"] {
+  --surface-0: #1e1f29;
+  --surface-1: #282a36;
+  --surface-2: #313442;
+  --surface-3: #3c4052;
+  --surface-active: #44475a;
+  --surface-titlebar: #191a21;
+
+  --text-primary: #f8f8f2;
+  --text-secondary: #d7d8e0;
+  --text-muted: #98a2c8;
+  --text-faint: #737ea8;
+  --text-on-accent: #ffffff;
+
+  --border-default: #44475a;
+  --border-subtle: #343746;
+
+  --state-ok: #50fa7b;    --state-ok-bg: #1b3626;
+  --state-warn: #f1fa8c;  --state-warn-bg: #37381f;
+  --state-error: #ff5555; --state-error-bg: #3d1d22; --state-error-border: #7f3139;
+  --state-info: #8be9fd;  --state-info-bg: #1d3540;
+
+  --attention-idle: #737ea8;
+
+  --accent: #bd93f9;
+  --accent-strong: #d3b5fc;
+  --accent-bg: #7c52c9;
+  --accent-bg-hover: #865bcf;
+  --accent-subtle: #312749;
+  --accent-focus: #bd93f9;
+}
+
+:root[data-theme="light"][data-palette="dracula"] {
+  --surface-0: #f8f8f2;
+  --surface-1: #fffdf7;
+  --surface-2: #efeee6;
+  --surface-3: #e3e2d8;
+  --surface-active: #e2d8f5;
+  --surface-titlebar: #ecebe3;
+
+  --text-primary: #282a36;
+  --text-secondary: #3f4254;
+  --text-muted: #565a72;
+  --text-faint: #6c728f;
+  --text-on-accent: #ffffff;
+
+  --border-default: #c8c6ba;
+  --border-subtle: #e0ded3;
+
+  --state-ok: #1f7a3d;    --state-ok-bg: #d9f2e1;
+  --state-warn: #8c6100;  --state-warn-bg: #f6ebca;
+  --state-error: #c72535; --state-error-bg: #f8d8dc; --state-error-border: #e6a4ac;
+  --state-info: #0e6f8c;  --state-info-bg: #d2ecf3;
+
+  --attention-idle: #6c728f;
+
+  --accent: #6438b8;
+  --accent-strong: #4f2a99;
+  --accent-bg: #6438b8;
+  --accent-bg-hover: #4f2a99;
+  --accent-subtle: #e9e0f8;
+  --accent-focus: #6438b8;
+}
+
+/* ====================================================================
+   PALETTE: HIGH CONTRAST (Accessibility-focused Dark + Light)
+   ==================================================================== */
+:root[data-palette="high-contrast"] {
+  --surface-0: #000000;
+  --surface-1: #0a0a0c;
+  --surface-2: #141418;
+  --surface-3: #1f1f26;
+  --surface-active: #1b365d;
+  --surface-titlebar: #000000;
+
+  --text-primary: #ffffff;
+  --text-secondary: #f0f3f6;
+  --text-muted: #c2c8d1;
+  --text-faint: #9ca3af;
+  --text-on-accent: #ffffff;
+
+  --border-default: #7a828e;
+  --border-subtle: #484f58;
+
+  --state-ok: #56d364;    --state-ok-bg: #0f2d18;
+  --state-warn: #ffd33d;  --state-warn-bg: #382a08;
+  --state-error: #ff7b72; --state-error-bg: #3d1418; --state-error-border: #ff7b72;
+  --state-info: #6cb6ff;  --state-info-bg: #0f2b4d;
+
+  --attention-idle: #9ca3af;
+
+  --accent: #6cb6ff;
+  --accent-strong: #9cd1ff;
+  --accent-bg: #1f6feb;
+  --accent-bg-hover: #195dc9;
+  --accent-subtle: #0f2b4d;
+  --accent-focus: #ffd33d;
+}
+
+:root[data-theme="light"][data-palette="high-contrast"] {
+  --surface-0: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #f3f4f6;
+  --surface-3: #e5e7eb;
+  --surface-active: #d4e6ff;
+  --surface-titlebar: #f3f4f6;
+
+  --text-primary: #000000;
+  --text-secondary: #111827;
+  --text-muted: #374151;
+  --text-faint: #4b5563;
+  --text-on-accent: #ffffff;
+
+  --border-default: #374151;
+  --border-subtle: #6b7280;
+
+  --state-ok: #0d5c26;    --state-ok-bg: #d1fadf;
+  --state-warn: #734800;  --state-warn-bg: #fef0c7;
+  --state-error: #a40e26; --state-error-bg: #fee4e2; --state-error-border: #a40e26;
+  --state-info: #0550ae;  --state-info-bg: #d4e6ff;
+
+  --attention-idle: #4b5563;
+
+  --accent: #0550ae;
+  --accent-strong: #033d8b;
+  --accent-bg: #0550ae;
+  --accent-bg-hover: #033d8b;
+  --accent-subtle: #d4e6ff;
+  --accent-focus: #0550ae;
 }
