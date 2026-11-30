@@ -306,6 +306,16 @@ pub(crate) fn project_session_info(
         provenance.attention_updated_at = snapshot.observed_at.clone();
     }
 
+    let summary = meta
+        .map(|m| m.summary.clone())
+        .unwrap_or(info.summary)
+        .filter(|text| {
+            provenance
+                .current_summary(Some(text))
+                .display_text()
+                .is_some()
+        });
+
     SessionInfo {
         organization: Default::default(),
         provenance,
@@ -373,7 +383,7 @@ pub(crate) fn project_session_info(
         observed_status: meta
             .map(|m| m.observed_status.clone())
             .unwrap_or(info.observed_status),
-        summary: meta.map(|m| m.summary.clone()).unwrap_or(info.summary),
+        summary,
         next_action: meta
             .map(|m| m.next_action.clone())
             .unwrap_or(info.next_action),
@@ -1462,6 +1472,71 @@ mod tests {
         );
 
         assert_eq!(merged.final_observed_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn session_summary_read_preserves_legacy_text_without_rewriting_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let store = metadata::MetadataStore::new(root.path());
+        let id = "legacy-summary";
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Legacy summary",
+            "/tmp",
+            "ended",
+            "now",
+            "now",
+        );
+        let mut live = test_session_info(id, "Cached summary", "/tmp", "running", "now");
+        live.summary = Some("Cached text".into());
+        live.provenance.summary_source = Some("agent".into());
+        live.provenance.summary_confidence = Some(1.0);
+        live.provenance.summary_observed_at = Some("2026-10-31T10:00:00Z".into());
+        let metadata_path = store.sessions_dir().join(format!("{id}.json"));
+
+        for (stored, expected, complete) in [
+            (" \t\n", None, false),
+            ("  Legacy text  ", Some("  Legacy text  "), false),
+            ("Finished work", Some("Finished work"), true),
+        ] {
+            meta.summary = Some(stored.into());
+            meta.provenance.summary_source = complete.then(|| "peon".into());
+            meta.provenance.summary_confidence = complete.then_some(0.9);
+            meta.provenance.summary_observed_at = complete.then(|| "2026-10-31T10:00:00Z".into());
+            store.try_write_session(&meta).unwrap();
+            let before = std::fs::read(&metadata_path).unwrap();
+
+            let durable = store.read_session(id).unwrap();
+            let view = merge_live_session_info(
+                live.clone(),
+                Some(&durable),
+                None,
+                None,
+                &Default::default(),
+            );
+            assert_eq!(view.summary.as_deref(), expected);
+            assert_eq!(
+                view.provenance.summary_source,
+                meta.provenance.summary_source
+            );
+            assert_eq!(
+                view.provenance.summary_confidence,
+                meta.provenance.summary_confidence
+            );
+            assert_eq!(
+                view.provenance.summary_observed_at,
+                meta.provenance.summary_observed_at
+            );
+            assert_eq!(std::fs::read(&metadata_path).unwrap(), before);
+
+            let summary = durable
+                .provenance
+                .current_summary(durable.summary.as_deref());
+            assert_eq!(
+                matches!(summary, metadata::provenance::CurrentSummary::Eligible(_)),
+                complete
+            );
+        }
     }
 
     #[test]
