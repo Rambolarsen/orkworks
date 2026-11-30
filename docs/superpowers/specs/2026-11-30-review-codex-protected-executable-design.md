@@ -488,6 +488,31 @@ failed deletion, a present or indeterminate local record, a remaining home,
 or an unresolved final sample. This run covers account evidence only. The
 protected executable remains unqualified.
 
+### Hosted separate-process lookup result
+
+[Run 46500101490, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46500101490/job/142135466108)
+ran the [approved fixture](https://github.com/Rambolarsen/orkworks/blob/9a71889e6d64658f4345aa9ad0a9730f98c49c80/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5. The script verified its commit
+and file digest. The policy denial, worker credentials and private scratch
+checks passed. The single deletion returned exit 0.
+
+All six observations showed an absent local directory record and account home.
+The original process resolved both the name and UID to fields matching the
+fixture account in every sample. Each newly launched process reported both
+lookups absent. The observations finished at 0.2, 5.3, 15.4, 30.4, 60.3 and
+120.3 seconds after deletion returned. The disagreement was specific to the
+processes used in this run. Its underlying mechanism remains unknown.
+
+The approved criterion required both POSIX views to show absence. The fixture
+therefore failed, retained scratch and left cleanup unconfirmed. No protected
+executable was installed. The runner was ephemeral, the run allowance is spent
+and the one-shot workflow was retired.
+
+A new cleanup design can have a fresh process verify the local directory,
+home, name and UID after the original account-managing process exits. That
+would change the acceptance criterion, so review the design and obtain
+specific approval before implementation or another native run.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
