@@ -6,6 +6,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
+
 - [Opt-in worktree launch for new agent sessions](2026-11-28-new-session-worktree-design.md) — Owner-approved opt-in worktree provisioning, hook reconciliation, agent handoff, and safe archive-time cleanup design; runtime implementation pending.
 
 - [Auto-archive, favorites, and staged session retention](2026-11-28-auto-archive-favorites-retention-design.md) — Owner-approved staged session retention lifecycle replacing legacy deletion with default-on auto-archive, active-session idle warnings, favorites, and archived deletion; runtime implementation pending.
