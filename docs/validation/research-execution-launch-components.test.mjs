@@ -182,6 +182,40 @@ for (const [name, mutate] of [
   });
 }
 
+test('ordinary preparation rejects jointly changed frozen assignment identities', () => {
+  const p = packet();
+  const {ordinaryMember, ordinaryLineage} = p.phase3AttachmentPreparation;
+  ordinaryMember.assignmentIdentity.taskVersion = ordinaryLineage.linkage.assignmentIdentity.taskVersion = 9;
+  assert.throws(() => validateResearchExecutionLaunch(p), /ordinary member frozen assignment/);
+});
+
+test('ordinary preparation rejects jointly changed attachment identities', () => {
+  const p = packet();
+  const {ordinaryMember, ordinaryLineage} = p.phase3AttachmentPreparation;
+  ordinaryMember.attachmentId = ordinaryLineage.linkage.attachmentId = 'execution-attachment-9';
+  assert.throws(() => validateResearchExecutionLaunch(p), /ordinary member attachment/);
+});
+
+for (const field of ['sidecarGeneration', 'launchGeneration']) {
+  test(`initial runtime rejects a jointly changed reserved ${field}`, () => {
+    const p = packet();
+    const {intent, outcome} = p.phase4SpawnRunning;
+    for (const phase of [intent, outcome, p.ordinaryLifecycle.uiResume]) {
+      phase.launchAfter.value.body.spawnRuntime[field] = '0'.repeat(64);
+    }
+    assert.throws(() => validateResearchExecutionLaunch(p), /initial runtime key and reserved spawn/);
+  });
+
+  test(`initial runtime rejects a rehashed attachment body with the wrong ${field}`, () => {
+    const p = packet();
+    const {runtimeRow, sessionAfter} = p.phase4SpawnRunning.outcome;
+    runtimeRow.value.body[field] = '0'.repeat(64);
+    runtimeRow.value.digest = hash('orkworks.research-source-runtime-attachment.v1\n' + canonical(runtimeRow.value.body));
+    sessionAfter.value.body.runtime.attachmentDigest = runtimeRow.value.digest;
+    assert.throws(() => validateResearchExecutionLaunch(p), /initial runtime body and reserved spawn/);
+  });
+}
+
 for (const [phase, select] of [
   ['spawn outcome', p => p.phase4SpawnRunning.outcome],
   ['UI resume', p => p.ordinaryLifecycle.uiResume],

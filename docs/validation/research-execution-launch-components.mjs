@@ -262,6 +262,8 @@ export function validateResearchExecutionLaunch(p) {
     ordinarySchemaVersion: 2,
   });
   exact(p3.ordinaryMember, 'schemaVersion assignmentIdentity attachmentId assignmentSourceDigest preparationCommit');
+  same(p3.ordinaryMember.assignmentIdentity, idP, 'ordinary member frozen assignment');
+  assert.equal(p3.ordinaryMember.attachmentId, attachBody.attachmentId, 'ordinary member attachment');
   assert.equal(p3.ordinaryMember.assignmentSourceDigest, expectedAssignDigest);
   same(p3.ordinaryMember.preparationCommit, authVal.lastCommit);
   same(p3.ordinaryLineage.linkage, p3.ordinaryMember);
@@ -290,6 +292,12 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(p4.intent.runAfter.value.body.runVersion, 57);
 
   const rt1 = p4.outcome.runtimeRow;
+  const reservedSpawn = p4.intent.launchAfter.value.body.spawnRuntime;
+  for (const [representation, {sidecarGeneration, launchGeneration}] of [
+    ['key', rt1.key], ['body', rt1.value.body],
+  ]) {
+    same({sidecarGeneration, launchGeneration}, reservedSpawn, `initial runtime ${representation} and reserved spawn`);
+  }
   assert.equal(rt1.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt1.value.body));
   assert(size({key: rt1.key, value: rt1.value}) <= 4096, '4 KiB runtime attachment wrapper cap');
   assert.equal(p4.outcome.sessionAfter.value.body.state, 'nonterminal');
@@ -300,7 +308,7 @@ export function validateResearchExecutionLaunch(p) {
   );
   assert.equal(p4.outcome.sessionAfter.value.body.producerRevision, '2');
   assert.equal(p4.outcome.launchAfter.value.body.phase, 'running');
-  same(p4.outcome.launchAfter.value.body.spawnRuntime, p4.intent.launchAfter.value.body.spawnRuntime);
+  same(p4.outcome.launchAfter.value.body.spawnRuntime, reservedSpawn);
   assert.equal(p4.outcome.taskAfter.value.body.status, 'running');
   assert.equal(p4.outcome.taskAfter.value.body.taskVersion, 7);
   assert.equal(p4.outcome.runAfter.value.body.runVersion, 58);
