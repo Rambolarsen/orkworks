@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -11,6 +12,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -69,16 +71,47 @@ def local_account_present():
     return ACCOUNT in names
 
 
-def lookup_uid(uid):
+def account_identity(record):
+    return (record.pw_name, record.pw_uid, record.pw_gid, str(Path(record.pw_dir)), record.pw_shell)
+
+
+def classify_lookup(lookup, selector, expected):
     try:
-        return pwd.getpwuid(uid)
+        record = lookup(selector)
     except KeyError:
-        return None
+        return "absent"
+    except OSError:
+        return "unavailable"
+    return "fixture" if account_identity(record) == expected else "other"
+
+
+def posix_lookup(expected):
+    return (
+        classify_lookup(pwd.getpwnam, expected[0], expected),
+        classify_lookup(pwd.getpwuid, expected[1], expected),
+    )
+
+
+def fresh_posix(expected):
+    unavailable = ("unavailable", "unavailable")
+    try:
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), "--observe-posix"],
+            input=json.dumps(expected), capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return unavailable
+    labels = result.stdout.split()
+    accepted = {"absent", "fixture", "other", "unavailable"}
+    if result.returncode or result.stderr or len(labels) != 2 or not set(labels) <= accepted:
+        return unavailable
+    return labels[0], labels[1]
 
 
 def remove_account(archived, home, uid):
     record = archived["account"]()
-    if record is None or record.pw_uid != uid or Path(record.pw_dir) != home:
+    expected = (ACCOUNT, uid, STAFF_GID, str(home), "/usr/bin/false")
+    if record is None or account_identity(record) != expected:
         raise RuntimeError("fixture account identity changed")
     result = archived["sysadminctl"]("-deleteUser", ACCOUNT)
     started = time.monotonic()
@@ -88,20 +121,24 @@ def remove_account(archived, home, uid):
         if wait > 0:
             time.sleep(wait)
         directory = local_account_present()
-        posix_name_present = archived["account"]() is not None
-        posix_uid_present = lookup_uid(uid) is not None
+        parent_name, parent_uid = posix_lookup(expected)
+        fresh_name, fresh_uid = fresh_posix(expected)
         home_present = os.path.lexists(home)
         print(
             f"removal_elapsed_s={time.monotonic() - started:.1f} "
-            f"local_record_present={directory} posix_name_present={posix_name_present} "
-            f"posix_uid_present={posix_uid_present} home_present={home_present}",
+            f"local_record_present={directory} home_present={home_present} "
+            f"parent_name={parent_name} parent_uid={parent_uid} "
+            f"fresh_name={fresh_name} fresh_uid={fresh_uid}",
             flush=True,
         )
-        # Observe only the specific disagreement seen after successful deletion.
+        # Observe only the fixture record's continued visibility after deletion.
         if result.returncode or directory is not False or home_present:
             break
-        if not posix_name_present and not posix_uid_present:
+        states = {parent_name, parent_uid, fresh_name, fresh_uid}
+        if states == {"absent"}:
             return
+        if not states <= {"absent", "fixture"}:
+            break
     raise RuntimeError("fixture account removal was not confirmed")
 
 
@@ -205,5 +242,11 @@ def qualify(commit):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--commit", required=True, help="full approved fixture commit")
-    qualify(parser.parse_args().commit)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--commit", help="full approved fixture commit")
+    mode.add_argument("--observe-posix", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.observe_posix:
+        print(" ".join(posix_lookup(tuple(json.load(sys.stdin)))))
+    else:
+        qualify(args.commit)

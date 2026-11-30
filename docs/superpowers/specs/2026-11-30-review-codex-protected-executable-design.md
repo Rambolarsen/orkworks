@@ -470,11 +470,23 @@ the disagreement. Account removal remains unconfirmed. The job failed and
 the fixture retained its scratch on the ephemeral runner. The allowance is
 spent and the temporary workflow was retired.
 
-A further diagnostic would need distinct evidence, such as comparing the
-identity of each returned POSIX record with the fixture's account and
-comparing the original process's lookups with a fresh process. The
-protected executable remains unqualified and any new native run needs
-separate approval.
+### Proposed separate-process lookup diagnostic
+
+Use one separately approved hosted macOS 15 arm64 account-only job with an
+eight-minute limit and zero retries. Keep one deletion and the same six
+scheduled observations. At each sample, compare POSIX name and UID results
+from the original process with results from a fresh Python process bounded
+to ten seconds. Match the account name, UID, primary GID, normalized home
+path and shell against the fixture's verified identity. Retain elapsed time
+and labels for absence, matching fields, a different record, or an unavailable
+lookup. Pass the comparison fields to the child over stdin and retain no
+record values or raw child output.
+
+Confirm cleanup only when the local directory, home and both POSIX views
+show absence. Stop on a different POSIX record, an unavailable lookup, a
+failed deletion, a present or indeterminate local record, a remaining home,
+or an unresolved final sample. This run covers account evidence only. The
+protected executable remains unqualified.
 
 ## Corrected stock probe attempt
 
