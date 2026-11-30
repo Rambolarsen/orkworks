@@ -89,7 +89,9 @@ File: `crates/orkworksd/src/metadata.rs`
   `matchedRow` is ANSI-stripped and bounded. It updates on recheck
   reconfirmation, clears when the latch clears or resets, is never persisted
   in `SessionMetadata`, and is omitted for inherited peer displays and
-  debug-injected `capped` attention.
+  debug-injected `capped` attention. The runtime retains the scope of an
+  OpenCode free-message latch with its own evidence. That session's cap and
+  reset hint are excluded from sibling and provider-wide capacity projection.
 - `attentionReason` is an optional **API-only** live wait-reason projection
   (`"approval"` | `"question"`) populated only for live `needs_you` waits
   backed by a verified coding-tool signal (Codex/Antigravity OSC 7501

@@ -443,9 +443,10 @@ printed reset time has passed. Expanding **Session info** on the detecting
 session also shows **Capped evidence** (the bounded terminal row, matched
 pattern, scan source, and output timestamp); this clears when the latch clears
 and is omitted on inherited peer displays. Sessions
-sharing one coding tool show a limit detected in any one of them as Capped with
-an "inherited" mark; the mark clears when the detecting session recovers. A
-resumed session whose limit status is not yet known shows a muted **Checking
+sharing one coding tool show a tool-wide limit as Capped with an "inherited"
+mark that clears when the detecting session recovers. In current source builds,
+an OpenCode free-message limit marks only the session that saw the banner.
+Its reset text appears in that session's Details when available. A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or
 omit these marks.
