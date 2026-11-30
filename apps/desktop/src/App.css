@@ -3281,6 +3281,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin: var(--space-2) 0;
 }
 
+.workspace-history-retry[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .workspace-history-other-folder {
   width: 100%;
   margin-top: var(--space-2);

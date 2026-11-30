@@ -17,7 +17,8 @@ The source desktop app starts in the workspace picker, even when history
 contains remembered workspaces. Click a pinned or recent workspace to reopen
 it. Workspaces with the same folder name show their full paths in both Pinned
 and Recent. Choose **Open other folder…** to browse, including while history
-loads or if it can’t be read. This idle state does not
+loads or if it can’t be read. If the history request fails, choose **Retry
+history** to reload the list. This idle state does not
 indicate a backend outage and does not offer backend recovery. If workspace
 history is corrupt, the picker reports it and preserves the original history
 file.
