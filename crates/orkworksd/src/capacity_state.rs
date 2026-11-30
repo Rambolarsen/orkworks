@@ -49,6 +49,24 @@ pub(crate) struct UsageLimitLatchMatch {
     pub(crate) source: crate::session_types::UsageLimitEvidenceSource,
 }
 
+/// Keep line-snapshot precedence unless only raw output found an independent
+/// broad cap and the retained lines found the narrower free-message cap.
+pub(crate) fn prefer_broad_latch_match(
+    line: Option<UsageLimitLatchMatch>,
+    raw: Option<UsageLimitLatchMatch>,
+) -> Option<UsageLimitLatchMatch> {
+    match (line, raw) {
+        (Some(line), Some(raw))
+            if crate::peon::is_opencode_free_message_pattern(&line.pattern)
+                && !crate::peon::is_opencode_free_message_pattern(&raw.pattern) =>
+        {
+            Some(raw)
+        }
+        (Some(line), _) => Some(line),
+        (None, raw) => raw,
+    }
+}
+
 /// The result of `CapacityState::observe`: what the projection should render
 /// for this cycle, and how the state machine wants to advance on write-back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,8 +241,16 @@ impl CapacityState {
             let mut hint = None;
             for line in lines {
                 let (matched, line_hint) = crate::peon::capacity_line_evidence(patterns, line);
-                if matched.is_some() {
-                    line_match = matched;
+                if let Some(matched) = matched {
+                    if !crate::peon::is_opencode_free_message_pattern(&matched.pattern)
+                        || line_match.as_ref().is_none_or(
+                            |previous: &crate::peon::UsageLimitMatch| {
+                                crate::peon::is_opencode_free_message_pattern(&previous.pattern)
+                            },
+                        )
+                    {
+                        line_match = Some(matched);
+                    }
                 }
                 if line_hint.is_some() {
                     hint = line_hint;
@@ -236,13 +262,12 @@ impl CapacityState {
                 source: crate::session_types::UsageLimitEvidenceSource::LineSnapshot,
             });
             let (raw_match, raw_hint) = crate::peon::capacity_line_evidence(patterns, raw);
-            let latch_match = line_latch.or_else(|| {
-                raw_match.map(|matched| UsageLimitLatchMatch {
-                    pattern: matched.pattern,
-                    matched_row: matched.matched_row,
-                    source: crate::session_types::UsageLimitEvidenceSource::RawScanBuffer,
-                })
+            let raw_latch = raw_match.map(|matched| UsageLimitLatchMatch {
+                pattern: matched.pattern,
+                matched_row: matched.matched_row,
+                source: crate::session_types::UsageLimitEvidenceSource::RawScanBuffer,
             });
+            let latch_match = prefer_broad_latch_match(line_latch, raw_latch);
             (latch_match, hint.or(raw_hint))
         })
     }
