@@ -24,6 +24,7 @@ if (process.versions.electron) {
     };
     try {
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
+      const eligibleBranches = await evaluate("fixture.branchResponse");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
@@ -76,19 +77,36 @@ if (process.versions.electron) {
       }
 
       // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
-      await evaluate('fixture.deferBranchFailure = true; fixture.reopen()');
-      await wait('typeof fixture.finishBranchFailure === "function"');
-      await evaluate('fixture.setPrompt("Investigate from the current workspace"); fixture.finishBranchFailure()');
+      await evaluate('fixture.deferBranchResponse = true; fixture.reopen()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.setPrompt("Investigate from the current workspace"); fixture.finishBranchResponse(503)');
       const branchNotice = 'document.querySelector(".new-session-worktree-hint[role=status]")';
       await wait(branchNotice);
       assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
       assert.match(await evaluate(branchNotice + '.textContent'), /start in the current workspace/i);
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
+      const retryBranches = 'document.querySelector(".new-session-worktree-retry")';
+      assert.equal(await evaluate(retryBranches + '?.textContent.trim()'), "Retry branch lookup");
+      const branchReads = await evaluate('fixture.branchReads');
+      await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      assert.equal(await evaluate(retryBranches + ' === document.activeElement'), true);
+      assert.equal(await evaluate(retryBranches + '.getAttribute("aria-disabled")'), "true");
+      await evaluate(retryBranches + '.click()');
+      assert.equal(await evaluate('fixture.branchReads'), branchReads + 1, "repeat clicks do not start another lookup");
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length === 2');
       assert.equal(await evaluate('fixture.submitted[1].initialPrompt'), "Investigate from the current workspace");
       assert.equal(await evaluate('Object.hasOwn(fixture.submitted[1], "worktreeMode")'), false);
+
+      await evaluate(`fixture.setBranchResponse(${JSON.stringify(eligibleBranches)}); fixture.finishBranchResponse(200)`);
+      const location = 'document.querySelector("#nsd-location")';
+      await wait(location);
+      assert.equal(await evaluate(location + '.value'), "current", "retry keeps the current workspace selected");
+      assert.equal(await evaluate(location + ' === document.activeElement'), true);
+      assert.equal(await evaluate('!!' + retryBranches), false);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
 
       // 7) SessionListPanel delete confirmation warns about managed worktree path.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
@@ -138,6 +156,7 @@ if (process.versions.electron) {
               confirmations: [],
               errors: [],
               fail: false,
+              branchReads: 0,
               branchResponse: {
                 eligible: true,
                 reason: null,
@@ -171,11 +190,11 @@ if (process.versions.electron) {
             };
             window.fetch = async (url) => {
               if (String(url).endsWith('/workspace/git/branches')) {
-                if (fixture.deferBranchFailure) {
-                  await new Promise((resolve) => { fixture.finishBranchFailure = resolve; });
-                  return new Response(null, { status: 503 });
-                }
-                return new Response(JSON.stringify(fixture.branchResponse), { status: 200 });
+                fixture.branchReads += 1;
+                const status = fixture.deferBranchResponse
+                  ? await new Promise((resolve) => { fixture.finishBranchResponse = resolve; })
+                  : 200;
+                return new Response(JSON.stringify(fixture.branchResponse), { status });
               }
               return new Response(JSON.stringify({ version: 1, supportedHarnesses: ['codex'] }), { status: 200 });
             };
