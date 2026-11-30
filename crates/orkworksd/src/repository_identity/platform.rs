@@ -774,3 +774,7 @@ fn open_directory_identity_linux(
 #[cfg(test)]
 #[path = "platform_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+#[path = "platform_windows_tests.rs"]
+mod windows_tests;

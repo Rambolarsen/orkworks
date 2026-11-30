@@ -372,6 +372,9 @@ jobs:
             "harness::detect::tests::probe_installed_tool_resolves_windows_style_executable_name",
             "taskmaster::inference_trust::identity::tests::defaulted_identity_is_stable_but_execution_changes_invalidate_it",
             "workspace_runtime::tests::native_identity_rejects_missing_windows_identity_parts",
+            "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
+            "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
+            "repository_identity::platform::windows_tests::retained_handle_distinguishes_relocation_from_same_path_replacement",
             "runtime::session_runtime::windows_cwd::tests::npm_cmd_shim_starts_in_selected_workspace",
             "workspace_updates::tests::real_socket_publishes_changed_row_then_removal_without_full_retransmission",
             "workspace_updates::tests::established_directory_disappearance_is_unavailable_then_recreation_resynchronizes",
@@ -416,6 +419,8 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
       - name: Test native workspace identity on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml workspace_runtime
+      - name: Run Windows NTFS repository identity probes
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
       - name: Test PowerShell hook lifecycle source validation
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources -- --exact --test-threads=1
       - name: Test PowerShell native scalar transport and fallback
