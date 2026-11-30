@@ -75,12 +75,21 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const [workflowObservations, setWorkflowObservations] = useState<WorkflowObservationEntry[]>([]);
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
+  const [documentStepsSessionId, setDocumentStepsSessionId] = useState<string | null>(null);
   const [pendingActionSessionIds, setPendingActionSessionIds] = useState<Set<string>>(() => new Set());
   const [removingWorktreeSessionIds, setRemovingWorktreeSessionIds] = useState<Set<string>>(() => new Set());
   const activityButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const menuFocus = useRef<"activity" | "back" | null>(null);
   const active = sessions.find((s) => s.id === visibleSessionId);
+  // Keep the disclosure mounted through a pending refresh without retaining old document data.
+  const showDocumentSteps = !!active && (
+    !!active.planDocuments || (active.enrichment?.state === "pending" && documentStepsSessionId === active.id)
+  );
+  const nextDocumentStepsSessionId = showDocumentSteps ? active.id : null;
+  if (documentStepsSessionId !== nextDocumentStepsSessionId) {
+    setDocumentStepsSessionId(nextDocumentStepsSessionId);
+  }
   const showingActivity = !!active && activitySessionId === active.id;
   // An inspected subject change must never restore the previous subject's subpage.
   if (activitySessionId !== null && activitySessionId !== active?.id) setActivitySessionId(null);
@@ -434,7 +443,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
         </button>
       ) : (
         <nav className="session-menu" aria-label="Session navigation">
-          {(!active.planDocuments || (active.hasOpenablePlan && !active.planDocuments.steps.some(step => step.available))) && <button type="button" className="session-menu-item" data-session-plan
+          {(!showDocumentSteps || (active.hasOpenablePlan && !active.planDocuments?.steps.some(step => step.available))) && <button type="button" className="session-menu-item" data-session-plan
             disabled={!active.hasOpenablePlan || !onReviewPlan}
             title={active.hasOpenablePlan ? "Review this session's plan" : "No available plan for this session"}
             onClick={() => onReviewPlan?.()}>
@@ -473,7 +482,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
             : "Git and document information may be out of date"}
         </p>
       )}
-      {!showingActivity && active.planDocuments && onReviewPlan && <BranchDocumentSteps key={active.id}
+      {!showingActivity && showDocumentSteps && onReviewPlan && <BranchDocumentSteps key={active.id}
         sessionId={active.id} documents={active.planDocuments} onOpen={kind => onReviewPlan(kind)}
         onRetry={() => onTitleUpdated?.()}
         onReset={async recoveryId => { try { await window.orkworks.resetSavedPlanDocuments(active.id, recoveryId); } finally { onTitleUpdated?.(); } }}

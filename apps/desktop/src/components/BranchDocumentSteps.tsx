@@ -10,7 +10,7 @@ const sources: Record<string, string> = {
 
 interface Props {
   sessionId: string;
-  documents: BranchDocuments;
+  documents: BranchDocuments | undefined;
   onOpen: (kind: PlanDocumentKind) => void;
   onUseLatest: (kind: PlanDocumentKind, selectionId?: string) => Promise<void>;
   onReset?: (recoveryId: string) => Promise<void>;
@@ -25,7 +25,7 @@ export default function BranchDocumentSteps({ sessionId, documents, onOpen, onUs
   const resetInFlight = useRef(false);
   const resetButton = useRef<HTMLButtonElement>(null);
   const currentScope = useRef("");
-  const scope = `${sessionId}:${documents.branch ?? ""}:${documents.recoveryId ?? ""}`;
+  const scope = `${sessionId}:${documents?.branch ?? ""}:${documents?.recoveryId ?? ""}`;
   currentScope.current = scope;
   useEffect(() => { setConfirmation(null); setError(null); }, [scope]);
   const cancelReset = () => {
@@ -41,7 +41,7 @@ export default function BranchDocumentSteps({ sessionId, documents, onOpen, onUs
       </span>
       <ChevronRight className="branch-documents-chevron" size={14} aria-hidden="true" />
     </summary>
-    <div className="branch-documents-content">
+    {documents && <div className="branch-documents-content">
       <div className="branch-documents-meta">
         {documents.branch && <p className="branch-documents-branch"><GitBranch size={14} aria-hidden="true" />{documents.branch}</p>}
         {documents.sharedSessions > 1 && <p className="detail-muted">Shared by {documents.sharedSessions} sessions</p>}
@@ -104,6 +104,6 @@ export default function BranchDocumentSteps({ sessionId, documents, onOpen, onUs
         }}>{resetPending ? "Resetting…" : "Reset saved document choices"}</button>
       </div>}
       {error && <p role="alert">{error}</p>}
-    </div>
+    </div>}
   </details>;
 }
