@@ -1,0 +1,37 @@
+{
+    "schemaVersion":  1,
+    "scope":  "preflight-only",
+    "trialIssue":  2443,
+    "candidatePlatform":  "win32-x64",
+    "candidates":  {
+                       "sdk":  {
+                                   "version":  "2.0.4",
+                                   "integrity":  "sha512-eDnL2Dxutjsvno13t8i89ShZu3M/hCuyCpzE5j09vJp1rwSkcusMdLUuJhKOyVgJXZwDqoFKrwMmKLtbuUtsxg==",
+                                   "windowsRuntimeIntegrity":  "sha512-DWAMVGvWznWgEZDyVt3bn/qAnJb/a9W/GCKe6RZgn81+qOGp6OtjJfM2sUOETs7yfEJ53ab/Q+q795mHW3t0Rw=="
+                               },
+                       "cli":  {
+                                   "version":  "1.0.117",
+                                   "windowsX64ZipSha256":  "57a7101fb6d7e3fc43b34f35c58a527c2a42762fb493a75630a17a47c3f115e7"
+                               }
+                   },
+    "provider":  {
+                     "host":  "127.0.0.1",
+                     "wireApi":  "completions",
+                     "model":  "orkworks-plan-review-fixture",
+                     "maxRequestsPerCase":  6
+                 },
+    "proposedBatch":  {
+                          "maxNativeStarts":  6,
+                          "maxCaseSeconds":  60,
+                          "maxBatchSeconds":  480,
+                          "retries":  0
+                      },
+    "planSha256":  {
+                       "A":  "7e9196212a289790af82d7a04340da571b8a997943e3ae4f5f286241f12cf408",
+                       "B":  "1124211f223f4ecb1f28546940a41a8a60c3a7265e0149aed9aeb4ed70165ebf"
+                   },
+    "sourceSha256":  {
+                         "preflight.mjs":  "c428e4a462dbb99fafa99a3d10ac9c25dbcfcb9f8230101bf88f3acee6656d55",
+                         "preflight.test.mjs":  "4c5358e5c97fbfb8bf1355fe4222b909e490a5de092179d39e8f53f0b5455d2d"
+                     }
+}

@@ -37,3 +37,5 @@ Captured fixture context for reproducible validation.
 - [Final practical guardrail packet](copilot-1.0.90-practical-closeout/index.md) — Exhausted owned read/write-denial case, partial result and model-free checks.
 
 - [Offline v5 scoring calibration](readiness-calibration-offline-v5/index.md) — Six immutable semantic references and the unqualified criterion-first prompt candidate; zero provider calls.
+
+- [Copilot native plan-review preflight packet](copilot-native-plan-review/index.md) — Frozen loopback fixture and Windows substitute evidence for #2443.
