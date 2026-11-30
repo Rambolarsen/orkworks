@@ -517,7 +517,7 @@ if (process.versions.electron) {
         const query = async value => evaluate(`(() => { const input = document.activeElement;
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
           input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
-        await query("release-worktree");
+        await query("release-worktree other shared-name");
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
         assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Branch: feature\/shared-name/);
         assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Worktree: release-worktree/);

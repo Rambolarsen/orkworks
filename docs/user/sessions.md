@@ -143,8 +143,9 @@ In current source builds, choose **Jump to Session** in the Sessions header or
 installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
 change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
 if another saved action already uses it. Search by title, branch, or worktree
-folder name. Results show the available branch and worktree names. Tab moves
-between the search field and **Close**. Arrow keys move the highlight, Enter
+folder name. You can combine words from different fields. Each word must
+match the same session. Results show the available branch and worktree names.
+Tab moves between the search field and **Close**. Arrow keys move the highlight, Enter
 opens the highlighted session, and Escape returns to where you were. Opening a Closed session shows
 its saved terminal history without resuming it. Older published installers may
 not include this picker.

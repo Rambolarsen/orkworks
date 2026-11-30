@@ -39,6 +39,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
       <div className="session-jump-heading"><h2 id="session-jump-title">Jump to Session</h2><button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button></div>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
+        placeholder="Search by title, branch, or worktree"
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
