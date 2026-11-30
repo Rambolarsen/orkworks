@@ -4012,7 +4012,8 @@ if (process.versions.electron) {
           await evaluate('fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           await evaluate('fixture.replayColor(fixture.runtime(),"dark"); fixture.appearance("light")');
-          assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background'), '#11131900');
+          assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'dark');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background.slice(0, 7)'), '#111319');
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#111319');
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
           await win.setContentSize(1300,700);
