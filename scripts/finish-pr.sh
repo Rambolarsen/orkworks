@@ -18,21 +18,20 @@ command -v gh >/dev/null 2>&1 || {
   echo 'finish-pr: gh is required' >&2
   exit 1
 }
-command -v jq >/dev/null 2>&1 || {
-  echo 'finish-pr: jq is required' >&2
-  exit 1
-}
-
 repo_root="$(git rev-parse --show-toplevel)"
 current_repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
-pr_json="$(gh pr view "$gh_pr_ref" --json number,state,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository,mergeCommit)"
-pr_number="$(jq -r '.number // empty' <<<"$pr_json")"
-state="$(jq -r '.state // empty' <<<"$pr_json")"
-base_branch="$(jq -r '.baseRefName // empty' <<<"$pr_json")"
-head_branch="$(jq -r '.headRefName // empty' <<<"$pr_json")"
-head_ref_oid="$(jq -r '.headRefOid // empty' <<<"$pr_json")"
-head_repo="$(jq -r '.headRepository.nameWithOwner // empty' <<<"$pr_json")"
-is_cross_repository="$(jq -r '.isCrossRepository // false' <<<"$pr_json")"
+pr_fields="$(gh pr view "$gh_pr_ref" \
+  --json number,state,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository \
+  --jq '[.number, .state, .baseRefName, .headRefName, .headRefOid, .headRepository.nameWithOwner,
+    (.isCrossRepository | if type == "boolean" then tostring else "" end)][] | . // ""')"
+if ! {
+  IFS= read -r pr_number && IFS= read -r state && IFS= read -r base_branch &&
+  IFS= read -r head_branch && IFS= read -r head_ref_oid && IFS= read -r head_repo &&
+  IFS= read -r is_cross_repository && ! IFS= read -r extra
+} <<<"$pr_fields" || ! [[ "$pr_number" =~ ^[1-9][0-9]*$ && "$is_cross_repository" =~ ^(true|false)$ ]]; then
+  echo "finish-pr: could not verify PR $pr_label metadata; nothing changed" >&2
+  exit 1
+fi
 
 if [ "$state" != 'MERGED' ]; then
   echo "finish-pr: PR $pr_label is not merged (state: ${state:-unknown}); nothing changed" >&2
@@ -111,14 +110,14 @@ if [ "$matching_count" -eq 1 ]; then
 fi
 
 open_pr_limit=100
-if ! open_prs="$(gh pr list --repo "$current_repo" --state open --head "$head_branch" \
-  --limit "$open_pr_limit" --json number,isCrossRepository)" ||
-   ! open_pr_numbers="$(jq -er --argjson limit "$open_pr_limit" '
-  if type != "array" or length >= $limit or
+if ! open_pr_report="$(gh pr list --repo "$current_repo" --state open --head "$head_branch" \
+  --limit "$open_pr_limit" --json number,isCrossRepository --jq '
+  if type != "array" or length >= '"$open_pr_limit"' or
      any(.[]; (.number | type) != "number" or (.isCrossRepository | type) != "boolean")
   then error("invalid or incomplete open PR results")
-  else [.[] | select(.isCrossRepository == false) | .number] | join("\n")
-  end' <<<"$open_prs")"; then
+  else ["verified", (.[] | select(.isCrossRepository == false) | .number)][]
+  end')" ||
+   [[ "${open_pr_report%%$'\n'*}" != verified ]]; then
   echo "finish-pr: could not verify open PRs for branch $head_branch; nothing changed" >&2
   exit 1
 fi
@@ -128,7 +127,7 @@ while IFS= read -r open_pr_number; do
     echo "finish-pr: branch $head_branch is still used by open PR #$open_pr_number; nothing changed" >&2
     exit 1
   fi
-done <<<"$open_pr_numbers"
+done <<<"${open_pr_report#verified}"
 
 if [ "$matching_count" -eq 1 ]; then
   git -C "$repo_root" worktree remove "$matching_path"
