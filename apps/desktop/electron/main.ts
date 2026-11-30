@@ -70,7 +70,7 @@ import {
   resolveAppearance,
   type ResolvedAppearance,
 } from "./appearance";
-import { applyWindowChromeColors, getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
+import { applyWindowChrome, getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
 
 app.setName("OrkWorks");
 if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("ai.orkworks.desktop");
@@ -190,19 +190,22 @@ function resolveCurrentAppearance(): ResolvedAppearance {
   return resolveAppearance(appearance, nativeTheme.shouldUseDarkColors);
 }
 
+function windowIconPath(theme: ResolvedAppearance["resolvedTheme"]): string {
+  const name = theme === "dark" ? "icon-dark" : "icon";
+  const extension = process.platform === "win32" ? "ico" : "png";
+  return path.join(__dirname, "../build", name + "." + extension);
+}
+
 function createWindow(clearSessionNotifications: () => void): void {
   const initialAppearance = resolveCurrentAppearance();
   const chromeColors = getWindowChromeColors(initialAppearance.resolvedTheme, initialAppearance.palette);
-  const initialIcon = process.platform === "win32"
-    ? (initialAppearance.resolvedTheme === "dark" ? "icon-dark.ico" : "icon.ico")
-    : (initialAppearance.resolvedTheme === "dark" ? "icon-dark.png" : "icon.png");
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 900,
     minHeight: 500,
     title: "OrkWorks",
-    icon: path.join(__dirname, "../build", initialIcon),
+    icon: windowIconPath(initialAppearance.resolvedTheme),
     ...getWindowChromeOptions(process.platform, chromeColors),
     webPreferences: {
       nodeIntegration: false,
@@ -287,14 +290,7 @@ function createWindow(clearSessionNotifications: () => void): void {
 }
 
 function updateDockIcon(): void {
-  const dark = resolveCurrentAppearance().resolvedTheme === "dark";
-  if (app.dock) {
-    const iconName = dark ? "icon-dark.png" : "icon.png";
-    app.dock.setIcon(path.join(__dirname, "../build", iconName));
-  } else if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
-    const iconName = dark ? "icon-dark.ico" : "icon.ico";
-    mainWindow.setIcon(path.join(__dirname, "../build", iconName));
-  }
+  app.dock?.setIcon(windowIconPath(resolveCurrentAppearance().resolvedTheme));
 }
 
 function syncWindowAppearance(force = false): ResolvedAppearance {
@@ -306,10 +302,11 @@ function syncWindowAppearance(force = false): ResolvedAppearance {
   lastSyncedAppearanceKey = key;
   updateDockIcon();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    applyWindowChromeColors(
+    applyWindowChrome(
       mainWindow,
       process.platform,
       getWindowChromeColors(resolved.resolvedTheme, resolved.palette),
+      windowIconPath(resolved.resolvedTheme),
     );
     if (!mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send("orkworks:appearance-changed", resolved);

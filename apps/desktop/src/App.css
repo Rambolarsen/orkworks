@@ -1156,16 +1156,16 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  /* Off-state track is a dark neutral (--surface-3), so the thumb needs a
-     light color here; on-state track is bright lime (--accent-bg), so the
-     thumb swaps to a dark color below — each state needs the opposite end
-     of the scale to stay visible. */
+  /* The off and neutral tracks both use --surface-3. */
   background: var(--text-secondary);
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
 .ui-toggle--on .ui-toggle-thumb {
   transform: translateX(14px);
+}
+
+.ui-toggle--on:not(.ui-toggle--neutral) .ui-toggle-thumb {
   background: var(--text-on-accent);
 }
 

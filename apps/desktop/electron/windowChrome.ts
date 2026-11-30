@@ -26,15 +26,20 @@ export function getWindowChromeOptions(
 
 export interface WindowChromeTarget {
   setBackgroundColor(backgroundColor: string): void;
+  setIcon(iconPath: string): void;
   setTitleBarOverlay?(options: { color: string; symbolColor: string; height: number }): void;
 }
 
-export function applyWindowChromeColors(
+export function applyWindowChrome(
   target: WindowChromeTarget,
   platform: NodeJS.Platform,
   colors: WindowChromeColors,
+  iconPath: string,
 ): void {
   target.setBackgroundColor(colors.backgroundColor);
+  if (platform === "win32" || platform === "linux") {
+    target.setIcon(iconPath);
+  }
   if (platform === "win32" && typeof target.setTitleBarOverlay === "function") {
     target.setTitleBarOverlay({
       color: colors.titleBarColor,

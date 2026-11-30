@@ -13,7 +13,7 @@ import {
   resolveThemeMode,
 } from "../electron/appearance.ts";
 import { readSettings, writeSettings } from "../electron/settingsMemory.ts";
-import { applyWindowChromeColors, getWindowChromeOptions } from "../electron/windowChrome.ts";
+import { applyWindowChrome, getWindowChromeOptions } from "../electron/windowChrome.ts";
 import {
   APPEARANCE_PALETTE_OPTIONS,
   applyAppearance,
@@ -142,16 +142,35 @@ test("Electron window chrome colors match tokens.css across every palette and mo
   assert.deepEqual(winOptions.titleBarOverlay, { color: "#f6f8fa", symbolColor: "#1f2328", height: 37 });
 
   const calls: { bg?: string; overlay?: { color: string; symbolColor: string; height: number } } = {};
-  applyWindowChromeColors(
+  applyWindowChrome(
     {
       setBackgroundColor: (bg) => { calls.bg = bg; },
+      setIcon() {},
       setTitleBarOverlay: (overlay) => { calls.overlay = overlay; },
     },
     "win32",
     lightPrimer,
+    "/assets/icon.ico",
   );
   assert.equal(calls.bg, "#ffffff");
   assert.deepEqual(calls.overlay, { color: "#f6f8fa", symbolColor: "#1f2328", height: 37 });
+});
+
+test("live window appearance updates the Linux window icon", () => {
+  const icons: string[] = [];
+  applyWindowChrome(
+    { setBackgroundColor() {}, setIcon: (icon: string) => icons.push(icon) },
+    "linux",
+    getWindowChromeColors("light", "primer"),
+    "/assets/icon.png",
+  );
+  applyWindowChrome(
+    { setBackgroundColor() {}, setIcon: (icon: string) => icons.push(icon) },
+    "linux",
+    getWindowChromeColors("dark", "primer"),
+    "/assets/icon-dark.png",
+  );
+  assert.deepEqual(icons, ["/assets/icon.png", "/assets/icon-dark.png"]);
 });
 
 test("all 8 palettes in Dark and Light modes pass WCAG contrast and keep attention states distinct", () => {
@@ -179,6 +198,8 @@ test("all 8 palettes in Dark and Light modes pass WCAG contrast and keep attenti
         ["--text-muted", "--surface-1", palette === "high-contrast" ? 4.5 : 3.5],
         ["--text-muted", "--surface-active", palette === "high-contrast" ? 4.5 : 3.5],
         ["--text-on-accent", "--accent-bg", 4.5],
+        ["--text-on-accent", "--accent-bg-hover", 4.5],
+        ["--text-secondary", "--surface-3", 3.0],
         ["--accent", "--surface-1", 4.5],
         ["--accent-strong", "--surface-1", 4.5],
         ["--state-ok", "--surface-1", 4.5],
