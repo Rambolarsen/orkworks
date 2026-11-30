@@ -103,6 +103,33 @@ test("a concurrent resume cannot drop a create waiting for terminal color capabi
   controller.dispose();
 });
 
+test("only the newest create dispatches when terminal color discovery overlaps", async () => {
+  const firstCapability = deferred<"light">();
+  const firstStarted = deferred<undefined>();
+  const launches: Array<CreateSessionOptions | undefined> = [];
+  let discoveryCount = 0;
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        if (++discoveryCount > 1) return Promise.resolve("dark");
+        firstStarted.resolve(undefined);
+        return firstCapability.promise;
+      },
+      createSession: async (_url, launch) => {
+        launches.push(launch);
+        return session("created");
+      },
+    }),
+  });
+  const first = controller.createSession({ harnessId: "first" });
+  await firstStarted.promise;
+  assert.equal(await controller.createSession({ harnessId: "second" }), true);
+  firstCapability.resolve("light");
+  assert.equal(await first, false);
+  assert.deepEqual(launches, [{ harnessId: "second", terminalColorMode: "dark" }]);
+  controller.dispose();
+});
+
 test("a terminal color capability response cannot dispatch a create in a replacement workspace", async () => {
   const capability = deferred<"light">();
   const negotiationStarted = deferred<undefined>();

@@ -101,6 +101,7 @@ export function createWorkspaceSessionController(
   let admissionEnabled = options.initialAdmissionEnabled ?? true;
   let admissionGeneration = 0;
   let foregroundGeneration = 0;
+  let createGeneration = 0;
   let selectionGeneration = 0;
   let pollingEpoch = 0;
   let sourceGeneration = 0;
@@ -383,13 +384,15 @@ export function createWorkspaceSessionController(
   async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
     const admissionToken = requireAdmission();
     const workspaceToken = workspaceGeneration;
+    const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
       const terminalColorMode = colorModeRequest && await colorModeRequest;
-      if (workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
+      // A newer create supersedes this request. Unrelated row actions only fence its receipt.
+      if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
       const launchOptions = terminalColorMode ? { ...optionsForCreate, terminalColorMode } : optionsForCreate;
       const created = await deps.createSession(baseUrl, launchOptions);
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
