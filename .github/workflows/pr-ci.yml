@@ -365,6 +365,7 @@ jobs:
             "taskmaster::evaluator::activation_tests::custom_evaluation_discards_output_revoked_while_child_is_running",
             "taskmaster::evaluator::activation_tests::custom_evaluation_recovers_after_reapproval_or_reenable",
             "taskmaster::store::tests::replaces_an_existing_recommendation",
+            "taskmaster::coordinator_store::durability_tests::store_open_identifies_lock_file_open_failure",
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
@@ -417,6 +418,8 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
+      - name: Test coordinator store on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::coordinator
       - name: Test native workspace identity on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml workspace_runtime
       - name: Run Windows NTFS repository identity probes
