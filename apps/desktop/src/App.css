@@ -3120,7 +3120,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 /* A mounted terminal paints its own background inside the shared shell canvas. */
-:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)), .terminal-container)::before {
+:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)))::before {
   content: "";
   position: absolute;
   width: min(780px, 90%, 110vh);

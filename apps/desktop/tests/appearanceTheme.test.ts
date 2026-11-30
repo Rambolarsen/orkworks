@@ -312,7 +312,7 @@ test("applyAppearance updates document attributes, terminal CSS vars, and live s
   }
 });
 
-test("Phosphor Dark keeps an opaque terminal panel behind transparent xterm cells", () => {
+test("Phosphor Dark matches the opaque xterm background to the terminal panel", () => {
   const properties = new Map<string, string>();
   const root = {
     dataset: {},
@@ -321,7 +321,7 @@ test("Phosphor Dark keeps an opaque terminal panel behind transparent xterm cell
   const current = getCurrentResolvedAppearance();
   try {
     const theme = applyAppearance({ ...DEFAULT_APPEARANCE_SETTINGS, resolvedTheme: "dark" }, root);
-    assert.equal(theme.background, "#11131900");
+    assert.equal(theme.background, "#111319");
     assert.equal(properties.get("--term-bg"), "#111319");
   } finally {
     applyAppearance(current, root);
