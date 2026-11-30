@@ -1,9 +1,10 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateResearchContinuation} from './research-continuation-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-continuation.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-continuation.py',import.meta.url))]);
 test('Python derives all turn evidence variants and original recovery kinds',()=>{
   const p=JSON.parse(generate());
   assert.equal(p.turns?.length,3);assert.equal(p.coordinations?.length,3);assert.equal(p.recoveries?.length,4);
@@ -102,7 +103,7 @@ test('generator input/output under spaces and percent signs preserves UTF-8 LF b
   const dir=mkdtempSync(join(tmpdir(),'research continuation % '));
   try{
     for(const name of ['generate-research-continuation.py','research-prefix-components.json'])copyFileSync(fileURLToPath(new URL(name,import.meta.url)),join(dir,name));
-    const output=join(dir,'out %.json');execFileSync('python3',[join(dir,'generate-research-continuation.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
+    const output=join(dir,'out %.json');execFileSync(pythonCommand,[join(dir,'generate-research-continuation.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 

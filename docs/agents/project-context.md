@@ -68,6 +68,10 @@ bash scripts/verify-repo.sh --dry-run
 
 Use your installation's `bin` directory if Git is installed elsewhere.
 
+The offline fixtures in `pnpm --dir docs docs:check` use `python` on
+Windows and `python3` on other platforms. Install Python 3 on `PATH` under
+that command name.
+
 The verifier's read-only first step checks the Node major from `.nvmrc`, the
 installed direct dependencies of both `apps/desktop/` and `docs/`, and whether
 `fs-ext` loads in host Node. Select
