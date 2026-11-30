@@ -185,7 +185,8 @@ export function applyAppearance(
       currentAppearance.terminalFollowsLightMode,
     );
     if (terminalTheme.background) {
-      root.style.setProperty("--term-bg", terminalTheme.background);
+      // xterm can reveal the watermark through transparent cells. Its panel stays opaque.
+      root.style.setProperty("--term-bg", terminalTheme.background.replace(/^(#[0-9a-f]{6})[0-9a-f]{2}$/i, "$1"));
     }
     if (terminalTheme.foreground) {
       root.style.setProperty("--term-fg", terminalTheme.foreground);
