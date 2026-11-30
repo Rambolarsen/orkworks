@@ -454,6 +454,28 @@ record, a remaining home, or disagreement at the final sample. Each
 observation uses read-only lookups. This fixture continues to cover
 account qualification only.
 
+### Hosted removal observation result
+
+[Run 46495998828, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46495998828/job/142120953852)
+ran the [approved account-only fixture](https://github.com/Rambolarsen/orkworks/blob/5b9da8c60ea93177dac78ffb5d1ce3b8d03b7013/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5. The fixture verified the approved
+commit and file digest. The policy query and worker credential and scratch
+checks passed. The deletion command ran once and returned exit 0.
+
+The local directory and home checks showed absence in all six observations,
+at 0.0, 5.1, 15.1, 30.1, 60.3, and 120.1 seconds after deletion returned.
+POSIX continued to resolve both the account name and UID in every sample.
+The fixture did not distinguish what record POSIX returned or what caused
+the disagreement. Account removal remains unconfirmed. The job failed and
+the fixture retained its scratch on the ephemeral runner. The allowance is
+spent and the temporary workflow was retired.
+
+A further diagnostic would need distinct evidence, such as comparing the
+identity of each returned POSIX record with the fixture's account and
+comparing the original process's lookups with a fresh process. The
+protected executable remains unqualified and any new native run needs
+separate approval.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
