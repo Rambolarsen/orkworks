@@ -217,7 +217,12 @@ if (process.versions.electron) {
         await evaluate('fixture.menu({action:"focus",panelId:"recommendations"})');
         await waitFor('document.querySelector(".recommendation-fix")');
         await evaluate('document.querySelector(".recommendation-fix").click()');
-        await waitFor('document.querySelector("#fix-with-ai-prompt")');
+        await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
+          'Jump to Session cannot open over the fix confirmation');
+        assert.equal(await evaluate('document.activeElement.id'), 'fix-with-ai-prompt');
         await evaluate('document.querySelector("[data-session-id=other] .session-row-select").click()');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.selected === "true"');
         await evaluate('document.querySelector("[role=dialog] .new-session-confirm").click()');
