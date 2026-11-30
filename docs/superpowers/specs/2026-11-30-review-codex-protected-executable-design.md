@@ -304,6 +304,30 @@ is spent and the temporary workflow and script were removed. A future proposal
 needs a supported way to select an account without admin or sudo access and
 must get separate run approval.
 
+### Proposed follow-up using an existing standard account
+
+Use a named disposable macOS arm64 host with an existing local account set up
+as Standard through [macOS Users & Groups](https://support.apple.com/guide/mac-help/mchl3e281fc9/mac).
+Select the host and review the exact fixture before approving a new run.
+The hosted runner image used for the previous run has no verified standard
+account for this fixture. The Windows planning host cannot run it.
+
+- Before provisioning a marker, record the OS, SDK and fixture commit. Verify
+  that the worker and provisioner are distinct, that the worker has no admin
+  or wheel membership, and that the host's sudo policy explicitly denies the
+  worker. Verify the worker's real and effective IDs after entering that
+  account. An inconclusive lookup ends the run before executable setup.
+- As a positive control, the worker creates and removes a file in its own
+  disposable directory. Run the original protected marker launch and seven
+  mutation denials under those same worker credentials. Use the previously
+  checked protected path and a locally built marker with the existing file
+  identity and digest checks.
+- Allow one invocation on the named host, at most eight minutes, and no retries.
+  The administrator provisions and removes only the fixture installation and
+  scratch files. Record cleanup and coarse outcomes. The fixture does not
+  create or modify accounts, run stock Codex, or use a public PR job to reach
+  the named host.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
