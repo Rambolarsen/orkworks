@@ -5,13 +5,16 @@ import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 const assay=pathToFileURL(resolve(import.meta.dirname,'../docs/validation/child-source-components.test.mjs'));
 const checker=new URL('./child-source-components.mjs',assay);
+const pythonCommand=new URL('./python-command.mjs',assay);
 let source=readFileSync(assay,'utf8');
 const testImport="import {test} from 'node:test';";
 const checkerImport="import {verifyChildSources, decodeChildSource, renderChildInstructions, declaredStartup, wholeBodySourceDigest} from './child-source-components.mjs';";
-if(!source.includes(testImport)||!source.includes(checkerImport)) throw Error('assay bridge imports changed');
+const pythonImport="import { pythonCommand } from './python-command.mjs';";
+if(!source.includes(testImport)||!source.includes(checkerImport)||!source.includes(pythonImport)) throw Error('assay bridge imports changed');
 source=source.replace(testImport,`let current; let tests=0; const cases=[]; const queued=[]; function test(name,fn){queued.push([name,fn]);}`)
  .replace(checkerImport,`import {verifyChildSources as verify, decodeChildSource, renderChildInstructions, declaredStartup, wholeBodySourceDigest} from ${JSON.stringify(checker.href)};
  function verifyChildSources(p){let accepted=false;try{const result=verify(p);accepted=true;return result;}finally{const {run,parentInput,worker,reviewer,snapshot,reportContext}=p;cases.push({name:current,accepted,packet:{run,parentInput,worker,reviewer,snapshot,reportContext}});}}`)
+ .replace(pythonImport,`import { pythonCommand } from ${JSON.stringify(pythonCommand.href)};`)
  .replaceAll('import.meta.url',JSON.stringify(assay.href));
 source+=`
 for(const [name,fn] of queued){current=name; tests++; fn();}
