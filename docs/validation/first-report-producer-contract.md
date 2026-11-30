@@ -410,3 +410,10 @@ acceptance. A written design for that check should name the owning cutoff,
 the before and after commit evidence, and the denial when the child ends or
 its authority changes before publication. Keep runtime, native work, complete
 history fixtures, and activation behind their existing approvals.
+
+## Proposed cutoff qualification evidence
+
+The [first-report cutoff qualification proposal](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md)
+defines the ownership joins, publication ordering and denial/recovery evidence
+for the one retained-file first-report case. It awaits scoped owner review.
+Gate 2 remains Investigate.
