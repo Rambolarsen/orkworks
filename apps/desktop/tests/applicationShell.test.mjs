@@ -518,6 +518,16 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'recent selection is first');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        for (const modifiers of [[], ['shift']]) {
+          const tab = () => {
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers });
+          };
+          tab();
+          await waitFor('document.activeElement?.getAttribute("aria-label")==="Close Jump to Session"');
+          tab();
+          await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
+        }
         await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}))');
         assert.equal(await evaluate('fixture.selections'), 3, 'IME confirmation does not select');
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true);
@@ -531,6 +541,11 @@ if (process.versions.electron) {
         await evaluate('fixture.command("terminal")');
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3, 'another navigation command closes without selecting');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector("#session-jump-coding")');
+        await evaluate('document.querySelector("#session-jump-coding .session-jump-title").click()');
+        await waitFor('fixture.activeSessionId==="coding" && !document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('fixture.selections'), 4, 'clicking a result opens its exact session');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
         await evaluate('fixture.advanceWorkspace()');
