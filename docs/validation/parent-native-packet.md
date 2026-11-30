@@ -89,9 +89,10 @@ owned Python fake client, a second fresh fake process, nonce/tool/turn joins,
 retained state, source drift, missing approval, identity/resume denials, private
 payload decode sentinels, observed caps and owned process cleanup. POSIX process
 tests are explicitly skipped on Windows; the live packet targets macOS arm64.
-The docs test runner invokes this suite with a 30-second timeout. LF attributes
-preserve pinned bytes under autocrlf. No native success is inferred from these
-synthetic checks or from eventual model statements alone.
+The docs check runs this suite before the parallel validation fixtures so
+they do not compete with its owned processes. The wrapper keeps its 30-second
+timeout. LF attributes preserve pinned bytes under autocrlf. No native success
+is inferred from these synthetic checks or from eventual model statements alone.
 
 Historical attempted packet identities, from source db4d33412e31ffaaecc0b7462fd5fcd7e761f22b:
 
