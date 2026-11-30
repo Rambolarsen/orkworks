@@ -3458,6 +3458,7 @@ if (process.versions.electron) {
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions]")'),true,'Escape closes the workspace picker without leaving compact Sessions');
         } else if (scenario === 'workspace-navigation') {
+          await evaluate('window.orkworks.getWorkspaceHistory=async()=>({pinned:["/archive/other"],recent:["/tmp/test","/tmp/other"],diagnostic:null})');
           await click('sessions');
           await waitFor('!document.querySelector("[data-shell-region=sessions]")');
           const openPicker = async () => {
@@ -3466,6 +3467,14 @@ if (process.versions.electron) {
             await waitFor('document.querySelector(".workspace-history-row-open:not(:disabled)")');
           };
           await openPicker();
+          assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll(".workspace-history-row-open"), button => ({
+            path: button.title,
+            showsPath: button.innerText.includes(button.title),
+          }))`), [
+            { path: '/archive/other', showsPath: true },
+            { path: '/tmp/test', showsPath: false },
+            { path: '/tmp/other', showsPath: true },
+          ], 'locations distinguish duplicate labels across Pinned and Recent');
           const press = keyCode => {
             win.webContents.sendInputEvent({type:'keyDown',keyCode});
             win.webContents.sendInputEvent({type:'keyUp',keyCode});
@@ -3510,8 +3519,9 @@ if (process.versions.electron) {
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
           assert.equal(await evaluate('document.querySelector(".shell-navigation-menu").open'),false,'second Escape dismisses outer disclosure');
           await openPicker();
-          await evaluate('document.querySelector(".workspace-history-row-open:not(:disabled)").click()');
+          await evaluate(`document.querySelector('.workspace-history-row-open[title="/archive/other"]').click()`);
           await waitFor('fixture.workspaceOpens===1');
+          assert.equal(await evaluate('fixture.openedWorkspacePath'), '/archive/other');
           assert.equal(await evaluate('document.querySelector(".shell-navigation-menu").open'),false,'workspace selection dismisses outer menu');
           await openPicker();
           await evaluate('const other=document.querySelector(".workspace-history-other-folder");other.focus();other.click()');
@@ -4555,7 +4565,7 @@ if (process.versions.electron) {
             return <ApplicationShell
               workspace={{
                 info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
-                control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={()=>{fixture.workspaceOpens++;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{}} onError={()=>{}}/></div>,
+                control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={path=>{fixture.workspaceOpens++;fixture.openedWorkspacePath=path;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{}} onError={()=>{}}/></div>,
                 generation,
                 isSwitching:false,
                 backendStatus,
