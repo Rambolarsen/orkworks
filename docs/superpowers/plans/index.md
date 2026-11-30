@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Prepare the Windows Copilot plan-review trial](2026-11-30-copilot-native-trial-preflight.md) — Proposed #2443 launch packet, harmless-substitute checks, and approval boundary.
+
 - [Consolidate current session summaries while preserving Activity](2026-11-30-current-summary-activity-implementation.md) — Proposed #313 runtime delivery and compatibility checks under ADR 0126.
 
 - [Qualify dormant Codex typed join and capture publication](2026-11-29-review-codex-typed-join-publication.md) — Stage 3 bounded dormant producer plan joining canonical leaves, five-resource custody, strict workspace/readiness reads, prequalified evidence, and race-fenced publication under #2327.
