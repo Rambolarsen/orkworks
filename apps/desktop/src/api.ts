@@ -228,6 +228,8 @@ export interface BranchDocuments {
   notice?: string | null;
 }
 
+export class CreateSessionError extends Error {}
+
 export async function createSession(
   baseUrl: string,
   opts?: import("./harnessTypes").CreateSessionOptions,
@@ -239,7 +241,12 @@ export async function createSession(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(opts ?? {}),
   });
-  if (!resp.ok) throw new Error(`create session failed: ${resp.status}`);
+  if (!resp.ok) {
+    if (resp.status === 400 && opts?.reasoningEffort) {
+      throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
+    }
+    throw new Error(`create session failed: ${resp.status}`);
+  }
   return resp.json();
 }
 
