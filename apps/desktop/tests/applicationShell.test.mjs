@@ -1040,6 +1040,29 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".workspace-picker-screen")');
         assert.equal(await evaluate('Array.from(document.querySelectorAll(".workspace-picker-screen button")).some(button => button.textContent.trim() === "Skills")'), false);
         assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder")'), true);
+        await win.setContentSize(900, 580);
+        win.webContents.setZoomFactor(2);
+        await waitFor('innerWidth === 450 && document.querySelector(".workspace-picker-screen .workspace-history-other-folder")');
+        assert.equal(await evaluate('document.activeElement.closest(".workspace-picker-card") !== null'), true, 'startup focus is visible in the picker');
+        const tab = async (shift = false) => {
+          const modifiers = shift ? ['shift'] : [];
+          win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
+          win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers });
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        };
+        const firstPickerButton = 'document.querySelector(".workspace-picker-card button:not(:disabled)")';
+        await tab();
+        await waitFor('document.activeElement === ' + firstPickerButton);
+        await evaluate('document.querySelector(".workspace-history-other-folder").focus()');
+        await tab();
+        assert.equal(await evaluate('document.activeElement.closest(".shell-layout")'), null, 'forward Tab skips the covered shell');
+        await evaluate(firstPickerButton + '.focus()');
+        await tab(true);
+        assert.equal(await evaluate('document.activeElement.closest(".shell-layout")'), null, 'reverse Tab skips the covered shell');
+        const shellInert = 'document.querySelector(".shell-layout").inert';
+        assert.equal(await evaluate(shellInert), true);
+        await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor('!document.querySelector(".workspace-picker-screen") && !document.querySelector(".shell-layout").inert');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-workspace-hook-notice') {
