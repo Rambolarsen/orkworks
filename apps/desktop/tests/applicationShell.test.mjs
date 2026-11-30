@@ -486,14 +486,29 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint coding")');
+        await evaluate('fixture.summaryLogMode="error";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:01Z"}})');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not refresh activity checkpoints.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), true);
         await evaluate('document.querySelector("[data-session-menu-back]").click()');
         await waitFor('document.querySelector("[data-session-activity]")===document.activeElement');
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('document.querySelector(".session-info").open');
-        await evaluate('document.querySelector("[data-session-activity]").click();fixture.select("other")');
+        await evaluate('fixture.summaryLogMode="deferred";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:02Z"}})');
+        await waitFor('fixture.finishCodingSummaryLog');
+        await evaluate('document.querySelector("[data-session-activity]").click();fixture.summaryLogMode="timeout";fixture.select("other")');
         await waitFor('document.querySelector("[data-session-activity]")');
         assert.equal(await evaluate('document.querySelector(".session-info").open'), false, 'switching subjects resets disclosures and activity');
-        await evaluate('document.querySelector("[data-session-activity]").click()');
+        await evaluate('document.querySelector("[data-session-activity]").click();fixture.finishCodingSummaryLog()');
+        await waitFor('fixture.waitingForSummaryLogTimeout && document.querySelector(".detail-task-history")?.textContent.includes("Loading activity checkpoints")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history-list").children.length'), 0, 'a late response cannot populate another session');
+        await evaluate('fixture.expireSummaryLog()');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not load activity checkpoints.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history-list").children.length'), 0, 'switching sessions clears previous checkpoints');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("No activity checkpoints available.")'), false);
+        await evaluate('fixture.summaryLogMode="empty";fixture.setSessionOverrides({other:{lastActivityAt:"2026-10-10T09:00:01Z"}})');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("No activity checkpoints available.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Could not load")'), false);
+        await evaluate('fixture.summaryLogMode="checkpoints";fixture.setSessionOverrides({other:{lastActivityAt:"2026-10-10T09:00:02Z"}})');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint other")');
         assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), false);
         await evaluate('document.querySelector("[data-session-menu-back]").click()');
@@ -4296,7 +4311,26 @@ if (process.versions.electron) {
             };
           }
           if (${javascriptLiteral(scenario)}==='session-menu') {
-            window.fetch=async url=>({ok:true,json:async()=>({entries:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+new URL(url).pathname.split('/')[2],source:'agent_hook'}]})});
+            const setTimeout = window.setTimeout.bind(window);
+            window.setTimeout = (callback, delay, ...args) => {
+              const timer = setTimeout(callback, delay, ...args);
+              if(delay===10000 && fixture.summaryLogMode==='timeout') {
+                fixture.expireSummaryLog=()=>{window.clearTimeout(timer);callback(...args)};
+              }
+              return timer;
+            };
+            window.fetch=async (url,init)=>{
+              const sessionId=new URL(url).pathname.split('/')[2];
+              if(fixture.summaryLogMode==='error')return {ok:false,status:500};
+              if(fixture.summaryLogMode==='timeout') {
+                fixture.waitingForSummaryLogTimeout=true;
+                return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
+              }
+              const entries=fixture.summaryLogMode==='empty'?[]:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'agent_hook',confidence:null}];
+              const response={ok:true,json:async()=>({entries})};
+              if(fixture.summaryLogMode==='deferred')return new Promise(resolve=>fixture.finishCodingSummaryLog=()=>resolve(response));
+              return response;
+            };
           }
           // Default synthetic advice IPC replies for scenarios that do not override them.
           const adviceReply=async value=>({...await value,protocolVersion:3});
@@ -4347,7 +4381,7 @@ if (process.versions.electron) {
                 onRetryBackend:()=>{},
               }}
               sessions={{
-                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z'}))),
+                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:sessionOverrides[id]?.lastActivityAt??(i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z')}))),
                 sourceStatus:sessionsSourceStatus,
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),
