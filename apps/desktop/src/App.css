@@ -4107,5 +4107,5 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .appearance-palette-description {
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: var(--text-muted);
+  color: var(--text-primary);
 }

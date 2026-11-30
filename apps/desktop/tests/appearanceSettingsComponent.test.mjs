@@ -6,7 +6,10 @@ import * as React from "react";
 
 const require = createRequire(import.meta.url);
 const compiledModal = await build({
-  entryPoints: [new URL("../src/components/SettingsModal.tsx", import.meta.url).pathname],
+  stdin: {
+    contents: 'export { default } from "./src/components/SettingsModal"; export { applyAppearance, applyMainProcessAppearance } from "./src/theme";',
+    resolveDir: new URL("../", import.meta.url).pathname,
+  },
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 
@@ -96,7 +99,7 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     onSaveActiveHarnesses: async () => ({ activeHarnesses: { outcome: "persisted" }, integrations: {} }),
   };
 
-  const values = [], dependencies = [], cleanups = [], effects = [];
+  let values = [], dependencies = [], cleanups = [], effects = [];
   let stateIndex = 0, effectIndex = 0;
   const useEffect = (callback, deps) => {
     const index = effectIndex++;
@@ -111,7 +114,8 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     useState(initial) {
       const index = stateIndex++;
       if (!(index in values)) values[index] = typeof initial === "function" ? initial() : initial;
-      return [values[index], (next) => { values[index] = typeof next === "function" ? next(values[index]) : next; }];
+      const mountedValues = values;
+      return [values[index], (next) => { mountedValues[index] = typeof next === "function" ? next(mountedValues[index]) : next; }];
     },
     useRef(initial) {
       const index = stateIndex++;
@@ -126,6 +130,9 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
   const customRequire = (id) => (id === "react" ? reactStub : require(id));
   new Function("require", "module", "exports", compiledModal.outputFiles[0].text)(customRequire, mod, mod.exports);
   const SettingsModal = mod.exports.default;
+  const appearance = props.initialSettings.appearance;
+  const resolvedTheme = appearance.mode === "system" ? (osPrefersDark ? "dark" : "light") : appearance.mode;
+  mod.exports.applyAppearance({ ...appearance, resolvedTheme });
 
   let tree;
   function render() {
@@ -146,6 +153,16 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
 
   return {
     render,
+    receiveMainAppearance: mod.exports.applyMainProcessAppearance,
+    reopen() {
+      expand(render()).find((el) => el.props?.["aria-label"] === "Close settings").props.onClick();
+      for (const cleanup of cleanups) cleanup?.();
+      values = [];
+      dependencies = [];
+      cleanups = [];
+      effects = [];
+      render();
+    },
     fakeRoot,
     rootProps,
     savedPayloads,
@@ -318,4 +335,45 @@ test("save failure after an earlier persisted save restores the complete authori
     "rollback must use the complete authoritative appearance rather than stale savedSettingsRef",
   );
   assert.equal(view.fakeRoot.dataset.theme, "dark");
+});
+
+
+test("a save that finishes after reopening Settings updates the controls and next payload", async (t) => {
+  const pending = [];
+  const view = await createAppearanceModalFixture(t, {
+    saveAppearanceImpl: (next) => new Promise((resolve) => pending.push({ next, resolve })),
+  });
+
+  view.paletteCard("primer").props.onClick();
+  view.reopen();
+  const first = pending[0];
+  first.resolve({ ok: true, settings: { appearance: first.next }, resolved: { ...first.next, resolvedTheme: "dark" } });
+  await new Promise(setImmediate);
+
+  assert.equal(view.paletteCard("primer").props["aria-checked"], true);
+  view.radioByLabel("Light").props.onClick();
+  const second = pending[1];
+  assert.deepEqual(second.next, { mode: "light", palette: "primer", terminalFollowsLightMode: false });
+  view.receiveMainAppearance({ ...first.next, resolvedTheme: "dark" });
+  assert.equal(view.fakeRoot.dataset.theme, "light", "an earlier main-process update cannot overwrite the pending preview");
+  second.resolve({ ok: true, settings: { appearance: second.next }, resolved: { ...second.next, resolvedTheme: "light" } });
+  await new Promise(setImmediate);
+});
+
+test("a rejected save from a closed modal cannot roll back a newer preview", async (t) => {
+  const pending = [];
+  const view = await createAppearanceModalFixture(t, {
+    saveAppearanceImpl: (next) => new Promise((resolve, reject) => pending.push({ next, resolve, reject })),
+  });
+
+  view.paletteCard("primer").props.onClick();
+  view.reopen();
+  view.paletteCard("nord").props.onClick();
+  pending[0].reject(new Error("first write failed"));
+  await new Promise(setImmediate);
+
+  assert.equal(view.fakeRoot.dataset.palette, "nord");
+  const second = pending[1];
+  second.resolve({ ok: true, settings: { appearance: second.next }, resolved: { ...second.next, resolvedTheme: "dark" } });
+  await new Promise(setImmediate);
 });

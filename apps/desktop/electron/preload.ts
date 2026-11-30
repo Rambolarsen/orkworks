@@ -1,4 +1,5 @@
-import type { ResolvedAppearance } from "./appearance";
+import type { AppearanceSettings, ResolvedAppearance } from "./appearance";
+import type { RendererSettings } from "./settingsMemory";
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
 import type {
@@ -124,7 +125,7 @@ contextBridge.exposeInMainWorld("orkworks", {
     ipcRenderer.invoke("save-retention", retention),
   saveDebugSettings: (debug: unknown): Promise<unknown> => ipcRenderer.invoke("save-debug-settings", debug),
   getInitialAppearance: (): ResolvedAppearance => ipcRenderer.sendSync("get-initial-appearance-sync"),
-  saveAppearance: (appearance: unknown): Promise<{ ok: true; settings: unknown; resolved: ResolvedAppearance }> =>
+  saveAppearance: (appearance: AppearanceSettings): Promise<{ ok: true; settings: RendererSettings; resolved: ResolvedAppearance }> =>
     ipcRenderer.invoke("save-appearance", appearance),
   onAppearanceChange: (callback: (appearance: ResolvedAppearance) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, appearance: ResolvedAppearance) => callback(appearance);

@@ -3,7 +3,7 @@ import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
 import { acceleratorFromKeyboardEvent } from "../hotkeyCapture";
 import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedTheme, RetentionSettings } from "../appSettingsTypes";
-import { applyAppearance, getCurrentResolvedAppearance, normalizeAppearanceSettings, resolveAppearance, subscribeAppearance } from "../theme";
+import { getCurrentResolvedAppearance, normalizeAppearanceSettings, previewAppearance, resolveAppearance, subscribeAppearance } from "../theme";
 import { normalizeProviderSettings, type ProviderDefinition, type ProviderId, type ProviderSettings, type PeonSelection, type PeonAppliedState, type PeonProviderVerificationResponse } from "../providerTypes";
 import type { ProviderRuntimeResponse } from "../api";
 import { duplicateHarness, stripDerivedHarnessFields, type HarnessConfigEntry, type HarnessEditorMode, type HarnessListResponse, type HarnessMutationResponse } from "../api";
@@ -154,17 +154,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   const [retentionSaveStatus, setRetentionSaveStatus] = useState<string | null>(null);
   const [debugSettings, setDebugSettings] = useState<DebugSettings>(initialSettings.debug);
   const [debugSaveStatus, setDebugSaveStatus] = useState<string | null>(null);
-  const [appearanceSettings, setAppearanceSettings] = useState<AppearanceSettings>(() =>
-    normalizeAppearanceSettings(initialSettings.appearance),
-  );
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    getCurrentResolvedAppearance().resolvedTheme,
-  );
+  const [appearance, setAppearance] = useState(getCurrentResolvedAppearance);
   const [appearanceSaveStatus, setAppearanceSaveStatus] = useState<string | null>(null);
-  const appearanceSaveSeqRef = useRef(0);
-  useEffect(() => subscribeAppearance((next) => {
-    setResolvedTheme(next.resolvedTheme);
-  }), []);
+  useEffect(() => {
+    const unsubscribe = subscribeAppearance(setAppearance);
+    setAppearance(getCurrentResolvedAppearance());
+    return unsubscribe;
+  }, []);
   const [savingNotifications, setSavingNotifications] = useState(false);
   const [notificationSaveError, setNotificationSaveError] = useState(false);
   const [providerDraft, setProviderDraft] = useState<ProviderSettings>(initialSettings.providers);
@@ -491,7 +487,6 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
   async function saveAppearanceSettings(next: AppearanceSettings) {
     const request = sectionSaves.current.appearance.begin();
-    const saveSeq = ++appearanceSaveSeqRef.current;
     // In Electron, nativeTheme.themeSource overrides matchMedia, so when switching
     // to "system" keep the current resolved theme optimistically until main responds.
     const optimisticTheme: ResolvedTheme = next.mode === "light"
@@ -499,20 +494,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       : next.mode === "dark"
         ? "dark"
         : getCurrentResolvedAppearance().resolvedTheme;
-    const optimistic = { ...next, resolvedTheme: optimisticTheme };
     setAppearanceSaveStatus(null);
-    setAppearanceSettings(next);
-    setResolvedTheme(optimistic.resolvedTheme);
-    applyAppearance(optimistic);
+    const finishPreview = previewAppearance({ ...next, resolvedTheme: optimisticTheme });
     try {
       const saveFn = window.orkworks.saveAppearance;
       if (!saveFn) {
         const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
         const localResolved = resolveAppearance(next, osPrefersDark);
-        applyAppearance(localResolved);
+        finishPreview(localResolved);
         request.commit(() => mergeSavedSettings({ appearance: clone(next) }));
         if (request.isCurrent()) {
-          setResolvedTheme(localResolved.resolvedTheme);
           setAppearanceSaveStatus("Saved");
         }
         return;
@@ -522,12 +513,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       const persisted = normalizeAppearanceSettings(result.settings.appearance ?? next);
       request.commit(() => mergeSavedSettings({ appearance: clone(persisted) }));
       const resolved = result.resolved ?? { ...persisted, resolvedTheme: optimisticTheme };
-      if (saveSeq === appearanceSaveSeqRef.current) {
-        applyAppearance(resolved);
-      }
+      finishPreview(resolved);
       if (!request.isCurrent()) return;
-      setAppearanceSettings(persisted);
-      setResolvedTheme(resolved.resolvedTheme);
       setAppearanceSaveStatus("Saved");
     } catch {
       const authoritative = window.orkworks.getInitialAppearance?.();
@@ -540,15 +527,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         : resolveAppearance(fallback, osPrefersDark);
       // Roll back global app/terminal appearance even if the modal was closed
       // while the save was in flight, unless superseded by a newer appearance save.
-      if (saveSeq === appearanceSaveSeqRef.current) {
-        applyAppearance(resolvedFallback);
-      }
+      finishPreview(resolvedFallback);
       if (!request.isCurrent()) return;
       if (authoritative) {
         request.commit(() => mergeSavedSettings({ appearance: clone(fallback) }));
       }
-      setAppearanceSettings(fallback);
-      setResolvedTheme(resolvedFallback.resolvedTheme);
       setAppearanceSaveStatus("Appearance settings could not be saved.");
     }
   }
@@ -1117,8 +1100,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
             {activeSection === "appearance" && (
               <AppearanceSettingsSection
-                appearance={appearanceSettings}
-                resolvedTheme={resolvedTheme}
+                appearance={normalizeAppearanceSettings(appearance)}
+                resolvedTheme={appearance.resolvedTheme}
                 saveStatus={appearanceSaveStatus}
                 onChange={(next) => { void saveAppearanceSettings(next); }}
               />

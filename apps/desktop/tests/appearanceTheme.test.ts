@@ -175,6 +175,9 @@ test("live window appearance updates the Linux window icon", () => {
 
 test("all 8 palettes in Dark and Light modes pass WCAG contrast and keep attention states distinct", () => {
   const blocks = parseTokensCss();
+  const appCss = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const descriptionTextToken = /\.appearance-palette-description\s*\{[^}]*\bcolor:\s*var\((--[a-z-]+)\)/.exec(appCss)?.[1];
+  assert.ok(descriptionTextToken, "palette descriptions use a semantic color token");
   assert.equal(APPEARANCE_PALETTE_OPTIONS.length, 8);
   assert.deepEqual(
     APPEARANCE_PALETTE_OPTIONS.map((p) => p.id),
@@ -199,6 +202,7 @@ test("all 8 palettes in Dark and Light modes pass WCAG contrast and keep attenti
         ["--text-muted", "--surface-active", palette === "high-contrast" ? 4.5 : 3.5],
         ["--text-on-accent", "--accent-bg", 4.5],
         ["--text-on-accent", "--accent-bg-hover", 4.5],
+        [descriptionTextToken, "--surface-active", 4.5],
         ["--text-secondary", "--surface-3", 3.0],
         ["--accent", "--surface-1", 4.5],
         ["--accent-strong", "--surface-1", 4.5],

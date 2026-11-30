@@ -145,6 +145,23 @@ let currentAppearance: ResolvedAppearance = {
 
 type AppearanceListener = (appearance: ResolvedAppearance, terminalTheme: ITheme) => void;
 const listeners = new Set<AppearanceListener>();
+let pendingAppearancePreview: symbol | null = null;
+
+export function applyMainProcessAppearance(appearance: ResolvedAppearance): void {
+  if (!pendingAppearancePreview) applyAppearance(appearance);
+}
+
+export function previewAppearance(appearance: ResolvedAppearance) {
+  const preview = Symbol();
+  pendingAppearancePreview = preview;
+  applyAppearance(appearance);
+
+  return (resolved: ResolvedAppearance) => {
+    if (pendingAppearancePreview !== preview) return;
+    pendingAppearancePreview = null;
+    applyAppearance(resolved);
+  };
+}
 
 export function getCurrentResolvedAppearance(): ResolvedAppearance {
   return currentAppearance;
