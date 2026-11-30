@@ -608,3 +608,47 @@ development process was then stopped and port 5294 no longer listened.
 These injected pointer actions support native move and resize behavior at an
 enlarged zoom. Exact 200% zoom, human pointer operation, and live-terminal
 resize behavior remain unverified under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## November 30 Windows shell checks at measured zoom
+
+The source was [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300 x64 with Electron 45.4.1. The native chrome check
+used the source-built picker and a disposable profile. Shell checks used the
+real renderer, sample sessions, and a simulated terminal connection.
+
+- **Native chrome.** At exact 200%, the 900 × 580 picker exposed a
+  450 × 290 CSS-pixel viewport with 68 CSS pixels reserved for the native
+  buttons. The divider spanned the header, Close worked, and a top-edge
+  pointer drag reduced the window height to 534 pixels. Right-clicking the
+  caption at 100% opened the Windows system menu. In this run, injected
+  caption drags left the window in place at 100% and 200%. The same drag
+  also left a minimal Electron overlay window in place at 100%.
+- **Watermark.** Comparing captures with the actual SVG enabled and
+  disabled showed painted watermark pixels in the picker at 200% and in
+  the main view and active terminal at 100% and 200%. The same asset and
+  4.5% opacity applied to all three surfaces.
+- **Keyboard navigation.** At 200% in the 900 × 580 window, Up and Down
+  changed the session selection while focus stayed on the named Sessions
+  list. Chromium exposed the current row button as pressed. Enter focused
+  Terminal input, Space opened Details from its toolbar button, Tab reached
+  Back to Terminal, and Escape restored the Details button and the same
+  terminal. The navigation sent zero terminal input.
+- **Separators.** At 100% with a 1280 × 700 viewport, the Sessions and
+  Inspector width separators retained focus while the arrow keys moved the
+  widths in 16-pixel steps. Home and End reached 200 and 320 pixels for
+  Sessions and 280 and 420 pixels for the Inspector. Their accessible
+  values agreed with the rendered widths.
+- **Native View menu.** With Details open at 200%, bare Alt opened the
+  production Windows menu. Selecting View → Actual Size restored the wide
+  1280 × 700 CSS-pixel viewport with the native window bounds unchanged.
+  Details moved to the Inspector and kept heading focus. The same xterm
+  instance and simulated connection retained output delivered while
+  Terminal was hidden.
+- **Reduced motion.** Emulating the preference in Chromium stopped the
+  Working indicator's rotation while retaining its icon and accessible
+  name. At 200%, Show next action focused the session needing attention.
+  Escape restored toolbar focus and sent zero terminal input.
+
+Human pointer operation, the Windows system reduced-motion preference,
+spoken screen-reader output, and native live-terminal resizing remain open
+under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
