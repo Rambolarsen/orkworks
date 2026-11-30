@@ -88,21 +88,29 @@ full adapter recovery and durability gates remain open. Windows stays
 `identity_unsupported`.
 ### Repeatable Windows identity probes
 
-On Windows x64 with a fixed local NTFS temporary directory, run:
+On Windows x64 with a fixed local NTFS temporary directory and permission
+to create directory symlinks, run:
 
 ```powershell
-cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --ignored
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
 ```
 
-The Windows CI job checks discovery and runs these three probes. They use
-disposable paths and the native APIs to compare primary and linked Git
+The Windows CI job checks discovery and runs five probes. They use
+disposable paths and native APIs to compare primary and linked Git
 worktrees with a separate clone, reopen a long non-ASCII path, read a case
 alias, and distinguish relocation from replacement. The fixture uses
 `git2` to create and inspect the Git layouts.
 
-These tests qualify individual observations. Junction and symlink handling,
-unsupported volume refusal, and survival of an acknowledged update across
-system interruption still need evidence for the accepted profile. The
+The junction and directory-symlink probes resolve an ordinary alias to the
+same normalized locator, volume serial, and 128-bit file ID as the target.
+After relocation, they redirect the original canonical path to the retained
+directory. An ordinary open still resolves to that directory. An open with
+`FILE_FLAG_OPEN_REPARSE_POINT` reports the reparse point and a different file
+ID at the old path.
+
+These tests qualify individual observations. Unsupported-volume refusal,
+other reparse targets, protected registry paths, and survival of an
+acknowledged update across system interruption still need evidence. The
 Windows adapter remains unsupported under ADR 0080.
 
 ## Remaining explicit limits
