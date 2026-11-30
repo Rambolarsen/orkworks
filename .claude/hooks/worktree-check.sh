@@ -17,6 +17,35 @@ if [ "${1:-}" = "--local-only" ]; then
   local_only=true
 fi
 
+report_stale_without_open_pr() {
+  local path="$1" branch="$2" days="$3"
+  local tip merged_heads pr_tip pr_number is_cross_repo status report
+
+  tip=$(git rev-parse --verify "refs/heads/$branch" 2>/dev/null) || return
+  if ! merged_heads=$(gh pr list --state merged --head "$branch" --base "$MAIN_BRANCH" --search "$tip" \
+    --json headRefOid,number,isCrossRepository \
+    --jq '.[] | [.headRefOid, .number, .isCrossRepository] | @tsv' 2>/dev/null); then
+    flags+=("$branch ($path): ${days}d stale, merged PR status unknown")
+    return
+  fi
+  [ "$(git rev-parse --verify "refs/heads/$branch" 2>/dev/null)" = "$tip" ] || return
+
+  while IFS=$'\t' read -r pr_tip pr_number is_cross_repo; do
+    [ "$pr_tip" = "$tip" ] && [ "$is_cross_repo" = false ] && [[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
+    if ! status=$(git --no-optional-locks -C "$path" status --porcelain --untracked-files=normal 2>/dev/null); then
+      report='cleanliness unknown — inspect owned worktree before cleanup'
+    elif [ -n "$status" ]; then
+      report='local changes present — review owned worktree before cleanup'
+    else
+      report='clean — confirm the owned task is finished before cleanup'
+    fi
+    flags+=("$branch ($path): exact tip merged in PR #$pr_number, $report")
+    return
+  done <<< "$merged_heads"
+
+  flags+=("$branch ($path): ${days}d stale, no open PR — decide: rebase & progress, or close")
+}
+
 check_worktree() {
   local path="$1" branch="$2"
   [ -z "$branch" ] && return
@@ -47,7 +76,7 @@ check_worktree() {
     case "$pr_count" in
       1) return ;;
       0)
-        flags+=("$branch ($path): ${days}d stale, no open PR — decide: rebase & progress, or close")
+        report_stale_without_open_pr "$path" "$branch" "$days"
         return
         ;;
     esac

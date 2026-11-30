@@ -356,6 +356,13 @@ pub(crate) struct LocationInputs {
 }
 
 impl LocationInputs {
+    fn cwd_probe_pid(&self) -> Option<u32> {
+        if self.binding.is_some() || self.reported_cwd.is_some() {
+            return None;
+        }
+        self.pid
+    }
+
     pub(crate) fn bind_recovery(&self, snapshot: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -612,6 +619,8 @@ struct InspectedWorktree {
 /// pre-discovery Git or binding validation during the final pass.
 #[derive(Default)]
 struct DocumentLocations {
+    // None means a standalone check, while Some(empty) is a completed batch.
+    process_cwds: Option<HashMap<u32, String>>,
     roots: HashMap<PathBuf, Option<InspectedWorktree>>,
     bindings: HashMap<(String, String), Option<PathBuf>>,
     branches: HashMap<PathBuf, Option<crate::branch_documents::Identity>>,
@@ -619,6 +628,18 @@ struct DocumentLocations {
 }
 
 impl DocumentLocations {
+    fn for_projection(captured: &HashMap<String, Option<LocationInputs>>) -> Self {
+        let pids: Vec<_> = captured
+            .values()
+            .flatten()
+            .filter_map(LocationInputs::cwd_probe_pid)
+            .collect();
+        Self {
+            process_cwds: Some(crate::procfs::live_cwds(&pids)),
+            ..Self::default()
+        }
+    }
+
     fn inspect_cwd(&mut self, cwd: &Path) -> Option<InspectedWorktree> {
         if let Some(cached) = self.roots.get(cwd) {
             return cached.clone();
@@ -715,13 +736,12 @@ impl DocumentLocations {
         if let Some(binding) = &inputs.binding {
             return self.binding_root(binding);
         }
-        let process_cwd = if inputs.reported_cwd.is_none() {
-            inputs
-                .pid
-                .and_then(|pid| crate::procfs::live_cwds(&[pid]).remove(&pid))
-        } else {
-            None
-        };
+        let process_cwd = inputs
+            .cwd_probe_pid()
+            .and_then(|pid| match &self.process_cwds {
+                Some(probed) => probed.get(&pid).cloned(),
+                None => crate::procfs::live_cwds(&[pid]).remove(&pid),
+            });
         let cwd = inputs
             .reported_cwd
             .as_ref()
@@ -1274,7 +1294,7 @@ impl SessionProjection {
                         })
                     });
         }
-        let mut locations = DocumentLocations::default();
+        let mut locations = DocumentLocations::for_projection(&captured);
         let contexts: HashMap<_, _> = captured
             .iter()
             .map(|(id, inputs)| {
@@ -1288,7 +1308,7 @@ impl SessionProjection {
             self.enrich_workspace_with_documents(infos, documents, Some(&captured), &mut locations);
         // Reinspect the captured inputs with fresh Git/process caches, then
         // compare those inputs under the fence. No repository I/O runs there.
-        let mut current_locations = DocumentLocations::default();
+        let mut current_locations = DocumentLocations::for_projection(&captured);
         let context_matches = captured.iter().all(|(id, inputs)| {
             inputs
                 .as_ref()
@@ -1737,12 +1757,8 @@ impl SessionProjection {
             })
             .collect();
 
-        // Per-session scoped-recheck decisions from `CapacityState::observe`,
-        // kept for the write-back stage: the *latch* write-back uses the
-        // harness-aggregated `at_usage_limit` computed below (a shared
-        // provider limit shows as capped across every session of that
-        // harness), but the recheck-window `origin_update`/`clear_latch`
-        // decision is always this session's own.
+        // Keep own-session evidence separate from the harness-wide projection.
+        let mut session_only_caps = HashSet::new();
         let mut observations: HashMap<String, crate::capacity_state::CapacityObservation> =
             HashMap::new();
         let mut pending_transitions: Vec<(String, bool)> = Vec::new();
@@ -1769,6 +1785,7 @@ impl SessionProjection {
                 } else {
                     resolved_harness.map(|_| crate::capacity_state::CapacityObservation {
                         at_usage_limit: capacity.at_usage_limit_latched,
+                        session_only_latch: capacity.session_only_latch,
                         reset_hint: merged.usage_limit_reset_hint.clone(),
                         latch_match: None,
                         origin_update: None,
@@ -1784,7 +1801,16 @@ impl SessionProjection {
                     && merged.lifecycle == "alive"
                     && merged.attention.as_deref() == Some("capped");
                 let detected_reset_hint = observation.as_ref().and_then(|o| o.reset_hint.clone());
-                if !preserve_debug_hint || detected_reset_hint.is_some() {
+                let session_only = observation.as_ref().is_some_and(|o| o.session_only_latch);
+                if session_only {
+                    session_only_caps.insert(id.clone());
+                }
+                let retain_own_hint = capacity.session_only_latch
+                    && session_only
+                    && observation
+                        .as_ref()
+                        .is_some_and(|o| o.origin_update.is_none());
+                if detected_reset_hint.is_some() || !(preserve_debug_hint || retain_own_hint) {
                     merged.usage_limit_reset_hint = detected_reset_hint;
                 }
                 merged.capacity_check_pending = capacity.rendered_check_pending();
@@ -1853,6 +1879,9 @@ impl SessionProjection {
         let mut harness_reset_hint: HashMap<String, String> = HashMap::new();
         let mut provider_checking: HashSet<String> = HashSet::new();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -1868,7 +1897,9 @@ impl SessionProjection {
             }
         }
         for info in &mut infos {
-            if info.memory_state != crate::session_types::MemoryState::Live {
+            if info.memory_state != crate::session_types::MemoryState::Live
+                || session_only_caps.contains(&info.id)
+            {
                 continue;
             }
             if let Some(hid) = &info.harness_id {
@@ -1914,6 +1945,7 @@ impl SessionProjection {
                         .map(|observation| observation.at_usage_limit)
                         .or_else(|| own_capped.get(&info.id).copied().flatten())
                         .unwrap_or(false),
+                    session_only_latch: session_only_caps.contains(&info.id),
                     reset_hint: None,
                     latch_match: None,
                     origin_update: scoped_observation.and_then(|o| o.origin_update),
@@ -1983,6 +2015,9 @@ impl SessionProjection {
         harness_reset_hint.clear();
         provider_checking.clear();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -2695,6 +2730,203 @@ mod tests {
                 "hook_clear={hook_clear}"
             );
         }
+    }
+
+    #[test]
+    fn opencode_free_message_cap_stays_local_through_projection_and_recheck() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.model_provider_id = Some("opencode-go".into());
+        peer.attention = Some("working".into());
+        let banner = "You've used today's free messages. They reset at 21:00.";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let projection = SessionProjection::new(state.clone());
+        let assert_local = || {
+            let infos = projection.list().unwrap();
+            let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+            let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+            assert_eq!(source.at_usage_limit, Some(true));
+            assert_eq!(source.attention.as_deref(), Some("capped"));
+            assert_eq!(source.usage_limit_inherited, None);
+            assert_eq!(
+                source.usage_limit_reset_hint.as_deref(),
+                Some("They reset at 21:00")
+            );
+            assert_eq!(peer.at_usage_limit, Some(false));
+            assert_eq!(peer.attention.as_deref(), Some("working"));
+            assert_eq!(peer.usage_limit_inherited, None);
+            assert_eq!(peer.usage_limit_reset_hint, None);
+            let providers = state.providers.get_providers_response();
+            let opencode = providers
+                .providers
+                .iter()
+                .find(|provider| provider.id == "opencode")
+                .unwrap();
+            assert_ne!(opencode.effective_state, "capped");
+            assert_eq!(opencode.runtime.reset_hint, None);
+        };
+        assert_local();
+        // Losing the retained PTY row does not turn the existing latch into a harness cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer = crate::peon::RingBuffer::new(200);
+        }
+        assert_local();
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push("ordinary new output".into());
+            source.capacity.record_output(1, 19);
+        }
+        let recovered = projection.list().unwrap();
+        let source = recovered.iter().find(|info| info.id == "lag-test").unwrap();
+        assert_eq!(source.at_usage_limit, Some(false));
+        assert_eq!(source.usage_limit_reset_hint, None);
+
+        let go_banner = "OpenCode Go weekly usage limit reached";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+        }
+        assert_local();
+        // An ordinary scan must not widen the existing cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        assert_local();
+
+        // A new turn provides independent, current harness-wide evidence.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        let infos = projection.list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.usage_limit_reset_hint, None);
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
+    fn fresh_mixed_opencode_caps_still_project_go_to_peers_and_provider() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.attention = Some("working".into());
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            let go = "│ OpenCode Go weekly usage limit reached";
+            let free = "│ You've used today's free messages. They reset at 21:00.";
+            source.output_buffer.push(go.into());
+            source.output_buffer.push(free.into());
+            source
+                .capacity
+                .record_output(2, (go.len() + free.len()) as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let infos = SessionProjection::new(state.clone()).list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.at_usage_limit, Some(true));
+        assert_eq!(
+            source.usage_limit_evidence.as_ref().unwrap().pattern,
+            "OpenCode Go weekly usage limit reached"
+        );
+        assert!(
+            !state.sessions.lock().unwrap()["lag-test"]
+                .capacity
+                .session_only_latch
+        );
+        assert_eq!(peer.at_usage_limit, Some(true));
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
     }
 
     #[test]
@@ -3529,6 +3761,48 @@ mod tests {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(5),
             "manual real-history projection must complete within five seconds"
+        );
+    }
+
+    #[test]
+    fn enriched_projection_batches_cwd_probes_per_validation_pass() {
+        use crate::procfs::CWD_PROBE_COUNTS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _repo = warning_repo(dir.path());
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut pids = state.session_pids.lock().unwrap();
+            for index in 0..8 {
+                let id = format!("process-cwd-{index}");
+                let mut metadata = test_session_metadata(
+                    &id,
+                    &id,
+                    cwd,
+                    "ended",
+                    "2026-11-19T10:00:00Z",
+                    "2026-11-19T10:00:00Z",
+                );
+                metadata.cwd = cwd.to_owned();
+                store.write_session(&metadata);
+                // Unavailable PIDs exercise the probe and the launch-directory fallback.
+                pids.insert(id, u32::MAX - index);
+            }
+        }
+
+        CWD_PROBE_COUNTS.with(|counts| counts.set((0, 0)));
+        let projection = SessionProjection::new(state)
+            .stream_projection(true)
+            .unwrap();
+        assert_eq!(projection.infos.len(), 8);
+        assert!(projection.infos.iter().all(|session| session.cwd == cwd));
+        assert_eq!(
+            CWD_PROBE_COUNTS.with(|counts| counts.replace((0, 0))),
+            (3, 1),
+            "initial, enrichment and final lookups use distinct batches; document publication rechecks its session"
         );
     }
 

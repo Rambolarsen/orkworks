@@ -4,7 +4,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { sessionAttentionStatus } from "../sessionSort";
 import { attentionRowLabel, liveAttentionReason } from "../labels";
-import { jumpCandidates } from "../sessionJump";
+import { jumpCandidates, sessionJumpLocation } from "../sessionJump";
 
 interface Props {
   sessions: SessionInfo[];
@@ -54,16 +54,28 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
         }} />
       <ul id="session-jump-results" role="listbox" aria-label="Sessions">
         {candidates.map(session => {
+          const { branch, worktrees } = sessionJumpLocation(session);
+          const location = [
+            branch && `Branch: ${branch}`,
+            ...worktrees.map(name => `Worktree: ${name}`),
+          ].filter(Boolean).join(" · ");
           const status = sessionAttentionStatus(session);
           const statusLabel = attentionRowLabel(status, liveAttentionReason(session, status))
             || (session.sessionState === "archived" ? "Archived" : "Closed");
-          return <li key={session.id} id={`session-jump-${session.id}`} role="option"
-          aria-selected={highlighted?.id === session.id}>
-          <button type="button" onMouseEnter={() => setHighlightedId(session.id)} onClick={() => onPick(session.id)}>
-            <span className="session-jump-title">{session.label}</span>
-            <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
-          </button>
-        </li>;
+          return (
+            <li
+              key={session.id}
+              id={`session-jump-${session.id}`}
+              role="option"
+              aria-selected={highlighted?.id === session.id}
+              onMouseEnter={() => setHighlightedId(session.id)}
+              onClick={() => onPick(session.id)}
+            >
+              <span className="session-jump-title">{session.label}</span>
+              <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
+              {location && <span className="session-jump-meta session-jump-location">{location}</span>}
+            </li>
+          );
         })}
       </ul>
       {candidates.length === 0 && <p className="session-jump-empty">No matching sessions.</p>}

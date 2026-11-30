@@ -110,6 +110,39 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Appearance").click()');
+        const terminalToggle = '.settings-modal [role="switch"][aria-label="Match terminal to Light mode"]';
+        await waitFor('document.querySelector(' + javascriptLiteral(terminalToggle) + ')');
+        await evaluate('document.querySelector(' + javascriptLiteral(terminalToggle) + ').click()');
+        await waitFor('document.querySelector(' + javascriptLiteral(terminalToggle) + ').getAttribute("aria-checked")==="true"');
+        const switchContrasts = await evaluate("(" + function (selector) {
+          const root = document.documentElement;
+          const toggle = document.querySelector(selector);
+          const thumb = toggle.querySelector(".ui-toggle-thumb");
+          const previous = { theme: root.dataset.theme, palette: root.dataset.palette };
+          toggle.style.transition = "none";
+          thumb.style.transition = "none";
+          const luminance = (color) => {
+            const channels = color.match(/[0-9]+/g).map(Number).map(value => {
+              const channel = value / 255;
+              return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+          };
+          const result = {};
+          for (const [mode, palette] of [["dark", "phosphor"], ["light", "primer"]]) {
+            root.dataset.theme = mode;
+            root.dataset.palette = palette;
+            const trackLuma = luminance(getComputedStyle(toggle).backgroundColor);
+            const thumbLuma = luminance(getComputedStyle(thumb).backgroundColor);
+            result[mode] = (Math.max(trackLuma, thumbLuma) + 0.05) / (Math.min(trackLuma, thumbLuma) + 0.05);
+          }
+          Object.assign(root.dataset, previous);
+          return result;
+        }.toString() + ")(" + javascriptLiteral(terminalToggle) + ")");
+        for (const [mode, contrast] of Object.entries(switchContrasts)) {
+          assert.ok(contrast >= 3, "checked terminal light switch contrast in " + mode + ": " + contrast.toFixed(2) + " < 3");
+        }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Session retention").click()');
         await waitFor('document.querySelector(".retention-row:last-child input")');
         await evaluate('document.querySelector(".retention-row:last-child input").focus()');
@@ -480,6 +513,16 @@ if (process.versions.electron) {
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
+        await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
+        const query = async value => evaluate(`(() => { const input = document.activeElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
+        await query("release-worktree");
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
+        assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Branch: feature\/shared-name/);
+        assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Worktree: release-worktree/);
+        await query("");
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
         await key('ArrowDown');
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
         assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
@@ -508,6 +551,16 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'recent selection is first');
         await evaluate('fixture.setExtraActionCount(80)');
         await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        for (const modifiers of [[], ['shift']]) {
+          const tab = () => {
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers });
+          };
+          tab();
+          await waitFor('document.activeElement?.getAttribute("aria-label")==="Close Jump to Session"');
+          tab();
+          await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
+        }
         await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}))');
         assert.equal(await evaluate('fixture.selections'), 3, 'IME confirmation does not select');
         assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true);
@@ -521,6 +574,11 @@ if (process.versions.electron) {
         await evaluate('fixture.command("terminal")');
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3, 'another navigation command closes without selecting');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector("#session-jump-coding")');
+        await evaluate('document.querySelector("#session-jump-coding .session-jump-title").click()');
+        await waitFor('fixture.activeSessionId==="coding" && !document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('fixture.selections'), 4, 'clicking a result opens its exact session');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
         await evaluate('fixture.advanceWorkspace()');
@@ -539,7 +597,14 @@ if (process.versions.electron) {
         }
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
-        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint coding")');
+        await waitFor('document.querySelectorAll(".detail-task-history-item").length===3');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".detail-task-history-summary")].map(row=>row.textContent)'), [
+          'Checkpoint coding',
+          'Completed previous task',
+          'Late imported checkpoint',
+        ]);
+        await evaluate('document.querySelector(".detail-task-history-recommendation").click()');
+        assert.deepEqual(await evaluate('fixture.openedRecommendations'), ['recommendation-retired-task']);
         await evaluate('fixture.summaryLogMode="error";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:01Z"}})');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not refresh activity checkpoints.")');
         assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), true);
@@ -975,6 +1040,29 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".workspace-picker-screen")');
         assert.equal(await evaluate('Array.from(document.querySelectorAll(".workspace-picker-screen button")).some(button => button.textContent.trim() === "Skills")'), false);
         assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder")'), true);
+        await win.setContentSize(900, 580);
+        win.webContents.setZoomFactor(2);
+        await waitFor('innerWidth === 450 && document.querySelector(".workspace-picker-screen .workspace-history-other-folder")');
+        assert.equal(await evaluate('document.activeElement.closest(".workspace-picker-card") !== null'), true, 'startup focus is visible in the picker');
+        const tab = async (shift = false) => {
+          const modifiers = shift ? ['shift'] : [];
+          win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers });
+          win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers });
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        };
+        const firstPickerButton = 'document.querySelector(".workspace-picker-card button:not(:disabled)")';
+        await tab();
+        await waitFor('document.activeElement === ' + firstPickerButton);
+        await evaluate('document.querySelector(".workspace-history-other-folder").focus()');
+        await tab();
+        assert.equal(await evaluate('document.activeElement.closest(".shell-layout")'), null, 'forward Tab skips the covered shell');
+        await evaluate(firstPickerButton + '.focus()');
+        await tab(true);
+        assert.equal(await evaluate('document.activeElement.closest(".shell-layout")'), null, 'reverse Tab skips the covered shell');
+        const shellInert = 'document.querySelector(".shell-layout").inert';
+        assert.equal(await evaluate(shellInert), true);
+        await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor('!document.querySelector(".workspace-picker-screen") && !document.querySelector(".shell-layout").inert');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-workspace-hook-notice') {
@@ -4381,6 +4469,7 @@ if (process.versions.electron) {
             };
           }
           if (${javascriptLiteral(scenario)}==='session-menu') {
+            fixture.openedRecommendations=[];
             const setTimeout = window.setTimeout.bind(window);
             window.setTimeout = (callback, delay, ...args) => {
               const timer = setTimeout(callback, delay, ...args);
@@ -4396,7 +4485,11 @@ if (process.versions.electron) {
                 fixture.waitingForSummaryLogTimeout=true;
                 return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
               }
-              const entries=fixture.summaryLogMode==='empty'?[]:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'agent_hook',confidence:null}];
+              const entries=fixture.summaryLogMode==='empty'?[]:[
+                {timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'peon',confidence:0.91},
+                {timestamp:'2026-10-31T10:00:00Z',summary:'Completed previous task',source:'agent_hook',confidence:null,recommendationId:'recommendation-retired-task'},
+                {timestamp:'2026-10-31T09:00:00Z',summary:'Late imported checkpoint',source:'agent',confidence:0.8},
+              ];
               const response={ok:true,json:async()=>({entries})};
               if(fixture.summaryLogMode==='deferred')return new Promise(resolve=>fixture.finishCodingSummaryLog=()=>resolve(response));
               return response;

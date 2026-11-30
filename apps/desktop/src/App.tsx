@@ -43,6 +43,7 @@ import {
 import { buildRecommendationAcceptOptions, buildFixPromptDraft } from "./taskmaster";
 import { readImprovementReference } from "./improvement";
 import { handleAcceptedFixWithAi } from "./taskmasterFixHandoff";
+import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
 import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
 import type { AppSettings } from "./appSettingsTypes";
@@ -405,9 +406,19 @@ function App() {
   }, []);
 
   useEffect(() => {
-    window.orkworks.getSettings().then(setSettings).catch(() => {
+    window.orkworks.getSettings().then((loaded) => {
+      setSettings(loaded);
+      const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+      const initial = window.orkworks.getInitialAppearance?.()
+        ?? resolveAppearance(normalizeAppearanceSettings(loaded.appearance), osPrefersDark);
+      applyMainProcessAppearance(initial);
+    }).catch(() => {
       pushToast("error", "Couldn't load app settings.");
     });
+  }, []);
+
+  useEffect(() => {
+    return window.orkworks.onAppearanceChange?.(applyMainProcessAppearance);
   }, []);
 
   const openSettings = useCallback(async (section: SettingsSection = "tools") => {
@@ -718,6 +729,11 @@ function App() {
   )}
   </div>;
 
+  const showWorkspacePicker = !workspace && shellNavigation.inspector !== "skills";
+  const focusWorkspacePicker = useCallback((picker: HTMLElement | null) => {
+    picker?.focus({ preventScroll: true });
+  }, []);
+
   return (
     <div className="app-shell" style={{ "--workspace-watermark": `url("${orkworksIcon}")` } as CSSProperties}>
       <ToastRack />
@@ -732,9 +748,9 @@ function App() {
           </span>
         )}
       </div>
-      {!workspace && shellNavigation.inspector !== "skills" && (
+      {showWorkspacePicker && (
         <div className="workspace-picker-screen">
-          <section className="workspace-picker-card" aria-label="Workspace picker">
+          <section className="workspace-picker-card" aria-label="Workspace picker" tabIndex={-1} ref={focusWorkspacePicker}>
             {backendStatus !== "picker" && <p role="status">{backendStatus}</p>}
             {workspaceHistoryDiagnostic && (
               <span role="alert" title={workspaceHistoryDiagnostic.message}>
@@ -773,9 +789,9 @@ function App() {
           onOpenSettings={() => void openSettings("tools")}
         />
       )}
-      <ShellPreferencesNotice migrationNotice={shellMigrationNotice} needsRebuild={shellNeedsRebuild}
-        dismissMigrationNotice={dismissMigrationNotice} onCommand={requestShellCommand} />
-      {navigationDiagnostic && <div className="shell-preferences-notice" role="alert">
+      {!showWorkspacePicker && <ShellPreferencesNotice migrationNotice={shellMigrationNotice} needsRebuild={shellNeedsRebuild}
+        dismissMigrationNotice={dismissMigrationNotice} onCommand={requestShellCommand} />}
+      {!showWorkspacePicker && navigationDiagnostic && <div className="shell-preferences-notice" role="alert">
         <span>{navigationDiagnostic === "corrupt_record" || navigationDiagnostic === "unsupported_version"
           ? "Saved navigation could not be read. The current view remains available; rebuild requires confirmation."
           : "Navigation could not be saved or restored. The current view remains available."}</span>
@@ -783,6 +799,7 @@ function App() {
           <button type="button" data-rebuild-navigation disabled={navigationRebuilding} onClick={() => void rebuildNavigation()}>Rebuild navigation…</button>}
       </div>}
       <ApplicationShell
+        inert={showWorkspacePicker}
         workspace={{
           info: workspace,
           control: workspaceControl,

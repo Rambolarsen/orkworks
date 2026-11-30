@@ -40,7 +40,7 @@ SURFACES = sorted(['instructions', 'skills', 'tools', 'commands', 'filesystem', 
                    'connectors', 'delegation', 'startup', 'model-policy'])
 BASE_TOOLS = ['orkworks.result.receipt.read.v1', 'orkworks.result.submit.v1']
 ROOT = Path(__file__).resolve().parent
-root = json.loads((ROOT / 'root-bootstrap-vectors.json').read_text())
+root = json.loads((ROOT / 'root-bootstrap-vectors.json').read_text(encoding='utf-8'))
 bootstrap = json.loads(next(v['canonical'] for v in root['vectors'] if v['kind'] == 'bootstrap'))
 repository = copy.deepcopy(bootstrap['repositoryBinding'])
 source_worktree = copy.deepcopy(bootstrap['sourceWorktreeBinding'])

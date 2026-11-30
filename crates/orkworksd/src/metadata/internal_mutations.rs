@@ -535,7 +535,7 @@ pub(crate) fn apply_peon(
         }
 
         if let Some(summary) = history_summary.filter(|_| summary_allowed) {
-            meta.summary = Some(summary.to_string());
+            meta.replace_current_summary(summary, "peon", inf.confidence, timestamp);
         }
 
         let situation_after = (
@@ -564,12 +564,6 @@ pub(crate) fn apply_peon(
             meta.provenance.attention_origin = Some("peon".into());
         }
 
-        if summary_allowed {
-            meta.provenance.summary_source = Some("peon".into());
-            meta.provenance.summary_confidence = Some(inf.confidence);
-            meta.provenance.summary_observed_at = Some(timestamp.to_string());
-        }
-
         if work_allowed {
             if let Some(p) = provider {
                 meta.provider_id = Some(p.provider_id.clone());
@@ -582,6 +576,7 @@ pub(crate) fn apply_peon(
         Ok(Some(session_transactions::WriteScope {
             attention: attention_allowed,
             work: work_allowed,
+            summary: summary_allowed,
         }))
     })()?;
     Ok(Decision {

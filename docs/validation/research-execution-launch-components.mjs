@@ -219,6 +219,8 @@ export function validateResearchExecutionLaunch(p) {
   same(allocBody.reservation, resRef);
   same(allocBody.group, proposal.task.group);
   same(allocBody.allocatedWorktree.canonicalRoot, proposal.task.group.absolutePath, 'allocated worktree approved group path');
+  same(allocBody.allocatedWorktree.repositoryBinding, prefix.chain.allocation.allocatedWorktree.repositoryBinding,
+    'allocated worktree retained repository binding');
   assert.notEqual(
     allocBody.group.groupId,
     prefix.chain.allocation.group.groupId,

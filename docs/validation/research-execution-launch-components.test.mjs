@@ -469,6 +469,32 @@ function replaceDigest(value, previous, next) {
   }
 }
 
+function resealAllocationChain(p) {
+  const allocation = p.phase2Allocation.outcome.allocationRow.value.body;
+  const {worktreeBindingDigest, ...worktree} = allocation.allocatedWorktree;
+  replaceDigest(p, worktreeBindingDigest, hash('orkworks.worktree-binding.v1\n' + canonical(worktree)));
+  const {allocationDigest, ...allocationBody} = allocation;
+  replaceDigest(p, allocationDigest, hash('orkworks.research-source-allocation.v1\n' + canonical(allocationBody)));
+  const {attachmentRow, assignmentObjectRow, authorizationRow} = p.phase3AttachmentPreparation;
+  const {attachmentDigest, ...attachment} = attachmentRow.value.body;
+  replaceDigest(p, attachmentDigest, hash('orkworks.research-source-attachment.v1\n' + canonical(attachment)));
+  replaceDigest(p, assignmentObjectRow.value.digest,
+    hash('orkworks.research-execution-assignment-source.v1\n' + canonical(assignmentObjectRow.value.body)));
+  authorizationRow.value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(authorizationRow.value.body));
+}
+
+test('allocation rejects a rehashed worktree from a foreign repository', () => {
+  const p = packet();
+  const {allocatedWorktree} = p.phase2Allocation.outcome.allocationRow.value.body;
+  const repository = allocatedWorktree.repositoryBinding;
+  repository.repositoryId = repository.repositoryId.slice(0, -1) + '2';
+  repository.commonDirectoryObject.fileId = '99';
+  const {bindingDigest, ...body} = repository;
+  repository.bindingDigest = hash('orkworks.repository-binding.v1\n' + canonical(body));
+  resealAllocationChain(p);
+  assert.throws(() => validateResearchExecutionLaunch(p), /allocated worktree retained repository binding/);
+});
+
 test('allocation rejects a rehashed root outside the approved group path', () => {
   const p = packet();
   const {allocationRow} = p.phase2Allocation.outcome;
@@ -484,16 +510,7 @@ test('allocation rejects a rehashed root outside the approved group path', () =>
     }
   }
   updateRootObservations(p);
-  const {worktreeBindingDigest, ...worktree} = allocation.allocatedWorktree;
-  replaceDigest(p, worktreeBindingDigest, hash('orkworks.worktree-binding.v1\n' + canonical(worktree)));
-  const {allocationDigest, ...allocationBody} = allocation;
-  replaceDigest(p, allocationDigest, hash('orkworks.research-source-allocation.v1\n' + canonical(allocationBody)));
-  const {attachmentRow, assignmentObjectRow, authorizationRow} = p.phase3AttachmentPreparation;
-  const {attachmentDigest, ...attachment} = attachmentRow.value.body;
-  replaceDigest(p, attachmentDigest, hash('orkworks.research-source-attachment.v1\n' + canonical(attachment)));
-  replaceDigest(p, assignmentObjectRow.value.digest,
-    hash('orkworks.research-execution-assignment-source.v1\n' + canonical(assignmentObjectRow.value.body)));
-  authorizationRow.value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(authorizationRow.value.body));
+  resealAllocationChain(p);
   assert.throws(() => validateResearchExecutionLaunch(p), /allocated worktree approved group path/);
 });
 

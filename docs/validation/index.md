@@ -208,3 +208,5 @@ Capability research, validation results, and evidence fixtures.
 - [MSVC reader source audit](msvc-reader-source-audit.md) — Frozen operation counts and the within-root observation gap; no new execution allowance.
 
 - [Root reader diagnostics verification](root-reader-diagnostics.md) — Owned v3 checkpoint and custody evidence; live entry disabled and no renewed allowance.
+
+- [Offline Copilot plan-review comparison](copilot-plan-review-offline.md) — Pinned SDK client and synthetic CLI replay evidence for exact artifact delivery, result attribution, and cancellation.

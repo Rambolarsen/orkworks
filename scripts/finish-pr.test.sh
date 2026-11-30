@@ -12,6 +12,16 @@ worktree="$fixture/worktree"
 bin="$fixture/bin"
 mkdir -p "$bin"
 
+# The fixture uses jq to model gh --jq. The cleanup helper gets a failing stub.
+GH_FINISH_PR_TEST_JQ="$(command -v jq)"
+export GH_FINISH_PR_TEST_JQ
+cat > "$bin/jq" <<'JQ'
+#!/usr/bin/env bash
+echo 'finish-pr invoked standalone jq' >&2
+exit 97
+JQ
+chmod +x "$bin/jq"
+
 git init -q "$repo"
 git -C "$repo" config user.email test@example.invalid
 git -C "$repo" config user.name "Finish PR test"
@@ -41,51 +51,79 @@ if [ "${1:-}" = 'repo' ]; then
   exit 0
 fi
 
-if [ "${1:-}" = 'pr' ] && [ "${2:-}" = 'list' ]; then
-  if [ "${GH_MODE:?}" = 'reused' ]; then
-    printf '999\n'
-  else
-    if [ "${GH_MODE:?}" = 'race' ]; then
-      git -C "${GH_REPO:?}" update-ref "refs/heads/${GH_HEAD_REF_NAME:?}" "${GH_RACE_OID:?}"
-    fi
-    :
-  fi
-  exit 0
-fi
+operation="${2:-}"
+shift 2
+head= filter= limit=30
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --head) head="$2"; shift ;;
+    --jq) filter="$2"; shift ;;
+    --limit) limit="$2"; shift ;;
+  esac
+  shift
+done
 
-case "${GH_MODE:?}" in
-  open)
-    printf '{"number":435,"state":"OPEN","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":null}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  merged)
-    printf '{"number":435,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  dirty)
-    printf '{"number":436,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-dirty-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  foreign)
-    printf '{"number":438,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"someone-else/other-repo"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-dirty-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  reverse-foreign)
-    printf '{"number":439,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":true,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  missing-oid)
-    printf '{"number":440,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}"
-    ;;
-  reused)
-    printf '{"number":441,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  race)
-    printf '{"number":442,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  no-origin)
-    printf '{"number":443,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
-    ;;
-  *)
-    echo "unknown GH_MODE" >&2
-    exit 1
-    ;;
-esac
+if [ "$operation" = 'list' ]; then
+  response='[]'
+  if [ "$head" = "${GH_HEAD_REF_NAME:-feature}" ]; then
+    case "${GH_MODE:?}" in
+      reused) response='[{"number":999,"isCrossRepository":false}]' ;;
+      fork) response='[{"number":998,"isCrossRepository":true}]' ;;
+      lookup-failed) printf '[]\n'; exit 1 ;;
+      lookup-empty) exit 0 ;;
+      lookup-missing) response='[{"number":999}]' ;;
+      lookup-capped) response="$("${GH_FINISH_PR_TEST_JQ:?}" -cn --argjson limit "$limit" '[range(1; $limit + 1) | {number: ., isCrossRepository: true}]')" ;;
+      race)
+        git -C "${GH_REPO:?}" update-ref "refs/heads/${GH_HEAD_REF_NAME:?}" "${GH_RACE_OID:?}"
+        ;;
+    esac
+  fi
+else
+  response="$(
+    case "${GH_MODE:?}" in
+      open)
+        printf '{"number":435,"state":"OPEN","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":null}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      merged)
+        printf '{"number":435,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      dirty)
+        printf '{"number":436,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-dirty-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      foreign)
+        printf '{"number":438,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"someone-else/other-repo"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-dirty-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      reverse-foreign)
+        printf '{"number":439,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":true,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      missing-cross)
+        printf '{"number":441,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"}}\n' "${GH_HEAD_REF_NAME:?}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      missing-oid)
+        printf '{"number":440,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}"
+        ;;
+      reused|fork|lookup-failed|lookup-missing|lookup-capped|lookup-empty)
+        printf '{"number":441,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      race)
+        printf '{"number":442,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      no-origin)
+        printf '{"number":443,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
+        ;;
+      *)
+        echo "unknown GH_MODE" >&2
+        exit 1
+        ;;
+    esac
+  )"
+fi
+if [ -n "$filter" ]; then
+  # Match gh's LF output when native Windows jq renders CRLF.
+  "${GH_FINISH_PR_TEST_JQ:?}" -r "$filter" <<<"$response" | tr -d '\r'
+else
+  printf '%s\n' "$response"
+fi
 EOF
 chmod +x "$bin/gh"
 
@@ -185,6 +223,34 @@ fi
 test -d "$fixture/reused-worktree"
 git -C "$repo" show-ref --verify --quiet refs/heads/reused-feature
 grep -Fq 'still used by open PR #999' "$fixture/reused.out"
+
+if (cd "$repo" && PATH="$bin:$PATH" GH_MODE=missing-cross GH_HEAD_REF_NAME=reused-feature \
+  GH_HEAD_REF_OID="$reused_sha" "$helper" 441) > "$fixture/missing-cross.out" 2>&1; then
+  echo 'finish-pr unexpectedly accepted incomplete merged-PR metadata' >&2
+  exit 1
+fi
+test "$(git -C "$fixture/reused-worktree" rev-parse HEAD)" = "$reused_sha"
+test "$(git -C "$repo" rev-parse refs/heads/reused-feature)" = "$reused_sha"
+grep -Fq 'could not verify PR #441 metadata' "$fixture/missing-cross.out"
+
+for failure in lookup-failed lookup-missing lookup-capped lookup-empty; do
+  if (cd "$repo" && PATH="$bin:$PATH" GH_MODE="$failure" GH_HEAD_REF_NAME=reused-feature \
+    GH_HEAD_REF_OID="$reused_sha" "$helper" 441) > "$fixture/$failure.out" 2>&1; then
+    echo "finish-pr unexpectedly accepted $failure" >&2
+    exit 1
+  fi
+  test "$(git -C "$fixture/reused-worktree" rev-parse HEAD)" = "$reused_sha"
+  test "$(git -C "$repo" rev-parse refs/heads/reused-feature)" = "$reused_sha"
+  grep -Fq 'could not verify open PRs' "$fixture/$failure.out"
+done
+
+(cd "$repo" && PATH="$bin:$PATH" GH_MODE=fork GH_HEAD_REF_NAME=reused-feature \
+  GH_HEAD_REF_OID="$reused_sha" "$helper" 441) > "$fixture/fork.out"
+test ! -e "$fixture/reused-worktree"
+if git -C "$repo" show-ref --verify --quiet refs/heads/reused-feature; then
+  echo 'finish-pr left a merged branch behind because a fork uses the same name' >&2
+  exit 1
+fi
 
 git -C "$repo" switch -q main
 git -C "$repo" switch -q -c race-feature

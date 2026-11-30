@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-S = json.loads((ROOT / 'child-source-vectors.json').read_text())
-C = json.loads((ROOT / 'child-control-vectors.json').read_text())
+S = json.loads((ROOT / 'child-source-vectors.json').read_text(encoding='utf-8'))
+C = json.loads((ROOT / 'child-control-vectors.json').read_text(encoding='utf-8'))
 R = S['run']
 
 
