@@ -311,6 +311,10 @@ as Standard through [macOS Users & Groups](https://support.apple.com/guide/mac-h
 Select the host and review the exact fixture before approving a new run.
 The hosted runner image used for the previous run has no verified standard
 account for this fixture. The Windows planning host cannot run it.
+The [fixture candidate](../../../scripts/qualify-protected-codex-standard-account.py)
+requires the exact host name, the existing Standard account's short name,
+and the full approved fixture commit. It compares the running script with
+that commit and records both the commit and file digest.
 
 - Before provisioning a marker, record the OS, SDK and fixture commit. Verify
   that the worker and provisioner are distinct, that the worker has no admin
@@ -324,7 +328,9 @@ account for this fixture. The Windows planning host cannot run it.
   identity and digest checks.
 - Allow one invocation on the named host, at most eight minutes, and no retries.
   The administrator provisions and removes only the fixture installation and
-  scratch files. Record cleanup and coarse outcomes. The fixture does not
+  scratch files after worker completion is confirmed. An inconclusive worker
+  exit retains those paths pending confirmed quiescence. Record cleanup and
+  coarse outcomes. The fixture does not
   create or modify accounts, run stock Codex, or use a public PR job to reach
   the named host.
 
@@ -348,6 +354,16 @@ installation or run the marker or seven mutation checks. Separate-account
 qualification remains open. The run allowance is spent and the temporary
 workflow and fixture were removed. A later proposal needs independently
 verified account policy and cleanup checks and separate approval.
+
+The retired hosted fixture required sudo to exit 1 with a denial message.
+[Apple's sudo policy listing](https://github.com/apple-oss-distributions/sudo/blob/main/sudo/plugins/sudoers/parse.c#L917-L932)
+can report that the account has no privileges while completing the query
+[with exit 0](https://github.com/apple-oss-distributions/sudo/blob/main/sudo/src/sudo.c#L1206-L1229).
+The existing-account fixture now checks for that status and the exact denial
+for the selected account and host. The hosted run supplied too little output
+to determine whether this explains its result. A future hosted fixture can
+record the status and a fixed denial, privileges, or unexpected classification
+without retaining raw policy output.
 
 ## Corrected stock probe attempt
 

@@ -10,6 +10,7 @@ import platform
 import pwd
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ PREVIOUS_FIXTURE = (
     "741f5dc9486a239721795352921d07b2947464ae"
     ":scripts/qualify-protected-codex-fixture.py"
 )
+FIXTURE_PATH = "scripts/qualify-protected-codex-standard-account.py"
 ROOT = Path("/Library/OrkWorks")
 STORE = ROOT / "Codex"
 SUDO = "/usr/bin/sudo"
@@ -27,7 +29,7 @@ MOVED_ROOT = Path("/Library/OrkWorks-fixture-moved")
 
 
 def root(*args):
-    subprocess.run([SUDO, "-n", *args], stdin=subprocess.DEVNULL, check=True, timeout=10)
+    subprocess.run([SUDO, "-n", "-u", "root", *args], stdin=subprocess.DEVNULL, check=True, timeout=10)
 
 
 def preflight(host, account):
@@ -54,12 +56,13 @@ def preflight(host, account):
     if local.returncode != 0 or local.stdout.split() != ["UniqueID:", str(user.pw_uid)]:
         raise RuntimeError("local worker account was not confirmed")
     policy = subprocess.run(
-        [SUDO, "-n", "--", "/usr/bin/env", "-i", "LC_ALL=C", SUDO, "-n", "-l", "-U", account],
+        [SUDO, "-n", "-u", "root", "--", "/usr/bin/env", "-i", "LC_ALL=C",
+         SUDO, "-n", "-l", "-U", account],
         capture_output=True, text=True, timeout=5,
     )
     denial = f"User {account} is not allowed to run sudo on {host.split('.')[0]}."
-    lines = [line for stream in (policy.stdout, policy.stderr) for line in stream.splitlines() if line]
-    if policy.returncode != 1 or lines != [denial]:
+    # A successful sudoers listing exits 0 even when the target has no privileges.
+    if policy.returncode != 0 or policy.stdout != denial + "\n" or policy.stderr:
         raise RuntimeError("worker account sudo denial was not confirmed")
     print("PASS local worker account explicitly denied sudo", flush=True)
     return user.pw_uid, user.pw_gid
@@ -119,8 +122,7 @@ def install_marker(binary, digest):
             raise RuntimeError("fixture version was not published")
     finally:
         if stage.exists():
-            if os.path.lexists(stage / "codex"):
-                root("/bin/rm", stage / "codex")
+            root("/bin/rm", "-f", stage / "codex")
             root("/bin/rmdir", stage)
     return version
 
@@ -136,7 +138,20 @@ def run_as_worker(folder, account, uid, gid, digest=None):
     subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, check=True, timeout=20)
 
 
-def provision(host, account):
+def verified_source(script_path, commit):
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise RuntimeError("requires the full fixture commit")
+    script = script_path.read_bytes()
+    committed = subprocess.check_output(
+        ["/usr/bin/git", "--no-replace-objects", "show", f"{commit}:{FIXTURE_PATH}"],
+        cwd=script_path.parent.parent, stdin=subprocess.DEVNULL, timeout=10,
+    )
+    if script != committed:
+        raise RuntimeError("running fixture does not match the approved commit")
+    return script
+
+
+def provision(host, account, commit):
     uid, gid = preflight(host, account)
     if os.path.lexists(ROOT) or os.path.lexists(MOVED_ROOT):
         raise RuntimeError("requires a disposable host without an existing installation or fixture residue")
@@ -147,13 +162,17 @@ def provision(host, account):
     ):
         subprocess.run(command, stdin=subprocess.DEVNULL, check=True, timeout=10)
     script_path = Path(__file__).resolve()
-    script = script_path.read_bytes()
-    print(f"fixture_sha256={hashlib.sha256(script).hexdigest()} arch={platform.machine()}", flush=True)
+    script = verified_source(script_path, commit)
+    print(f"fixture_commit={commit} fixture_sha256={hashlib.sha256(script).hexdigest()} "
+          f"arch={platform.machine()}", flush=True)
     print(f"reference_fixture={PREVIOUS_FIXTURE}", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="orkworks-2353-", dir="/private/tmp") as temp:
-        folder = Path(temp)
-        (folder / "standard_account.py").write_bytes(script)
+    with ExitStack() as scratch:
+        folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-", dir="/private/tmp"))
+        scratch.callback(shutil.rmtree, folder)
+        worker_script = folder / "standard_account.py"
+        worker_script.write_bytes(script)
+        worker_script.chmod(0o644)
         folder.chmod(0o755)
         run_as_worker(folder, account, uid, gid)
 
@@ -162,8 +181,10 @@ def provision(host, account):
             ["/usr/bin/git", "--no-replace-objects", "show", PREVIOUS_FIXTURE],
             cwd=script_path.parent.parent, stdin=subprocess.DEVNULL, timeout=10,
         ))
+        previous.chmod(0o644)
         fixture = runpy.run_path(str(previous))
-        fixture["compile_c"](folder, "inspect-fd", fixture["FD_CHECK"])
+        helper = fixture["compile_c"](folder, "inspect-fd", fixture["FD_CHECK"])
+        helper.chmod(0o755)
         binary = fixture["compile_c"](
             folder, "marker-A",
             '#include <stdio.h>\nint main(void) { puts("marker-A"); return 0; }\n',
@@ -180,10 +201,13 @@ def provision(host, account):
             cleanup.callback(root, "/bin/rm", version / "codex")
             try:
                 run_as_worker(folder, account, uid, gid, digest)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            except (subprocess.SubprocessError, KeyboardInterrupt):
+                # A failed sudo command can leave the worker or its child active.
                 cleanup.pop_all()
+                scratch.pop_all()
                 raise RuntimeError(
-                    "worker interrupted or timed out; installation retained pending confirmed quiescence"
+                    "worker completion unconfirmed; installation retained pending confirmed "
+                    f"quiescence; worker scratch retained at {folder}"
                 ) from None
 
     if os.path.lexists(ROOT) or os.path.lexists(MOVED_ROOT):
@@ -201,5 +225,6 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--host", required=True, help="approved host, as reported by hostname")
         parser.add_argument("--account", required=True, help="existing local Standard account")
+        parser.add_argument("--commit", required=True, help="full approved fixture commit")
         arguments = parser.parse_args()
-        provision(arguments.host, arguments.account)
+        provision(arguments.host, arguments.account, arguments.commit)
