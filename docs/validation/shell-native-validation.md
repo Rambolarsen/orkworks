@@ -355,3 +355,28 @@ keydown events, zero terminal input and zero selection changes, and passed.
 
 This samples restoration through Finder. Dock restoration, reopening after
 Close, and live session persistence remain open under #836.
+
+
+## November 30 Windows title bar and application menu at 200% zoom
+
+Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
+used a fresh profile and opened on the workspace picker. At 200% zoom, a
+1400 × 900 window exposed a 700 × 450 CSS pixel viewport and reserved 68 CSS
+pixels for the native controls. Maximize, Restore, and Close worked. Alt+Space
+opened the Windows system menu. Its Size command reduced the window width to
+1389 pixels, retaining the overlay and its reserved area.
+
+Before the fix, bare Alt left the application menu hidden at 100% and 200%. A
+stock Electron window with a standard frame showed the menu on Alt. A stock
+window with the matching overlay reproduced the failure. Electron 45.4.1
+[registers accelerators and skips creating a menu bar for frameless windows](https://github.com/electron/electron/blob/v45.4.1/shell/browser/ui/views/root_view.cc#L38-L57).
+
+In the patched development build, bare Alt opened the existing OrkWorks
+application menu on launch at 200%. The keyboard selected View → Actual Size
+and returned the renderer to measured 100% zoom. Alt+Space still opened the
+Windows system menu. The focused tests cover menu suppression during shortcut
+capture, loss of focus, duplicate Windows messages, and other window commands.
+
+Pointer dragging and edge resizing remain open under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+Automated title dragging also failed in a stock framed control. Windows
+recognized that control's title bar hit, but the move loop did not start.
