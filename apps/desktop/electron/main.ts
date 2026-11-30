@@ -63,7 +63,7 @@ import {
   type PlannedIntegrationMutation,
 } from "./activeHarnessIntegration";
 
-import { getWindowChromeOptions } from "./windowChrome";
+import { getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
 
 app.setName("OrkWorks");
 if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("ai.orkworks.desktop");
@@ -193,6 +193,10 @@ function createWindow(clearSessionNotifications: () => void): void {
       additionalArguments: [`--orkworks-packaged=${app.isPackaged}`],
     },
   });
+
+  if (process.platform === "win32") {
+    installWindowsApplicationMenu(mainWindow, () => Menu.getApplicationMenu(), () => hotkeyCaptureActive);
+  }
 
   const originalUrl = process.env.VITE_DEV_SERVER_URL
     || pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).toString();
