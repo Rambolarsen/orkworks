@@ -310,6 +310,10 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
 const USAGE_LIMIT_EVIDENCE_ROW_MAX_CHARS: usize = 200;
 pub(crate) const OPENCODE_FREE_MESSAGES_LIMIT: &str = "you've used today's free messages.";
 
+pub(crate) fn is_opencode_free_message_pattern(pattern: &str) -> bool {
+    pattern.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT)
+}
+
 pub(crate) fn opencode_free_message_reset_hint(row: &str) -> Option<String> {
     banner_match(row, OPENCODE_FREE_MESSAGES_LIMIT).and_then(|(_, hint)| hint)
 }
@@ -352,7 +356,8 @@ fn bounded_evidence_row(segment: &str) -> String {
     }
 }
 
-/// Normalize a retained line once, preserving first-row matching and hint order.
+/// Normalize a retained line once, preferring broad cap evidence while
+/// preserving the first match within each scope and the reset-hint order.
 pub(crate) fn capacity_line_evidence(
     patterns: &[String],
     text: &str,
@@ -361,14 +366,24 @@ pub(crate) fn capacity_line_evidence(
         return (None, None);
     }
     let plain = strip_ansi_for_usage_limit(text);
-    let matched = plain.split(['\r', '\n']).find_map(|segment| {
-        patterns.iter().find_map(|pattern| {
-            bounded_limit_match(segment, &pattern.to_ascii_lowercase()).then(|| UsageLimitMatch {
-                pattern: pattern.clone(),
-                matched_row: bounded_evidence_row(segment),
-            })
-        })
-    });
+    let mut matched = None;
+    'rows: for segment in plain.split(['\r', '\n']) {
+        for pattern in patterns {
+            if bounded_limit_match(segment, &pattern.to_ascii_lowercase()) {
+                let candidate = UsageLimitMatch {
+                    pattern: pattern.clone(),
+                    matched_row: bounded_evidence_row(segment),
+                };
+                if !is_opencode_free_message_pattern(pattern) {
+                    matched = Some(candidate);
+                    break 'rows;
+                }
+                if matched.is_none() {
+                    matched = Some(candidate);
+                }
+            }
+        }
+    }
     let hint = plain.split(['\r', '\n']).find_map(|segment| {
         patterns
             .iter()

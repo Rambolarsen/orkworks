@@ -2860,6 +2860,76 @@ mod tests {
     }
 
     #[test]
+    fn fresh_mixed_opencode_caps_still_project_go_to_peers_and_provider() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.attention = Some("working".into());
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            let go = "│ OpenCode Go weekly usage limit reached";
+            let free = "│ You've used today's free messages. They reset at 21:00.";
+            source.output_buffer.push(go.into());
+            source.output_buffer.push(free.into());
+            source
+                .capacity
+                .record_output(2, (go.len() + free.len()) as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let infos = SessionProjection::new(state.clone()).list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.at_usage_limit, Some(true));
+        assert_eq!(
+            source.usage_limit_evidence.as_ref().unwrap().pattern,
+            "OpenCode Go weekly usage limit reached"
+        );
+        assert!(
+            !state.sessions.lock().unwrap()["lag-test"]
+                .capacity
+                .session_only_latch
+        );
+        assert_eq!(peer.at_usage_limit, Some(true));
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
     fn harness_wide_capped_display_never_latches_the_peers() {
         let (_dir, state, _receiver) = input_fixture();
         let (peer_runtime, _peer_rx) =
