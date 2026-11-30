@@ -73,7 +73,8 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
   const [initialPrompt, setInitialPrompt] = useState("");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
-  const [branchCatalog, setBranchCatalog] = useState<WorkspaceGitBranchesResponse | null>(null);
+  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "failed" | null>(null);
+  const branchCatalog = branchLookup === "failed" ? null : branchLookup;
   const [baseRef, setBaseRef] = useState("");
   const [images, setImages] = useState<DraftImage[]>([]);
   const imagesRef = useRef<DraftImage[]>([]);
@@ -120,14 +121,14 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     let cancelled = false;
     // Always default to Current workspace; never persist worktree mode across opens.
     setWorktreeMode("current");
-    setBranchCatalog(null);
+    setBranchLookup(null);
     setBaseRef("");
     if (!workspacePath) return () => { cancelled = true; };
     window.orkworks.getBackendUrl()
       .then((url) => getWorkspaceGitBranches(url))
       .then((catalog) => {
         if (cancelled) return;
-        setBranchCatalog(catalog);
+        setBranchLookup(catalog);
         setBaseRef(
           catalog.defaultFullRef
             ?? catalog.defaultRef
@@ -136,7 +137,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
             ?? "",
         );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setBranchLookup("failed");
+      });
     return () => { cancelled = true; };
   }, [workspacePath]);
 
@@ -452,6 +455,11 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
         </header>
 
         <div className="new-session-body">
+          {branchLookup === "failed" && (
+            <p className="new-session-worktree-hint" role="status">
+              Couldn’t check which branches are available. You can still start in the current workspace.
+            </p>
+          )}
           {branchCatalog && !branchCatalog.eligible && branchCatalog.reason === "unborn" && (
             <p className="new-session-worktree-hint" data-worktree-ineligible="unborn">
               Create an initial commit before starting a session in a new worktree.
