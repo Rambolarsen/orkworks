@@ -13,6 +13,8 @@ tags: ["orkworks", "architecture"]
   by ADR 0048; the single-observation high-impact clause of the
   deterministic-correlation decision below is superseded on 2026-10-08 by
   recurrence-only eligibility in `specs/taskmaster.md` § Eligibility)
+- History removal: superseded by [ADR 0126](./0126-preserve-activity-history.md). Its Activity compatibility
+  contract retains the existing event producers, route and desktop history.
 - Deciders: Rambolarsen
 - Naming clause: superseded in part by [ADR 0098](./0098-contextual-session-titles.md)
   for native updates, contextual refinement and manual title ownership.
