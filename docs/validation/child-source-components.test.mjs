@@ -1,5 +1,4 @@
 // Independent synthetic golden bytes, no live sources or model calls.
-import { pythonCommand } from './python-command.mjs';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,6 +8,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import {verifyChildSources, decodeChildSource, renderChildInstructions, declaredStartup, wholeBodySourceDigest} from './child-source-components.mjs';
+// The parity bridge supplies this fixture's file URL when it runs the assay.
+const {pythonCommand} = await import(new URL('./python-command.mjs', import.meta.url));
 const packet = JSON.parse(readFileSync(new URL('./child-source-vectors.json', import.meta.url)));
 test('complete synthetic worker/reviewer joins remain unverified', () => {
   assert.deepEqual(verifyChildSources(structuredClone(packet)), {
