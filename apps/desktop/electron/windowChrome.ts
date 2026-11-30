@@ -8,7 +8,8 @@ export function getWindowChromeOptions(platform: NodeJS.Platform): BrowserWindow
       titleBarStyle: "hidden",
       autoHideMenuBar: true,
       // Match the app's dark tokens, independently of the OS theme.
-      titleBarOverlay: { color: "#0c0d10", symbolColor: "#eceef1", height: WINDOWS_TITLE_BAR_HEIGHT },
+      // The renderer uses the final pixel of the header for its full-width divider.
+      titleBarOverlay: { color: "#0c0d10", symbolColor: "#eceef1", height: WINDOWS_TITLE_BAR_HEIGHT - 1 },
     };
   }
   return platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {};
@@ -43,7 +44,8 @@ export function installWindowsApplicationMenu(
       menu.popup({
         window,
         x: 16,
-        y: Math.round(WINDOWS_TITLE_BAR_HEIGHT * window.webContents.getZoomFactor()),
+        // The renderer keeps the header at least as tall as the native controls and divider.
+        y: Math.round(WINDOWS_TITLE_BAR_HEIGHT * Math.max(1, window.webContents.getZoomFactor())),
         callback: () => { openingOrOpen = false; },
       });
     });

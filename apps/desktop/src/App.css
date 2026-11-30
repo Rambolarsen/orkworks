@@ -67,8 +67,9 @@ html, body, #root {
 }
 
 [data-platform="win32"] .titlebar {
-  margin-left: env(titlebar-area-x, 0px);
-  width: env(titlebar-area-width, calc(100% - 138px));
+  padding-left: calc(var(--space-5) + env(titlebar-area-x, 0px));
+  padding-right: calc(var(--space-5) + 100% - env(titlebar-area-x, 0px) -
+    env(titlebar-area-width, calc(100% - 138px)));
 }
 
 /* Full-window overlays must preserve dragging without exposing workspace actions. */
@@ -90,8 +91,8 @@ html, body, #root {
 }
 
 .titlebar-icon {
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
 }
 
@@ -1408,6 +1409,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin: 0;
   padding: var(--terminal-padding);
   position: relative;
+  isolation: isolate;
   background: var(--term-bg);
   border: 0;
   border-radius: 0;
@@ -1433,9 +1435,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .terminal-container .xterm-viewport {
-  /* xterm's stylesheet defaults this layer to black, including the remainder
-     below the last complete row. Match the terminal canvas instead. */
-  background-color: var(--term-bg);
+  /* Let the container paint the background, including below the last row. */
+  background-color: transparent;
 }
 
 /* Keep xterm's own draggable thumb available after its idle fade on Windows. */
@@ -2733,6 +2734,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   pointer-events: none;
 }
 .shell-region { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-0); }
+.shell-region--central { position: relative; isolation: isolate; }
 .shell-region--inspector { background: var(--surface-1); }
 .shell-layout:not([data-mode="compact"]) :is(.shell-region--sessions, .shell-sidebar-rail) {
   border-right: 1px solid var(--border-subtle);
@@ -3117,16 +3119,18 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   z-index: 10;
 }
 
-.workspace-picker-watermark {
+/* A mounted terminal paints its own background inside the shared shell canvas. */
+:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)), .terminal-container)::before {
+  content: "";
   position: absolute;
-  width: min(780px, 90vw, 110vh);
-  height: auto;
+  width: min(780px, 90%, 110vh);
+  aspect-ratio: 1;
   top: 44%;
   left: 50%;
   transform: translate(-50%, -50%);
+  background: var(--workspace-watermark, none) center / contain no-repeat;
   opacity: 0.045;
   pointer-events: none;
-  user-select: none;
   z-index: -1;
 }
 
