@@ -21,6 +21,9 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
   const candidates = jumpCandidates(sessions, query, recentIds);
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
   useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => {
+    if (highlighted) document.getElementById(`session-jump-${highlighted.id}`)?.scrollIntoView({ block: "nearest" });
+  }, [highlighted?.id]);
   return <div className="session-jump-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="session-jump-dialog" role="dialog" aria-modal="true" aria-labelledby="session-jump-title"
       onKeyDown={event => {
@@ -37,6 +40,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             if (!candidates.length) return;

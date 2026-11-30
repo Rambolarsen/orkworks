@@ -355,6 +355,7 @@ export default function ApplicationShell(props: Props) {
   };
   const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true) => {
     if (command === "jump-to-session") { openJump(); return; }
+    if (jumpScope) setJumpScope(null);
     const intent = beginNavigation();
     if (command === "next-action") {
       endRoundTrip();
