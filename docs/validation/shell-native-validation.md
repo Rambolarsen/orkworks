@@ -353,8 +353,29 @@ before launching the fixture, then used the native Minimize button and
 Finder's accessibility Open action. The repeat recorded zero renderer
 keydown events, zero terminal input and zero selection changes, and passed.
 
-This samples restoration through Finder. Dock restoration, reopening after
-Close, and live session persistence remain open under #836.
+This samples restoration of a minimized window through Finder. Dock restoration
+remains open under #836.
+
+
+## November 30 macOS close and reopen with a live Shell
+
+The desktop and sidecar were built from commit
+`fe70d7cb2c2dec203b9615fd656a92147ad8345d` and ran on macOS 26.6.2
+(25G83), arm64, with Electron 45.4.1. The test used an isolated profile,
+workspace and data directory. A fixture-only override of the sidecar's home
+directory lookup kept metadata and startup cleanup in that directory. The
+ordinary Shell used a real PTY. Both windows ran at 100% zoom, with content
+areas of 1400 × 868 before Close and 1400 × 870 after reopening.
+
+| Step | Observed result |
+| --- | --- |
+| Close the last window with the native red button | Electron destroyed the window and kept the app running. The same Shell PID emitted the second marker while there were zero windows, and the sidecar retained it. |
+| Open the already-running app from Finder | The same Electron process created a new window. Its backend listed the same session ID as alive at the same endpoint. |
+| Select the existing Shell in the new window | The terminal displayed both the original marker and the marker produced while the window was closed. A new command printed a third marker with the same Shell PID. |
+| Exit the disposable Shell and quit OrkWorks | The fixture exited with status zero. |
+
+This samples live session continuity across closing and reopening the last
+window within one app and sidecar lifetime.
 
 
 ## November 30 Windows title bar and application menu at 200% zoom
