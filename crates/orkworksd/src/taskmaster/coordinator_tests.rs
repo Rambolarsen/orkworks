@@ -2,7 +2,6 @@ use super::coordinator::*;
 use super::coordinator_store::{CoordinatorStore, CoordinatorStoreError};
 use chrono::{TimeZone, Utc};
 use serde::Serialize;
-use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -894,12 +893,11 @@ fn coordinator_store_recovery_waits_for_external_writer_lease() {
     let temp = stored_path(root.path(), 1).with_extension("json.tmp");
     std::fs::write(&temp, b"incomplete publication").unwrap();
     let lease_path = root.path().join("coordinator/.coordinator.lock");
-    let mut lease = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let lease = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
         .open(&lease_path)
         .unwrap();
-    lease.write_all(b"").unwrap();
     fs2::FileExt::lock_exclusive(&lease).unwrap();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
