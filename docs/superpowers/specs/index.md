@@ -411,3 +411,5 @@ Dated design records; these do not establish current product behavior.
 - [OpenCode hookless turn observation](2026-11-30-opencode-hookless-turn-observation-design.md) — Proposed read-only turn observation and pinned stock-launch feasibility result for #884.
 
 - [Current summary consistency and Activity history preservation](2026-11-30-current-summary-and-activity-history-design.md) — Proposed compatibility migration for #313, preserving the event history and recommendation links.
+
+- [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Proposed narrow Windows x64 identity, alias, lock and durability contract for #2376; native qualification remains required.
