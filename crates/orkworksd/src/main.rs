@@ -886,6 +886,27 @@ pub(crate) mod test_support {
     #[cfg(not(unix))]
     pub(crate) fn make_test_executable(_path: &std::path::Path) {}
 
+    #[cfg(unix)]
+    pub(crate) fn write_test_executable(path: &std::path::Path, script: &str) {
+        // Keep the writer out of the test runner. A parallel fork can retain
+        // its writable descriptor and cause ETXTBSY when the script executes.
+        let setup = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"umask 077; printf '%s' "$2" > "$1" && /bin/chmod 700 "$1""#,
+                "fixture-setup",
+            ])
+            .arg(path)
+            .arg(script)
+            .status()
+            .expect("run the test executable setup shell");
+        assert!(
+            setup.success(),
+            "fixture executable setup failed for {}: {setup}",
+            path.display()
+        );
+    }
+
     pub(crate) fn with_fake_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _home = FakeHome::set(home);
         f()
