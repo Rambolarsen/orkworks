@@ -110,7 +110,18 @@ if [ "$matching_count" -eq 1 ]; then
   fi
 fi
 
-open_pr_numbers="$(gh pr list --repo "$current_repo" --state open --head "$head_repo:$head_branch" --json number --jq '.[].number')"
+open_pr_limit=100
+if ! open_prs="$(gh pr list --repo "$current_repo" --state open --head "$head_branch" \
+  --limit "$open_pr_limit" --json number,isCrossRepository)" ||
+   ! open_pr_numbers="$(jq -er --argjson limit "$open_pr_limit" '
+  if type != "array" or length >= $limit or
+     any(.[]; (.number | type) != "number" or (.isCrossRepository | type) != "boolean")
+  then error("invalid or incomplete open PR results")
+  else [.[] | select(.isCrossRepository == false) | .number] | join("\n")
+  end' <<<"$open_prs")"; then
+  echo "finish-pr: could not verify open PRs for branch $head_branch; nothing changed" >&2
+  exit 1
+fi
 while IFS= read -r open_pr_number; do
   [ -n "$open_pr_number" ] || continue
   if [ "$open_pr_number" != "$pr_number" ]; then

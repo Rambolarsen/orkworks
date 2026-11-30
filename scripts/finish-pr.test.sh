@@ -42,13 +42,33 @@ if [ "${1:-}" = 'repo' ]; then
 fi
 
 if [ "${1:-}" = 'pr' ] && [ "${2:-}" = 'list' ]; then
-  if [ "${GH_MODE:?}" = 'reused' ]; then
-    printf '999\n'
+  shift 2
+  head= filter= limit=30
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --head) head="$2"; shift ;;
+      --jq) filter="$2"; shift ;;
+      --limit) limit="$2"; shift ;;
+    esac
+    shift
+  done
+  prs='[]'
+  if [ "$head" = "${GH_HEAD_REF_NAME:-feature}" ]; then
+    case "${GH_MODE:?}" in
+      reused) prs='[{"number":999,"isCrossRepository":false}]' ;;
+      fork) prs='[{"number":998,"isCrossRepository":true}]' ;;
+      lookup-failed) printf '[]\n'; exit 1 ;;
+      lookup-missing) prs='[{"number":999}]' ;;
+      lookup-capped) prs="$(jq -cn --argjson limit "$limit" '[range(1; $limit + 1) | {number: ., isCrossRepository: true}]')" ;;
+      race)
+        git -C "${GH_REPO:?}" update-ref "refs/heads/${GH_HEAD_REF_NAME:?}" "${GH_RACE_OID:?}"
+        ;;
+    esac
+  fi
+  if [ -n "$filter" ]; then
+    jq -r "$filter" <<<"$prs"
   else
-    if [ "${GH_MODE:?}" = 'race' ]; then
-      git -C "${GH_REPO:?}" update-ref "refs/heads/${GH_HEAD_REF_NAME:?}" "${GH_RACE_OID:?}"
-    fi
-    :
+    printf '%s\n' "$prs"
   fi
   exit 0
 fi
@@ -72,7 +92,7 @@ case "${GH_MODE:?}" in
   missing-oid)
     printf '{"number":440,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}"
     ;;
-  reused)
+  reused|fork|lookup-failed|lookup-missing|lookup-capped)
     printf '{"number":441,"state":"MERGED","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":{"oid":"deadbeef"}}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
     ;;
   race)
@@ -185,6 +205,25 @@ fi
 test -d "$fixture/reused-worktree"
 git -C "$repo" show-ref --verify --quiet refs/heads/reused-feature
 grep -Fq 'still used by open PR #999' "$fixture/reused.out"
+
+for failure in lookup-failed lookup-missing lookup-capped; do
+  if (cd "$repo" && PATH="$bin:$PATH" GH_MODE="$failure" GH_HEAD_REF_NAME=reused-feature \
+    GH_HEAD_REF_OID="$reused_sha" "$helper" 441) > "$fixture/$failure.out" 2>&1; then
+    echo "finish-pr unexpectedly accepted $failure" >&2
+    exit 1
+  fi
+  test "$(git -C "$fixture/reused-worktree" rev-parse HEAD)" = "$reused_sha"
+  test "$(git -C "$repo" rev-parse refs/heads/reused-feature)" = "$reused_sha"
+  grep -Fq 'could not verify open PRs' "$fixture/$failure.out"
+done
+
+(cd "$repo" && PATH="$bin:$PATH" GH_MODE=fork GH_HEAD_REF_NAME=reused-feature \
+  GH_HEAD_REF_OID="$reused_sha" "$helper" 441) > "$fixture/fork.out"
+test ! -e "$fixture/reused-worktree"
+if git -C "$repo" show-ref --verify --quiet refs/heads/reused-feature; then
+  echo 'finish-pr left a merged branch behind because a fork uses the same name' >&2
+  exit 1
+fi
 
 git -C "$repo" switch -q main
 git -C "$repo" switch -q -c race-feature
