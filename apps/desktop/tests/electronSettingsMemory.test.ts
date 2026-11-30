@@ -1053,3 +1053,41 @@ test("retention settings default to staged v2 values and migrate legacy maxAgeDa
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test("upgrade keeps an older shortcut that already uses the Jump default", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
+  try {
+    writeFileSync(settingsPath(dir), JSON.stringify({ version: 1, hotkeys: { ...DEFAULT_HOTKEYS, jumpToSession: undefined, toggleSessionsPanel: "CmdOrCtrl+P" } }));
+    const settings = readSettings(dir);
+    assert.equal(settings.hotkeys.toggleSessionsPanel, "CmdOrCtrl+P");
+    assert.equal(settings.hotkeys.jumpToSession, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("upgrade assigns Jump default when its chord is free", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
+  try {
+    writeFileSync(settingsPath(dir), JSON.stringify({ version: 1, hotkeys: { newSession: "CmdOrCtrl+N" } }));
+    assert.equal(readSettings(dir).hotkeys.jumpToSession, "CmdOrCtrl+P");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("duplicate repair restores Jump default after resetting the other action", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
+  try {
+    writeFileSync(settingsPath(dir), JSON.stringify({ version: 1, hotkeys: {
+      ...DEFAULT_HOTKEYS, toggleRecommendationsPanel: "CmdOrCtrl+P", jumpToSession: "CmdOrCtrl+P",
+    } }));
+    const settings = readSettings(dir);
+    assert.equal(settings.hotkeys.toggleRecommendationsPanel, DEFAULT_HOTKEYS.toggleRecommendationsPanel);
+    assert.equal(settings.hotkeys.jumpToSession, DEFAULT_HOTKEYS.jumpToSession);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

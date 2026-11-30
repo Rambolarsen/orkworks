@@ -75,6 +75,7 @@ const hotkeyRows: Array<{ action: HotkeyAction; label: string; optional?: boolea
   { action: "toggleTerminalPanel", label: "Terminal Panel" },
   { action: "toggleRecommendationsPanel", label: "Recommendations Panel" },
   { action: "resetLayout", label: "Reset Layout", optional: true },
+  { action: "jumpToSession", label: "Jump to Session", optional: true },
 ];
 
 const retentionDayRows: Array<{ field: "autoArchiveAfterDays" | "deleteArchivedAfterDays"; label: string; hint: string }> = [

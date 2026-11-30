@@ -38,6 +38,7 @@ export interface HotkeySettings {
   toggleTerminalPanel: string;
   toggleRecommendationsPanel: string;
   resetLayout: string | null;
+  jumpToSession: string | null;
 }
 
 export type HotkeyAction = keyof HotkeySettings;
@@ -46,7 +47,7 @@ export interface HotkeyDefinition {
   action: HotkeyAction;
   label: string;
   required: boolean;
-  menuAction: "new-session" | "focus" | "reset-layout";
+  menuAction: "new-session" | "focus" | "reset-layout" | "jump-to-session";
   panelId?: string;
 }
 
@@ -87,6 +88,7 @@ export const HOTKEY_DEFINITIONS: HotkeyDefinition[] = [
     panelId: "recommendations",
   },
   { action: "resetLayout", label: "Reset Layout", required: false, menuAction: "reset-layout" },
+  { action: "jumpToSession", label: "Jump to Session", required: false, menuAction: "jump-to-session" },
 ];
 
 export const DEFAULT_HOTKEYS: HotkeySettings = {
@@ -96,6 +98,7 @@ export const DEFAULT_HOTKEYS: HotkeySettings = {
   toggleTerminalPanel: "CmdOrCtrl+Shift+T",
   toggleRecommendationsPanel: "CmdOrCtrl+Shift+R",
   resetLayout: null,
+  jumpToSession: "CmdOrCtrl+P",
 };
 
 export const DEFAULT_RETENTION: RetentionSettings = {
@@ -523,6 +526,10 @@ export function normalizeHotkeys(value: unknown): HotkeySettings {
       DEFAULT_HOTKEYS.toggleRecommendationsPanel,
     ),
     resetLayout: optionalHotkeyOrNull(source.resetLayout),
+    jumpToSession: source.jumpToSession === undefined
+      ? (Object.entries(source).some(([key, value]) => key !== "jumpToSession" && typeof value === "string"
+        && canonicalAccelerator(value.trim()) === canonicalAccelerator(DEFAULT_HOTKEYS.jumpToSession!)) ? null : DEFAULT_HOTKEYS.jumpToSession)
+      : optionalHotkeyOrNull(source.jumpToSession),
   };
   return sanitizeDuplicateHotkeys(hotkeys);
 }
@@ -780,6 +787,7 @@ function hotkeysForSave(value: unknown): HotkeySettings {
     toggleTerminalPanel: requiredHotkeyForSave(source.toggleTerminalPanel),
     toggleRecommendationsPanel: requiredHotkeyForSave(source.toggleRecommendationsPanel),
     resetLayout: optionalHotkeyForSave(source.resetLayout),
+    jumpToSession: optionalHotkeyForSave(source.jumpToSession),
   };
 }
 
@@ -833,6 +841,9 @@ function resetHotkeyToDefault(hotkeys: HotkeySettings, action: HotkeyAction): vo
       return;
     case "resetLayout":
       hotkeys.resetLayout = DEFAULT_HOTKEYS.resetLayout;
+      return;
+    case "jumpToSession":
+      hotkeys.jumpToSession = DEFAULT_HOTKEYS.jumpToSession;
       return;
   }
 }

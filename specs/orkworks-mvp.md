@@ -897,6 +897,23 @@ The first useful MVP should include:
 - React + TypeScript UI
 - fixed, resizable shell with a compact Sessions sidebar, one central context,
   and an optional contextual inspector
+- **Jump to session** opens a transient, keyboard-first picker from a labeled
+  action in the Sessions header, View > Jump to Session, or its saved
+  shortcut. It uses only sessions already shown in the current workspace's
+  Sessions list; it makes no new session or workspace query. With an empty
+  query, show recently selected sessions first using in-memory selection order
+  per workspace, pruned to the current list, then the list's existing order.
+  Filtering matches session title, branch, or worktree name from available list
+  data. Each result shows its coding tool and current attention status.
+  Missing branch or worktree data contributes no invented search text.
+- Opening the picker, typing, and moving its highlight never select or
+  acknowledge a session or change attention. Arrow keys move the highlight;
+  Enter or a result click invokes the existing exact-session selection path.
+  Recheck that the ID still belongs to the displayed current-workspace list
+  before selection. A stopped session opens its existing Terminal/history
+  without resuming. Escape closes the picker and restores the invoker's focus
+  when available. A workspace switch closes it without selection. The picker
+  does not become a persisted central destination or a second terminal.
 - New session uses a transient composer in the main content pane with a large
   prompt and inline coding tool/model choices in a friendly introduction above it.
   Ordinary user-started sessions also offer optional Reasoning effort for verified
@@ -1012,13 +1029,20 @@ The first useful MVP should include:
 - use a versioned app settings object that can grow over time
 - expose an in-app settings entry point in the desktop UI
 - provide a settings modal covering **Coding tools**, **Model providers**, **Recommendations**, **Hotkeys**, **Session retention**, **Notifications** (opt-in desktop background alerts when a session needs you), **Updates** (user-controlled signed release checks and downloads), and **Debug**
-- in the **Hotkeys** section, support the currently implemented shortcuts only:
+- in the **Hotkeys** section, support these shortcuts:
   - new session
   - Sessions switcher shortcut
+  - Jump to session picker
   - current-subject Details shortcut
   - selected Terminal/history shortcut
   - Recommendations main-view shortcut
   - reset layout shortcut
+- Jump to session defaults to `CmdOrCtrl+P` on a new installation and appears
+  in the Electron menu. On upgrade, preserve every saved shortcut. If an older
+  saved shortcut already uses that chord, leave Jump to session unassigned
+  until the user chooses a nonduplicate chord; its labeled Sessions action and
+  menu item remain available. The existing Sessions switcher command and saved
+  binding retain their reveal/focus behavior.
 - default hotkeys must match the shipped accelerators
 - build Electron menu accelerators from saved settings rather than hard-coded constants
 - support edit, per-hotkey reset, restore defaults, cancel, and save
