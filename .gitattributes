@@ -129,6 +129,9 @@ docs/validation/root-preparation-effects.json text eol=lf
 /docs/validation/research-review-components.json text eol=lf
 /docs/validation/research-terminal-components.json text eol=lf
 
+# Preserve independent offline execution-launch-chain oracle bytes.
+/docs/validation/research-execution-launch-components.json text eol=lf
+
 # Preserve the approved Windows metadata attempt's frozen input bytes.
 /crates/orkworksd/Cargo.toml text eol=lf
 /crates/orkworksd/Cargo.lock text eol=lf

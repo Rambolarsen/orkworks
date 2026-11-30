@@ -1,0 +1,4311 @@
+{
+  "prefixSha256": "32c476ae68f228b33dc207301b99577dc8492d9859a43eff4d8aea2cf6b3a392",
+  "executionProposalSha256": "b500ce62613fa789608fa12fcdf3d7795e53e06f1220264f3db0bf6a0757e331",
+  "assumptions": [
+    "separate decoded examples, not a store or legal event history",
+    "current Main/parent authority, epoch, owner, lease, health, rate and shown context supplied, never authenticated here",
+    "PlanExecutionGrant and execution-child result reporting credentials are volatile server-held facts represented as label assertions only, never persisted or serialized",
+    "#741 execution role/profile capability qualification, native worktree allocation, PTY spawn, paired H/G commit cutoffs, complete memberships, ledgers and actual effects remain supplied and unqualified"
+  ],
+  "approvalExecuting": {
+    "runAfter": {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "profile": "single-task-retained-file-research-execution-v1",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "parentSessionId": "parent-1",
+          "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+          "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+          "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+          "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+          "runVersion": 52,
+          "state": "executing",
+          "currentInput": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "preparationRevision": 3,
+            "inputRevision": 3,
+            "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+          },
+          "planReferences": [
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "prefix-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+            },
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            }
+          ],
+          "currentPlan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "pendingPlan": null,
+          "parentRuntime": {
+            "kind": "parent",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "sessionId": "parent-1",
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+          },
+          "blockers": [],
+          "stageContinueRequired": false,
+          "pendingClarification": null,
+          "pauseReason": null,
+          "resumeTarget": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "2",
+          "changeDigest": "0a5d3fbd360282c5ec24d990f0ce6ef5558a128d3ee693298c8ebe058aab0cf8"
+        }
+      }
+    },
+    "planAfter": {
+      "table": "research_plan_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "plan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "planVersion": 2,
+          "status": "active",
+          "latestApproval": {
+            "plan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "approvalId": "execution-approval-1",
+            "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+          },
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "replaces": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "2",
+          "changeDigest": "0a5d3fbd360282c5ec24d990f0ce6ef5558a128d3ee693298c8ebe058aab0cf8"
+        }
+      }
+    },
+    "grantLabels": {
+      "grantState": "active",
+      "grantSource": "supplied-fresh-volatile",
+      "serialized": false
+    },
+    "reapproval": {
+      "runBefore": {
+        "schemaVersion": 1,
+        "profile": "single-task-retained-file-research-execution-v1",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "parentSessionId": "parent-1",
+        "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+        "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+        "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+        "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+        "runVersion": 52,
+        "state": "awaiting_resume_approval",
+        "currentInput": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "preparationRevision": 3,
+          "inputRevision": 3,
+          "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+        },
+        "planReferences": [
+          {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "prefix-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+          },
+          {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          }
+        ],
+        "currentPlan": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+        },
+        "pendingPlan": null,
+        "parentRuntime": {
+          "kind": "parent",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "sessionId": "parent-1",
+          "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+        },
+        "blockers": [],
+        "stageContinueRequired": false,
+        "pendingClarification": null,
+        "pauseReason": null,
+        "resumeTarget": "executing"
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 53,
+            "state": "executing",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "3",
+            "changeDigest": "1dbd36d13c65e8f412bb72affaac6a23913b54ca080dca9e0b46693528a48d5e"
+          }
+        }
+      },
+      "planAfter": {
+        "table": "research_plan_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "plan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "planVersion": 3,
+            "status": "active",
+            "latestApproval": {
+              "plan": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              },
+              "approvalId": "execution-approval-2",
+              "approvalDigest": "c0493b2ee7eb15e62dd05929acaa1481a5001c8a935b843388dd7550a5fc82a0"
+            },
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "replaces": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "3",
+            "changeDigest": "1dbd36d13c65e8f412bb72affaac6a23913b54ca080dca9e0b46693528a48d5e"
+          }
+        }
+      },
+      "newApprovalRef": {
+        "plan": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+        },
+        "approvalId": "execution-approval-2",
+        "approvalDigest": "c0493b2ee7eb15e62dd05929acaa1481a5001c8a935b843388dd7550a5fc82a0"
+      },
+      "expected": "clear-resumeTarget-and-pauseReason/activate-plan/update-latestApproval"
+    }
+  },
+  "phase1Reservation": {
+    "logicalInput": {
+      "task": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "configuration": {
+        "configurationId": "execution-configuration",
+        "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+      },
+      "expectedRunVersion": 52,
+      "expectedTaskVersion": 1
+    },
+    "domain": "orkworks.research-execution-source-reservation.v1",
+    "reservationRow": {
+      "table": "research_execution_reservations",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "researchBinding": {
+            "summary": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "summaryVersion": 2,
+              "summaryDigest": "e1657cbd8b4d9afe44a625437a65262f96f99366e7a7052bfaf7169847fb8b27"
+            },
+            "completedPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "prefix-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+            },
+            "input": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            }
+          },
+          "reservationId": "execution-reservation-1",
+          "childSessionId": "execution-child-1",
+          "configurationId": "execution-configuration",
+          "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9",
+          "approval": {
+            "plan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "approvalId": "execution-approval-1",
+            "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+          },
+          "expectedTaskVersion": 1,
+          "assignmentTaskVersion": 2,
+          "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "3",
+          "changeDigest": "7202ed826174fe086a1e7dc2e5dbed7225e6d46faac5767fc49dc2c1eba535cf"
+        }
+      }
+    },
+    "taskAfter": {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "taskVersion": 2,
+          "status": "launching",
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "coordinationResult": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "3",
+          "changeDigest": "7202ed826174fe086a1e7dc2e5dbed7225e6d46faac5767fc49dc2c1eba535cf"
+        }
+      }
+    },
+    "launchAfter": {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "admission": {
+            "approval": {
+              "plan": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              },
+              "approvalId": "execution-approval-1",
+              "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+            },
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "expectedTaskVersion": 1,
+            "assignmentTaskVersion": 2
+          },
+          "phase": "reserved",
+          "allocation": null,
+          "attachmentId": null,
+          "spawnRuntime": null,
+          "observedDirectories": [],
+          "interruptedAt": null,
+          "reasonCode": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "3",
+          "changeDigest": "7202ed826174fe086a1e7dc2e5dbed7225e6d46faac5767fc49dc2c1eba535cf"
+        }
+      }
+    },
+    "runAfter": {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "profile": "single-task-retained-file-research-execution-v1",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "parentSessionId": "parent-1",
+          "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+          "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+          "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+          "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+          "runVersion": 53,
+          "state": "executing",
+          "currentInput": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "preparationRevision": 3,
+            "inputRevision": 3,
+            "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+          },
+          "planReferences": [
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "prefix-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+            },
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            }
+          ],
+          "currentPlan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "pendingPlan": null,
+          "parentRuntime": {
+            "kind": "parent",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "sessionId": "parent-1",
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+          },
+          "blockers": [],
+          "stageContinueRequired": false,
+          "pendingClarification": null,
+          "pauseReason": null,
+          "resumeTarget": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "3",
+          "changeDigest": "7202ed826174fe086a1e7dc2e5dbed7225e6d46faac5767fc49dc2c1eba535cf"
+        }
+      }
+    },
+    "collectionEffect": {
+      "collectionsTouched": false,
+      "expectationsCreated": 0,
+      "researchReportCapabilityIssued": false
+    },
+    "idempotentRetry": {
+      "submittedInput": {
+        "task": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "configuration": {
+          "configurationId": "execution-configuration",
+          "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+        },
+        "expectedRunVersion": 52,
+        "expectedTaskVersion": 1
+      },
+      "liveTaskVersionAtRetry": 7,
+      "liveRunVersionAtRetry": 58,
+      "returnedReservation": {
+        "schemaVersion": 1,
+        "task": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "researchBinding": {
+          "summary": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "summaryVersion": 2,
+            "summaryDigest": "e1657cbd8b4d9afe44a625437a65262f96f99366e7a7052bfaf7169847fb8b27"
+          },
+          "completedPlan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "prefix-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+          },
+          "input": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "preparationRevision": 3,
+            "inputRevision": 3,
+            "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+          }
+        },
+        "reservationId": "execution-reservation-1",
+        "childSessionId": "execution-child-1",
+        "configurationId": "execution-configuration",
+        "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9",
+        "approval": {
+          "plan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "approvalId": "execution-approval-1",
+          "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+        },
+        "expectedTaskVersion": 1,
+        "assignmentTaskVersion": 2,
+        "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+      },
+      "expected": "return-original-reservation-readonly-before-live-CAS"
+    },
+    "capacityBlockedByLiveResearchChild": {
+      "runMaxParallelChildren": 1,
+      "planMaxParallelChildren": 1,
+      "liveCompletedResearchChild": {
+        "task": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "prefix-plan",
+          "planRevision": 1,
+          "taskId": "prefix-task"
+        },
+        "taskStatus": "reported_complete",
+        "sessionState": "nonterminal"
+      },
+      "expected": "deny-capacity-exceeded/never-terminate-live-research-child"
+    }
+  },
+  "phase2Allocation": {
+    "intent": {
+      "taskAfter": {
+        "table": "research_task_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "taskVersion": 3,
+            "status": "launching",
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "coordinationResult": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "4",
+            "changeDigest": "26c69ef46188992b2bc242b6869feddd069bf00e153e041009128dcd9344d7fe"
+          }
+        }
+      },
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "allocating",
+            "allocation": null,
+            "attachmentId": null,
+            "spawnRuntime": null,
+            "observedDirectories": [],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "4",
+            "changeDigest": "26c69ef46188992b2bc242b6869feddd069bf00e153e041009128dcd9344d7fe"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 54,
+            "state": "executing",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "4",
+            "changeDigest": "26c69ef46188992b2bc242b6869feddd069bf00e153e041009128dcd9344d7fe"
+          }
+        }
+      }
+    },
+    "outcome": {
+      "domain": "orkworks.research-source-allocation.v1",
+      "worktreeDomain": "orkworks.worktree-binding.v1",
+      "allocationRow": {
+        "table": "research_allocations",
+        "key": {
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "reservationId": "execution-reservation-1",
+          "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "allocationId": "execution-allocation-1",
+            "group": {
+              "groupId": "execution-group",
+              "branchName": "orkworks/execution-group",
+              "absolutePath": {
+                "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                "encoding": "unix-bytes"
+              },
+              "baseCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "allocatedWorktree": {
+              "repositoryBinding": {
+                "bindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+                "canonicalCommonDirectory": {
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0",
+                  "encoding": "unix-bytes"
+                },
+                "commonDirectoryObject": {
+                  "fileId": "42",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                },
+                "registryEpoch": "00000000000000000000000000000000",
+                "repositoryId": "repo-11111111111111111111111111111111",
+                "schemaVersion": 1
+              },
+              "canonicalRoot": {
+                "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                "encoding": "unix-bytes"
+              },
+              "rootObject": {
+                "fileId": "2901",
+                "mechanismVersion": 1,
+                "platform": "unix",
+                "volumeId": "7"
+              },
+              "canonicalPrivateGitDirectory": {
+                "encoding": "unix-bytes",
+                "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+              },
+              "privateGitDirectoryObject": {
+                "fileId": "2902",
+                "mechanismVersion": 1,
+                "platform": "unix",
+                "volumeId": "7"
+              },
+              "kind": "linked",
+              "worktreeBindingDigest": "abe4f8ad47cb995afdde349b2a575fddab4876cd67df318c5e9d2193a7e4655d"
+            },
+            "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+          }
+        }
+      },
+      "taskAfter": {
+        "table": "research_task_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "taskVersion": 4,
+            "status": "launching",
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "coordinationResult": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+          }
+        }
+      },
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "allocated",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": null,
+            "spawnRuntime": null,
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 55,
+            "state": "executing",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+          }
+        }
+      }
+    },
+    "crossPlanReuseDenial": {
+      "forbiddenResearchGroupId": "prefix-group",
+      "approvedExecutionGroupId": "execution-group",
+      "expected": "deny-cross-plan-worktree-reuse"
+    }
+  },
+  "phase3AttachmentPreparation": {
+    "assignmentIdentity": {
+      "kind": "child",
+      "workspaceId": "workspace-1",
+      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+      "planId": "execution-plan",
+      "planRevision": 1,
+      "taskId": "execution-task",
+      "taskVersion": 2,
+      "reservationId": "execution-reservation-1",
+      "parentSessionId": "parent-1",
+      "childSessionId": "execution-child-1",
+      "configurationId": "execution-configuration",
+      "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+    },
+    "attachmentDomain": "orkworks.research-source-attachment.v1",
+    "attachmentRow": {
+      "table": "research_attachments",
+      "key": "execution-child-1",
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "attachmentId": "execution-attachment-1",
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "allocation": {
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "allocationId": "execution-allocation-1",
+            "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+          },
+          "assignmentIdentity": {
+            "kind": "child",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task",
+            "taskVersion": 2,
+            "reservationId": "execution-reservation-1",
+            "parentSessionId": "parent-1",
+            "childSessionId": "execution-child-1",
+            "configurationId": "execution-configuration",
+            "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+          },
+          "attachmentDigest": "1fc3475cc1de9de5962e03854014b3acea8a0d28abc3b7019edbea7cc22a5642"
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "assignmentDomain": "orkworks.research-execution-assignment-source.v1",
+    "assignmentObjectRow": {
+      "table": "research_objects",
+      "key": {
+        "kind": "research-execution-assignment-source",
+        "identity": {
+          "kind": "child",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task",
+          "taskVersion": 2,
+          "reservationId": "execution-reservation-1",
+          "parentSessionId": "parent-1",
+          "childSessionId": "execution-child-1",
+          "configurationId": "execution-configuration",
+          "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+        }
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "assignmentIdentity": {
+            "kind": "child",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task",
+            "taskVersion": 2,
+            "reservationId": "execution-reservation-1",
+            "parentSessionId": "parent-1",
+            "childSessionId": "execution-child-1",
+            "configurationId": "execution-configuration",
+            "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+          },
+          "plan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "configuration": {
+            "configurationId": "execution-configuration",
+            "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+          },
+          "researchBinding": {
+            "summary": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "summaryVersion": 2,
+              "summaryDigest": "e1657cbd8b4d9afe44a625437a65262f96f99366e7a7052bfaf7169847fb8b27"
+            },
+            "completedPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "prefix-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+            },
+            "input": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            }
+          },
+          "approval": {
+            "plan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "approvalId": "execution-approval-1",
+            "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+          },
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "allocation": {
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "allocationId": "execution-allocation-1",
+            "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+          },
+          "attachmentId": "execution-attachment-1",
+          "criteria": [
+            {
+              "id": "C1",
+              "requirement": "required",
+              "description": "Preserve byte identity."
+            },
+            {
+              "id": "C2",
+              "requirement": "optional",
+              "description": "Explain uncertainty."
+            }
+          ],
+          "rubric": {
+            "id": "child-rubric",
+            "version": 1,
+            "dimensions": [
+              {
+                "id": "correctness",
+                "description": "Preserve exact sources."
+              }
+            ],
+            "evaluatorRole": "review"
+          }
+        },
+        "digest": "61506c5642ded9069418b2adae712e261b0029b583c22ad1ad0f20712255d8ad",
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "authorizationDomain": "orkworks.research-preparation-authorization.v1",
+    "authorizationRow": {
+      "table": "research_preparation_authorizations",
+      "key": {
+        "kind": "child",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task",
+        "taskVersion": 2,
+        "reservationId": "execution-reservation-1",
+        "parentSessionId": "parent-1",
+        "childSessionId": "execution-child-1",
+        "configurationId": "execution-configuration",
+        "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+      },
+      "value": {
+        "body": {
+          "schemaVersion": 1,
+          "permit": {
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "sequence": "2"
+          },
+          "intent": {
+            "workspaceId": "workspace-1",
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "admissionEpoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "expectedCommit": {
+              "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "commitSequence": "5",
+              "changeDigest": "8d7954b2f9ea0b6ef5c2292cc1aed24b2bb76264960c9e337be4dbc6600e514c"
+            },
+            "ordinary": {
+              "databaseEpoch": "11111111-2222-4333-8444-555555555555",
+              "historyGeneration": "1",
+              "createdAt": "synthetic original execution child creation — not a timestamp proof"
+            },
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "authority": {
+              "kind": "original-parent-research-execution-source",
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              }
+            },
+            "attachment": {
+              "childSessionId": "execution-child-1",
+              "attachmentId": "execution-attachment-1",
+              "attachmentDigest": "1fc3475cc1de9de5962e03854014b3acea8a0d28abc3b7019edbea7cc22a5642"
+            },
+            "producerSource": {
+              "key": {
+                "kind": "research-execution-assignment-source",
+                "identity": {
+                  "kind": "child",
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task",
+                  "taskVersion": 2,
+                  "reservationId": "execution-reservation-1",
+                  "parentSessionId": "parent-1",
+                  "childSessionId": "execution-child-1",
+                  "configurationId": "execution-configuration",
+                  "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+                }
+              },
+              "digest": "61506c5642ded9069418b2adae712e261b0029b583c22ad1ad0f20712255d8ad"
+            },
+            "controls": {
+              "run": {
+                "table": "research_run_controls",
+                "key": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+                },
+                "value": {
+                  "schemaVersion": 1,
+                  "body": {
+                    "schemaVersion": 1,
+                    "profile": "single-task-retained-file-research-execution-v1",
+                    "workspaceId": "workspace-1",
+                    "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                    "parentSessionId": "parent-1",
+                    "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+                    "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+                    "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+                    "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+                    "runVersion": 55,
+                    "state": "executing",
+                    "currentInput": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "preparationRevision": 3,
+                      "inputRevision": 3,
+                      "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+                    },
+                    "planReferences": [
+                      {
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "planId": "prefix-plan",
+                        "planRevision": 1,
+                        "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+                      },
+                      {
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "planId": "execution-plan",
+                        "planRevision": 1,
+                        "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                      }
+                    ],
+                    "currentPlan": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "planId": "execution-plan",
+                      "planRevision": 1,
+                      "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                    },
+                    "pendingPlan": null,
+                    "parentRuntime": {
+                      "kind": "parent",
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "sessionId": "parent-1",
+                      "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                      "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+                    },
+                    "blockers": [],
+                    "stageContinueRequired": false,
+                    "pendingClarification": null,
+                    "pauseReason": null,
+                    "resumeTarget": null
+                  },
+                  "lastCommit": {
+                    "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                    "commitSequence": "5",
+                    "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+                  }
+                }
+              },
+              "plan": {
+                "table": "research_plan_controls",
+                "key": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "value": {
+                  "schemaVersion": 1,
+                  "body": {
+                    "schemaVersion": 1,
+                    "plan": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "planId": "execution-plan",
+                      "planRevision": 1,
+                      "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                    },
+                    "planVersion": 2,
+                    "status": "active",
+                    "latestApproval": {
+                      "plan": {
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "planId": "execution-plan",
+                        "planRevision": 1,
+                        "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                      },
+                      "approvalId": "execution-approval-1",
+                      "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+                    },
+                    "task": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "planId": "execution-plan",
+                      "planRevision": 1,
+                      "taskId": "execution-task"
+                    },
+                    "replaces": null
+                  },
+                  "lastCommit": {
+                    "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                    "commitSequence": "2",
+                    "changeDigest": "0a5d3fbd360282c5ec24d990f0ce6ef5558a128d3ee693298c8ebe058aab0cf8"
+                  }
+                }
+              },
+              "task": {
+                "table": "research_task_controls",
+                "key": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "value": {
+                  "schemaVersion": 1,
+                  "body": {
+                    "schemaVersion": 1,
+                    "task": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "planId": "execution-plan",
+                      "planRevision": 1,
+                      "taskId": "execution-task"
+                    },
+                    "taskVersion": 4,
+                    "status": "launching",
+                    "reservation": {
+                      "task": {
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "planId": "execution-plan",
+                        "planRevision": 1,
+                        "taskId": "execution-task"
+                      },
+                      "reservationId": "execution-reservation-1",
+                      "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+                    },
+                    "coordinationResult": null
+                  },
+                  "lastCommit": {
+                    "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                    "commitSequence": "5",
+                    "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+                  }
+                }
+              },
+              "launch": {
+                "table": "research_launch_controls",
+                "key": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "value": {
+                  "schemaVersion": 1,
+                  "body": {
+                    "schemaVersion": 1,
+                    "task": {
+                      "workspaceId": "workspace-1",
+                      "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                      "planId": "execution-plan",
+                      "planRevision": 1,
+                      "taskId": "execution-task"
+                    },
+                    "reservation": {
+                      "task": {
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "planId": "execution-plan",
+                        "planRevision": 1,
+                        "taskId": "execution-task"
+                      },
+                      "reservationId": "execution-reservation-1",
+                      "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+                    },
+                    "admission": {
+                      "approval": {
+                        "plan": {
+                          "workspaceId": "workspace-1",
+                          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                          "planId": "execution-plan",
+                          "planRevision": 1,
+                          "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                        },
+                        "approvalId": "execution-approval-1",
+                        "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+                      },
+                      "parentRuntime": {
+                        "kind": "parent",
+                        "workspaceId": "workspace-1",
+                        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                        "sessionId": "parent-1",
+                        "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                        "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+                      },
+                      "expectedTaskVersion": 1,
+                      "assignmentTaskVersion": 2
+                    },
+                    "phase": "allocated",
+                    "allocation": {
+                      "reservation": {
+                        "task": {
+                          "workspaceId": "workspace-1",
+                          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                          "planId": "execution-plan",
+                          "planRevision": 1,
+                          "taskId": "execution-task"
+                        },
+                        "reservationId": "execution-reservation-1",
+                        "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+                      },
+                      "allocationId": "execution-allocation-1",
+                      "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+                    },
+                    "attachmentId": null,
+                    "spawnRuntime": null,
+                    "observedDirectories": [
+                      {
+                        "kind": "private-git",
+                        "path": {
+                          "encoding": "unix-bytes",
+                          "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                        },
+                        "object": {
+                          "fileId": "2902",
+                          "mechanismVersion": 1,
+                          "platform": "unix",
+                          "volumeId": "7"
+                        }
+                      },
+                      {
+                        "kind": "root",
+                        "path": {
+                          "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                          "encoding": "unix-bytes"
+                        },
+                        "object": {
+                          "fileId": "2901",
+                          "mechanismVersion": 1,
+                          "platform": "unix",
+                          "volumeId": "7"
+                        }
+                      }
+                    ],
+                    "interruptedAt": null,
+                    "reasonCode": null
+                  },
+                  "lastCommit": {
+                    "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                    "commitSequence": "5",
+                    "changeDigest": "36309fe991404a223719e60a0ce11e180413cd33c2e98bef9bb68658ef301e96"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "digest": "006ab5e99f58a48d7a369c539e18429b988a8af2279485612dce76e73d38f0fd",
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "ordinaryMember": {
+      "schemaVersion": 1,
+      "assignmentIdentity": {
+        "kind": "child",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task",
+        "taskVersion": 2,
+        "reservationId": "execution-reservation-1",
+        "parentSessionId": "parent-1",
+        "childSessionId": "execution-child-1",
+        "configurationId": "execution-configuration",
+        "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+      },
+      "attachmentId": "execution-attachment-1",
+      "assignmentSourceDigest": "61506c5642ded9069418b2adae712e261b0029b583c22ad1ad0f20712255d8ad",
+      "preparationCommit": {
+        "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "commitSequence": "6",
+        "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+      }
+    },
+    "ordinaryLineage": {
+      "createdAt": "synthetic original execution child creation — not a timestamp proof",
+      "linkage": {
+        "schemaVersion": 1,
+        "assignmentIdentity": {
+          "kind": "child",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task",
+          "taskVersion": 2,
+          "reservationId": "execution-reservation-1",
+          "parentSessionId": "parent-1",
+          "childSessionId": "execution-child-1",
+          "configurationId": "execution-configuration",
+          "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+        },
+        "attachmentId": "execution-attachment-1",
+        "assignmentSourceDigest": "61506c5642ded9069418b2adae712e261b0029b583c22ad1ad0f20712255d8ad",
+        "preparationCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "dispatch": {
+      "commandKind": "research-execution-source-attach",
+      "claim": null,
+      "authorityKind": "original-parent-research-execution-source",
+      "producerSourceKind": "research-execution-assignment-source",
+      "ordinarySchemaVersion": 2
+    },
+    "assignmentZeroLedgers": [
+      {
+        "resource": "reporting-receipt-bytes",
+        "used": "0",
+        "reserved": "0"
+      },
+      {
+        "resource": "assignment-record-bytes",
+        "used": "0",
+        "reserved": "0"
+      },
+      {
+        "resource": "result-payload-bytes",
+        "used": "0",
+        "reserved": "0"
+      },
+      {
+        "resource": "evaluation-artifact-bytes",
+        "used": "0",
+        "reserved": "0"
+      },
+      {
+        "resource": "evaluation-artifact-read-bytes",
+        "used": "0",
+        "reserved": "0"
+      }
+    ],
+    "summaryStateInitial": {
+      "subjectRevision": 1,
+      "status": "Unassessed"
+    },
+    "sessionAfter": {
+      "table": "research_session_states",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "assignmentIdentity": {
+            "kind": "child",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task",
+            "taskVersion": 2,
+            "reservationId": "execution-reservation-1",
+            "parentSessionId": "parent-1",
+            "childSessionId": "execution-child-1",
+            "configurationId": "execution-configuration",
+            "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+          },
+          "attachmentId": "execution-attachment-1",
+          "sessionId": "execution-child-1",
+          "producerRevision": "1",
+          "state": "prepared",
+          "runtime": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "launchAfter": {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "admission": {
+            "approval": {
+              "plan": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              },
+              "approvalId": "execution-approval-1",
+              "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+            },
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "expectedTaskVersion": 1,
+            "assignmentTaskVersion": 2
+          },
+          "phase": "prepared",
+          "allocation": {
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "allocationId": "execution-allocation-1",
+            "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+          },
+          "attachmentId": "execution-attachment-1",
+          "spawnRuntime": null,
+          "observedDirectories": [
+            {
+              "kind": "private-git",
+              "path": {
+                "encoding": "unix-bytes",
+                "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+              },
+              "object": {
+                "fileId": "2902",
+                "mechanismVersion": 1,
+                "platform": "unix",
+                "volumeId": "7"
+              }
+            },
+            {
+              "kind": "root",
+              "path": {
+                "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                "encoding": "unix-bytes"
+              },
+              "object": {
+                "fileId": "2901",
+                "mechanismVersion": 1,
+                "platform": "unix",
+                "volumeId": "7"
+              }
+            }
+          ],
+          "interruptedAt": null,
+          "reasonCode": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "taskAfter": {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "task": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "taskId": "execution-task"
+          },
+          "taskVersion": 5,
+          "status": "launching",
+          "reservation": {
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservationId": "execution-reservation-1",
+            "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+          },
+          "coordinationResult": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "runAfter": {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "value": {
+        "schemaVersion": 1,
+        "body": {
+          "schemaVersion": 1,
+          "profile": "single-task-retained-file-research-execution-v1",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "parentSessionId": "parent-1",
+          "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+          "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+          "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+          "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+          "runVersion": 56,
+          "state": "executing",
+          "currentInput": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "preparationRevision": 3,
+            "inputRevision": 3,
+            "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+          },
+          "planReferences": [
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "prefix-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+            },
+            {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            }
+          ],
+          "currentPlan": {
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "planId": "execution-plan",
+            "planRevision": 1,
+            "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+          },
+          "pendingPlan": null,
+          "parentRuntime": {
+            "kind": "parent",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "sessionId": "parent-1",
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+          },
+          "blockers": [],
+          "stageContinueRequired": false,
+          "pendingClarification": null,
+          "pauseReason": null,
+          "resumeTarget": null
+        },
+        "lastCommit": {
+          "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "commitSequence": "6",
+          "changeDigest": "c835f82b35ea834250bc336e56f20dded87007478624dcdc9263f0025d71363c"
+        }
+      }
+    },
+    "ordinaryMemberBytes": 827,
+    "suppliedJointPartsBytes": 11468,
+    "ordinaryJointJobCeilingBytes": 1048576
+  },
+  "phase4SpawnRunning": {
+    "intent": {
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "spawn-pending",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "7",
+            "changeDigest": "c3155e507b8d40e448b3dd90b437bf8c2cf3ba7d3c146923145075694c1d2ef7"
+          }
+        }
+      },
+      "taskAfter": {
+        "table": "research_task_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "taskVersion": 6,
+            "status": "launching",
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "coordinationResult": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "7",
+            "changeDigest": "c3155e507b8d40e448b3dd90b437bf8c2cf3ba7d3c146923145075694c1d2ef7"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 57,
+            "state": "executing",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "7",
+            "changeDigest": "c3155e507b8d40e448b3dd90b437bf8c2cf3ba7d3c146923145075694c1d2ef7"
+          }
+        }
+      },
+      "runtimeAttachmentInserted": false
+    },
+    "outcome": {
+      "runtimeDomain": "orkworks.research-source-runtime-attachment.v1",
+      "runtimeRow": {
+        "table": "research_runtime_attachments",
+        "key": {
+          "kind": "child",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "sessionId": "execution-child-1",
+          "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "kind": "child",
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "attachmentId": "execution-attachment-1",
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          "digest": "a0663ef728e783ce3cdbbbea3146ec58ec2d66ccd67251d435cf936e452b42de",
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "424e19480ceb30f12e413882378f2215b2b3874bfcf9b3fb9f994c67514d059e"
+          }
+        }
+      },
+      "sessionAfter": {
+        "table": "research_session_states",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "attachmentId": "execution-attachment-1",
+            "sessionId": "execution-child-1",
+            "producerRevision": "2",
+            "state": "nonterminal",
+            "runtime": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "execution-child-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "attachmentDigest": "a0663ef728e783ce3cdbbbea3146ec58ec2d66ccd67251d435cf936e452b42de"
+            }
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "424e19480ceb30f12e413882378f2215b2b3874bfcf9b3fb9f994c67514d059e"
+          }
+        }
+      },
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "running",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "424e19480ceb30f12e413882378f2215b2b3874bfcf9b3fb9f994c67514d059e"
+          }
+        }
+      },
+      "taskAfter": {
+        "table": "research_task_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "taskVersion": 7,
+            "status": "running",
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "coordinationResult": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "424e19480ceb30f12e413882378f2215b2b3874bfcf9b3fb9f994c67514d059e"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 58,
+            "state": "executing",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "424e19480ceb30f12e413882378f2215b2b3874bfcf9b3fb9f994c67514d059e"
+          }
+        }
+      },
+      "startupDelivery": {
+        "framing": "ORKWORKS CHILD INSTRUCTIONS v1",
+        "retainedResearchInputIncluded": false,
+        "researchReportCapabilityIssued": false,
+        "resultReportingCredential": "supplied-volatile-separate-from-bearer"
+      }
+    }
+  },
+  "ordinaryLifecycle": {
+    "normalEnd": {
+      "sessionAfter": {
+        "table": "research_session_states",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "attachmentId": "execution-attachment-1",
+            "sessionId": "execution-child-1",
+            "producerRevision": "3",
+            "state": "terminal",
+            "runtime": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "execution-child-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "attachmentDigest": "a0663ef728e783ce3cdbbbea3146ec58ec2d66ccd67251d435cf936e452b42de"
+            }
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "9",
+            "changeDigest": "874595acb6101dc117a11080953564ba15c70c8786e8b0d91c9c6d854795dfe8"
+          }
+        }
+      },
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "ended",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "9",
+            "changeDigest": "874595acb6101dc117a11080953564ba15c70c8786e8b0d91c9c6d854795dfe8"
+          }
+        }
+      },
+      "capacityReleased": true,
+      "impliesReportedComplete": false
+    },
+    "interruptedEnd": {
+      "launchPhaseBefore": "interrupted",
+      "sessionStateAfter": "terminal",
+      "launchPhaseAfter": "interrupted",
+      "capacityReleased": false,
+      "requiredRecovery": "observe-terminal"
+    },
+    "uiResume": {
+      "runtimeRow": {
+        "table": "research_runtime_attachments",
+        "key": {
+          "kind": "child",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "sessionId": "execution-child-1",
+          "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "launchGeneration": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "kind": "child",
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "attachmentId": "execution-attachment-1",
+            "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "launchGeneration": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "digest": "19b9d774e93607e58ee7057112b65b092295411c87a62bbf52a4e03ea5dd8603",
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "10",
+            "changeDigest": "e01b71c255a866e8a8de702a5b666943439a7e8d962ca32934bd25f479bcdfaf"
+          }
+        }
+      },
+      "sessionAfter": {
+        "table": "research_session_states",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "assignmentIdentity": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task",
+              "taskVersion": 2,
+              "reservationId": "execution-reservation-1",
+              "parentSessionId": "parent-1",
+              "childSessionId": "execution-child-1",
+              "configurationId": "execution-configuration",
+              "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+            },
+            "attachmentId": "execution-attachment-1",
+            "sessionId": "execution-child-1",
+            "producerRevision": "4",
+            "state": "nonterminal",
+            "runtime": {
+              "kind": "child",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "execution-child-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "1111111111111111111111111111111111111111111111111111111111111111",
+              "attachmentDigest": "19b9d774e93607e58ee7057112b65b092295411c87a62bbf52a4e03ea5dd8603"
+            }
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "10",
+            "changeDigest": "e01b71c255a866e8a8de702a5b666943439a7e8d962ca32934bd25f479bcdfaf"
+          }
+        }
+      },
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "running",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": null,
+            "reasonCode": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "10",
+            "changeDigest": "e01b71c255a866e8a8de702a5b666943439a7e8d962ca32934bd25f479bcdfaf"
+          }
+        }
+      },
+      "frozenSpawnRuntimePreserved": true,
+      "restoresRevokedGrant": false
+    }
+  },
+  "interruptionsAndPrecedence": {
+    "allocationFailureWhileActive": {
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "interrupted",
+            "allocation": null,
+            "attachmentId": null,
+            "spawnRuntime": null,
+            "observedDirectories": [],
+            "interruptedAt": "allocation",
+            "reasonCode": "native-failure"
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "4fe66fb96d68bbdf299986898d12a8a6222a844cce512d593cc1b94531789257"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 55,
+            "state": "blocked",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [
+              {
+                "id": "b-exec-launch-interrupted",
+                "kind": "launch-interrupted",
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "detail": "Supplied native worktree allocation failure; capacity held conservatively."
+              }
+            ],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "5",
+            "changeDigest": "4fe66fb96d68bbdf299986898d12a8a6222a844cce512d593cc1b94531789257"
+          }
+        }
+      },
+      "grantPaused": true,
+      "capacityHeld": true
+    },
+    "spawnUnknownWhileCancelled": {
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "interrupted",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": "spawn",
+            "reasonCode": "disposition-unknown"
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "6b0198f8c467226ea7347126de59178c9b88b3850aae35062edbdbf0cc8a2267"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 58,
+            "state": "cancelled",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": null,
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "50297b099a646b1759b8e48dc922c9e67a145a9bd384a9ed10f9054ca505e933"
+          }
+        }
+      },
+      "absorbingTerminalPreserved": true,
+      "grantRemainsRevoked": true
+    },
+    "spawnUnknownWhilePaused": {
+      "launchAfter": {
+        "table": "research_launch_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "task": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "taskId": "execution-task"
+            },
+            "reservation": {
+              "task": {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "taskId": "execution-task"
+              },
+              "reservationId": "execution-reservation-1",
+              "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+            },
+            "admission": {
+              "approval": {
+                "plan": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+                },
+                "approvalId": "execution-approval-1",
+                "approvalDigest": "a75c476381ccdb752db4b9c16028c5c5a64ae1aa4ea1516218fec9b1635d87a2"
+              },
+              "parentRuntime": {
+                "kind": "parent",
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "sessionId": "parent-1",
+                "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+              },
+              "expectedTaskVersion": 1,
+              "assignmentTaskVersion": 2
+            },
+            "phase": "interrupted",
+            "allocation": {
+              "reservation": {
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "reservationId": "execution-reservation-1",
+                "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+              },
+              "allocationId": "execution-allocation-1",
+              "allocationDigest": "a8bbe40e850df891405a4426052f7bbbfd37ba614600f5992ddbaef395c4d933"
+            },
+            "attachmentId": "execution-attachment-1",
+            "spawnRuntime": {
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "observedDirectories": [
+              {
+                "kind": "private-git",
+                "path": {
+                  "encoding": "unix-bytes",
+                  "base64": "L2ZpeHR1cmUvbWFpbi8uZ2l0L3dvcmt0cmVlcy9leGVjdXRpb24tZ3JvdXA="
+                },
+                "object": {
+                  "fileId": "2902",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              },
+              {
+                "kind": "root",
+                "path": {
+                  "base64": "L2V4ZWN1dGlvbi9ncm91cA==",
+                  "encoding": "unix-bytes"
+                },
+                "object": {
+                  "fileId": "2901",
+                  "mechanismVersion": 1,
+                  "platform": "unix",
+                  "volumeId": "7"
+                }
+              }
+            ],
+            "interruptedAt": "spawn",
+            "reasonCode": "disposition-unknown"
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "6b0198f8c467226ea7347126de59178c9b88b3850aae35062edbdbf0cc8a2267"
+          }
+        }
+      },
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 58,
+            "state": "paused",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [
+              {
+                "id": "b-exec-launch-interrupted",
+                "kind": "launch-interrupted",
+                "task": {
+                  "workspaceId": "workspace-1",
+                  "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                  "planId": "execution-plan",
+                  "planRevision": 1,
+                  "taskId": "execution-task"
+                },
+                "detail": "Supplied native worktree allocation failure; capacity held conservatively."
+              }
+            ],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": "parent_ended",
+            "resumeTarget": "executing"
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "8",
+            "changeDigest": "61c169557ece8f694b9aadc710fa621309eb7a0a4be3c04364effd116128cf7c"
+          }
+        }
+      },
+      "pausePreserved": true,
+      "resumeTarget": "executing"
+    },
+    "lateReportAfterExecutionLaunch": {
+      "runAfter": {
+        "table": "research_run_controls",
+        "key": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+        },
+        "value": {
+          "schemaVersion": 1,
+          "body": {
+            "schemaVersion": 1,
+            "profile": "single-task-retained-file-research-execution-v1",
+            "workspaceId": "workspace-1",
+            "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+            "parentSessionId": "parent-1",
+            "runDefinitionDigest": "dcd834cf0cd1ad11906b3547a97ffc74b16c039f7f6c59f72a3f3c636f2f5081",
+            "bootstrapConfigurationDigest": "8a8002146717dcb41d6066a29fcfb9c67d243bd58e24a0e47ee2b1fa53ed9be8",
+            "repositoryBindingDigest": "9031986d5ccb5052a9cc5c654980fd20c5d1f1cf0b5d03a34143705f04f21e74",
+            "sourceWorktreeBindingDigest": "685096bbf591573f97d26eb3a1cddb697252f91f3e5ef310165a3b18848d1a28",
+            "runVersion": 59,
+            "state": "blocked",
+            "currentInput": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "preparationRevision": 3,
+              "inputRevision": 3,
+              "inputDigest": "dc1c364854d18e710b5ef891ce103003fa65e2ba66da4b10502ce07d5afed17b"
+            },
+            "planReferences": [
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "prefix-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "fd6475a8ce6f362845b0d58eb922d1139b5210b170b6ac64c4608b86e30ebe73"
+              },
+              {
+                "workspaceId": "workspace-1",
+                "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+                "planId": "execution-plan",
+                "planRevision": 1,
+                "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+              }
+            ],
+            "currentPlan": {
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "planId": "execution-plan",
+              "planRevision": 1,
+              "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+            },
+            "pendingPlan": null,
+            "parentRuntime": {
+              "kind": "parent",
+              "workspaceId": "workspace-1",
+              "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+              "sessionId": "parent-1",
+              "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "launchGeneration": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "attachmentDigest": "d1980242624ac61639d598416c8219931d0c31ab38f0c8659d7764dcdd4cd314"
+            },
+            "blockers": [
+              {
+                "id": "b-late-report-source-changed",
+                "kind": "source-changed",
+                "task": null,
+                "detail": "Supplied late research report correction after execution approval/launch."
+              }
+            ],
+            "stageContinueRequired": false,
+            "pendingClarification": null,
+            "pauseReason": null,
+            "resumeTarget": null
+          },
+          "lastCommit": {
+            "storageEpoch": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "commitSequence": "9",
+            "changeDigest": "8405587b1e94659c1343bfde2899ada827811e87493457afdf0d289cdfe14282"
+          }
+        }
+      },
+      "killsOrReconfiguresRunningChild": false
+    },
+    "resumeInterruptedStageMap": {
+      "reserved": "allocation",
+      "allocating": "allocation",
+      "allocated": "attachment",
+      "prepared": "spawn",
+      "spawnPending": "spawn"
+    }
+  },
+  "catalogAlignment": {
+    "previousConditionalTotal": 63,
+    "newConditionalTotal": 65,
+    "researchObjectKinds": 9,
+    "researchMetadataFamilies": 25,
+    "sharedReportRegistry": 2,
+    "formatVersion": 7,
+    "poolAttribution": {
+      "childSourceRetainedBytes": [
+        "research_execution_reservations",
+        "research_allocations",
+        "research_attachments",
+        "research-execution-assignment-source",
+        "research_preparation_authorizations"
+      ],
+      "childControlRetainedBytes": [
+        "research_run_controls",
+        "research_plan_controls",
+        "research_task_controls",
+        "research_launch_controls",
+        "research_session_states",
+        "research_runtime_attachments"
+      ]
+    }
+  },
+  "measurements": [
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_plan_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+      },
+      "chargeBytes": 1168,
+      "wrapperBytes": 1368
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_plan_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "planDefinitionDigest": "355ca2bc74deb275c94c3d0004b21331b1b31a9cc5ae882f55b0e0ffd1fe45ed"
+      },
+      "chargeBytes": 1168,
+      "wrapperBytes": 1368
+    },
+    {
+      "table": "research_execution_reservations",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1880,
+      "wrapperBytes": 2080
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 812,
+      "wrapperBytes": 1012
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1755,
+      "wrapperBytes": 1955
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 812,
+      "wrapperBytes": 1012
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1757,
+      "wrapperBytes": 1957
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_allocations",
+      "key": {
+        "task": {
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task"
+        },
+        "reservationId": "execution-reservation-1",
+        "reservationDigest": "1e2b95801baedefc13d09cd547d693b4f9f850a85de2940d8e9bfeffda0652c1"
+      },
+      "chargeBytes": 1974,
+      "wrapperBytes": 2174
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 812,
+      "wrapperBytes": 1012
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2581,
+      "wrapperBytes": 2781
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_attachments",
+      "key": "execution-child-1",
+      "chargeBytes": 1474,
+      "wrapperBytes": 1674
+    },
+    {
+      "table": "research_objects",
+      "key": {
+        "kind": "research-execution-assignment-source",
+        "identity": {
+          "kind": "child",
+          "workspaceId": "workspace-1",
+          "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+          "planId": "execution-plan",
+          "planRevision": 1,
+          "taskId": "execution-task",
+          "taskVersion": 2,
+          "reservationId": "execution-reservation-1",
+          "parentSessionId": "parent-1",
+          "childSessionId": "execution-child-1",
+          "configurationId": "execution-configuration",
+          "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+        }
+      },
+      "chargeBytes": 3767,
+      "wrapperBytes": 3967
+    },
+    {
+      "table": "research_preparation_authorizations",
+      "key": {
+        "kind": "child",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task",
+        "taskVersion": 2,
+        "reservationId": "execution-reservation-1",
+        "parentSessionId": "parent-1",
+        "childSessionId": "execution-child-1",
+        "configurationId": "execution-configuration",
+        "configurationDigest": "b7afa479f25bec4268e2ebd2a7c05cffc2d77de8e4ec3035145241deec5cbcf9"
+      },
+      "chargeBytes": 10869,
+      "wrapperBytes": 11069
+    },
+    {
+      "table": "research_session_states",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1347,
+      "wrapperBytes": 1547
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2600,
+      "wrapperBytes": 2800
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 812,
+      "wrapperBytes": 1012
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2775,
+      "wrapperBytes": 2975
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 812,
+      "wrapperBytes": 1012
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_runtime_attachments",
+      "key": {
+        "kind": "child",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "sessionId": "execution-child-1",
+        "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "launchGeneration": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "chargeBytes": 1162,
+      "wrapperBytes": 1362
+    },
+    {
+      "table": "research_session_states",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1758,
+      "wrapperBytes": 1958
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2769,
+      "wrapperBytes": 2969
+    },
+    {
+      "table": "research_task_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 810,
+      "wrapperBytes": 1010
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2322,
+      "wrapperBytes": 2522
+    },
+    {
+      "table": "research_session_states",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1755,
+      "wrapperBytes": 1955
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2767,
+      "wrapperBytes": 2967
+    },
+    {
+      "table": "research_runtime_attachments",
+      "key": {
+        "kind": "child",
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "sessionId": "execution-child-1",
+        "sidecarGeneration": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "launchGeneration": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "chargeBytes": 1162,
+      "wrapperBytes": 1363
+    },
+    {
+      "table": "research_session_states",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1758,
+      "wrapperBytes": 1959
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2769,
+      "wrapperBytes": 2970
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 1778,
+      "wrapperBytes": 1978
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2651,
+      "wrapperBytes": 2851
+    },
+    {
+      "table": "research_launch_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1",
+        "planId": "execution-plan",
+        "planRevision": 1,
+        "taskId": "execution-task"
+      },
+      "chargeBytes": 2793,
+      "wrapperBytes": 2993
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2087,
+      "wrapperBytes": 2287
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2667,
+      "wrapperBytes": 2867
+    },
+    {
+      "table": "research_run_controls",
+      "key": {
+        "workspaceId": "workspace-1",
+        "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"
+      },
+      "chargeBytes": 2478,
+      "wrapperBytes": 2678
+    }
+  ]
+}
