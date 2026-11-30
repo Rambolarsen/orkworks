@@ -95,6 +95,31 @@ target, and stage states separately. An unexpected lock result, corrupt
 document, or ambiguous target blocks qualification. The reader never
 promotes or adopts a stage.
 
+### Local fixture controls
+
+Run the synthetic writer and recovery reader on non-elevated x64 Windows
+Python with a fixed NTFS temporary directory.
+
+```powershell
+python -B scripts/qualification/ntfs_registry_durability.test.py
+```
+
+The tests use a fresh temporary directory per case and terminate only their
+own child writer at each of the five markers. These controls assume a stable
+scratch root and a single writer. The reader acquires the existing lock with
+read access and reports identities and SHA-256 digests for two exact synthetic
+v1 documents. A fresh-process control checks the read-only lock and guards
+against temporary-file probes. The other recovery controls check missing-lock
+handling and refusal of unpinned bytes and hard-linked files. The writer
+refuses an existing stage or a stage that changes file identity before the
+move.
+
+The module binds the publication calls and accepts only the pinned synthetic
+bytes under its temporary directory. Before any guest trial, review how the
+guest runner establishes the approved scratch volume, protected directories,
+and a verified host marker receipt while the writer waits. The local
+controls leave guest execution and cold-boot evidence pending.
+
 ### Budget and evidence
 
 Run two orderly controls, one first publication and one replacement, before
@@ -116,8 +141,8 @@ enabling the adapter. The host remains powered throughout this batch, so
 the result cannot establish host or physical-disk power-loss behavior.
 
 **Review disposition:** Ready for review of the proposed test matrix and budget.
-The controlled guest and scratch disk are still unidentified, and the writer,
-reader and live run need exact target and fixture review. The only destructive
+The controlled guest and scratch disk are still unidentified. The live
+runner and exact target still need review. The only destructive
 step is abrupt power-off of the named disposable guest. Seed copies isolate
 each trial and preserve the evidence for a failed case.
 
