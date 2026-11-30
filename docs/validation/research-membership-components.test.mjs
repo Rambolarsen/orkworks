@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -7,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {validateResearchMembership} from './research-membership-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-membership.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-membership.py',import.meta.url))]);
 const prefix=()=>JSON.parse(readFileSync(new URL('research-prefix-components.json',import.meta.url)));
 test('independent generator derives separate forward and reverse membership groups',()=>{
   const p=JSON.parse(generate());assert.equal(p.groups?.length,7);assert(p.groups[0].entries.length>0);
@@ -33,7 +34,7 @@ test('oracle regenerates independently and checker leaves both inputs unchanged'
 test('generator and input copied under spaces and percent signs preserve exact output',()=>{
   const dir=mkdtempSync(join(tmpdir(),'research membership % '));try{
     for(const name of ['generate-research-membership.py','research-prefix-components.json'])copyFileSync(fileURLToPath(new URL(name,import.meta.url)),join(dir,name));
-    const output=join(dir,'output %.json');execFileSync('python3',[join(dir,'generate-research-membership.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
+    const output=join(dir,'output %.json');execFileSync(pythonCommand,[join(dir,'generate-research-membership.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('independent reverse reconstruction preserves the finite packet',()=>{

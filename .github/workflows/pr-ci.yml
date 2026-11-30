@@ -248,13 +248,7 @@ jobs:
         env:
           PYTHONUTF8: '0'
         run: |
-          # The fixture tests invoke python3. Use the interpreter selected above.
-          $pythonBin = Join-Path $env:RUNNER_TEMP 'docs-python'
-          New-Item -ItemType Directory -Path $pythonBin | Out-Null
-          Copy-Item -LiteralPath (Join-Path $env:pythonLocation 'python.exe') -Destination (Join-Path $pythonBin 'python3.exe')
-          $env:PYTHONHOME = $env:pythonLocation
-          $env:Path = "$pythonBin;$env:Path"
-          python3 -c "import locale; print(locale.getencoding())"
+          python -c "import locale; print(locale.getencoding())"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm docs:check
 

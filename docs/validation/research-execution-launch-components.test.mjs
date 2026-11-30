@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -16,7 +17,7 @@ import {
 } from './research-execution-launch-components.mjs';
 
 const generate = () =>
-  execFileSync('python3', [fileURLToPath(new URL('generate-research-execution-launch.py', import.meta.url))]);
+  execFileSync(pythonCommand, [fileURLToPath(new URL('generate-research-execution-launch.py', import.meta.url))]);
 const raw = readFileSync(new URL('research-execution-launch-components.json', import.meta.url));
 const packet = () => JSON.parse(raw);
 

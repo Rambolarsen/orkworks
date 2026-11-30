@@ -1,4 +1,5 @@
 // Offline witnesses only: retained synthetic sources do not grant authority.
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync, mkdtempSync, rmSync, copyFileSync} from 'node:fs';
@@ -16,7 +17,7 @@ function generate() {
   const dir = mkdtempSync(join(tmpdir(), 'report-ledger-'));
   try {
     const output = join(dir, 'vectors.json');
-    execFileSync('python3', [fileURLToPath(new URL('generate-report-ledger-initialization.py', import.meta.url)), '--output', output]);
+    execFileSync(pythonCommand, [fileURLToPath(new URL('generate-report-ledger-initialization.py', import.meta.url)), '--output', output]);
     return readFileSync(output);
   } finally { rmSync(dir, {recursive: true, force: true}); }
 }
@@ -56,7 +57,7 @@ test('generator paths containing spaces and URL escapes retain the same oracle',
     for (const name of ['generate-report-ledger-initialization.py', 'root-preparation-effects.json'])
       copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(dir, name));
     const output = join(dir, 'result.json');
-    execFileSync('python3', [join(dir, 'generate-report-ledger-initialization.py'), '--output', output]);
+    execFileSync(pythonCommand, [join(dir, 'generate-report-ledger-initialization.py'), '--output', output]);
     assert.deepEqual(readFileSync(output), generated);
   } finally { rmSync(dir, {recursive: true, force: true}); }
 });

@@ -1,4 +1,5 @@
 // Every component is synthetic; this suite never supplies native or SQL evidence.
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -124,7 +125,7 @@ for(const [name,change,launches,want] of [
 ])test('conditional resume priority '+name,()=>{const r=row('run-blocked');change(r.value.body);rehash(r);assert.equal(resumeComponent(r,launches,context),want);});
 test('independent generator reproduces complete packet',()=>{
  const dir=mkdtempSync(join(tmpdir(),'child-control-'));
- try{const dest=join(dir,'vectors.json');const r=spawnSync('python3',[fileURLToPath(new URL('./generate-child-control-vectors.py',import.meta.url)),'--output',dest],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(dest),readFileSync(new URL('./child-control-vectors.json',import.meta.url)));}finally{rmSync(dir,{recursive:true,force:true});}
+ try{const dest=join(dir,'vectors.json');const r=spawnSync(pythonCommand,[fileURLToPath(new URL('./generate-child-control-vectors.py',import.meta.url)),'--output',dest],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(dest),readFileSync(new URL('./child-control-vectors.json',import.meta.url)));}finally{rmSync(dir,{recursive:true,force:true});}
 });
 
 // These tests catch a stale run-ceiling join, forgotten repeated byte charge,

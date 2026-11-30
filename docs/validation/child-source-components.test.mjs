@@ -1,4 +1,5 @@
 // Independent synthetic golden bytes, no live sources or model calls.
+import { pythonCommand } from './python-command.mjs';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -223,7 +224,7 @@ test('independent Python generation reproduces the complete pinned packet', () =
   const dir=mkdtempSync(join(tmpdir(),'ork-child-source-'));
   try {
     const output=join(dir,'vectors.json');
-    const run=spawnSync('python3',[fileURLToPath(new URL('./generate-child-source-vectors.py',import.meta.url)),'--output',output],{encoding:'utf8',timeout:10000});
+    const run=spawnSync(pythonCommand,[fileURLToPath(new URL('./generate-child-source-vectors.py',import.meta.url)),'--output',output],{encoding:'utf8',timeout:10000});
     assert.equal(run.status,0,run.stderr);
     assert.deepEqual(readFileSync(output),readFileSync(new URL('./child-source-vectors.json',import.meta.url)));
   } finally {rmSync(dir,{recursive:true,force:true});}

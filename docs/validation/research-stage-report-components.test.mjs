@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -47,7 +48,7 @@ test('Python regenerates the retained UTF-8 LF bytes', () => {
   try {
     const out = join(dir, 'report.json');
     const tool = fileURLToPath(new URL('generate-research-stage-report.py', import.meta.url));
-    const result = spawnSync('python3', [tool, '--output', out], {encoding: 'utf8'});
+    const result = spawnSync(pythonCommand, [tool, '--output', out], {encoding: 'utf8'});
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(readFileSync(out), raw());
   } finally {

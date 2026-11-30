@@ -1,9 +1,10 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateResearchExecution,checkProposalBinding,checkExecutionApproval} from './research-execution-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-execution.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-execution.py',import.meta.url))]);
 test('generator supplies proposal, publication effects, approval and rejection views',()=>{
  const p=JSON.parse(generate());assert.equal(p.effects?.length,6);assert.equal(p.proposal.denialCases.unqualifiedProfile.expected,'approval-unavailable-no-fallback');
 });

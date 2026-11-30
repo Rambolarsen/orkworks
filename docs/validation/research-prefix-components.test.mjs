@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -7,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {validateResearchPrefix,validateResearchInput} from './research-prefix-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-prefix.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-prefix.py',import.meta.url))]);
 test('independent packet binds a fresh input-2 source chain and separate input origins',()=>{
   const p=JSON.parse(generate());assert.equal(p.chain?.plan?.parentPlanBinding?.preparationRevision,2);
   assert.equal(p.inputs[0].value.producer.kind,'parent');assert.equal(p.inputs[1].value.producer.kind,'child');
@@ -40,7 +41,7 @@ test('Python helper/input paths containing spaces and percent signs preserve UTF
   const dir=mkdtempSync(join(tmpdir(),'research prefix % '));
   try{
     for(const name of ['generate-research-prefix.py','generate-research-chain.py','generate-research-startup.py','research-startup-components.json'])copyFileSync(fileURLToPath(new URL(name,import.meta.url)),join(dir,name));
-    const output=join(dir,'out %.json');execFileSync('python3',[join(dir,'generate-research-prefix.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
+    const output=join(dir,'out %.json');execFileSync(pythonCommand,[join(dir,'generate-research-prefix.py'),'--output',output]);assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 for(const [name,mutate] of [

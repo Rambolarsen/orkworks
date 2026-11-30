@@ -115,7 +115,8 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   The Windows documentation fixture job runs `pnpm docs:check` when the
   offline validation files, their linked parent fixtures, or their CI and
   toolchain inputs change. It checks Git checkout with `core.autocrlf=true`
-  and Python using the Windows locale encoding. The Linux documentation job
+  and the Windows locale encoding. The Node validation fixtures invoke
+  `python` on Windows and `python3` elsewhere. The Linux documentation job
   continues to build the site on every PR.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
