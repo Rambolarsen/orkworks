@@ -513,6 +513,23 @@ home, name and UID after the original account-managing process exits. That
 would change the acceptance criterion, so review the design and obtain
 specific approval before implementation or another native run.
 
+### Proposed fresh verification after account manager exit
+
+Use one separately approved hosted macOS 15 arm64 account-only job with an
+eight-minute limit and zero retries. A bounded account manager uses the
+pinned provisioner and worker. Before it makes one deletion, a separate
+read-only process must resolve the expected identity by name and UID.
+Keep the successful sudo denial and worker checks in the proof. A worker
+failure leaves account cleanup unconfirmed.
+
+After the manager exits successfully, start a ten-second read-only
+verifier. Require the local directory record, configured home, POSIX name
+and POSIX UID all to show absence in that verifier. A failed manager,
+indeterminate check, remaining record or home, or unexpected verifier
+output retains supervisor scratch and leaves cleanup unconfirmed. The
+verifier logs coarse results without retaining raw account records. The
+fixture covers account qualification only.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
