@@ -377,3 +377,33 @@ without widening accepted version or warning behavior.
 The observed signature and notarization apply to this exact binary. General
 Gatekeeper compatibility, version parsing, isolation advertisement, the
 native profile and the Stage 3 join remain open.
+
+## Private-home stock probe result
+
+The owner approved one attempt with a fresh private home outside the OS
+temporary directory. The
+[native job](https://github.com/Rambolarsen/orkworks/actions/runs/46394682055/job/141765560459)
+passed at `a83de04ebd469166be8dafa3d4006cbd18651f58` on macOS 15.8.2
+(24H232) arm64, SDK 15.5. The
+[pinned fixture](https://github.com/Rambolarsen/orkworks/blob/a83de04ebd469166be8dafa3d4006cbd18651f58/scripts/qualify-stock-codex-fixture.py)
+confirmed the fresh home was outside the system temporary root. Both
+artifact digests matched. Hashing the protected 304,630,320-byte executable
+took 289 ms. Strict OpenAI Developer ID, exact standalone notarization and
+14 platform-library references passed.
+
+- One `--version` run yielded the exact accepted version record for
+  `0.172.0` with empty stderr.
+- One `--help` run yielded the exact `--no-daemon` option. The fixture
+  classified it as `Advertised`.
+- Both runs passed the three-second deadline and 64 KiB per-stream cap,
+  their process groups were gone afterward, and the retained file and
+  directory entry agreed before and after each probe. The protected
+  installation was removed and fixture cleanup passed. No raw probe output
+  was retained. The one-time workflow was removed.
+
+This supports the fixture-home hypothesis. It does not retroactively identify
+output from the earlier failed version check. The result binds only these
+bytes and this probe context. The 256 MiB production cap remains in effect.
+General Gatekeeper compatibility, independent selected-model and functional
+isolation evidence, SessionStart context, dormant Rust integration, and
+the Stage 3 capture/status qualification remain separate gates.
