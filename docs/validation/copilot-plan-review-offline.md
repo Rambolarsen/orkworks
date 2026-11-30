@@ -68,3 +68,31 @@ node --test docs/validation/copilot-plan-review-offline.test.mjs docs/validation
 The seven new cases and 91 existing admission cases passed. A comparable
 native trial still needs an authorized versioned profile, actual managed and
 provider settings, effective permission coverage, and observed settlement.
+
+## Chat Completions and cancellation rehearsal
+
+The [loopback peer](copilot-plan-review-loopback.mjs) adds a separate rehearsal
+for [#2443](https://github.com/Rambolarsen/orkworks/issues/2443). It binds IPv4
+loopback on an ephemeral port, accepts up to six requests per case, and closes
+its connections at the case deadline of at most 60 seconds. It
+returns a scripted read request and checks its tool-call ID and returned plan
+bytes before recording a delivered-plan digest. The rehearsal exercises JSON
+and streaming responses and refuses mismatched model, plan bytes, and oversized
+or over-budget requests. It retains only the request count, plan digest, and
+whether a response was held.
+
+The [tests](copilot-plan-review-loopback.test.mjs) stop a disposable Node child
+during a held HTTP request, then observe process exit separately. Receipt
+checks discard replies after cancellation, reject an unexpected attempt or
+plan digest, and remove plan links when exact input provenance is missing.
+Run the tests with Node 22.12 or later from the repository root.
+
+~~~sh
+node --test docs/validation/copilot-plan-review-loopback.test.mjs
+~~~
+
+The child is a substitute HTTP client. The fixture currently scripts the
+pathless read tool. The pinned CLI's native tool mapping, native permission
+and cancellation observations, process ownership on Windows, and the frozen
+runner and launch profiles remain part of #2443. This rehearsal makes no
+model calls and starts no Copilot processes.
