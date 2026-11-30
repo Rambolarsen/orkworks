@@ -19,6 +19,7 @@ export interface HotkeySettings {
   toggleTerminalPanel: string;
   toggleRecommendationsPanel: string;
   resetLayout: string | null;
+  jumpToSession: string | null;
 }
 
 export interface AppSettings {

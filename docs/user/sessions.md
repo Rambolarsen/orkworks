@@ -136,6 +136,18 @@ In current source builds:
 Older published installers may not include these terminal copy and context-menu
 improvements yet.
 
+## Jump between sessions
+
+In current source builds, choose **Jump to Session** in the Sessions header or
+**View** menu to search the sessions in the current **State** filter. A new
+installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
+change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
+if another saved action already uses it. Search by title, branch, or worktree
+folder name. Arrow keys move the highlight, Enter opens the highlighted
+session, and Escape returns to where you were. Opening a Closed session shows
+its saved terminal history without resuming it. Older published installers may
+not include this picker.
+
 ## Name a session
 
 In current source builds, open **Details**, expand **Session info**, and choose the pencil beside **Title**
