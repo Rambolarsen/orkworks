@@ -329,5 +329,29 @@ the two-second observation interval. The fixture then exited successfully
 through its test shutdown.
 
 This covers the red-button close path in the sampled macOS fixture.
-Minimize, restore, window reopening, and live session persistence remain
-separate checks under #836.
+The minimize and restore walkthrough follows below.
+
+## November 30 macOS native Minimize and restore at 200% zoom
+
+The fixture used the same renderer commit
+`aa01c09e4abf63f37e7ae9a157252bb2ae929364`, Electron 45.4.1, and macOS
+26.6.2 (25G83), arm64, as the Close check. The production macOS
+`hiddenInset` chrome surrounded a synthetic session and mock terminal.
+The window had 1000 × 600 logical content pixels, with a compact
+500 × 300 CSS-pixel viewport at 200% zoom.
+
+Clicking the native yellow Minimize button hid the window. The fixture
+confirmed it was minimized when it sent a second output marker to the
+terminal. Opening the already-running app from Finder restored the original
+window in the same process. The viewport, selected session, xterm instance,
+and single mock connection were preserved. Both output markers were visible
+in the terminal buffer after restoration.
+
+The first run recorded one unexpected terminal input during the walkthrough.
+Its source was undetermined. The repeat opened the fixture folder in Finder
+before launching the fixture, then used the native Minimize button and
+Finder's accessibility Open action. The repeat recorded zero renderer
+keydown events, zero terminal input and zero selection changes, and passed.
+
+This samples restoration through Finder. Dock restoration, reopening after
+Close, and live session persistence remain open under #836.
