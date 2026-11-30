@@ -43,6 +43,20 @@ test("attention change on the active session never marks it unread", () => {
   assert.equal(next.unreadIds.has("a"), false);
 });
 
+test("a working result clears acknowledgement only for an inactive session", () => {
+  const first = trackUnread(EMPTY_UNREAD_STATE, [session("a")], "a");
+  const acknowledged = acknowledgeSession(first, "a");
+  const result = [session("a", { attention: "idle" })];
+
+  const selected = trackUnread(acknowledged, result, "a");
+  assert.equal(selected.acknowledgedIds.has("a"), true);
+  assert.equal(selected.unreadIds.has("a"), false);
+
+  const inactive = trackUnread(acknowledged, result, null);
+  assert.equal(inactive.acknowledgedIds.has("a"), false);
+  assert.equal(inactive.unreadIds.has("a"), true);
+});
+
 test("non-working to non-working changes do not mark an inactive session unread", () => {
   const first = trackUnread(
     EMPTY_UNREAD_STATE,
