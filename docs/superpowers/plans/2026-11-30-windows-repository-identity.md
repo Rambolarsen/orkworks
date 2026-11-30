@@ -13,7 +13,8 @@ Windows support under [ADR 0080](../../adr/0080-repository-identity-across-workt
 The [configuration learning contract](../specs/2026-10-04-configuration-learning-design.md)
 defines the registry and binding. The [platform record](../../validation/repository-identity-platforms.md)
 documents the current Windows refusal. This proposal covers only the dormant
-substrate. Accept the profile and qualification plan before implementing an adapter.
+substrate. The owner selected this profile for qualification on 2026-11-30.
+See [ADR 0127](../../adr/0127-windows-ntfs-repository-identity.md) for the proposed platform decision.
 
 ## First Windows profile
 
@@ -55,15 +56,16 @@ substrate. Accept the profile and qualification plan before implementing an adap
   the approved single-component names relative to the verified parent and
   check file type, link count and ACL. Reject link or parent drift.
   [Windows byte range locks](https://learn.microsoft.com/en-us/windows/win32/fileio/locking-and-unlocking-byte-ranges-in-files)
-- Under that lock, create a private same-directory `registry.pending` stage exclusively, write bounded canonical
-  bytes and flush its file handle. Rename the stage into the same retained parent
-  with handle-relative `FileRenameInfo`. Use non-replacing creation for a proven
+- Under that lock, create a private same-directory `registry.pending` stage exclusively. Write
+  bounded canonical bytes and flush the file handle. Call
+  `NtSetInformationFile(FileRenameInformation)` on the held stage with the
+  retained parent. Use non-replacing creation for a proven
   absent target. For replacement, require the exact previously read target and
   bytes immediately before rename. Verify the destination identity equals the
   stage identity and reread the complete strict registry before returning.
   The lock serializes cooperating processes. The target comparison does not
   make the rename an atomic comparison against a same-user writer.
-  [Windows rename API](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)
+  [Native rename structure](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
 - Treat failures before rename as unpublished and preserve the prior bytes.
   A failure at or after rename requires a fresh locked read. For a retained
   attempt, complete old bytes mean unpublished, complete staged bytes mean
@@ -71,7 +73,8 @@ substrate. Accept the profile and qualification plan before implementing an adap
   use only the complete validated canonical registry at its normal name. Never
   promote a stage. An absent target beside a leftover stage or an invalid
   target blocks enrollment and requires the existing explicit recovery path.
-  A preexisting stage blocks another publication until explicitly resolved under the lock. Remove only an exactly owned stage. If native interruption can make a
+  A preexisting stage blocks another publication until explicitly resolved under
+  the lock. Remove only an exactly owned stage. If native interruption can make a
   previously published registry look like an untouched store, keep the adapter
   unsupported until the owner approves a separate recovery design.
 - Prove durability separately from visibility. File flush covers staged file
@@ -87,7 +90,7 @@ substrate. Accept the profile and qualification plan before implementing an adap
 
 ## Implementation and evidence
 
-1. Record the accepted profile as a proposed ADR before code. Own native work
+1. Use ADR 0127 as the scoped qualification decision. Own native work
    under `crates/orkworksd/src/repository_identity/`. Keep the registry codec,
    enrollment authority and production routing at their existing boundaries.
 2. In disposable Git and registry roots, qualify primary and linked worktrees,
@@ -110,9 +113,37 @@ substrate. Accept the profile and qualification plan before implementing an adap
    any unsupported profile or incomplete evidence. Enable the dormant adapter only
    after both identity and publication evidence pass.
 
+## Initial native observations
+
+On Windows build 26300, a disposable fixed local NTFS root supplied the same
+volume GUID locator and full file identity through a case alias and a canonical
+reopen. A relocated held directory kept its identity at a new locator. Its
+replacement kept the old locator and had a different identity.
+
+A non-elevated process flushed a private synthetic stage and attempted the
+same held-parent rename through two interfaces. Win32
+`SetFileInformationByHandle(FileRenameInfo)` returned error 87. Native
+`NtSetInformationFile(FileRenameInformation)`, which the existing Windows
+image store uses, succeeded for first publication and replacement. The
+destination file ID matched the held stage and a new read returned the exact
+fixture bytes in each case while the writer was alive.
+
+On the same build, a non-elevated process acquired the byte-range lock, reopened
+the same file ID, and blocked another process from taking the lock or replacing
+the file. A new process acquired the lock after release.
+
+Four synthetic writers exited before or after native rename for initial and
+replacement publication. Each held the lock and flushed the stage before exit.
+A fresh lock holder saw no target plus the stage before initial publication,
+old target bytes plus the stage before replacement, and exact new target bytes
+with the stage gone after each rename. These are observed process-exit outcomes
+for the fixture. Relative no-reparse traversal, private ACL checks, realistic
+Git layouts, the adapter's recovery decisions and system interruption remain to
+be qualified.
+
 ## Plan review
 
-**Ready for owner review. Investigate native publication durability before enabling
+**Ready for native qualification. Investigate publication durability before enabling
 Windows enrollment.** The significant unknown is persistence of the canonical name
 after a completed handle-relative rename. The recovery tests distinguish an
 operating system crash from a writer exit, and no passing visibility test can
