@@ -105,6 +105,11 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-shell-settings]")');
         await evaluate('document.querySelector("[data-shell-settings]").focus();document.activeElement.click()');
         await waitFor(inSettings);
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
+          'Jump to Session cannot open over Settings');
+        assert.equal(await evaluate(inSettings), true);
         const settingsHeading = await evaluate('(() => { const r = document.querySelector("#settings-title").getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()');
         win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...settingsHeading});
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
