@@ -47,7 +47,7 @@ export default function DocumentPreview({ preview, position, onRefresh, onOpenRe
       if (!slug) return;
       const count = headingCounts.get(slug) ?? 0;
       headingCounts.set(slug, count + 1);
-      heading.id = count ? `${slug}-${count}` : slug;
+      heading.dataset.previewAnchor = count ? `${slug}-${count}` : slug;
     });
     const saved = position.current;
     scroller.scrollTop = saved?.key === key && saved.artifactId === document.artifactId
@@ -60,7 +60,8 @@ export default function DocumentPreview({ preview, position, onRefresh, onOpenRe
     let id: string;
     try { id = decodeURIComponent(href.slice(1)); }
     catch { return; }
-    const heading = [...scroller.querySelectorAll<HTMLElement>("[id]")].find(element => element.id === id);
+    const heading = [...scroller.querySelectorAll<HTMLElement>("[data-preview-anchor]")]
+      .find(element => element.dataset.previewAnchor === id);
     if (!heading) return;
     scroller.scrollTop = Math.min(
       scroller.scrollTop + heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top,

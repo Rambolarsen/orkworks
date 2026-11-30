@@ -487,8 +487,9 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content] img")'), null);
         assert.equal(await evaluate('document.querySelectorAll("[data-document-preview-content] .document-preview-inert-link").length'), 2);
         assert.equal(await evaluate('window.previewScriptRan || false'), false);
-        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading";document.querySelector("[data-document-refresh]").click()');
-        await waitFor('document.querySelector("[data-document-preview-content] #target-heading")');
+        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
+        await waitFor('document.querySelector("[data-document-preview-content] [data-preview-anchor=target-heading]")');
+        assert.equal(await evaluate('document.querySelectorAll("#sessions-list").length'), 1);
         await evaluate('document.querySelector("[data-document-preview-content] a").click()');
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true);
         assert.equal(await evaluate('window.location.hash'), '');
@@ -500,6 +501,7 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!fixture.runtime() && !fixture.runtime().disposed'), true);
         await evaluate('document.querySelector("[data-shell-region=utility] [data-shell-return]").click()');
         await waitFor('!!document.querySelector("[data-shell-region=terminal]")');
+        await waitFor('document.activeElement?.getAttribute("data-shell-command")==="details"');
         win.webContents.setZoomFactor(1);
         await waitFor('document.querySelector(".shell-layout")?.dataset.mode!=="compact"');
         await click('details');
@@ -1353,6 +1355,12 @@ if (process.versions.electron) {
         await activatePath(true);
         await waitFor('document.querySelector("[data-document-preview-content]")?.textContent.includes("Other session plan")');
         assert.deepEqual(await evaluate('fixture.planSelections.at(-1)'), ['other','specs/history.md']);
+        win.webContents.setZoomFactor(2);
+        await waitFor('document.querySelector("[data-shell-region=utility] [data-document-preview-content]")?.textContent.includes("Other session plan")');
+        await evaluate('document.querySelector("[data-shell-region=utility] [data-shell-return]").click()');
+        await waitFor('!!document.querySelector("[data-shell-region=terminal]")');
+        await waitFor('document.activeElement?.getAttribute("data-shell-command")==="details"');
+        win.webContents.setZoomFactor(1);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'open-session-app') {

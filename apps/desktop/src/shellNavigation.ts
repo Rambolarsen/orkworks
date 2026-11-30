@@ -409,7 +409,7 @@ export function resolveVisiblePreview(
 ): PreviewState {
   const target = preview.target;
   if (!target || !session || target.sessionId !== session.id || target.generation !== generation
-    || (target.ownerBranch && target.ownerBranch !== (session.planDocuments?.branch ?? session.branch))) {
+    || (target.ownerBranch ?? null) !== (session.planDocuments?.branch ?? session.branch ?? null)) {
     return { target: null, document: null, loading: false, error: null, disconnected: false, activation: preview.activation };
   }
   if (!backendConnected) {
@@ -766,15 +766,18 @@ export function createShellNavigationController(
     if (disposed || !runtime.backendConnected || navigation.activeSessionId !== target.sessionId
       || navigation.workspaceGeneration !== target.generation) return;
     const token = ++previewRequest;
+    const intent = navigationIntent;
     previewNeedsRevalidation = false;
     previewTarget = target;
     previewDocument = null;
     previewLoading = true;
     previewError = null;
-    if (activate && navigation.centralSurface.kind === "review") {
+    if (activate) {
       resetReviewState();
-      dispatch({ type: "review-closed", generation: target.generation });
-      void saveNavigation("terminal");
+      if (navigation.centralSurface.kind === "review") {
+        dispatch({ type: "review-closed", generation: target.generation });
+        void saveNavigation("terminal");
+      }
     }
     const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
     const subject = resolveInspectorSubject("document", target.sessionId, workspaceKey);
@@ -783,13 +786,14 @@ export function createShellNavigationController(
     try {
       const content = await port.getPlanContent(target.sessionId, target.kind, target.selectionId);
       const artifactId = await digestFn(`${target.kind}\0${content}`);
-      if (disposed || previewRequest !== token || navigation.activeSessionId !== target.sessionId
+      if (disposed || previewRequest !== token || (activate && navigationIntent !== intent)
+        || navigation.activeSessionId !== target.sessionId
         || navigation.workspaceGeneration !== target.generation || !runtime.backendConnected) return;
       previewDocument = { ...target, content, artifactId };
       previewError = null;
       options.onPlanObserved?.(target.sessionId);
     } catch (error) {
-      if (disposed || previewRequest !== token) return;
+      if (disposed || previewRequest !== token || (activate && navigationIntent !== intent)) return;
       previewDocument = null;
       previewError = error instanceof Error && /may have moved or is no longer available|Missing plan/i.test(error.message)
         ? "unavailable" : "unexpected";
@@ -1105,8 +1109,8 @@ export function createShellNavigationController(
       runtime = nextRuntime;
       if (previewTarget && (navigation.activeSessionId !== previewTarget.sessionId
         || navigation.workspaceGeneration !== previewTarget.generation
-        || (previewTarget.ownerBranch && previewTarget.ownerBranch
-          !== (activeSession()?.planDocuments?.branch ?? activeSession()?.branch)))) {
+        || (previewTarget.ownerBranch ?? null)
+          !== (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null))) {
         resetPreviewState();
         if (navigation.inspector === "document") {
           const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
@@ -1287,9 +1291,10 @@ export function createShellNavigationController(
         return Promise.reject(new Error("Select the session again before opening its document."));
       }
       const generation = navigation.workspaceGeneration;
+      const intent = navigationIntent;
       const token = ++previewSelectionRequest;
       const selection = previewSelectionQueue.then(async () => {
-        if (disposed || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
+        if (disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
           || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled) {
           return { current: false } as const;
         }
@@ -1297,7 +1302,7 @@ export function createShellNavigationController(
       });
       previewSelectionQueue = selection.then(() => {}, () => {});
       return selection.then(async result => {
-        if (!result.current || disposed || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
+        if (!result.current || disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
           || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled) return;
         const selected = result.value;
         if (!selected) {
@@ -1314,7 +1319,8 @@ export function createShellNavigationController(
           title: previewTitle(selected.kind, selected.selectionId),
         };
         if (previewTarget?.sessionId === target.sessionId && previewTarget.kind === target.kind
-          && previewTarget.selectionId === target.selectionId && previewDocument && !previewError) {
+          && previewTarget.selectionId === target.selectionId && previewDocument && !previewError
+          && !reviewLoading && !reviewError && navigation.centralSurface.kind !== "review") {
           const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
           const subject = resolveInspectorSubject("document", sessionId, workspaceKey);
           if (subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation });

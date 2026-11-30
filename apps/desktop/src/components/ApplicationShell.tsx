@@ -613,7 +613,9 @@ export default function ApplicationShell(props: Props) {
     } else if (intent === "sessions") {
       (document.getElementById("sessions-list") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))?.focus({ preventScroll: true });
     } else if (intent === "terminal-heading" || intent === "document-return") {
-      (root.querySelector<HTMLElement>("[data-shell-terminal-focus]") ?? root.querySelector<HTMLElement>(".shell-toolbar button"))?.focus({ preventScroll: true });
+      (root.querySelector<HTMLElement>("[data-shell-command=details]")
+        ?? root.querySelector<HTMLElement>(".shell-toolbar button")
+        ?? root.querySelector<HTMLElement>(".shell-sidebar-navigation button"))?.focus({ preventScroll: true });
     } else if (intent === "terminal" || intent === "review-return" || typeof intent === "object") {
       if (typeof intent === "object" && intent.workspaceGeneration === workspaceGeneration && intent.resumeSessionId === session?.id) {
         // Compact Sessions replaces the toolbar. Activate Resume after Terminal is visible.
