@@ -1076,3 +1076,18 @@ test("upgrade assigns Jump default when its chord is free", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test("duplicate repair restores Jump default after resetting the other action", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
+  try {
+    writeFileSync(settingsPath(dir), JSON.stringify({ version: 1, hotkeys: {
+      ...DEFAULT_HOTKEYS, toggleRecommendationsPanel: "CmdOrCtrl+P", jumpToSession: "CmdOrCtrl+P",
+    } }));
+    const settings = readSettings(dir);
+    assert.equal(settings.hotkeys.toggleRecommendationsPanel, DEFAULT_HOTKEYS.toggleRecommendationsPanel);
+    assert.equal(settings.hotkeys.jumpToSession, DEFAULT_HOTKEYS.jumpToSession);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

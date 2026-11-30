@@ -843,7 +843,7 @@ function resetHotkeyToDefault(hotkeys: HotkeySettings, action: HotkeyAction): vo
       hotkeys.resetLayout = DEFAULT_HOTKEYS.resetLayout;
       return;
     case "jumpToSession":
-      hotkeys.jumpToSession = null;
+      hotkeys.jumpToSession = DEFAULT_HOTKEYS.jumpToSession;
       return;
   }
 }
