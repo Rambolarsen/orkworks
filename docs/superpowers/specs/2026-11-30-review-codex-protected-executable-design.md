@@ -418,6 +418,30 @@ An unconfirmed worker or removal result retains scratch pending runner
 disposal. Publish only coarse outcomes. This proposal covers account
 qualification only.
 
+### Hosted worker scratch result
+
+[Run 46493297160, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46493297160/job/142111342308)
+ran the [approved fixture](https://github.com/Rambolarsen/orkworks/blob/44484b153cb6dd07f03398f60718ee1fc76e448f/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5. The fixture verified the approved
+commit and file digest. One job ran within the eight-minute limit.
+
+The account policy query returned exit 0 with the exact sudo denial. The
+worker exited 0 and supplied the required credentials and scratch results
+within 45 seconds. The positive control created and removed the worker's
+private directory.
+
+The deletion command ran once and returned exit 0. The local directory
+listing and the home-path check reported absence. The immediately following
+POSIX name and UID lookups both returned records. Those observations leave
+account removal unconfirmed and do not establish whether the disagreement
+would clear. The fixture retained its own scratch and the hosted job failed.
+No protected executable was installed. The temporary workflow was retired.
+
+A further account-only proposal can distinguish a transient lookup result
+from persistent disagreement by observing the same removal checks over a
+bounded interval after one deletion. It needs separate approval and keeps
+the write and cleanup gates closed while any result is unresolved.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
