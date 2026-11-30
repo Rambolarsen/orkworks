@@ -336,19 +336,12 @@ compatibility/recovery design before implementation.
 ## Workflow observation feedback loop
 
 The durable `WorkflowObservation` contract and Peon/Taskmaster feedback loop
-are implemented in `crates/orkworksd/src/`. The current-summary snapshot
-(`summary`, `summarySource`, `summaryConfidence`, and `summaryObservedAt`) and
-the replacement of summary-checkpoint history remain pending under
-[issue #313](https://github.com/Rambolarsen/orkworks/issues/313).
-
-`SessionMetadata` gains a current-summary snapshot: `summary` alongside
-`summarySource` (`agent` | `peon`), `summaryConfidence`, and
-`summaryObservedAt`, all four written or cleared together — replacing the
-durable summary-checkpoint mechanism superseded ADR 0024 added to the event
-log. `label` (ADR 0029, extended by ADR 0063) remains outside this snapshot
-and outside the `metadata_source`/`metadata_confidence` precedence system;
-its `labelSource` provenance lets automatic Peon and Codex title updates
-coexist with explicit user labels.
+are implemented. `SessionMetadata` already stores the current summary and its
+dedicated source, confidence and observation time. [ADR 0126](../adr/0126-preserve-activity-history.md)
+defines their unified write and compatibility contract, with runtime
+consistency tracked in [#313](https://github.com/Rambolarsen/orkworks/issues/313).
+Activity retains its separate chronological entries in the session event
+file. The session title keeps independent `labelSource` provenance.
 
 A new, independent record type, `WorkflowObservation`, answers "what made
 this work harder than necessary?" rather than "what is happening now?":

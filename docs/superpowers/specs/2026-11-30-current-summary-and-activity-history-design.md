@@ -3,10 +3,15 @@ type: Design
 title: Current summary consistency and Activity history preservation
 description: Proposes a compatible summary migration that preserves existing Activity history and recommendation links.
 tags: [orkworks, sessions, metadata, activity]
-status: draft
+status: stable
 ---
 
 # Current summary consistency and Activity history preservation
+
+Accepted by the owner on 2026-11-30 after [PR #2373](https://github.com/Rambolarsen/orkworks/pull/2373).
+[ADR 0126](../../adr/0126-preserve-activity-history.md) records the accepted
+compatibility slice. The source audit and delivery plan below retain their
+original baseline. Runtime implementation remains tracked in #313.
 
 [Issue #313](https://github.com/Rambolarsen/orkworks/issues/313) tracks
 current-summary consistency and retirement of history storage where the
@@ -163,12 +168,11 @@ two-file transaction or a reason to remove the checkpoint cache.
    boundaries. Confirm full repository checks and current-diff review.
    Subsequent retirement requires its own evidence and approval.
 
-Review disposition is **Ready for owner design review**. Dependencies
+Design disposition is **Accepted** for the compatibility slice. Dependencies
 are moderate (3) because metadata, application and compatibility reads
 must agree. Blast radius is moderate (3) because current summaries span
 live and historical sessions. State changes are low (1) with the same
 file format and no migration writes. Reversibility is low risk (1)
 because existing records remain readable after an application revert.
 Uncertainty is moderate (3) because several input/reset producers and
-the handoff consumer still need contract tests. Total 11/25. This
-proposal leaves runtime, data and product policy unchanged.
+eligibility classification still need contract tests. Total 11/25. The acceptance records product policy. Runtime and data delivery remain separate.

@@ -59,7 +59,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0039](./0039-terminal-plan-link-selection.md) | Terminal plan link selection | accepted |
 | [0040](./0040-harness-declared-session-label-resets.md) | Harness-declared session-label reset commands | accepted |
 | [0041](./0041-session-runtime-generation-ownership.md) | Session runtime generation ownership | accepted |
-| [0042](./0042-workflow-observations-replace-summary-checkpoints.md) | Workflow observations replace summary checkpoints | accepted |
+| [0042](./0042-workflow-observations-replace-summary-checkpoints.md) | Workflow observations replace summary checkpoints | accepted, history removal clauses superseded by [0126](./0126-preserve-activity-history.md) |
 | [0043](./0043-local-harness-hook-configuration.md) | Harness hook configuration is local; doc checks use a committed shared source | accepted |
 | [0044](./0044-peon-provider-first-selection.md) | Peon provider-first selection | proposed |
 | [0045](./0045-improve-workflow-lifecycle-statuses.md) | improve_workflow reaches only proposed/dismissed; superseded is deserialization-only | superseded by [0048](./0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md) |
@@ -182,3 +182,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Staged session retention, favorites, and OrganizationStore v2](0124-staged-session-retention-and-favorites.md) — Accepted on 2026-11-28 (#2279); replaces legacy max-sessions/max-age retention with fail-closed staged auto-archive/delete, explicit favorites, sleep-safe idle-active warnings, and OrganizationStore v2.
 
 - [Opt-in managed worktree launch for new agent sessions](0125-opt-in-worktree-launch-for-new-sessions.md) — Accepted on 2026-11-28 (#2306); amends ADR 0008 with opt-in launch-time worktree provisioning under `~/.orkworks/worktrees/`, Git-safe hook reconciliation, `ORKWORKS_MANAGED_WORKTREE=1` handoff, and fail-closed clean-only cleanup on Archive/Delete.
+
+- [Preserve Activity history during current-summary consolidation](0126-preserve-activity-history.md) — Accepted on 2026-11-30 for #313. Supersedes only ADR 0042's history removal clauses.

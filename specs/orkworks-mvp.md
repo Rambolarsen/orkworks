@@ -772,13 +772,26 @@ inference; existing attention priority and event/status gates remain unchanged.
 
 ### Current-summary snapshot
 
-`summary` is a first-class snapshot, not text whose provenance is borrowed from unrelated record-wide metadata fields. The session contract carries `summary`, `summarySource` (`agent` | `peon`), `summaryConfidence`, and `summaryObservedAt` together:
+The session contract carries `summary`, `summarySource`, `summaryConfidence`,
+and `summaryObservedAt` as one current-summary snapshot. Dedicated summary
+provenance establishes its source independently of record-wide metadata.
+[ADR 0126](../docs/adr/0126-preserve-activity-history.md) records the accepted
+compatibility design. Runtime consistency work is tracked in [#313](https://github.com/Rambolarsen/orkworks/issues/313).
 
 - An accepted non-empty Peon summary or agent attention message (with a message) replaces all four fields together.
 - An attention report without a message leaves all four fields unchanged. Exception: a validated OpenCode hook report returning to working or idle clears all four fields when the existing snapshot is an agent-sourced generic OpenCode prompt message, its observation is no newer than the previous accepted attention update, and both timestamps are valid. Newer descriptive snapshots, unknown provenance and user attention overrides remain protected. This bounded recovery is tracked in [#2029](https://github.com/Rambolarsen/orkworks/issues/2029).
-- A newly submitted descriptive user instruction, and an accepted session-label reset command, clear all four fields synchronously, so the previous turn's activity cannot appear current while new work starts. Non-descriptive confirmations and hotkeys do not clear the snapshot.
-- The snapshot does not expire by wall-clock age. Taskmaster uses only summaries carrying the dedicated source/confidence/timestamp fields for handoff evidence; legacy sessions with only a flat `summary` remain displayable in the selected-session headline but are not Taskmaster handoff evidence until a new accepted summary populates the dedicated fields. The last summary of an ended session remains useful handoff context. It is never treated as workflow-friction evidence.
-- Historical event records containing superseded summary-checkpoint fields (see [ADR 0042](../docs/adr/0042-workflow-observations-replace-summary-checkpoints.md)) remain readable; no checkpoint is appended for new updates and no checkpoint-log route is offered.
+- An accepted descriptive user instruction or declared label reset clears
+  the previous snapshot under the owning input and runtime generation. Failed
+  delivery, non-descriptive confirmations and hotkeys keep the snapshot. A
+  newer summary and a user-owned title remain protected.
+- The snapshot has no wall-clock expiry. Handoff eligibility requires nonblank
+  text, an `agent` or `peon` source, finite confidence in 0–1 and a valid
+  observation timestamp. Legacy text with incomplete or unrecognized
+  provenance remains displayable. A complete ended-session summary can be
+  eligible. A current summary does not supply workflow-friction evidence.
+- Activity keeps reading append-ordered entries, including recommendation
+  links, through `GET /sessions/:id/summary-log`. Existing producers continue
+  writing the event log. Current-summary changes do not erase its history.
 
 ## Workflow observations
 
