@@ -135,20 +135,33 @@ fn key(prepared: &StreamProjection, id: &str, epoch: u64) -> String {
     );
     hex::encode(Sha256::digest(input.as_bytes()))
 }
-fn status_rows(prepared: &StreamProjection, epoch: u64) -> Vec<Value> {
-    prepared
-        .infos
-        .iter()
-        .map(|info| {
-            let mut row = serde_json::to_value(info).expect("session serializes");
-            for field in FIELDS {
-                row.as_object_mut().unwrap().remove(*field);
-            }
-            row["enrichmentRevision"] = json!(key(prepared, &info.id, epoch));
-            row
-        })
-        .collect()
+#[cfg(test)]
+thread_local! {
+    static STATUS_SERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+fn status_row(
+    info: &crate::session_types::SessionInfo,
+    prepared: &StreamProjection,
+    epoch: u64,
+) -> Value {
+    #[cfg(test)]
+    STATUS_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
+    let mut row = serde_json::to_value(info).expect("session serializes");
+    for field in FIELDS {
+        row.as_object_mut().unwrap().remove(*field);
+    }
+    row["enrichmentRevision"] = json!(key(prepared, &info.id, epoch));
+    row
+}
+
+struct ArchivedStatusRow {
+    info: crate::session_types::SessionInfo,
+    location: Option<Option<LocationInputs>>,
+    plan: Option<Option<crate::metadata::PlanReference>>,
+    epoch: u64,
+    row: Arc<Value>,
+}
+
 fn pending(row: &Value) -> Arc<Value> {
     Arc::new(json!({"id":row["id"], "revision":row["enrichmentRevision"],
         "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
@@ -172,23 +185,59 @@ impl Display {
     }
 
     // Membership comes only from the current status capture, never a late scan.
-    fn status(&mut self, prepared: &StreamProjection, epoch: u64) -> bool {
-        let next_raw = status_rows(prepared, epoch);
+    fn status(
+        &mut self,
+        prepared: &StreamProjection,
+        epoch: u64,
+        archived_status: &mut HashMap<String, ArchivedStatusRow>,
+    ) -> bool {
         let previous: HashMap<_, _> = self
             .status
             .iter()
             .map(|row| (row["id"].as_str().unwrap(), row))
             .collect();
-        let next: Vec<Arc<Value>> = next_raw
-            .into_iter()
-            .map(|row| {
-                let id = row["id"].as_str().unwrap();
-                if let Some(old) = previous.get(id) {
-                    if old.as_ref() == &row {
-                        return Arc::clone(old);
+        // Rebuild membership from the authorized capture. Old archives that
+        // were restored or removed cannot persist in the publisher cache.
+        let mut previous_archives = std::mem::take(archived_status);
+        archived_status.reserve(previous_archives.len());
+        let next: Vec<_> = prepared
+            .infos
+            .iter()
+            .map(|info| {
+                let archived = info.organization.session_state
+                    == Some(crate::session_archive::SessionState::Archived);
+                let location = prepared.locations.get(&info.id);
+                let plan = prepared.plans.get(&info.id);
+                if archived {
+                    if let Some(cached) = previous_archives.remove(&info.id).filter(|cached| {
+                        cached.info == *info
+                            && cached.epoch == epoch
+                            && cached.location.as_ref() == location
+                            && cached.plan.as_ref() == plan
+                    }) {
+                        let row = Arc::clone(&cached.row);
+                        archived_status.insert(info.id.clone(), cached);
+                        return row;
                     }
                 }
-                Arc::new(row)
+                let row = status_row(info, prepared, epoch);
+                let row = match previous.get(info.id.as_str()) {
+                    Some(old) if old.as_ref() == &row => Arc::clone(old),
+                    _ => Arc::new(row),
+                };
+                if archived {
+                    archived_status.insert(
+                        info.id.clone(),
+                        ArchivedStatusRow {
+                            info: info.clone(),
+                            location: location.cloned(),
+                            plan: plan.cloned(),
+                            epoch,
+                            row: Arc::clone(&row),
+                        },
+                    );
+                }
+                row
             })
             .collect();
         if next.iter().any(|row| {
@@ -352,6 +401,7 @@ async fn publish(
     let mut watcher = watch_metadata(&owner.root, &global, state.updates.clone()).ok();
     let mut consumed = *revisions.borrow_and_update();
     let mut display = Display::default();
+    let mut archived_status = HashMap::new();
     let mut consumed_request = *requests.borrow_and_update();
     let mut status: Option<Job> = None;
     let mut status_epoch = consumed.enrichment;
@@ -467,7 +517,7 @@ async fn publish(
                 if !valid {
                     status_dirty = true; continue;
                 }
-                inspection_dirty |= display.status(&prepared, status_epoch);
+                inspection_dirty |= display.status(&prepared, status_epoch, &mut archived_status);
                 display.captured_request = Some(status_request);
                 display.captured_enrichment = status_epoch;
                 publish_dirty = true;
@@ -816,17 +866,77 @@ mod tests {
             .unwrap();
         prepared.infos[0].last_output_at = Some("2026-11-19T10:00:00Z".into());
         let mut display = Display::default();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(
             display.last_output_change.is_none(),
             "history is not activity"
         );
         prepared.infos[0].label = "Changed metadata".into();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(display.last_output_change.is_none());
         prepared.infos[0].last_output_at = Some("2026-11-19T10:00:02Z".into());
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(display.last_output_change.is_some());
+    }
+
+    #[test]
+    fn unchanged_archived_status_skips_serialization_but_changed_inputs_refresh_the_row() {
+        use crate::{
+            metadata::{PlanReference, PlanSource},
+            session_archive::SessionState,
+        };
+
+        let (_dir, state, _) = fixture();
+        let mut prepared = crate::session_projection::SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap();
+        prepared.infos.truncate(1);
+        prepared.infos[0].organization.session_state = Some(SessionState::Archived);
+        let id = prepared.infos[0].id.clone();
+        let mut display = Display::default();
+        let mut archived_status = HashMap::new();
+        display.status(&prepared, 0, &mut archived_status);
+        let first = display.status[0].clone();
+
+        STATUS_SERIALIZATIONS.with(|count| count.set(0));
+        display.status(&prepared, 0, &mut archived_status);
+        assert_eq!(STATUS_SERIALIZATIONS.with(|count| count.get()), 0);
+        assert!(Arc::ptr_eq(&first, &display.status[0]));
+
+        prepared.infos[0].label = "Renamed archive".into();
+        display.status(&prepared, 0, &mut archived_status);
+        assert_eq!(display.status[0]["label"], "Renamed archive");
+        assert_eq!(
+            display.status[0]["enrichmentRevision"],
+            first["enrichmentRevision"]
+        );
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        prepared.plans.insert(
+            id.clone(),
+            Some(PlanReference {
+                worktree_root: None,
+                relative_path: "plans/new.md".into(),
+                source: PlanSource::UserSelected,
+            }),
+        );
+        assert!(display.status(&prepared, 0, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+        assert_eq!(display.enrichment[&id]["state"], "pending");
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        assert!(prepared.locations.remove(&id).is_some());
+        assert!(display.status(&prepared, 0, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        assert!(display.status(&prepared, 1, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+
+        prepared.infos.clear();
+        display.status(&prepared, 1, &mut archived_status);
+        assert!(display.status.is_empty());
+        assert!(archived_status.is_empty());
     }
 
     // Keep virtual time fixed while blocking filesystem captures complete. A
@@ -1534,7 +1644,7 @@ mod tests {
             .stream_projection(true)
             .unwrap();
         let mut display = Display::default();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         display.inspect(&prepared, 0, 100);
         assert_eq!(
             display.rows(5_100)[0]["enrichment"],
@@ -1545,7 +1655,7 @@ mod tests {
             .unwrap();
         status.infos.remove(0);
         status.infos[0].label = "Newer".into();
-        display.status(&status, 1);
+        display.status(&status, 1, &mut HashMap::new());
         display.inspect(&prepared, 0, 200);
         assert_eq!(display.status.len(), 31);
         assert_eq!(display.status[0]["label"], "Newer");
@@ -1676,13 +1786,13 @@ mod tests {
             plans: HashMap::new(),
         };
         let mut display = Display::default();
-        display.status(&prepared, 1);
+        display.status(&prepared, 1, &mut HashMap::new());
         let first_snapshot = display.clone();
         assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
 
         // Updating only row-rich must reuse the Arc for unchanged row-sparse.
         prepared.infos[1].label = "Rich Updated".into();
-        display.status(&prepared, 1);
+        display.status(&prepared, 1, &mut HashMap::new());
         assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
         assert!(!Arc::ptr_eq(&first_snapshot.status[1], &display.status[1]));
 
