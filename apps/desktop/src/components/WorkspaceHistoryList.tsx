@@ -59,7 +59,15 @@ export function WorkspaceHistoryList({
 
   if (!snapshot) return null;
 
+  const labelCounts = new Map<string, number>();
+  for (const path of [...snapshot.pinned, ...snapshot.recent]) {
+    const label = workspaceLabel(path);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+
   const renderRow = (path: string, pinned: boolean) => {
+    const label = workspaceLabel(path);
+    const isDuplicate = (labelCounts.get(label) ?? 0) > 1;
     const isCurrent = path === currentWorkspacePath;
     return (
       <li key={path} className="workspace-history-row">
@@ -70,10 +78,11 @@ export function WorkspaceHistoryList({
           disabled={isCurrent || isSwitching}
           onClick={() => onOpenPath(path)}
         >
-          {workspaceLabel(path)}
+          {label}
           {isCurrent && (
             <span className="workspace-history-current-badge">{VOCAB.workspaceHistoryCurrent}</span>
           )}
+          {isDuplicate && <span className="workspace-history-row-path">{path}</span>}
         </button>
         <button
           type="button"
