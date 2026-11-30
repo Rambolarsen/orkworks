@@ -544,3 +544,28 @@ The walkthrough used automated keyboard input and window activation. A direct
 click on the Minimize caption button was inconclusive because the automation
 tool did not supply usable click coordinates. Physical title bar dragging
 and edge resizing remain open under #836.
+
+## November 30 Windows pointer drag on isolated picker
+
+The desktop and sidecar were built from `3e4c3c929976beba98abb75e1b6b9b4adde101a9`
+in an owned sibling checkout with Node 22.22.2 and Electron 45.4.1. The host
+reported Windows build 26300.9974, x64. A fresh development profile on port
+5286 opened the workspace picker; no workspace, coding tool or live terminal
+was opened. Another OrkWorks window on port 5173 was left untouched.
+
+Windows Computer Use captured the isolated window at screen origin
+`(1019, 246)` with a `1402 x 901` screenshot. One injected pointer drag
+from title-bar point `(650, 19)` to `(450, 90)` moved the captured window to
+`(819, 317)`, exactly 200 pixels left and 71 pixels down, while its captured
+size remained `1402 x 901`. The picker and native caption controls remained
+visible. This is positive native pointer-input evidence for the title-bar hit
+area at the fresh profile's default zoom; renderer zoom was not measured.
+
+A right-edge drag from `(1400, 400)` to `(1200, 400)` and a left-edge drag
+from `(2, 450)` to `(152, 450)` each left the captured origin and size
+unchanged. These attempts are inconclusive for edge resizing: the automation
+may not have entered the native resize hit area. A bottom-edge attempt was
+interrupted by detected user input before an action result; no resize outcome
+is attributed to it. The isolated development process was stopped and its
+window disappeared. The 200% zoom, human pointer and live-terminal resize
+walkthroughs remain open under #836.
