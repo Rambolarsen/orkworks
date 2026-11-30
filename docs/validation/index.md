@@ -179,6 +179,7 @@ Capability research, validation results, and evidence fixtures.
 - [Offline reserved research membership and report invalidation](research-prospective-components.md) — Independent finite A/B roles, immutable report-input invalidation and exact original rejection/retry comparisons.
 
 - [Offline reports after revision rejection](research-post-report-components.md) — Independent original disposition/report/input/summary alternatives and exact retry/denial checks; no publisher or history qualification.
+- [Offline research reports across stage cancellation](research-stage-report-components.md) — First and corrected reports before and after explicit continuation.
 
 - [Offline research review-task components](research-review-components.md) — Accepted declared-reviewer-task source examples: two-task plan, digest-free delivery entry, snapshot/outcome/request/receipt joins, stale-review replacement and typed summary citation; supplied reviewer and authority facts stay unqualified.
 

@@ -114,6 +114,7 @@ docs/validation/root-preparation-effects.json text eol=lf
 
 # Preserve independent offline post-rejection report oracle bytes.
 /docs/validation/research-post-report-components.json text eol=lf
+/docs/validation/research-stage-report-components.json text eol=lf
 
 # Preserve independent offline execution-launch-chain oracle bytes.
 /docs/validation/research-execution-launch-components.json text eol=lf

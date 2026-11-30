@@ -372,6 +372,14 @@ skip path, #741 execution profile qualification, physical/native/authority
 qualification, migration, adapter, or activation follows. Gate 2 remains
 **Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
 
+## Stage-cancelled reporting offline witnesses
+
+The owner approved the [three scoped choices](../superpowers/specs/2026-11-16-research-stage-report-design.md#scoped-acceptance-for-offline-components).
+The [offline witnesses](research-stage-report-components.md) cover first reports
+and corrections before and after the exact Main continuation. The negative
+cases check stale capture, immutable original outcomes and preserved collection
+ownership. Gate 2 remains **Investigate** and both #1689 and #1089 stay open.
+
 ## Execution launch chain offline packet — 2026-11-29
 
 The [offline execution-launch-chain packet](research-execution-launch-components.md)
