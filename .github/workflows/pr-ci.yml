@@ -219,6 +219,45 @@ jobs:
       - run: pnpm docs:build
         working-directory: docs
 
+  windows-docs:
+    needs: changes
+    if: needs.changes.outputs.windows_docs_changed == 'true'
+    name: Documentation fixtures (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'true'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pnpm install --frozen-lockfile
+        working-directory: docs
+      - name: Run documentation fixtures with Windows encoding
+        working-directory: docs
+        env:
+          PYTHONUTF8: '0'
+        run: |
+          # The fixture tests invoke python3. Use the interpreter selected above.
+          $pythonBin = Join-Path $env:RUNNER_TEMP 'docs-python'
+          New-Item -ItemType Directory -Path $pythonBin | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:pythonLocation 'python.exe') -Destination (Join-Path $pythonBin 'python3.exe')
+          $env:PYTHONHOME = $env:pythonLocation
+          $env:Path = "$pythonBin;$env:Path"
+          python3 -c "import locale; print(locale.getencoding())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm docs:check
+
   changes:
     name: Detect changed surfaces
     runs-on: ubuntu-latest
@@ -228,6 +267,7 @@ jobs:
       native_session_app_changed: ${{ steps.filter.outputs.native_session_app }}
       desktop_changed: ${{ steps.filter.outputs.desktop }}
       rust_changed: ${{ steps.filter.outputs.rust }}
+      windows_docs_changed: ${{ steps.filter.outputs.windows_docs }}
       windows_inference_changed: ${{ steps.filter.outputs.windows_inference }}
       windows_ownership_changed: ${{ steps.filter.outputs.windows_ownership }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
