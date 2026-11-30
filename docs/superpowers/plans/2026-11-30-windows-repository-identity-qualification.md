@@ -4,14 +4,14 @@ title: Windows NTFS repository identity qualification
 description: Evidence-first plan for a dormant Windows repository identity adapter under ADR 0080.
 tags: [orkworks, repository-identity, windows, plans]
 status: draft
-workflow_status: proposed
+workflow_status: accepted-evidence-gated
 ---
 
 # Windows NTFS repository identity qualification
 
 **Goal:** Make the dormant repository identity registry eligible on a narrowly qualified Windows x64 local NTFS profile, without activating orchestration.
 
-**Contract:** [Windows design proposal](../specs/2026-11-30-windows-repository-identity-design.md), [ADR 0080](../../adr/0080-repository-identity-across-worktrees.md), [platform record](../../validation/repository-identity-platforms.md), and [#2376](https://github.com/Rambolarsen/orkworks/issues/2376). Owner acceptance of the proposed profile and this plan precedes dependent code. The accepted v1 registry schema/digests/caps/epochs/retirement remain unchanged.
+**Contract:** [Accepted Windows design profile](../specs/2026-11-30-windows-repository-identity-design.md), [ADR 0080](../../adr/0080-repository-identity-across-worktrees.md), [platform record](../../validation/repository-identity-platforms.md), and [#2376](https://github.com/Rambolarsen/orkworks/issues/2376). The owner accepted the profile and this evidence-first plan on 2026-11-30; native qualification still precedes dependent adapter code. The accepted v1 registry schema/digests/caps/epochs/retirement remain unchanged.
 
 ## Boundaries and deliverables
 
@@ -40,4 +40,4 @@ The implementation should use test-driven development for each behavior change. 
 | Reversibility | Unknown | A power-loss recovery proof for Windows NTFS has not yet been run. Disabling the adapter is straightforward; state recovery is unproved. |
 | Uncertainty | 5 | Same-volume move durability, alias consistency and retained-lock behavior lack native qualification. |
 
-**Disposition: Investigate.** The design and delivery boundaries are reviewable; Windows runtime implementation remains gated on owner acceptance and the native durability/identity evidence. The plan covers each #2376 criterion without broadening the existing registry or #610 authority. Review this plan again only if the profile, publication mechanism, recovery rule or acceptance evidence materially changes.
+**Disposition: Investigate.** The owner accepted the design and delivery boundaries on 2026-11-30; Windows runtime implementation remains gated on the native durability/identity evidence. The plan covers each #2376 criterion without broadening the existing registry or #610 authority. Review this plan again only if the profile, publication mechanism, recovery rule or acceptance evidence materially changes.

@@ -1,18 +1,19 @@
 ---
 type: Design Specification
 title: Windows repository identity on local NTFS
-description: Proposed native identity and publication contract for the dormant repository registry on Windows x64.
+description: Accepted evidence-gated identity and publication profile for the dormant repository registry on Windows x64.
 tags: [orkworks, repository-identity, windows, design]
 status: draft
+workflow_status: accepted
 ---
 
 # Windows repository identity on local NTFS
 
-**Status:** Proposed for owner review. This document supplies no Windows eligibility or runtime launch authority.
+**Status:** Owner accepted this design profile on 2026-11-30. Acceptance supplies no Windows eligibility or runtime launch authority; the native qualification gates below remain binding.
 
 **Tracking:** [#2376](https://github.com/Rambolarsen/orkworks/issues/2376), under [#738](https://github.com/Rambolarsen/orkworks/issues/738). It extends the accepted identity decision in [ADR 0080](../../adr/0080-repository-identity-across-worktrees.md) and the existing [platform matrix](../../validation/repository-identity-platforms.md). The schema, registry path, digest domains, caps, epochs, retirement and source-worktree bindings remain unchanged.
 
-## Decision to review
+## Accepted profile
 
 Qualify only Windows x64 on a fixed, local NTFS volume with a stable drive-letter locator. Keep every other Windows filesystem, network or removable volume, UNC/device path, ambiguous mount alias and unverifiable case-sensitive path unsupported. A volume-GUID locator would widen the path contract and is deferred. A path-only or 64-bit file-index fallback is prohibited.
 
@@ -40,7 +41,7 @@ Under the exact retained lock, parse only a complete valid v1 target. A missing 
 
 | Approach | Disposition |
 | --- | --- |
-| Drive-path NTFS profile with full handle identity and separate durability gate | Proposed: smallest local profile consistent with existing UTF-16LE binding and fail-closed registry. |
+| Drive-path NTFS profile with full handle identity and separate durability gate | Accepted: smallest local profile consistent with existing UTF-16LE binding and fail-closed registry. |
 | Volume-GUID canonical locator | Deferred: could cover more mount aliases, but changes the accepted locator and consumer revalidation contract. |
 | Keep Windows unsupported | Required outcome if any identity, alias, lock or power-loss publication check remains unproved. |
 
@@ -48,4 +49,4 @@ Under the exact retained lock, parse only a complete valid v1 target. A missing 
 
 The [scoped plan](../plans/2026-11-30-windows-repository-identity-qualification.md) separates native evidence from adapter wiring. Evidence must cover primary and linked worktrees, distinct clones, case/non-ASCII/long paths, junction/symlink aliases, same-path replacement, relocation, unsupported volumes, lock contention and substitution, initial/replacement publication, interruption before/after move and abrupt system loss. Record OS build, architecture, NTFS volume class, Rust/toolchain versions, exact source revision and failures. Preserve negative controls for PID-independent object identity, stale registrations, corrupt records and no path fallback.
 
-Owner acceptance of this profile is required before dependent Windows implementation. Passing source fixtures or a process-kill test alone does not change the platform matrix. A later qualified adapter updates ADR 0080 and the platform record with exact evidence; #610 activation retains its separate capability, plan and admission gates.
+Owner acceptance of this profile was recorded on 2026-11-30. Passing source fixtures or a process-kill test alone does not change the platform matrix. A later qualified adapter updates ADR 0080 and the platform record with exact evidence; #610 activation retains its separate capability, plan and admission gates.

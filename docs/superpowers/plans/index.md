@@ -438,4 +438,4 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 - [Root reader diagnostics implementation](2026-11-28-root-reader-diagnostics.md) — Accepted isolated v3 tooling and bounded owned fixtures; live entry disabled.
 
-- [Windows NTFS repository identity qualification](2026-11-30-windows-repository-identity-qualification.md) — Proposed evidence-first plan for the dormant Windows adapter; power-loss durability and owner acceptance gate implementation.
+- [Windows NTFS repository identity qualification](2026-11-30-windows-repository-identity-qualification.md) — Accepted evidence-first plan for the dormant Windows adapter; power-loss durability gates implementation.
