@@ -81,78 +81,58 @@ const PATH_TAIL_RUN = /[A-Za-z0-9_.~/\\:-]+$/;
 // longer match, so that shape is closed.
 function openPlanPathTail(prefix: string): boolean {
   const run = PATH_TAIL_RUN.exec(prefix)?.[0] ?? "";
-  return run.length > 0 && !/\.md$/.test(run);
+  return run.length > 0 && !run.endsWith(".md");
 }
 
-// A genuine harness rewrap fills the row it breaks (the token overflowed the
-// width), while an ordinary indented line break leaves a short row. Requiring
-// a full row keeps natural indented line breaks (separate bullets, wrapped
-// prose) from being joined into one logical line and corrupted into a bogus
-// cross-boundary match.
-function extendsFullWidthRow(rawLength: number, cols: number): boolean {
-  return rawLength >= cols;
+function hardContinuation(prefix: string, rowLength: number, nextText: string, cols: number) {
+  // Some harnesses put a real newline after the absolute /docs/ prefix.
+  if (isHardAbsolutePlanContinuation(prefix, nextText)) return "preserve";
+
+  // A true indented wrap fills the row it breaks. A short row may be a
+  // separate bullet or wrapped prose and must keep its hard break.
+  if (rowLength >= cols && isIndentedRow(nextText) && openPlanPathTail(prefix)) {
+    return "strip-indent";
+  }
+  return null;
 }
 
-function logicalLine(terminal: Terminal, y: number): Array<{ y: number; line: IBufferLine; text: string; skip: number }> {
-  const textOf = (line: IBufferLine): string => line.translateToString(true);
+function firstLogicalLineRow(terminal: Terminal, y: number): number {
   let start = y;
   let backSteps = 0;
   while (start > 1 && backSteps < MAX_LOGICAL_LINE_ROWS) {
     const previous = terminal.buffer.active.getLine(start - 2);
     const current = terminal.buffer.active.getLine(start - 1);
     if (!previous || !current) break;
-    const previousText = textOf(previous);
-    const currentText = textOf(current);
-    if (!current.isWrapped && !isHardAbsolutePlanContinuation(previousText, currentText)
-      && !(isIndentedRow(currentText) && extendsFullWidthRow(previousText.length, terminal.cols)
-        && openPlanPathTail(previousText))) break;
+    if (!current.isWrapped) {
+      const previousText = previous.translateToString(true);
+      if (!hardContinuation(previousText, previousText.length, current.translateToString(true), terminal.cols)) break;
+    }
     start -= 1;
     backSteps += 1;
   }
-  const lines = [];
-  let joinedIndented = false;
+  return start;
+}
+
+function logicalLine(terminal: Terminal, y: number) {
+  const start = firstLogicalLineRow(terminal, y);
+  const lines: Array<{ y: number; line: IBufferLine; text: string; skip: number }> = [];
+  let stripIndent = false;
   for (let current = start; current - start < MAX_LOGICAL_LINE_ROWS; current += 1) {
     const line = terminal.buffer.active.getLine(current - 1);
     if (!line) break;
-    const raw = textOf(line);
-    let skip = 0;
-    if (lines.length > 0 && joinedIndented) {
-      // A row reached across a hard break by the indent rule is a harness
-      // continuation row: strip the injected indent so the joined text
-      // reconstructs the printed path exactly. Soft wrapped rows and the
-      // `/docs/` hard-break shape keep their full text; leading whitespace
-      // there is real content (e.g. a space inside a wrapped path).
-      skip = isIndentedRow(raw) ? raw.length - raw.trimStart().length : 0;
-    }
+    const raw = line.translateToString(true);
+    // Only an indented harness continuation adds whitespace to remove.
+    const skip = stripIndent && isIndentedRow(raw) ? raw.length - raw.trimStart().length : 0;
     lines.push({ y: current, line, text: raw.slice(skip), skip });
     const next = terminal.buffer.active.getLine(current);
     if (!next) break;
-    const nextText = textOf(next);
-    if (next.isWrapped) {
-      joinedIndented = false;
-      continue;
-    }
 
-    // Some harness output includes a real newline while printing a long
-    // absolute path. Treat the narrow `/docs/` -> `superpowers/...` shape as
-    // one path so the later relative `specs/...` fragment is not selected on
-    // its own. Ordinary hard line breaks remain separate.
-    const prefix = lines.map((part) => part.text).join("");
-    if (isHardAbsolutePlanContinuation(prefix, nextText)) {
-      joinedIndented = false;
-      continue;
-    }
-    // An indented row continues an open path fragment — but only across a
-    // genuine wrap (the row being extended is full-width): join it with the
-    // indent stripped so the reconstructed text stays a valid path.
-    const lastRow = lines.at(-1);
-    const lastRowFull = lastRow !== undefined
-      && extendsFullWidthRow(lastRow.text.length + lastRow.skip, terminal.cols);
-    if (isIndentedRow(nextText) && lastRowFull && openPlanPathTail(prefix)) {
-      joinedIndented = true;
-      continue;
-    }
-    break;
+    // On the forward scan, a split prefix or open path can span earlier rows.
+    const continuation = next.isWrapped
+      ? "preserve"
+      : hardContinuation(lines.map((part) => part.text).join(""), raw.length, next.translateToString(true), terminal.cols);
+    if (!continuation) break;
+    stripIndent = continuation === "strip-indent";
   }
   return lines;
 }

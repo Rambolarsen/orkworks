@@ -5,6 +5,7 @@ import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext
 import { sessionAttentionStatus } from "../sessionSort";
 import { attentionRowLabel, liveAttentionReason } from "../labels";
 import { jumpCandidates, sessionJumpLocation } from "../sessionJump";
+import ModalBackdrop from "./ModalBackdrop";
 
 interface Props {
   sessions: SessionInfo[];
@@ -24,8 +25,8 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
   useEffect(() => {
     if (highlighted) document.getElementById(`session-jump-${highlighted.id}`)?.scrollIntoView({ block: "nearest" });
   }, [highlighted?.id]);
-  return <div className="session-jump-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="session-jump-dialog" role="dialog" aria-modal="true" aria-labelledby="session-jump-title"
+  return <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
+    <div className="session-jump-dialog"
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
@@ -39,6 +40,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
       <div className="session-jump-heading"><h2 id="session-jump-title">Jump to Session</h2><button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button></div>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
+        placeholder="Search by title, branch, or worktree"
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -80,5 +82,5 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
       </ul>
       {candidates.length === 0 && <p className="session-jump-empty">No matching sessions.</p>}
     </div>
-  </div>;
+  </ModalBackdrop>;
 }

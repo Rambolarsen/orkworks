@@ -399,6 +399,104 @@ After return, a new command printed a second marker from the same Shell PID.
 The disposable Shell and app exited cleanly.
 
 
+## November 30 macOS native Zoom and edge-drag comparison at 200%
+
+Tested on macOS 27.2.1 (26B131), arm64, with Electron 45.4.1 and the
+OrkWorks build from `fe70d7cb2c2dec203b9615fd656a92147ad8345d`. The
+OrkWorks fixture used the same data directory override and real Shell PTY
+as the earlier fullscreen check.
+
+The edge-drag comparison started both OrkWorks and a stock framed Electron
+window at the same 1000 × 600 outer size and screen position. At 200% text
+zoom, the same inward right-edge and bottom-edge drags emitted resize
+completion events in both windows. Both windows retained their original
+bounds. The stock window expanded and returned through its native
+Zoom action. Pointer-edge resizing at exact 200% remains open under #836.
+
+The OrkWorks Zoom walkthrough started at the 900 × 500 native minimum
+and used the green control's **zoom the window** accessibility action.
+The first invocation expanded the window to 1512 × 870. The second returned
+it to its original bounds. Text zoom stayed at 200% and the compact
+viewport changed from 450 × 250 to 756 × 435 CSS pixels and back.
+Sessions, Actions, Show next action and Details were within the viewport
+and passed pointer hit testing at their centers at each size.
+
+The same window, xterm element and live Shell session survived both
+resizes. The original output marker stayed visible. A new command after
+return printed a second marker from the same Shell PID. The fixture
+exited cleanly.
+
+
+## November 30 macOS saved Jump to Session shortcut at 200%
+
+The desktop and sidecar were built from
+`82e4ffb4abd53dbad7fbe03333636e24dbd1398a` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used two live Shell
+PTYs in a disposable workspace and the same isolated data-directory override
+as the window-reopen walkthrough. It saved Command–Shift–J through the normal
+settings IPC in the disposable profile, read it back, and verified the native
+View menu accelerator. The 900 × 500 logical window exposed a 450 × 250
+CSS-pixel viewport at 200% zoom.
+
+- Command–Shift–J opened the picker within the viewport and focused Search
+  sessions. Tab moved to Close, and the next Tab returned to search. Arrow
+  Down changed the highlighted result while the original session stayed
+  selected.
+- Searching for the short ID in the second Shell's generated title filtered
+  to one result. Escape closed the picker and restored focus to the original
+  terminal input. Its output was still visible.
+- Opening and filtering again, then pressing Enter, selected the matching
+  session and focused its terminal input. Both sessions stayed alive.
+  WebSocket observation counted zero terminal input frames from either picker
+  interaction. A deliberate command after selection ran in the second Shell,
+  with a different PID from the first. The fixture quit cleanly.
+
+
+## November 30 macOS Jump to Session opens an ended Shell's history
+
+The desktop and sidecar were built from commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used a disposable
+Git workspace on branch `fixture-history` and the same isolated data-directory
+override as the window-reopen walkthrough. One Shell stayed live. The other
+printed a marker and exited before the picker check.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport.
+Command–P opened the native modal within the viewport and focused Search
+sessions. The query `Omega fixture-history` combined a word from the ended
+Shell's title with its branch. The only result displayed the title, Ended
+status and branch.
+
+Enter closed the picker, focused the selected session heading, and displayed
+the marker in Saved terminal output. The replay showed its recorded
+144 × 42 terminal size. The renderer fetched the output and issued zero
+resume requests, opened zero new terminal WebSockets and sent zero terminal
+input frames during selection. The selected Shell stayed ended and the
+other Shell stayed alive. The fixture quit cleanly.
+
+
+## November 30 macOS Jump to Session dismissal at 200% zoom
+
+The desktop and sidecar used commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74`, Electron 45.4.1, and macOS
+27.2.1 (26B131), arm64. The fixture used a disposable Git workspace and the
+same isolated data-directory override as the window-reopen walkthrough.
+Two real Shells stayed live, with the selected Shell attached to the terminal.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport in
+compact mode. Command–P opened the native modal with two results and focused
+Search sessions. Tab and Shift–Tab each cycled from Search sessions to Close
+and back. A query with no matches displayed “No matching sessions.” Pressing
+Return in the search field kept the dialog open and the selected Shell in place.
+
+Escape restored focus to the original terminal input. Opening the dialog again,
+tabbing to Close and pressing Return restored focus to the same input. The
+selected Shell kept its original terminal connection. The second Shell stayed
+unattached, and neither terminal received input frames during either dialog
+interaction. A command entered afterward ran in the original shell process.
+The fixture quit cleanly.
+
+
 ## November 30 Windows title bar and application menu at 200% zoom
 
 Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
@@ -446,3 +544,28 @@ The walkthrough used automated keyboard input and window activation. A direct
 click on the Minimize caption button was inconclusive because the automation
 tool did not supply usable click coordinates. Physical title bar dragging
 and edge resizing remain open under #836.
+
+## November 30 Windows pointer drag on isolated picker
+
+The desktop and sidecar were built from `3e4c3c929976beba98abb75e1b6b9b4adde101a9`
+in an owned sibling checkout with Node 22.22.2 and Electron 45.4.1. The host
+reported Windows build 26300.9974, x64. A fresh development profile on port
+5286 opened the workspace picker; no workspace, coding tool or live terminal
+was opened. Another OrkWorks window on port 5173 was left untouched.
+
+Windows Computer Use captured the isolated window at screen origin
+`(1019, 246)` with a `1402 x 901` screenshot. One injected pointer drag
+from title-bar point `(650, 19)` to `(450, 90)` moved the captured window to
+`(819, 317)`, exactly 200 pixels left and 71 pixels down, while its captured
+size remained `1402 x 901`. The picker and native caption controls remained
+visible. This is positive native pointer-input evidence for the title-bar hit
+area at the fresh profile's default zoom; renderer zoom was not measured.
+
+A right-edge drag from `(1400, 400)` to `(1200, 400)` and a left-edge drag
+from `(2, 450)` to `(152, 450)` each left the captured origin and size
+unchanged. These attempts are inconclusive for edge resizing: the automation
+may not have entered the native resize hit area. A bottom-edge attempt was
+interrupted by detected user input before an action result; no resize outcome
+is attributed to it. The isolated development process was stopped and its
+window disappeared. The 200% zoom, human pointer and live-terminal resize
+walkthroughs remain open under #836.

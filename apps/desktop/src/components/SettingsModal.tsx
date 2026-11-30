@@ -1165,8 +1165,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
                 <div className="provider-list">
                   <div className="provider-card">
-                    <div className="provider-label">Peon provider</div>
-                    <select className="provider-model-select" value={peonSelection.provider} onChange={(event) => {
+                    <label className="provider-label" htmlFor="peon-provider">Peon provider</label>
+                    <select id="peon-provider" className="provider-model-select" value={peonSelection.provider} onChange={(event) => {
                       const provider = event.target.value as ProviderId;
                       const next = { provider, model: "", reasoningEffort: null, ...(provider === "ollama" ? { ollamaBaseUrl: providerDraft.ollamaBaseUrl } : {}) };
                       setPeonSelection(next);
@@ -1190,16 +1190,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                     }} placeholder="http://127.0.0.1:11434" />}
                     <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />Verifying provider…<span aria-hidden="true">{peonBusyElapsedSeconds > 0 ? ` ${peonBusyElapsedSeconds}s elapsed` : ""}{peonBusyElapsedSeconds >= 15 ? " — can take up to a minute" : ""}</span></> : peonVerification?.ok ? "Provider verified." : peonError ?? "Choose a provider to verify it."}</div>
                     <Button variant="secondary" size="sm" disabled={peonBusy} onClick={() => scheduleVerifyPeonSelection(peonSelection, true)}>Refresh models</Button>
-                    <div className="provider-label">Peon model</div>
-                    <select className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); setPeonLocallyApplied(false); }}>
+                    <label className="provider-label" htmlFor="peon-model">Peon model</label>
+                    <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); setPeonLocallyApplied(false); }}>
                       <option value="">Select a verified model</option>
                       {peonModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
                     </select>
                     {(() => {
                       const selectedModel = peonModelOptions.find((model) => model.id === peonSelection.model);
                       return selectedModel && selectedModel.reasoningEfforts.length > 0 ? <>
-                        <div className="provider-label">Reasoning effort</div>
-                        <select className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); setPeonLocallyApplied(false); }}>
+                        <label className="provider-label" htmlFor="peon-reasoning-effort">Reasoning effort</label>
+                        <select id="peon-reasoning-effort" className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); setPeonLocallyApplied(false); }}>
                           {selectedModel.reasoningEfforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id}{effort.description ? ` — ${effort.description}` : ""}</option>)}
                         </select>
                       </> : null;

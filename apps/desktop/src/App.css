@@ -853,6 +853,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .provider-label {
+  display: block;
   color: var(--text-secondary);
   font-weight: 600;
   margin-bottom: 6px;
@@ -1410,7 +1411,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: var(--terminal-padding);
   position: relative;
   isolation: isolate;
-  background: var(--term-bg);
+  background: var(--live-term-bg, var(--term-bg));
   border: 0;
   border-radius: 0;
 }
@@ -1430,7 +1431,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .terminal-output-gap:not(:empty) {
   padding: var(--space-1) var(--space-2);
-  color: var(--term-blue);
+  color: var(--live-term-blue, var(--term-blue));
   font-size: var(--text-sm);
 }
 
@@ -3130,7 +3131,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 /* A mounted terminal paints its own background inside the shared shell canvas. */
-:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)), .terminal-container)::before {
+:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)))::before {
   content: "";
   position: absolute;
   width: min(780px, 90%, 110vh);
@@ -3251,6 +3252,14 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   cursor: default;
 }
 
+.workspace-history-row-path {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
 .workspace-history-current-badge {
   margin-left: var(--space-2);
   font-size: var(--text-sm);
@@ -3280,6 +3289,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-size: var(--text-sm);
   color: var(--text-muted);
   margin: var(--space-2) 0;
+}
+
+.workspace-history-retry[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .workspace-history-other-folder {

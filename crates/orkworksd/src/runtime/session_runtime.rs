@@ -624,6 +624,7 @@ impl Drop for PendingPtyWrite {
 pub(crate) struct AttachmentClaim {
     pub(crate) runtime_identity: RuntimeIdentity,
     pub(crate) generation: u64,
+    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     pub(crate) replay_from: u64,
     pub(crate) replay_to: u64,
     pub(crate) replay_chunks: Vec<(u64, Vec<u8>)>,
@@ -836,6 +837,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     diagnostic_cleanup: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) terminal_status_active: bool,
+    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     pub(crate) terminal_status_profile: Option<super::terminal_status::Profile>,
     pub(crate) terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
@@ -1046,6 +1048,7 @@ impl SessionRuntime {
                 managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
+                terminal_color_mode: None,
                 terminal_status_profile: None,
                 terminal_status_request: None,
                 #[cfg(test)]
@@ -1117,6 +1120,7 @@ impl SessionRuntime {
             managed_worktree_root: None,
             attention_owner: super::observed_status::AttentionOwner::default(),
             terminal_status_active: false,
+            terminal_color_mode: None,
             terminal_status_profile: None,
             terminal_status_request: None,
             #[cfg(test)]
@@ -1494,6 +1498,7 @@ pub(crate) fn claim_attachment(state: &Arc<AppState>, id: &str) -> Option<Attach
     Some(AttachmentClaim {
         runtime_identity: handle.runtime.identity(),
         generation,
+        terminal_color_mode: handle.runtime.terminal_color_mode,
         replay_from,
         replay_to,
         replay_chunks,
@@ -1978,6 +1983,7 @@ pub(crate) async fn handle_runtime_exit(
             return false;
         };
         handle.runtime.attached_generation = None;
+        handle.runtime.terminal_color_mode = None;
         handle.terminal_attached = false;
         // ADR 0065: no further rows can arrive once the runtime exits, so a
         // held full-width row must join the logical buffer view before the
@@ -2693,6 +2699,7 @@ struct RuntimeStartup {
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
     managed_worktree_root: Option<String>,
+    terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
     terminal_status_fixture: bool,
@@ -2732,6 +2739,7 @@ fn start_session_runtime_inner(
             instruction_fixture: handle.runtime.instruction_fixture.clone(),
             worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
             managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
+            terminal_color_mode: handle.runtime.terminal_color_mode,
             terminal_status_request: handle.runtime.terminal_status_request.clone(),
             #[cfg(test)]
             terminal_status_fixture: handle.runtime.terminal_status_fixture,
@@ -2784,6 +2792,7 @@ async fn run_session_runtime(
         instruction_fixture,
         worktree_instruction_request,
         managed_worktree_root,
+        terminal_color_mode,
         terminal_status_request,
         #[cfg(test)]
         terminal_status_fixture,
@@ -2918,7 +2927,9 @@ async fn run_session_runtime(
     #[cfg(not(windows))]
     cmd.cwd(&command.cwd);
     for (key, value) in std::env::vars() {
-        if should_forward_terminal_env(&key) {
+        let replacing_hint = terminal_color_mode.is_some()
+            && (key == "COLORFGBG" || cfg!(windows) && key.eq_ignore_ascii_case("COLORFGBG"));
+        if should_forward_terminal_env(&key) && !replacing_hint {
             cmd.env(&key, &value);
             if !key.to_ascii_uppercase().starts_with("ORKWORKS_") {
                 execution_env.push((key, value));
@@ -2930,6 +2941,11 @@ async fn run_session_runtime(
     for (key, value) in terminal_env_overrides() {
         cmd.env(&key, &value);
         execution_env.push((key, value));
+    }
+    if let Some(mode) = terminal_color_mode {
+        let hint = mode.colorfgbg();
+        cmd.env("COLORFGBG", hint);
+        execution_env.push(("COLORFGBG".into(), hint.into()));
     }
     if terminal_status_profile == Some(super::terminal_status::Profile::Antigravity) {
         for (key, value) in [

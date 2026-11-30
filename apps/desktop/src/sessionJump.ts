@@ -28,11 +28,13 @@ export function jumpCandidates(visible: SessionInfo[], query: string, recentIds:
   const byId = new Map(visible.map(session => [session.id, session]));
   const ordered = [...recentIds.map(id => byId.get(id)).filter((session): session is SessionInfo => !!session),
     ...visible.filter(session => !recentIds.includes(session.id))];
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return ordered;
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) return ordered;
+  const terms = normalizedQuery.split(/\s+/);
   return ordered.filter(session => {
     const { branch, worktrees } = sessionJumpLocation(session);
-    return [session.label, branch, ...worktrees].some(value => value?.toLocaleLowerCase().includes(needle));
+    const fields = [session.label, branch, ...worktrees].map(value => value?.toLocaleLowerCase());
+    return terms.every(term => fields.some(field => field?.includes(term)));
   });
 }
 

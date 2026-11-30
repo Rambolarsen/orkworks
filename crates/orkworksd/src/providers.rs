@@ -6218,13 +6218,9 @@ exit 17
     #[cfg(unix)]
     #[test]
     fn codex_app_server_discovery_performs_handshake_and_returns_capabilities() {
-        use crate::test_support::make_test_executable;
-
         let dir = tempfile::tempdir().unwrap();
         let command = dir.path().join("codex");
-        std::fs::write(
-            &command,
-            r#"#!/usr/bin/env python3
+        let script = r#"#!/usr/bin/env python3
 import json
 import select
 import sys
@@ -6241,10 +6237,9 @@ for line in sys.stdin:
         print('{"id":2,"result":{"data":[{"id":"gpt-live","displayName":"GPT Live","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"high"}]}}', flush=True)
         break
 "#
-            .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION")),
-        )
-        .unwrap();
-        make_test_executable(&command);
+        .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION"));
+        crate::test_support::write_test_executable(&command, &script);
+
         let manager = ProviderManager::for_tests_with_registry(
             vec![ProviderDefinition {
                 id: "codex".into(),

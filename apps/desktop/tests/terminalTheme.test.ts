@@ -11,9 +11,9 @@ test("defines a soft, muted ANSI palette for xterm", () => {
   assert.equal(orkworksTerminalTheme.blue, "#82aaf0");
 });
 
-test("shows the pane background through xterm's default cells", () => {
-  assert.equal(orkworksTerminalOptions.allowTransparency, true);
-  assert.equal(orkworksTerminalTheme.background, "#11131900");
+test("uses opaque default cells for live and historical xterm", () => {
+  assert.equal(orkworksTerminalOptions.allowTransparency, false);
+  assert.equal(orkworksTerminalTheme.background, "#111319");
 });
 
 test("keeps the ork-lime cursor on the lifted graphite base", () => {

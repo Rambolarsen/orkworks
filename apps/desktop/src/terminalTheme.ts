@@ -5,8 +5,7 @@ import type { AppearancePaletteId, ResolvedTheme } from "./appSettingsTypes.ts";
 // and the ork-lime cursor, so the terminal reads as part of the app rather
 // than a raw black box. Kept as the default Phosphor Dark terminal theme.
 export const orkworksTerminalTheme = {
-  // Default cells reveal the matching graphite surface and watermark behind xterm.
-  background: "#11131900",
+  background: "#111319",
   foreground: "#c9ced6",
   cursor: "#9dc520",
   cursorAccent: "#111319",
@@ -477,7 +476,7 @@ export function getTerminalTheme(
 // Shared look for live and historical terminals.
 export const orkworksTerminalOptions = {
   theme: orkworksTerminalTheme,
-  allowTransparency: true,
+  allowTransparency: false,
   fontFamily: "'SF Mono', 'SFMono-Regular', ui-monospace, 'Menlo', 'Monaco', monospace",
   fontSize: 13,
   lineHeight: 1.2,

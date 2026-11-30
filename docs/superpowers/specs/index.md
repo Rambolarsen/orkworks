@@ -1,5 +1,7 @@
 # Design history
 
+- [First research report cutoff qualification](2026-11-30-first-research-report-cutoff-design.md) — Proposed evidence for joining current child authority and original ordinary-session lineage to one durable first acceptance.
+
 - [Antigravity native terminal attention](2026-11-24-antigravity-native-attention-design.md) — Proposed native input-wait evidence, qualification gates and hook coexistence.
 
 Dated design records; these do not establish current product behavior.

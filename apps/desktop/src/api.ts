@@ -15,6 +15,7 @@ import {
   type StartupFailure,
 } from "./startupDiagnostics.ts";
 import { backendFetch } from "./backendAccess.ts";
+import type { ResolvedTheme } from "./appSettingsTypes.ts";
 
 export type { StartupFailure, StartupFailureCode } from "./startupDiagnostics.ts";
 
@@ -308,6 +309,20 @@ export async function listHarnesses(baseUrl: string): Promise<HarnessListRespons
     documentRevision,
     harnesses,
   };
+}
+
+export function negotiateTerminalColorMode(baseUrl: string): Promise<ResolvedTheme | undefined> | undefined {
+  const getInitialAppearance = typeof window === "undefined" ? undefined : window.orkworks?.getInitialAppearance;
+  if (!getInitialAppearance) return;
+  return backendFetch(`${baseUrl}/harnesses`, { signal: AbortSignal.timeout(500) }).then(async response => {
+    if (response.ok) {
+      const capabilities: Pick<HarnessListResponse, "terminalColorHintVersion"> = await response.json();
+      if (capabilities.terminalColorHintVersion === 1) {
+        const mode = getInitialAppearance().resolvedTheme;
+        if (mode === "light" || mode === "dark") return mode;
+      }
+    }
+  }).catch(() => undefined);
 }
 
 export interface HarnessApiDiagnostic {
@@ -607,10 +622,13 @@ export async function resumeSession(
   baseUrl: string,
   id: string,
   strategy?: ResumeStrategy,
+  terminalColorMode?: ResolvedTheme,
 ): Promise<SessionInfo> {
   const resp = await backendFetch(`${baseUrl}/sessions/${id}/resume`, {
     method: "POST",
-    ...(strategy ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy }) } : {}),
+    ...(strategy || terminalColorMode
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy, terminalColorMode }) }
+      : {}),
   });
   if (!resp.ok) {
     const body = await readResponseTextBounded(resp, 1024);

@@ -52,7 +52,7 @@ def group(name, entries):
 
 
 def packet():
-    p = json.loads((ROOT / 'research-prefix-components.json').read_text())
+    p = json.loads((ROOT / 'research-prefix-components.json').read_text(encoding='utf-8'))
     ch = p['chain']
     s, a = ch['startup'], ch['assignment']
     run, t = s['context']['run'], s['scope']['task']

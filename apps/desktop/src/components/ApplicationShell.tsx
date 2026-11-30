@@ -175,6 +175,7 @@ export interface ShellPreferencesProps {
 }
 
 interface Props {
+  inert?: boolean;
   workspace: ShellWorkspaceProps;
   sessions: ShellSessionsProps;
   navigation: ShellNavigationProps;
@@ -239,6 +240,7 @@ export default function ApplicationShell(props: Props) {
       rememberJumpSelection(jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [], sessions.activeId, sessions.items));
   }, [jumpWorkspaceKey, sessions.activeId, workspaceGeneration]);
   const openJump = () => {
+    if (document.querySelector('dialog:modal, [role="dialog"][aria-modal="true"]')) return;
     const focused = document.activeElement;
     jumpInvokerRef.current = focused instanceof HTMLElement && focused !== document.body
       ? focused : rootRef.current?.querySelector<HTMLElement>('[data-shell-command="jump-to-session"]') ?? rootRef.current;
@@ -782,7 +784,7 @@ export default function ApplicationShell(props: Props) {
     <button type="button" data-shell-settings onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" />Settings</button>
     {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`}><span aria-hidden="true" />{backendStatus}</span>}
   </>;
-  return <div ref={rootRef} className="shell-layout" data-mode={layout.mode} data-density={preferences.value.density}
+  return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
     onKeyDown={event => {
       if (event.defaultPrevented || event.key !== "Escape") return;
       const target = event.target as Element;
