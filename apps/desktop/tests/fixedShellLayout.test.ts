@@ -13,6 +13,22 @@ test("wide layout clamps regions before violating the central minimum", () => {
   assert.ok(1180 - layout.sessionsWidth - layout.inspectorWidth - 12 >= 560);
 });
 
+test("pinned inspector keeps exact widths and resize bounds at the wide breakpoint", () => {
+  const layout = computeShellLayout(1180, { ...preferences, sessionsWidth: 239.75000000000003 }, true);
+  assert.equal(layout.sessionsWidth, 239.75);
+  assert.equal(layout.inspectorWidth, 368.25);
+  assert.equal(layout.sessionsMaximum, 239.75);
+  assert.equal(layout.inspectorMaximum, 368.25);
+});
+
+test("pinned inspector uses one separator when Sessions is hidden", () => {
+  const layout = computeShellLayout(1180, { ...preferences, sessionsVisible: false }, true);
+  assert.equal(layout.sessionsWidth, 0);
+  assert.equal(layout.inspectorWidth, 420);
+  assert.equal(layout.sessionsMaximum, 188);
+  assert.equal(layout.inspectorMaximum, 420);
+});
+
 test("responsive boundaries use one temporary utility page below 1180", () => {
   assert.equal(computeShellLayout(1180, preferences, true).inspectorPage, false);
   assert.equal(computeShellLayout(1179, preferences, true).inspectorPage, true);

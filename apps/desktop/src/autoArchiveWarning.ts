@@ -37,7 +37,11 @@ export function nextAutoArchiveCountdownRefreshMs(
   return Math.max(1_000, remainingMs - (remainingHours - 1) * 3_600_000);
 }
 
-export function autoArchiveWarningKey(session: Pick<SessionInfo, "id" | "autoArchiveWarning">): string | null {
+/** Returns a key only while this session is eligible for an archive warning notification. */
+export function autoArchiveWarningKey(
+  session: Pick<SessionInfo, "id" | "autoArchiveWarning" | "sessionState" | "favorited">,
+): string | null {
+  if (session.sessionState !== "active" || session.favorited === true) return null;
   const warnedAt = session.autoArchiveWarning?.warnedAt;
   if (!warnedAt) return null;
   return `${session.id}:${warnedAt}`;
@@ -65,7 +69,6 @@ export function collectNewAutoArchiveWarnings(
   const emittedKeys = previous?.scope === scope ? new Set(previous.emittedKeys) : new Set<string>();
   const toNotify: SessionInfo[] = [];
   for (const session of sessions) {
-    if (session.sessionState !== "active" || session.favorited === true) continue;
     const key = autoArchiveWarningKey(session);
     if (!key || emittedKeys.has(key)) continue;
     emittedKeys.add(key);

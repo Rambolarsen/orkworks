@@ -26,38 +26,39 @@ if (process.versions.electron) {
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       await wait('document.querySelector("[data-worktree-controls]")');
-      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=current]").getAttribute("aria-checked")'), "true");
-      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "false");
+      assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
 
-      await evaluate('document.querySelector("[data-worktree-mode=new]").click()');
+      await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.equal(await evaluate('document.querySelector(".new-session-introduction #nsd-base-ref")?.getBoundingClientRect().height'), await evaluate('document.querySelector("#nsd-location").getBoundingClientRect().height'));
+      assert.equal(await evaluate(`document.querySelector("#nsd-location").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`), true, "Enter stays with the native selector");
+      assert.equal(await evaluate("fixture.submitted.length"), 0);
       assert.deepEqual(
         await evaluate('Array.from(document.querySelector("#nsd-base-ref").options, o => o.value)'),
         ["refs/heads/main", "refs/heads/origin/main", "refs/remotes/origin/main"],
       );
-      await evaluate('fixture.choose("#nsd-base-ref", "refs/remotes/origin/main")');
+      await evaluate('fixture.choose("#nsd-base-ref", "refs/heads/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
       // 2) Failed launch keeps draft prompt and shows error alert.
       await evaluate('fixture.fail = true; document.querySelector(".new-session-confirm").click()');
       await wait('document.querySelector("[role=alert]")?.textContent.includes("worktree creation failed")');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate bug in isolated worktree");
-      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "true");
+      assert.equal(await evaluate('document.querySelector("#nsd-location").value'), "new");
 
       // Retry succeeds with worktreeMode="new" and unambiguous fullRef baseRef.
       await evaluate('fixture.fail = false; document.querySelector(".new-session-confirm").click()');
       await wait("fixture.submitted.length === 1");
       assert.equal(await evaluate("fixture.submitted[0].worktreeMode"), "new");
-      assert.equal(await evaluate("fixture.submitted[0].baseRef"), "refs/remotes/origin/main");
+      assert.equal(await evaluate("fixture.submitted[0].baseRef"), "refs/heads/origin/main");
       assert.equal(await evaluate("fixture.submitted[0].expectedWorkspacePath"), "/tmp/wt-workspace");
       assert.equal(await evaluate("fixture.submitted[0].initialPrompt"), "Investigate bug in isolated worktree");
 
       // 3) Reopening composer resets to Current workspace (non-sticky!).
       await evaluate("fixture.reopen()");
       await wait('document.querySelector("[data-worktree-controls]")');
-      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=current]").getAttribute("aria-checked")'), "true");
-      assert.equal(await evaluate('document.querySelector("[data-worktree-mode=new]").getAttribute("aria-checked")'), "false");
+      assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
 
       // 4) Unborn repo shows hint and hides toggle.

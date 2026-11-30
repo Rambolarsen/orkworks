@@ -1,6 +1,6 @@
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, GitBranch, Paperclip } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
 import type { HarnessConfig, CreateSessionOptions, IntegrationStatusResult } from "../harnessTypes";
 import type { ProviderModelsResponse } from "../providerTypes";
 import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
@@ -256,11 +256,15 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       if (generation !== confirmationGeneration.current) return;
       const harnessId = draft.harnessId || undefined;
       const model = modelChoice.model;
-      if (harnessId) localStorage.setItem(LS_HARNESS_KEY, harnessId);
-      if (model) localStorage.setItem(LS_MODEL_KEY, model);
-      else localStorage.removeItem(LS_MODEL_KEY);
-      if (modelChoice.custom && model) localStorage.setItem(LS_MODEL_CUSTOM_KEY, "1");
-      else localStorage.removeItem(LS_MODEL_CUSTOM_KEY);
+      try {
+        if (harnessId) localStorage.setItem(LS_HARNESS_KEY, harnessId);
+        if (model) localStorage.setItem(LS_MODEL_KEY, model);
+        else localStorage.removeItem(LS_MODEL_KEY);
+        if (modelChoice.custom && model) localStorage.setItem(LS_MODEL_CUSTOM_KEY, "1");
+        else localStorage.removeItem(LS_MODEL_CUSTOM_KEY);
+      } catch {
+        // Remembering the selection is optional; submit the current draft.
+      }
       setImageError("");
       await onConfirm({
         harnessId,
@@ -284,8 +288,8 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, worktreeMode, branchCatalog?.eligible, baseRef]);
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    // Buttons own Enter so keyboard attachment/removal/cancellation cannot submit.
-    if (e.key === "Enter" && e.target instanceof HTMLElement && e.target.closest("button")) return;
+    // Keep Enter on buttons and native selectors so they do not trigger a launch.
+    if (e.key === "Enter" && e.target instanceof HTMLElement && e.target.closest("button, select")) return;
     if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
       if (canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) {
         e.preventDefault();
@@ -396,83 +400,58 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                 {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id} effort</option>)}
               </select>
               <ChevronDown size={16} aria-hidden="true" />
-            </span></span>}.
-
+            </span></span>}
+            {branchCatalog?.eligible && (
+              <>
+                {", "}
+                <span className="new-session-phrase" data-worktree-controls>
+                  working in <span className="new-session-choice">
+                    <select
+                      id="nsd-location"
+                      className="new-session-select"
+                      aria-label="Location"
+                      value={worktreeMode}
+                      disabled={confirmBusy}
+                      onChange={(event) => setWorktreeMode(event.target.value === "new" ? "new" : "current")}
+                    >
+                      <option value="current">the current workspace</option>
+                      <option value="new">a new worktree</option>
+                    </select>
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </span>
+                </span>
+                {worktreeMode === "new" && (
+                  <span className="new-session-phrase">
+                    {" from "}<span className="new-session-choice">
+                      <select
+                        id="nsd-base-ref"
+                        className="new-session-select"
+                        aria-label="Base branch"
+                        value={baseRef}
+                        disabled={confirmBusy || branchCatalog.refs.length === 0}
+                        onChange={(event) => setBaseRef(event.target.value)}
+                      >
+                        {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
+                          <option key={`${branch.kind}:${branch.name}`} value={branch.fullRef ?? branch.name}>
+                            {branch.kind === "detached_head"
+                              ? `${branch.name} (detached)`
+                              : branch.kind === "remote"
+                                ? `${branch.name} (remote)`
+                                : branch.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </span>
+                  </span>
+                )}
+              </>
+            )}.
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>
 
         <div className="new-session-body">
-          {branchCatalog?.eligible && (
-            <div className="new-session-worktree" data-worktree-controls>
-              <div
-                className="new-session-worktree-toggle"
-                role="radiogroup"
-                aria-label="Session workspace location"
-                onKeyDown={(event) => {
-                  if (confirmBusy) return;
-                  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setWorktreeMode("new");
-                    event.currentTarget.querySelector<HTMLButtonElement>('[data-worktree-mode="new"]')?.focus();
-                  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setWorktreeMode("current");
-                    event.currentTarget.querySelector<HTMLButtonElement>('[data-worktree-mode="current"]')?.focus();
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={worktreeMode === "current"}
-                  tabIndex={worktreeMode === "current" ? 0 : -1}
-                  className={`new-session-worktree-option${worktreeMode === "current" ? " new-session-worktree-option--active" : ""}`}
-                  data-worktree-mode="current"
-                  disabled={confirmBusy}
-                  onClick={() => setWorktreeMode("current")}
-                >
-                  Current workspace
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={worktreeMode === "new"}
-                  tabIndex={worktreeMode === "new" ? 0 : -1}
-                  className={`new-session-worktree-option${worktreeMode === "new" ? " new-session-worktree-option--active" : ""}`}
-                  data-worktree-mode="new"
-                  disabled={confirmBusy}
-                  onClick={() => setWorktreeMode("new")}
-                >
-                  <GitBranch size={13} aria-hidden="true" />
-                  New worktree
-                </button>
-              </div>
-              {worktreeMode === "new" && (
-                <label className="new-session-base-ref" htmlFor="nsd-base-ref">
-                  <span>Base branch</span>
-                  <select
-                    id="nsd-base-ref"
-                    className="new-session-base-ref-select"
-                    aria-label="Base branch"
-                    value={baseRef}
-                    disabled={confirmBusy || branchCatalog.refs.length === 0}
-                    onChange={(event) => setBaseRef(event.target.value)}
-                  >
-                    {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
-                      <option key={`${branch.kind}:${branch.name}`} value={branch.fullRef ?? branch.name}>
-                        {branch.kind === "detached_head"
-                          ? `${branch.name} (detached)`
-                          : branch.kind === "remote"
-                            ? `${branch.name} (remote)`
-                            : branch.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          )}
           {branchCatalog && !branchCatalog.eligible && branchCatalog.reason === "unborn" && (
             <p className="new-session-worktree-hint" data-worktree-ineligible="unborn">
               Create an initial commit before starting a session in a new worktree.

@@ -28,6 +28,7 @@ export type ShellCommand =
   | "sessions"
   | "terminal"
   | "new-session"
+  | "jump-to-session"
   | "cancel-new-session"
   | "reset-layout"
   | "review"

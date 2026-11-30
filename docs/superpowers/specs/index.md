@@ -6,6 +6,10 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
+
+- [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
+
 - [Opt-in worktree launch for new agent sessions](2026-11-28-new-session-worktree-design.md) — Owner-approved opt-in worktree provisioning, hook reconciliation, agent handoff, and safe archive-time cleanup design; runtime implementation pending.
 
 - [Auto-archive, favorites, and staged session retention](2026-11-28-auto-archive-favorites-retention-design.md) — Owner-approved staged session retention lifecycle replacing legacy deletion with default-on auto-archive, active-session idle warnings, favorites, and archived deletion; runtime implementation pending.
@@ -405,3 +409,9 @@ Dated design records; these do not establish current product behavior.
 - [Within-root reader diagnostic proposal](2026-11-28-within-root-reader-diagnostics-design.md) — Sparse MSVC checkpoints in an isolated wire domain; no renewed execution allowance.
 
 - [Research execution launch chain and preparation ownership](2026-11-29-research-execution-launch-chain-design.md) — Proposed execution-child launch chain from approved execution plan and volatile PlanExecutionGrant to running execution child, with execution reservation/assignment codecs, proof-owned ordinary attachment dispatch, and Format 7 catalog alignment; scoped choices pending.
+
+- [OpenCode hookless turn observation](2026-11-30-opencode-hookless-turn-observation-design.md) — Proposed read-only turn observation and pinned stock-launch feasibility result for #884.
+
+- [Current summary consistency and Activity history preservation](2026-11-30-current-summary-and-activity-history-design.md) — Proposed compatibility migration for #313, preserving the event history and recommendation links.
+
+- [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Accepted narrow Windows x64 identity, alias, lock and durability profile for #2376; native qualification remains required.

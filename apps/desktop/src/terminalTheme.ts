@@ -5,7 +5,8 @@
 // hues. Terminals stay dark in both app themes, so these values are
 // theme-independent.
 export const orkworksTerminalTheme = {
-  background: "#111319",
+  // Default cells reveal the matching graphite surface and watermark behind xterm.
+  background: "#11131900",
   foreground: "#c9ced6",
   cursor: "#9dc520",
   cursorAccent: "#111319",
@@ -35,6 +36,7 @@ export const orkworksTerminalTheme = {
 // Shared look for live and historical terminals.
 export const orkworksTerminalOptions = {
   theme: orkworksTerminalTheme,
+  allowTransparency: true,
   fontFamily: "'SF Mono', 'SFMono-Regular', ui-monospace, 'Menlo', 'Monaco', monospace",
   fontSize: 13,
   lineHeight: 1.2,

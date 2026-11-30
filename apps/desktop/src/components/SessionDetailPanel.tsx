@@ -67,8 +67,11 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
   const [reviewingSessionId, setReviewingSessionId] = useState<string | null>(null);
-  const [summaryLog, setSummaryLog] = useState<SummaryLogEntry[]>([]);
-  const [summaryLogSessionId, setSummaryLogSessionId] = useState<string | null>(null);
+  const [{ entries: summaryLog, status: summaryLogStatus, sessionId: summaryLogSessionId }, setSummaryLog] = useState<{
+    entries: SummaryLogEntry[];
+    status: "loading" | "ready" | "unavailable";
+    sessionId: string | null;
+  }>({ entries: [], status: "loading", sessionId: null });
   const [workflowObservations, setWorkflowObservations] = useState<WorkflowObservationEntry[]>([]);
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
@@ -103,8 +106,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   // switch never paints the previous session's task history under the new
   // one's header while the fetch below is still in flight.
   if (active && active.id !== summaryLogSessionId) {
-    setSummaryLogSessionId(active.id);
-    setSummaryLog([]);
+    setSummaryLog({ entries: [], status: "loading", sessionId: active.id });
   }
   if (active && active.id !== workflowObservationsSessionId) {
     setWorkflowObservationsSessionId(active.id);
@@ -120,13 +122,27 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     let current = true;
     const sessionId = active.id;
     const poller = startAbortablePolling(async (signal) => {
+      const markUnavailable = () => {
+        if (!current) return;
+        setSummaryLog(previous => previous.sessionId === sessionId
+          ? { ...previous, status: "unavailable" }
+          : previous);
+      };
+      // Stopping the poller after cleanup also aborts, but current is already false.
+      signal.addEventListener("abort", markUnavailable, { once: true });
       try {
         const baseUrl = await window.orkworks.getBackendUrl();
         if (!current || signal.aborted) return;
         const entries = await getSummaryLog(baseUrl, sessionId, { signal });
-        if (current && !signal.aborted) setSummaryLog(entries);
+        if (current && !signal.aborted) {
+          setSummaryLog(previous => previous.sessionId === sessionId
+            ? { entries, status: "ready", sessionId }
+            : previous);
+        }
       } catch {
-        if (current && !signal.aborted) setSummaryLog([]);
+        if (!signal.aborted) markUnavailable();
+      } finally {
+        signal.removeEventListener("abort", markUnavailable);
       }
     }, 5_000, 10_000);
     summaryLogPollerRef.current = poller;
@@ -722,7 +738,15 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       {showingActivity && (
         <div className="detail-task-history">
           <h3 className="detail-task-history-title">Activity</h3>
-          {summaryLog.length === 0 && <p className="detail-muted">No activity checkpoints available.</p>}
+          {summaryLogStatus === "loading" && <p className="detail-muted">Loading activity checkpoints…</p>}
+          {summaryLogStatus === "ready" && summaryLog.length === 0 && (
+            <p className="detail-muted">No activity checkpoints available.</p>
+          )}
+          {summaryLogStatus === "unavailable" && (
+            <p className="detail-muted" role="status">
+              {summaryLog.length > 0 ? "Could not refresh activity checkpoints." : "Could not load activity checkpoints."}
+            </p>
+          )}
           <ul className="detail-task-history-list">
             {summaryLog.map((entry, i) => (
               <li key={i} className="detail-task-history-item">

@@ -759,6 +759,11 @@ fn set_inference_environment(command: &mut Command) {
 }
 
 trait ProviderRunner: Send + Sync {
+    #[cfg(test)]
+    fn uses_fake_provider(&self, _id: &str) -> bool {
+        false
+    }
+
     fn run_prepared(
         &self,
         _id: &str,
@@ -1040,6 +1045,17 @@ impl ProviderRunner for CompositeRunner {
 }
 
 struct ProcessRunner;
+
+fn harness_provider_command(command: &str) -> Command {
+    // Only bare names participate in PATH lookup. Keep explicit relative paths intact.
+    #[cfg(windows)]
+    if std::path::Path::new(command).file_name() == Some(std::ffi::OsStr::new(command)) {
+        if let Some(tool) = crate::harness::detect::probe_installed_tool(command) {
+            return Command::new(tool.executable);
+        }
+    }
+    Command::new(command)
+}
 
 enum ProcessOutcome {
     Finished(InvocationResult),
@@ -1360,7 +1376,7 @@ impl ProviderRunner for ProcessRunner {
         timeout_secs: u64,
         _model: Option<&str>,
     ) -> InvocationResult {
-        let mut cmd = Command::new(command);
+        let mut cmd = harness_provider_command(command);
         for arg in args {
             cmd.arg(arg);
         }
@@ -2889,6 +2905,8 @@ impl ProviderManager {
                 reasoning_effort,
                 prompt,
                 response_shape,
+                #[cfg(test)]
+                self.runner.uses_fake_provider(provider),
             )?;
             invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
             let result = if let Some(control) = control {
@@ -3436,13 +3454,7 @@ impl ProviderManager {
         let command = definition
             .codex_app_server_command()
             .ok_or_else(|| "Codex app-server command is not configured".to_string())?;
-        #[cfg(windows)]
-        let executable = crate::harness::detect::probe_installed_tool(command)
-            .map(|tool| tool.executable)
-            .unwrap_or_else(|| command.into());
-        #[cfg(not(windows))]
-        let executable = std::path::PathBuf::from(command);
-        let mut child = Command::new(executable)
+        let mut child = harness_provider_command(command)
             .args(CODEX_APP_SERVER_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4222,6 +4234,10 @@ struct FakeRunner {
 
 #[cfg(test)]
 impl ProviderRunner for FakeRunner {
+    fn uses_fake_provider(&self, id: &str) -> bool {
+        self.specs.contains_key(id)
+    }
+
     fn run_prepared(
         &self,
         id: &str,
@@ -4914,6 +4930,38 @@ mod tests {
             );
             assert_eq!(summary, "provider failure");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_provider_launch_resolves_bare_shim_and_preserves_explicit_path() {
+        use crate::test_support::FakePath;
+
+        if isolated_cli_config(
+            "providers::tests::windows_provider_launch_resolves_bare_shim_and_preserves_explicit_path",
+        ) {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let command = "orkworks-peon-provider-fixture";
+        let shim = dir.path().join(format!("{command}.cmd"));
+        std::fs::write(
+            &shim,
+            "@echo off\r\nif not \"%~1\"==\"exec\" exit /b 9\r\necho provider-ready\r\n",
+        )
+        .unwrap();
+        let _path = FakePath::prepend(dir.path());
+
+        let result = ProcessRunner.run("codex", command, &["exec".into()], "", 10, None);
+        assert!(result.success, "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), "provider-ready");
+
+        let explicit = format!(r".\{command}.cmd");
+        assert_eq!(
+            harness_provider_command(&explicit).get_program(),
+            std::ffi::OsStr::new(&explicit),
+        );
     }
 
     #[cfg(unix)]

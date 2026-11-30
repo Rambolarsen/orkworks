@@ -79,6 +79,13 @@ function validateControlRow(row, family, key, body, label) {
   same({table: row.table, key: row.key, body: row.value.body}, {table: family, key, body}, label);
 }
 
+function validateLaunchIntent(row, phase) {
+  const {state, blockers, stageContinueRequired, pendingClarification} = row.value.body;
+  same({state, blockers, stageContinueRequired, pendingClarification}, {
+    state: 'executing', blockers: [], stageContinueRequired: false, pendingClarification: null,
+  }, `${phase} intent requires an executing run with clear gates`);
+}
+
 export function validateResearchExecutionLaunch(p) {
   exact(
     p,
@@ -199,6 +206,7 @@ export function validateResearchExecutionLaunch(p) {
 
   // 2. Phase 2 — Plan-owned worktree allocation (intent -> outcome)
   const p2 = p.phase2Allocation;
+  validateLaunchIntent(p2.intent.runAfter, 'allocation');
   assert.equal(p2.intent.launchAfter.value.body.phase, 'allocating');
   assert.equal(p2.intent.taskAfter.value.body.taskVersion, 3);
   assert.equal(p2.intent.runAfter.value.body.runVersion, 54);
@@ -208,6 +216,7 @@ export function validateResearchExecutionLaunch(p) {
   same(p2.outcome.allocationRow.key, resRef);
   same(allocBody.reservation, resRef);
   same(allocBody.group, proposal.task.group);
+  same(allocBody.allocatedWorktree.canonicalRoot, proposal.task.group.absolutePath, 'allocated worktree approved group path');
   assert.notEqual(
     allocBody.group.groupId,
     prefix.chain.allocation.group.groupId,
@@ -352,6 +361,7 @@ export function validateResearchExecutionLaunch(p) {
 
   // 4. Phase 4 — Spawn intent & running-bridge outcome
   const p4 = p.phase4SpawnRunning;
+  validateLaunchIntent(p4.intent.runAfter, 'spawn');
   assert.equal(p4.intent.runtimeAttachmentInserted, false, 'no runtime attachment at intent time');
   assert.equal(p4.intent.launchAfter.value.body.phase, 'spawn-pending');
   assert.equal(p4.intent.taskAfter.value.body.taskVersion, 6);
@@ -419,6 +429,13 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(ip.spawnUnknownWhileCancelled.runAfter.value.body.state, 'cancelled', 'absorbing cancelled preserved');
   assert.equal(ip.spawnUnknownWhilePaused.runAfter.value.body.state, 'paused', 'concurrent pause preserved');
   assert.equal(ip.spawnUnknownWhilePaused.runAfter.value.body.resumeTarget, 'executing');
+  for (const {runAfter} of [ip.allocationFailureWhileActive, ip.spawnUnknownWhilePaused]) {
+    assert(runAfter.value.body.blockers.some(blocker => {
+      if (blocker.kind !== 'launch-interrupted') return false;
+      return canonical(blocker.task) === canonical(execTask);
+    }), 'retained launch interruption blocker must name the exact execution task');
+  }
+  same(ip.spawnUnknownWhileCancelled.runAfter.value.body.blockers, [], 'cancelled witness receives no new blocker');
   assert.equal(ip.lateReportAfterExecutionLaunch.runAfter.value.body.state, 'blocked');
   assert.equal(ip.lateReportAfterExecutionLaunch.runAfter.value.body.blockers[0].kind, 'source-changed');
   assert.equal(ip.lateReportAfterExecutionLaunch.killsOrReconfiguresRunningChild, false);

@@ -284,3 +284,99 @@ screen-reader or release gates in #836.
   remaining keyboard/modal/shortcut variants, remaining live attention motion,
   and Windows/Linux qualification are still pending. The successful 100% Quit
   path above does not complete the native chrome checkbox.
+
+## November 30 Actions walkthrough with macOS Reduce Motion
+
+The renderer came from commit `ca5d86e0ef968a9bb13cf3a62d8918e2062614d5`
+and ran in Electron 45.4.1 on macOS 26.6.2 (25G83), arm64. The disposable
+fixture used the production shell and styles, a synthetic Working session,
+and a separate unread session needing attention. It drove keyboard input
+through Electron. The run changed Reduce Motion through System Settings
+and read the renderer's media query without emulation.
+
+| macOS Reduce Motion | Renderer and Working spinner | Actions and keyboard |
+| --- | --- | --- |
+| Off at baseline | The media query was false. The Working icon ran one repeating animation with a one-second duration. | Passed at both viewport widths. |
+| On | The media query was true. The Working icon stayed visible with animation name `none` and zero active animations. | Passed at both viewport widths. |
+| Off after restoration | System Settings showed Off again. The media query was false and the same animation resumed. | Passed again at both viewport widths. |
+
+At 100% zoom, the 1280 × 700 CSS-pixel viewport opened Actions in the inspector
+and the 640 × 700 viewport opened it as the central utility. In all six
+combinations, the visible session attention count was 1. Tab moved from Actions
+to Show next action. Space opened Actions and focused the session needing
+attention. Escape closed Actions and restored focus to Show next action.
+The active session stayed selected and the mock terminal received zero input.
+The visible status icons exposed the labels `Working` and `Unread: Needs you`
+in the wide viewport in all three preference states.
+
+This covers the sampled Actions path and status cues with the host preference.
+Physical-keyboard and screen-reader use, live attention state transitions, and
+the remaining native walkthroughs are tracked in #836.
+
+## November 30 macOS native Close at 200% zoom
+
+The renderer came from commit `aa01c09e4abf63f37e7ae9a157252bb2ae929364`
+and ran in Electron 45.4.1 on macOS 26.6.2 (25G83), arm64. A disposable
+window used the production macOS `hiddenInset` chrome, a synthetic selected
+session, and a mock terminal connection. Electron reported 200% zoom and
+1000 × 600 logical content pixels. The renderer measured a 500 × 300
+CSS-pixel viewport in compact mode with Terminal visible.
+
+Native accessibility automation clicked the red Close button. The fixture
+recorded `close`, `closed`, and `window-all-closed` in that order. The window
+was destroyed and the same process remained alive with zero windows for
+the two-second observation interval. The fixture then exited successfully
+through its test shutdown.
+
+This covers the red-button close path in the sampled macOS fixture.
+The minimize and restore walkthrough follows below.
+
+## November 30 macOS native Minimize and restore at 200% zoom
+
+The fixture used the same renderer commit
+`aa01c09e4abf63f37e7ae9a157252bb2ae929364`, Electron 45.4.1, and macOS
+26.6.2 (25G83), arm64, as the Close check. The production macOS
+`hiddenInset` chrome surrounded a synthetic session and mock terminal.
+The window had 1000 × 600 logical content pixels, with a compact
+500 × 300 CSS-pixel viewport at 200% zoom.
+
+Clicking the native yellow Minimize button hid the window. The fixture
+confirmed it was minimized when it sent a second output marker to the
+terminal. Opening the already-running app from Finder restored the original
+window in the same process. The viewport, selected session, xterm instance,
+and single mock connection were preserved. Both output markers were visible
+in the terminal buffer after restoration.
+
+The first run recorded one unexpected terminal input during the walkthrough.
+Its source was undetermined. The repeat opened the fixture folder in Finder
+before launching the fixture, then used the native Minimize button and
+Finder's accessibility Open action. The repeat recorded zero renderer
+keydown events, zero terminal input and zero selection changes, and passed.
+
+This samples restoration through Finder. Dock restoration, reopening after
+Close, and live session persistence remain open under #836.
+
+
+## November 30 Windows title bar and application menu at 200% zoom
+
+Tested on Windows build 26300, x64, with Electron 45.4.1. The development build
+used a fresh profile and opened on the workspace picker. At 200% zoom, a
+1400 × 900 window exposed a 700 × 450 CSS pixel viewport and reserved 68 CSS
+pixels for the native controls. Maximize, Restore, and Close worked. Alt+Space
+opened the Windows system menu. Its Size command reduced the window width to
+1389 pixels, retaining the overlay and its reserved area.
+
+Before the fix, bare Alt left the application menu hidden at 100% and 200%. A
+stock Electron window with a standard frame showed the menu on Alt. A stock
+window with the matching overlay reproduced the failure. Electron 45.4.1
+[registers accelerators and skips creating a menu bar for frameless windows](https://github.com/electron/electron/blob/v45.4.1/shell/browser/ui/views/root_view.cc#L38-L57).
+
+In the patched development build, bare Alt opened the existing OrkWorks
+application menu on launch at 200%. The keyboard selected View → Actual Size
+and returned the renderer to measured 100% zoom. Alt+Space still opened the
+Windows system menu. The focused tests cover menu suppression during shortcut
+capture, loss of focus, duplicate Windows messages, and other window commands.
+
+Pointer dragging and edge resizing remain open under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+Automated title dragging also failed in a stock framed control. Windows
+recognized that control's title bar hit, but the move loop did not start.

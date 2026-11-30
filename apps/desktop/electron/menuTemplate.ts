@@ -2,7 +2,7 @@ import type { MenuItemConstructorOptions } from "electron";
 import type { AppSettings } from "./settingsMemory";
 
 export interface MenuCommand {
-  action: "new-session" | "focus" | "reset-layout" | "open-settings" | "check-for-updates";
+  action: "new-session" | "focus" | "reset-layout" | "jump-to-session" | "open-settings" | "check-for-updates";
   panelId?: string;
 }
 
@@ -102,6 +102,9 @@ export function buildMenuTemplate(options: BuildMenuTemplateOptions): MenuItemCo
       label: "View",
       submenu: [
         ...panelItems,
+        { id: "jump-to-session", label: "Jump to Session", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.jumpToSession),
+          click: () => sendIfNotCapturing({ action: "jump-to-session" }) },
         { id: "review", label: "Review", enabled: !isCapturing,
           click: () => sendIfNotCapturing({ action: "focus", panelId: "review" }) },
         { type: "separator" },

@@ -473,6 +473,60 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.body.innerText.includes("Loading plan…")'),false);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'jump-to-session') {
+        const opener = '[data-shell-command="jump-to-session"]';
+        const key = async name => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(name)},bubbles:true}))`);
+        await waitFor(`document.querySelector(${JSON.stringify(opener)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
+        assert.equal(await evaluate('fixture.selections || 0'), 0);
+        await key('ArrowDown');
+        await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
+        assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
+        await key('Escape');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("data-shell-command")'), 'jump-to-session');
+        await evaluate('document.querySelector("[data-session-id=other]").click()');
+        await waitFor('fixture.activeSessionId==="other"');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('document.querySelector("#session-jump-results [role=option]")?.id'), 'session-jump-other', 'ordinary list selection becomes recent');
+        await key('Escape');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        await evaluate('document.querySelector("[data-session-id=coding]").click()');
+        await waitFor('fixture.activeSessionId==="coding"');
+        await evaluate('fixture.setSessionOverrides({other:{lifecycle:"dead",sessionState:"closed"}})');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        await key('ArrowDown');
+        await key('Enter');
+        await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('fixture.selections'), 3);
+        assert.deepEqual(await evaluate('fixture.resumed'), [], 'jumping to a closed session does not resume it');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'recent selection is first');
+        await evaluate('fixture.setExtraActionCount(80)');
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}))');
+        assert.equal(await evaluate('fixture.selections'), 3, 'IME confirmation does not select');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true);
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",isComposing:true,bubbles:true}))');
+        assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'IME arrow does not move highlight');
+        await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",isComposing:true,bubbles:true}))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), true, 'IME Escape does not close the picker');
+        await key('ArrowUp');
+        await waitFor('document.querySelector("#session-jump-results [role=option]:last-child")?.getAttribute("aria-selected")==="true"');
+        await waitFor('document.querySelector("#session-jump-results").scrollTop>0');
+        await evaluate('fixture.command("terminal")');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('fixture.selections'), 3, 'another navigation command closes without selecting');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        await evaluate('fixture.advanceWorkspace()');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'session-menu') {
         await evaluate('fixture.setSessionState({hasOpenablePlan:true,repoRoot:"/tmp/test",branch:"feature",changedFiles:3})');
         await click('details');
@@ -486,14 +540,29 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint coding")');
+        await evaluate('fixture.summaryLogMode="error";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:01Z"}})');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not refresh activity checkpoints.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), true);
         await evaluate('document.querySelector("[data-session-menu-back]").click()');
         await waitFor('document.querySelector("[data-session-activity]")===document.activeElement');
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('document.querySelector(".session-info").open');
-        await evaluate('document.querySelector("[data-session-activity]").click();fixture.select("other")');
+        await evaluate('fixture.summaryLogMode="deferred";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:02Z"}})');
+        await waitFor('fixture.finishCodingSummaryLog');
+        await evaluate('document.querySelector("[data-session-activity]").click();fixture.summaryLogMode="timeout";fixture.select("other")');
         await waitFor('document.querySelector("[data-session-activity]")');
         assert.equal(await evaluate('document.querySelector(".session-info").open'), false, 'switching subjects resets disclosures and activity');
-        await evaluate('document.querySelector("[data-session-activity]").click()');
+        await evaluate('document.querySelector("[data-session-activity]").click();fixture.finishCodingSummaryLog()');
+        await waitFor('fixture.waitingForSummaryLogTimeout && document.querySelector(".detail-task-history")?.textContent.includes("Loading activity checkpoints")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history-list").children.length'), 0, 'a late response cannot populate another session');
+        await evaluate('fixture.expireSummaryLog()');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Could not load activity checkpoints.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history-list").children.length'), 0, 'switching sessions clears previous checkpoints');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("No activity checkpoints available.")'), false);
+        await evaluate('fixture.summaryLogMode="empty";fixture.setSessionOverrides({other:{lastActivityAt:"2026-10-10T09:00:01Z"}})');
+        await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("No activity checkpoints available.")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Could not load")'), false);
+        await evaluate('fixture.summaryLogMode="checkpoints";fixture.setSessionOverrides({other:{lastActivityAt:"2026-10-10T09:00:02Z"}})');
         await waitFor('document.querySelector(".detail-task-history")?.textContent.includes("Checkpoint other")');
         assert.equal(await evaluate('document.querySelector(".detail-task-history").textContent.includes("Checkpoint coding")'), false);
         await evaluate('document.querySelector("[data-session-menu-back]").click()');
@@ -2379,8 +2448,23 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-        await evaluate('fixture.failCreation=true;document.querySelector(".new-session-confirm").click()');
-        await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+        await evaluate(`(() => {
+          for (const method of ['setItem', 'removeItem']) {
+            const original = Storage.prototype[method];
+            Storage.prototype[method] = function (key, ...args) {
+              if (key.startsWith('orkworks-new-session-')) {
+                fixture.preferenceWriteFailed = true;
+                throw new DOMException('Fixture storage write refused', 'SecurityError');
+              }
+              return original.call(this, key, ...args);
+            };
+          }
+          fixture.failCreation = true;
+          document.querySelector('.new-session-confirm').click();
+        })()`);
+        await waitFor('fixture.preferenceWriteFailed&&!document.querySelector(".new-session-confirm").disabled');
+        assert.equal(await evaluate('fixture.posts'),1,'failed preference persistence still submits creation');
+        assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),'My initial task');
         assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'My initial task','failed creation retains the prompt');
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('document.querySelector("#nsd-prompt").value===""');
@@ -3922,7 +4006,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -4166,6 +4250,7 @@ if (process.versions.electron) {
               const response=value=>({ok:true,status:200,json:async()=>value});
               if(path==='/sessions' && options.method==='POST'){
                 fixture.posts++;
+                fixture.creationRequest = JSON.parse(options.body);
                 if(fixture.failCreation)return {ok:false,status:500};
                 const created={id:fixture.createdId||'created',label:fixture.createdId||'created',hasOpenablePlan:${javascriptLiteral(scenario)}==='app-review-create-persistence',harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none'};
                 fixture.sessionList=[created];return response(created);
@@ -4296,7 +4381,26 @@ if (process.versions.electron) {
             };
           }
           if (${javascriptLiteral(scenario)}==='session-menu') {
-            window.fetch=async url=>({ok:true,json:async()=>({entries:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+new URL(url).pathname.split('/')[2],source:'agent_hook'}]})});
+            const setTimeout = window.setTimeout.bind(window);
+            window.setTimeout = (callback, delay, ...args) => {
+              const timer = setTimeout(callback, delay, ...args);
+              if(delay===10000 && fixture.summaryLogMode==='timeout') {
+                fixture.expireSummaryLog=()=>{window.clearTimeout(timer);callback(...args)};
+              }
+              return timer;
+            };
+            window.fetch=async (url,init)=>{
+              const sessionId=new URL(url).pathname.split('/')[2];
+              if(fixture.summaryLogMode==='error')return {ok:false,status:500};
+              if(fixture.summaryLogMode==='timeout') {
+                fixture.waitingForSummaryLogTimeout=true;
+                return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
+              }
+              const entries=fixture.summaryLogMode==='empty'?[]:[{timestamp:'2026-10-31T10:00:00Z',summary:'Checkpoint '+sessionId,source:'agent_hook',confidence:null}];
+              const response={ok:true,json:async()=>({entries})};
+              if(fixture.summaryLogMode==='deferred')return new Promise(resolve=>fixture.finishCodingSummaryLog=()=>resolve(response));
+              return response;
+            };
           }
           // Default synthetic advice IPC replies for scenarios that do not override them.
           const adviceReply=async value=>({...await value,protocolVersion:3});
@@ -4347,7 +4451,7 @@ if (process.versions.electron) {
                 onRetryBackend:()=>{},
               }}
               sessions={{
-                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z'}))),
+                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:sessionOverrides[id]?.lastActivityAt??(i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z')}))),
                 sourceStatus:sessionsSourceStatus,
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),

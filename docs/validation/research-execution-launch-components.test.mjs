@@ -7,6 +7,7 @@ import {canonical, hash} from './root-bootstrap-components.mjs';
 import {
   validateResearchExecutionLaunch,
   validateExecutionLaunchWidths,
+  measureExecutionLaunchRow,
   checkExecutionReservation,
   checkExecutionAllocation,
   checkExecutionInterruptionPrecedence,
@@ -420,6 +421,81 @@ for (const [name, message, mutate] of [
     assert.throws(() => validateResearchExecutionLaunch(p), message);
   });
 }
+
+function mutateMeasuredRun(p, row, ordinal, mutate) {
+  const before = measureExecutionLaunchRow(row);
+  const record = p.measurements.filter(entry => entry.table === row.table)[ordinal];
+  assert.deepEqual(record, {table: row.table, key: row.key, ...before});
+  mutate(row.value.body);
+  Object.assign(record, measureExecutionLaunchRow(row));
+}
+
+for (const [phase, ordinal, select] of [
+  ['allocation', 3, p => p.phase2Allocation.intent.runAfter],
+  ['spawn', 6, p => p.phase4SpawnRunning.intent.runAfter],
+]) {
+  for (const [name, mutate] of [
+    ['cancelled state', body => { body.state = 'cancelled'; }],
+    ['blocker', body => { body.blockers.push({kind: 'launch-interrupted'}); }],
+    ['stage gate', body => { body.stageContinueRequired = true; }],
+    ['clarification gate', body => { body.pendingClarification = {unanswered: true}; }],
+  ]) {
+    test(`${phase} intent rejects ${name}`, () => {
+      const p = packet();
+      mutateMeasuredRun(p, select(p), ordinal, mutate);
+      assert.throws(() => validateResearchExecutionLaunch(p), /intent requires an executing run with clear gates/);
+    });
+  }
+}
+
+for (const [key, ordinal] of [['allocationFailureWhileActive', 8], ['spawnUnknownWhilePaused', 10]]) {
+  for (const [name, mutate] of [
+    ['missing', body => { body.blockers = []; }],
+    ['wrong kind', body => { body.blockers[0].kind = 'source-changed'; }],
+    ['wrong task', body => { body.blockers[0].task.taskId = 'different-task'; }],
+  ]) {
+    test(`${key} rejects a ${name} launch blocker`, () => {
+      const p = packet();
+      mutateMeasuredRun(p, p.interruptionsAndPrecedence[key].runAfter, ordinal, mutate);
+      assert.throws(() => validateResearchExecutionLaunch(p), /retained launch interruption blocker/);
+    });
+  }
+}
+
+function replaceDigest(value, previous, next) {
+  for (const [key, item] of Object.entries(value)) {
+    if (item === previous) value[key] = next;
+    else if (item && typeof item === 'object') replaceDigest(item, previous, next);
+  }
+}
+
+test('allocation rejects a rehashed root outside the approved group path', () => {
+  const p = packet();
+  const {allocationRow} = p.phase2Allocation.outcome;
+  const allocation = allocationRow.value.body;
+  const root = {...allocation.allocatedWorktree.canonicalRoot, base64: Buffer.from('/execution/other').toString('base64')};
+  allocation.allocatedWorktree.canonicalRoot = root;
+  function updateRootObservations(value) {
+    for (const [key, item] of Object.entries(value)) {
+      if (key === 'observedDirectories') {
+        const observation = item.find(entry => entry.kind === 'root');
+        if (observation) observation.path = root;
+      } else if (item && typeof item === 'object') updateRootObservations(item);
+    }
+  }
+  updateRootObservations(p);
+  const {worktreeBindingDigest, ...worktree} = allocation.allocatedWorktree;
+  replaceDigest(p, worktreeBindingDigest, hash('orkworks.worktree-binding.v1\n' + canonical(worktree)));
+  const {allocationDigest, ...allocationBody} = allocation;
+  replaceDigest(p, allocationDigest, hash('orkworks.research-source-allocation.v1\n' + canonical(allocationBody)));
+  const {attachmentRow, assignmentObjectRow, authorizationRow} = p.phase3AttachmentPreparation;
+  const {attachmentDigest, ...attachment} = attachmentRow.value.body;
+  replaceDigest(p, attachmentDigest, hash('orkworks.research-source-attachment.v1\n' + canonical(attachment)));
+  replaceDigest(p, assignmentObjectRow.value.digest,
+    hash('orkworks.research-execution-assignment-source.v1\n' + canonical(assignmentObjectRow.value.body)));
+  authorizationRow.value.digest = hash('orkworks.research-preparation-authorization.v1\n' + canonical(authorizationRow.value.body));
+  assert.throws(() => validateResearchExecutionLaunch(p), /allocated worktree approved group path/);
+});
 
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();

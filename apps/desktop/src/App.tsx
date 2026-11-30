@@ -1,7 +1,7 @@
 import { isUnverifiedAdvice } from './advice.ts';
 import { isSessionAlive } from "./sessionRuntimeState";
 import orkworksIcon from "../build/icon-dark.svg?no-inline";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import ApplicationShell, { type ShellCommand, type ShellDestination } from "./components/ApplicationShell";
 import ShellPreferencesNotice from "./components/ShellPreferencesNotice";
 import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
@@ -684,6 +684,7 @@ function App() {
     if (action === "open-settings") void openSettings();
     else if (action === "new-session") void handleCreateSession();
     else if (action === "reset-layout") requestShellCommand("reset-layout");
+    else if (action === "jump-to-session") requestShellCommand("jump-to-session");
     else if (action === "focus" && panelId) {
       const destination = panelId === "detail" ? "details" : panelId;
       if (["sessions", "terminal", "review", "details", "recommendations", "actions", "next-action"].includes(destination)) {
@@ -718,7 +719,7 @@ function App() {
   </div>;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" style={{ "--workspace-watermark": `url("${orkworksIcon}")` } as CSSProperties}>
       <ToastRack />
       <div className="titlebar">
         <div className="titlebar-left">
@@ -733,7 +734,6 @@ function App() {
       </div>
       {!workspace && shellNavigation.inspector !== "skills" && (
         <div className="workspace-picker-screen">
-          <img className="workspace-picker-watermark" src={orkworksIcon} alt="" aria-hidden="true" draggable={false} />
           <section className="workspace-picker-card" aria-label="Workspace picker">
             {backendStatus !== "picker" && <p role="status">{backendStatus}</p>}
             {workspaceHistoryDiagnostic && (
