@@ -21,15 +21,15 @@ automatically; no session starts until you choose **Start session**. **Cancel** 
 to the previous view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
 
-In current source builds, Git workspaces with at least one commit also show a
-**Current workspace** / **New worktree** toggle in the composer. It always
-defaults to **Current workspace** (never remembered across opens) and is hidden
-for non-Git or bare workspaces (unborn repositories explain that an initial
-commit is needed first). Choosing **New worktree** reveals a local **Base
-branch** selector (pre-selected to the repository's default branch such as
-`origin/HEAD`, `origin/main`, or `main`, falling back to the current branch;
-OrkWorks never runs `git fetch` or switches branches in your primary
-checkout). Starting the session creates an isolated Git worktree under
+In current source builds, Git workspaces with at least one commit show a
+**Location** picker in the introductory sentence. It starts at
+**the current workspace** every time you open the composer. Choose
+**a new worktree** to reveal the **Base branch** picker after “from” in the same
+sentence. The picker starts at the repository’s default branch when available,
+falling back to the current branch. OrkWorks uses locally available refs and
+leaves your primary checkout on its current branch. Non-Git and bare
+workspaces omit the location picker. Repositories with no commits show a hint
+to create the first commit. Starting the session creates an isolated Git worktree under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
 `orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
 worktree, and reconciles gitignored workspace hook files when safe (degrading

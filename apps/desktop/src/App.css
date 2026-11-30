@@ -3838,65 +3838,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   overflow-wrap: anywhere;
 }
 
-.new-session-worktree {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-}
-
-.new-session-worktree-toggle {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--border-default);
-  border-radius: 7px;
-  background: var(--surface-2);
-}
-
-.new-session-worktree-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.new-session-worktree-option--active {
-  background: var(--surface-1);
-  color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-}
-
-.new-session-worktree-option:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.new-session-base-ref {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.new-session-base-ref-select {
-  max-width: 240px;
-  padding: 5px 8px;
-  border: 1px solid var(--border-default);
-  border-radius: 6px;
-  background: var(--surface-2);
-  color: var(--text-primary);
-  font-size: 12px;
-}
-
 .new-session-worktree-hint {
   margin: 0;
   font-size: 12px;
