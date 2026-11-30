@@ -3492,10 +3492,14 @@ if (process.versions.electron) {
           await evaluate('window.orkworks.getWorkspaceHistory=async()=>({pinned:["/archive/other"],recent:["/tmp/test","/tmp/other"],diagnostic:null})');
           await click('sessions');
           await waitFor('!document.querySelector("[data-shell-region=sessions]")');
+          const switcher = 'document.querySelector(".titlebar-switch-button")';
           const openPicker = async () => {
             await evaluate('document.querySelector(".shell-navigation-menu summary").click()');
-            await evaluate('document.querySelector(".titlebar-switch-button").click()');
+            assert.equal(await evaluate(switcher + '.getAttribute("aria-expanded")'), 'false');
+            await evaluate(switcher + '.click()');
             await waitFor('document.querySelector(".workspace-history-row-open:not(:disabled)")');
+            assert.equal(await evaluate(switcher + '.getAttribute("aria-expanded")'), 'true');
+            assert.equal(await evaluate(`document.getElementById(${switcher}.getAttribute("aria-controls"))?.matches(".workspace-history-panel")`), true);
           };
           await openPicker();
           assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll(".workspace-history-row-open"), button => ({
@@ -3545,6 +3549,8 @@ if (process.versions.electron) {
           assert.equal(await evaluate(otherFolderFocused),true,'removing the focused row moves focus to Open other folder');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
           await waitFor('!document.querySelector(".workspace-history-panel")');
+          assert.equal(await evaluate(switcher + '.getAttribute("aria-expanded")'), 'false');
+          assert.equal(await evaluate(switcher + '.hasAttribute("aria-controls")'), false);
           assert.equal(await evaluate('document.activeElement.className'),'titlebar-switch-button','nested Escape returns focus to workspace switcher');
           assert.equal(await evaluate('document.querySelector(".shell-navigation-menu").open'),true,'nested Escape preserves outer disclosure');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
