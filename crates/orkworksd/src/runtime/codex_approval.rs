@@ -327,6 +327,11 @@ impl ApprovalReducer {
                 .is_some_and(|o| Self::observation_is_fresh(o.started_at, now))
     }
 
+    #[cfg(test)]
+    pub(crate) fn diagnostic_locked(&self) -> bool {
+        self.locked
+    }
+
     fn reset(&mut self) {
         self.records.clear();
         self.latest_pre = None;
