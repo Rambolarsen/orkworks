@@ -1409,6 +1409,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin: 0;
   padding: var(--terminal-padding);
   position: relative;
+  isolation: isolate;
+  background: var(--term-bg);
   border: 0;
   border-radius: 0;
 }
@@ -1433,7 +1435,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .terminal-container .xterm-viewport {
-  /* The pane supplies the terminal background, including below the last row. */
+  /* Let the container paint the background, including below the last row. */
   background-color: transparent;
 }
 
@@ -2733,7 +2735,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 .shell-region { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-0); }
 .shell-region--central { position: relative; isolation: isolate; }
-.shell-region--central[data-shell-region="terminal"] { background: var(--term-bg); }
 .shell-region--inspector { background: var(--surface-1); }
 .shell-layout:not([data-mode="compact"]) :is(.shell-region--sessions, .shell-sidebar-rail) {
   border-right: 1px solid var(--border-subtle);
@@ -3118,7 +3119,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   z-index: 10;
 }
 
-:is(.workspace-picker-screen, .shell-region--central)::before {
+/* A mounted terminal paints its own background inside the shared shell canvas. */
+:is(.workspace-picker-screen, .shell-region--central:not(:has(.terminal-container)), .terminal-container)::before {
   content: "";
   position: absolute;
   width: min(780px, 90%, 110vh);
