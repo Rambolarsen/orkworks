@@ -5,6 +5,66 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+struct CoordinatorTestRoot {
+    _container: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl CoordinatorTestRoot {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+fn coordinator_root() -> CoordinatorTestRoot {
+    coordinator_root_in(&std::env::temp_dir())
+}
+
+fn coordinator_root_in(temp_parent: &std::path::Path) -> CoordinatorTestRoot {
+    // The store flushes the parent of its existing root during initialization.
+    // Keep that parent inside the fixture, away from the shared temp directory.
+    let container = tempfile::tempdir_in(temp_parent).unwrap();
+    let path = container.path().join("store");
+    std::fs::create_dir(&path).unwrap();
+    CoordinatorTestRoot {
+        _container: container,
+        path,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn coordinator_fixture_opens_when_shared_temp_denies_write_sharing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    };
+
+    let shared_temp = tempfile::TempDir::new().unwrap();
+    let _sharing_guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(shared_temp.path())
+        .unwrap();
+    let direct_root = tempfile::tempdir_in(shared_temp.path()).unwrap();
+    let Err(error) = CoordinatorStore::open(
+        direct_root.path().to_path_buf(),
+        "instance-1",
+        "workspace-1",
+    ) else {
+        panic!("opening a coordinator directly under the shared temp directory should fail");
+    };
+    assert!(matches!(
+        error,
+        CoordinatorStoreError::IoOperation { operation: "open coordinator directory for sync", error }
+            if error.raw_os_error() == Some(32)
+    ));
+
+    let fixture = coordinator_root_in(shared_temp.path());
+    CoordinatorStore::open(fixture.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+}
+
 fn fixed_now() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 9, 24, 12, 0, 0).unwrap()
 }
@@ -109,7 +169,7 @@ fn plan_ids_must_be_lowercase_to_avoid_case_insensitive_directory_aliases() {
     let mut input = plan();
     input.plan_id = "Plan-1".into();
     assert!(input.validate().is_err());
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     assert!(matches!(
@@ -120,7 +180,7 @@ fn plan_ids_must_be_lowercase_to_avoid_case_insensitive_directory_aliases() {
 
 #[test]
 fn activation_rejects_approval_after_live_revocation_generation_advances() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -141,7 +201,7 @@ fn store_rejects_foreign_proposals_and_records_on_read_and_reopen() {
     for (instance_id, workspace_id) in
         [("instance-2", "workspace-1"), ("instance-1", "workspace-2")]
     {
-        let root = tempfile::tempdir().unwrap();
+        let root = coordinator_root();
         let expected =
             CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
         let mut foreign = plan();
@@ -169,7 +229,7 @@ fn store_rejects_foreign_proposals_and_records_on_read_and_reopen() {
 
 #[test]
 fn paused_plan_resumes_only_with_renewed_current_approval() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -207,7 +267,7 @@ fn paused_plan_resumes_only_with_renewed_current_approval() {
 
 #[test]
 fn activation_retry_reflushes_record_after_post_publication_sync_failure() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -225,7 +285,7 @@ fn activation_retry_reflushes_record_after_post_publication_sync_failure() {
 
 #[test]
 fn resume_retry_reflushes_published_approval_after_sync_failure() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -279,7 +339,7 @@ fn resume_retry_reflushes_published_approval_after_sync_failure() {
 
 #[test]
 fn resume_retry_after_failed_publication_rejects_superseded_revision() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let first = plan();
@@ -321,7 +381,7 @@ fn resume_retry_after_failed_publication_rejects_superseded_revision() {
 
 #[test]
 fn resume_retry_waits_for_recovery_reflush_barrier() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -359,7 +419,7 @@ fn resume_retry_waits_for_recovery_reflush_barrier() {
 
 #[test]
 fn exact_resume_retry_samples_expiry_after_recovery() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -409,7 +469,7 @@ fn exact_resume_retry_samples_expiry_after_recovery() {
 
 #[test]
 fn renewed_approvals_round_trip_as_immutable_history() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -446,7 +506,7 @@ fn renewed_approvals_round_trip_as_immutable_history() {
 
 #[test]
 fn legacy_record_without_history_gains_original_approval_on_resume() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -482,7 +542,7 @@ fn legacy_record_without_history_gains_original_approval_on_resume() {
 
 #[test]
 fn present_empty_approval_history_is_rejected_without_mutating_record() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -505,7 +565,7 @@ fn present_empty_approval_history_is_rejected_without_mutating_record() {
 
 #[test]
 fn present_null_approval_history_rejects_reopen_and_mutation_without_changing_bytes() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -539,7 +599,7 @@ fn present_null_approval_history_rejects_reopen_and_mutation_without_changing_by
 
 #[test]
 fn expired_historical_approval_remains_readable_but_tampering_fails_closed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -585,7 +645,7 @@ fn expired_historical_approval_remains_readable_but_tampering_fails_closed() {
 
 #[test]
 fn transition_retry_reflushes_record_after_post_publication_sync_failure() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -608,7 +668,7 @@ fn transition_retry_reflushes_record_after_post_publication_sync_failure() {
 
 #[test]
 fn coordinator_store_rejects_stale_activation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -636,7 +696,7 @@ fn coordinator_store_rejects_stale_activation() {
 
 #[test]
 fn coordinator_store_round_trips_and_rejects_conflicting_revision() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -658,7 +718,7 @@ fn coordinator_store_round_trips_and_rejects_conflicting_revision() {
 
 #[test]
 fn coordinator_store_rejects_corrupt_records_without_deleting_them() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     store.put_proposed(&approved_plan(&plan())).unwrap();
@@ -680,7 +740,7 @@ fn coordinator_store_rejects_corrupt_records_without_deleting_them() {
 
 #[test]
 fn coordinator_store_rejects_inconsistent_approval_state() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -701,7 +761,7 @@ fn coordinator_store_rejects_inconsistent_approval_state() {
 
 #[test]
 fn coordinator_store_recovers_abandoned_temp_without_publishing_it() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     store.put_proposed(&approved_plan(&plan())).unwrap();
@@ -720,7 +780,7 @@ fn coordinator_store_recovers_abandoned_temp_without_publishing_it() {
 
 #[test]
 fn coordinator_store_stale_transition_preserves_external_record() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -746,7 +806,7 @@ fn coordinator_store_stale_transition_preserves_external_record() {
 
 #[test]
 fn coordinator_store_superseded_approval_and_revoked_transition_fail_closed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let first = plan();
@@ -778,7 +838,7 @@ fn coordinator_store_superseded_approval_and_revoked_transition_fail_closed() {
 
 #[test]
 fn coordinator_store_rejects_superseded_progress_but_allows_cancellation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let first = plan();
@@ -822,7 +882,7 @@ fn coordinator_store_rejects_superseded_progress_but_allows_cancellation() {
 
 #[test]
 fn coordinator_store_rejects_expired_approval_progress_but_allows_expiry() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -857,7 +917,7 @@ fn coordinator_store_rejects_expired_approval_progress_but_allows_expiry() {
 
 #[test]
 fn coordinator_store_rejects_live_transition_after_revocation_generation_advances() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -884,7 +944,7 @@ fn coordinator_store_rejects_live_transition_after_revocation_generation_advance
 
 #[test]
 fn coordinator_store_recovery_waits_for_external_writer_lease() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let first =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let second =
@@ -921,7 +981,7 @@ fn coordinator_store_recovery_waits_for_external_writer_lease() {
 
 #[test]
 fn coordinator_store_revalidates_after_temp_sync_before_publication() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     let input = plan();
@@ -945,7 +1005,7 @@ fn coordinator_store_revalidates_after_temp_sync_before_publication() {
 
 #[test]
 fn coordinator_store_rejects_duplicate_plan_and_node_fields_without_mutation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = coordinator_root();
     let store =
         CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
     store.put_proposed(&approved_plan(&plan())).unwrap();
@@ -982,7 +1042,7 @@ fn coordinator_store_terminal_and_recovery_states_cannot_reactivate() {
         PlanStatus::Revoked,
         PlanStatus::RecoveryRequired,
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = coordinator_root();
         let store =
             CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
         let input = plan();
