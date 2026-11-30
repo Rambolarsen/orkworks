@@ -67,6 +67,7 @@ function deps(overrides: Partial<WorkspaceSessionControllerDeps> = {}): Workspac
     getBackendUrl: async () => "http://backend",
     setWorkspace: async (_baseUrl, path) => workspace(path),
     listSessions: async () => [],
+    negotiateTerminalColorMode: () => undefined,
     createSession: async (_baseUrl, _options) => session("created", "creating", "creating"),
     resumeSession: async (_baseUrl, id) => session(id),
     sessionAction: async () => {},
@@ -76,6 +77,52 @@ function deps(overrides: Partial<WorkspaceSessionControllerDeps> = {}): Workspac
     ...overrides,
   };
 }
+
+test("a concurrent resume cannot drop a create waiting for terminal color capability", async () => {
+  const capability = deferred<"light">();
+  const negotiationStarted = deferred<undefined>();
+  const options: Array<CreateSessionOptions | undefined> = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        negotiationStarted.resolve(undefined);
+        return capability.promise;
+      },
+      createSession: async (_url, launch) => {
+        options.push(launch);
+        return session("created");
+      },
+    }),
+  });
+  const creating = controller.createSession({ harnessId: "fixture" });
+  await negotiationStarted.promise;
+  const resuming = controller.resumeSession("other");
+  capability.resolve("light");
+  await Promise.all([creating, resuming]);
+  assert.deepEqual(options, [{ harnessId: "fixture", terminalColorMode: "light" }]);
+  controller.dispose();
+});
+
+test("a terminal color capability response cannot dispatch a create in a replacement workspace", async () => {
+  const capability = deferred<"light">();
+  const negotiationStarted = deferred<undefined>();
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        negotiationStarted.resolve(undefined);
+        return capability.promise;
+      },
+      createSession: async () => assert.fail("create used a stale workspace"),
+    }),
+  });
+  await controller.openWorkspace("/first");
+  const creating = controller.createSession({});
+  await negotiationStarted.promise;
+  await controller.openWorkspace("/second");
+  capability.resolve("light");
+  assert.equal(await creating, false);
+  controller.dispose();
+});
 
 test("the controller starts one polling loop only when explicitly enabled", async () => {
   const polling = scheduler();

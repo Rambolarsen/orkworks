@@ -2,6 +2,7 @@ import { sidecarSend, errorFromBody, type SidecarFetchImpl } from "./sidecarClie
 import { normalizeImageCreation } from "./sessionImages.ts";
 
 export interface ManagedWorktreeCreation {
+  terminalColorMode?: "light" | "dark";
   harnessId?: string;
   model?: string;
   reasoningEffort?: string;
@@ -53,7 +54,9 @@ export function normalizeManagedWorktreeCreation(value: unknown): ManagedWorktre
     initialImages = normalizedImages.initialImages;
   }
 
+  const { terminalColorMode } = input;
   return {
+    ...(terminalColorMode === "light" || terminalColorMode === "dark" ? { terminalColorMode } : {}),
     ...(input.harnessId !== undefined ? { harnessId: input.harnessId } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),

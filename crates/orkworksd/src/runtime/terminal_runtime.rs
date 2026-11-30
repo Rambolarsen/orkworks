@@ -1458,18 +1458,15 @@ async fn send_replay<S: TerminalSocket>(
     attachment: &crate::runtime::session_runtime::AttachmentClaim,
     deadline: tokio::time::Instant,
 ) -> SocketWriteOutcome {
-    let start_outcome = send_with_deadline(
-        ws,
-        Message::Text(
-            serde_json::json!({
-                "type": "replay-start",
-                "cursor": attachment.replay_from,
-            })
-            .to_string(),
-        ),
-        deadline,
-    )
-    .await;
+    let mut start_frame = serde_json::json!({
+        "type": "replay-start",
+        "cursor": attachment.replay_from,
+    });
+    if let Some(mode) = attachment.terminal_color_mode {
+        start_frame["terminalColorMode"] = serde_json::json!(mode);
+    }
+    let start_outcome =
+        send_with_deadline(ws, Message::Text(start_frame.to_string()), deadline).await;
     if start_outcome != SocketWriteOutcome::Sent {
         return start_outcome;
     }

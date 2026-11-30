@@ -1410,7 +1410,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: var(--terminal-padding);
   position: relative;
   isolation: isolate;
-  background: var(--term-bg);
+  background: var(--live-term-bg, var(--term-bg));
   border: 0;
   border-radius: 0;
 }
@@ -1430,7 +1430,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .terminal-output-gap:not(:empty) {
   padding: var(--space-1) var(--space-2);
-  color: var(--term-blue);
+  color: var(--live-term-blue, var(--term-blue));
   font-size: var(--text-sm);
 }
 

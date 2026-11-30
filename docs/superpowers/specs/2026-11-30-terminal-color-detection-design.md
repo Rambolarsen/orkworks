@@ -10,8 +10,9 @@ status: draft
 
 [Issue #2348](https://github.com/Rambolarsen/orkworks/issues/2348) follows the
 [appearance settings change](https://github.com/Rambolarsen/orkworks/pull/2350).
-This proposal needs owner review. The appearance change is the baseline for
-implementation and live qualification.
+The launch-hint delivery is accepted under
+[ADR 0127](../../adr/0127-runtime-terminal-launch-color.md). The OSC delivery
+and the first production qualification remain open.
 
 ## Evidence
 
@@ -38,7 +39,7 @@ allow retained output to arrive on both attachment and catch-up. A replay
 marker describes transport history. It cannot tell whether the process
 already received a reply.
 
-## Proposed first delivery
+## Launch-hint delivery
 
 Use a launch hint only for harness versions and platforms that demonstrate
 that they read it and render readable light output. Start with an empty

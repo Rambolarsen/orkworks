@@ -199,6 +199,18 @@ and installed macOS arm64 source establish this narrow contract, not installed
 end-to-end qualification. The plugin adapter does not expose the general
 client's pending-form API. See the [recovery contract](../superpowers/specs/2026-09-26-opencode-prompt-attention-design.md#native-pending-form-recovery-2045).
 
+### Terminal launch color hints
+
+[ADR 0127](../adr/0127-runtime-terminal-launch-color.md) defines an optional
+launch hint for a verified reader. A runtime that accepts it gets
+`COLORFGBG=0;15` for light or `15;0` for dark, and its first replay marker
+carries the same mode. Production qualification is empty. A Shell fixture
+exercises the transport. Production eligibility requires exact executable,
+version, platform, launcher, theme compatibility and live readability evidence.
+Other launches retain the inherited environment and the manual terminal
+appearance setting. The [color detection design](../superpowers/specs/2026-11-30-terminal-color-detection-design.md)
+records the qualification gates.
+
 ### Codex terminal status
 
 The sidecar reads live OSC 7501 frames for Codex sessions (ADR 0093). Once a
