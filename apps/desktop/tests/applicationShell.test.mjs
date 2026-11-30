@@ -1355,6 +1355,11 @@ if (process.versions.electron) {
         await activatePath(true);
         await waitFor('document.querySelector("[data-document-preview-content]")?.textContent.includes("Other session plan")');
         assert.deepEqual(await evaluate('fixture.planSelections.at(-1)'), ['other','specs/history.md']);
+        await evaluate('fixture.readsBeforeRepeat=fixture.reads.length;document.querySelector("[data-shell-terminal-focus]").focus()');
+        await waitFor('document.activeElement?.hasAttribute("data-shell-terminal-focus") || document.activeElement?.classList.contains("xterm-helper-textarea")');
+        await activatePath(true);
+        await waitFor('document.activeElement?.matches("[data-shell-region=inspector] [data-shell-page-heading]")');
+        assert.equal(await evaluate('fixture.reads.length'), await evaluate('fixture.readsBeforeRepeat'), 'reopening the same document keeps its bytes');
         win.webContents.setZoomFactor(2);
         await waitFor('document.querySelector("[data-shell-region=utility] [data-document-preview-content]")?.textContent.includes("Other session plan")');
         await evaluate('document.querySelector("[data-shell-region=utility] [data-shell-return]").click()');

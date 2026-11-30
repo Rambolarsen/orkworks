@@ -753,12 +753,30 @@ test("repeating a preview keeps its bytes while a new selection replaces it", as
 
   await f.controller.selectTerminalPlan(session.id, "specs/first.md");
   const first = f.controller.getSnapshot().preview.document;
+  const firstActivation = f.controller.getSnapshot().preview.activation;
   await f.controller.selectTerminalPlan(session.id, "specs/first.md");
   assert.equal(f.controller.getSnapshot().preview.document, first);
+  assert.ok(f.controller.getSnapshot().preview.activation > firstActivation, "reusing a preview requests safe heading focus");
   selected = "second";
   await f.controller.selectTerminalPlan(session.id, "specs/second.md");
   assert.equal(f.controller.getSnapshot().preview.document?.content, "# second");
   assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "terminal");
+});
+
+test("terminal preview activation supersedes a pending saved Review restoration", async () => {
+  const savedNavigation = deferred<WorkspaceNavigationView>();
+  const f = createControllerFixture({ getWorkspaceNavigation: () => savedNavigation.promise });
+  const session = makeSession();
+  const workspace = makeWorkspace();
+  f.controller.handleLifecycleTransition(1, "ready", workspace);
+  f.controller.handleOwnerActiveSession(session.id);
+  f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
+  await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
+  savedNavigation.resolve({ lastCentralSurface: "review", revision: 1, diagnostic: null });
+  await flushMicrotasks();
+  assert.equal(f.controller.getSnapshot().navigation.centralSurface.kind, "terminal");
+  assert.equal(f.controller.getSnapshot().navigation.inspector, "document");
+  assert.equal(f.controller.getSnapshot().review.document, null);
 });
 
 test("a rejected later link leaves an in-flight preview read intact", async () => {
@@ -978,6 +996,7 @@ test("preview hides bytes while disconnected and revalidates on reconnect", asyn
   await flushMicrotasks();
   await f.controller.selectTerminalPlan(session.id, "specs/plan.md");
   assert.equal(f.controller.getSnapshot().preview.document?.content, "# First");
+  const activation = f.controller.getSnapshot().preview.activation;
 
   f.controller.syncRuntime({ backendConnected: false, admissionEnabled: false, workspace, sessions: [session] });
   assert.equal(f.controller.getSnapshot().preview.document, null);
@@ -986,10 +1005,12 @@ test("preview hides bytes while disconnected and revalidates on reconnect", asyn
 
   f.controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace, sessions: [session] });
   assert.equal(f.controller.getSnapshot().preview.loading, true);
+  assert.equal(f.controller.getSnapshot().preview.activation, activation, "silent reload cannot request heading focus");
   pending.resolve("# Revalidated");
   await flushMicrotasks();
   assert.equal(f.controller.getSnapshot().preview.document?.content, "# Revalidated");
   assert.equal(f.controller.getSnapshot().preview.disconnected, false);
+  assert.equal(f.controller.getSnapshot().preview.activation, activation);
 });
 
 test("fenced disconnect clears preview bytes and reconnect does not reopen a closed panel", async () => {

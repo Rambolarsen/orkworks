@@ -629,6 +629,7 @@ export function createShellNavigationController(
   let previewLoading = false;
   let previewError: PreviewState["error"] = null;
   let previewRequest = 0;
+  let previewActivation = 0;
   let previewSelectionRequest = 0;
   let previewSelectionQueue: Promise<void> = Promise.resolve();
   let previewNeedsRevalidation = false;
@@ -697,7 +698,7 @@ export function createShellNavigationController(
         loading: currentPreview ? previewLoading || (previewNeedsRevalidation && runtime.backendConnected) : false,
         error: currentPreview ? previewError : null,
         disconnected: !!currentPreview && !runtime.backendConnected,
-        activation: previewRequest,
+        activation: previewActivation,
       },
       navigationDiagnostic,
       navigationRebuilding,
@@ -766,7 +767,8 @@ export function createShellNavigationController(
     if (disposed || !runtime.backendConnected || navigation.activeSessionId !== target.sessionId
       || navigation.workspaceGeneration !== target.generation) return;
     const token = ++previewRequest;
-    const intent = navigationIntent;
+    const intent = activate ? ++navigationIntent : navigationIntent;
+    if (activate) ++previewActivation;
     previewNeedsRevalidation = false;
     previewTarget = target;
     previewDocument = null;
@@ -1323,6 +1325,8 @@ export function createShellNavigationController(
           && !reviewLoading && !reviewError && navigation.centralSurface.kind !== "review") {
           const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
           const subject = resolveInspectorSubject("document", sessionId, workspaceKey);
+          ++navigationIntent;
+          ++previewActivation;
           if (subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation });
           emit();
           return;
