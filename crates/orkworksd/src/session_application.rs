@@ -1768,16 +1768,6 @@ impl SessionApplication {
         let label_epochs = self.state.peon.label_epochs.read().unwrap();
         let captured_label_epoch = label_epochs.get(session_id).copied().unwrap_or(0);
         let workspace_guard = self.state.workspace.lock().unwrap();
-        let Some(workspace) = workspace_guard.as_ref() else {
-            return Some(PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path: None,
-            });
-        };
-        let workspace_path = Some(workspace.path.clone());
-
         // The workspace lock is acquired before the sessions lock to match
         // the rest of the application layer. Validate the attempt and capture
         // while holding both locks so neither runtime replacement nor accepted
@@ -1795,6 +1785,16 @@ impl SessionApplication {
         }) {
             return None;
         }
+
+        let Some(workspace) = workspace_guard.as_ref() else {
+            return Some(PeonInferencePersistenceResult {
+                inference_persisted: false,
+                permanent_hold: false,
+                label_update: None,
+                workspace_path: None,
+            });
+        };
+        let workspace_path = Some(workspace.path.clone());
 
         if let Some(handle) = sessions_guard
             .get_mut(session_id)

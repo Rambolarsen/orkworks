@@ -2226,14 +2226,22 @@ mod tests {
 
     #[tokio::test]
     async fn superseded_output_leaves_peon_scheduling_intact() {
+        let _lease_guard = diagnostic_test_guard();
+        assert_superseded_output_preserves_scheduling(true).await;
+        assert_superseded_output_preserves_scheduling(false).await;
+    }
+
+    async fn assert_superseded_output_preserves_scheduling(workspace_open: bool) {
         use crate::runtime::observed_status::{mark_committed_input_working, CommittedInput};
         use std::time::Duration;
         use tokio::time::Instant;
 
-        let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let id = "superseded-output-scheduling";
         let mut state = output_session_fixture(dir.path(), id);
+        if !workspace_open {
+            *state.workspace.lock().unwrap() = None;
+        }
         let mutable = Arc::get_mut(&mut state).unwrap();
         mutable.peon.config.interval_secs = 1;
         mutable.providers = providers::ProviderManager::for_tests(
