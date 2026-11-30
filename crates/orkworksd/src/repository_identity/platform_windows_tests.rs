@@ -2,18 +2,21 @@
 //! behavior while the repository identity adapter stays unsupported on Windows.
 
 use super::super::MAX_NATIVE_PATH_BYTES;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::size_of_val;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{symlink_dir, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::null_mut;
 use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, VOLUME_NAME_DOS,
+    GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, VOLUME_NAME_DOS,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +34,12 @@ fn open_directory(path: &Path, extra_flags: u32) -> File {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | extra_flags)
         .open(path)
         .expect("open fixture directory");
-    assert!(file.metadata().unwrap().is_dir());
+    // A directory reparse point still carries the native directory attribute.
+    assert_ne!(
+        file.metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_DIRECTORY,
+        0,
+        "expected a native directory handle"
+    );
     file
 }
 
@@ -147,9 +155,6 @@ fn primary_and_linked_share_common_directory_but_clone_is_distinct() {
 #[test]
 #[ignore = "native evidence fixture requires a fixed local NTFS temporary directory"]
 fn case_alias_and_long_unicode_locator_reopen_exactly() {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-
     let root = tempfile::tempdir().unwrap();
     let mixed = root.path().join("MiXeD");
     fs::create_dir(&mixed).unwrap();
@@ -192,4 +197,73 @@ fn retained_handle_distinguishes_relocation_from_same_path_replacement() {
 
     drop(kept);
     root.close().unwrap();
+}
+
+fn assert_reparse_alias(create_alias: impl Fn(&Path, &str, &str)) {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("original");
+    fs::create_dir(&target).unwrap();
+    create_alias(root.path(), "alias", "original");
+
+    let retained = open_directory(&root.path().join("alias"), 0);
+    let original = inspect(&retained);
+    assert_eq!(original, observe(&target));
+
+    let canonical = PathBuf::from(OsString::from_wide(&original.locator));
+    let reopened = open_directory(&canonical, FILE_FLAG_OPEN_REPARSE_POINT);
+    assert_eq!(original, inspect(&reopened));
+    drop(reopened);
+
+    let relocated = root.path().join("relocated");
+    fs::rename(&target, &relocated).unwrap();
+    create_alias(root.path(), "original", "relocated");
+
+    let moved = inspect(&retained);
+    assert_eq!(original.file_id, moved.file_id);
+    assert_eq!(original.volume, moved.volume);
+    assert_ne!(original.locator, moved.locator);
+    assert_eq!(moved, observe(&relocated));
+    assert_eq!(moved, observe(&canonical));
+
+    let replacement = open_directory(&canonical, FILE_FLAG_OPEN_REPARSE_POINT);
+    assert_ne!(
+        replacement.metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
+        0,
+        "the canonical reopen must expose the reparse point"
+    );
+    let junction_or_symlink = inspect(&replacement);
+    assert_eq!(original.volume, junction_or_symlink.volume);
+    assert_ne!(original.file_id, junction_or_symlink.file_id);
+
+    drop((replacement, retained));
+    fs::remove_dir(&canonical).unwrap();
+    fs::remove_dir(root.path().join("alias")).unwrap();
+    root.close().unwrap();
+}
+
+#[test]
+#[ignore = "native evidence fixture requires a fixed local NTFS temporary directory"]
+fn junction_alias_resolves_but_a_replaced_canonical_path_exposes_the_junction() {
+    assert_reparse_alias(|root, link, target| {
+        // mklink is a cmd built-in. Only fixed fixture names enter the command;
+        // the actual scratch path is passed as the native process directory.
+        let output = Command::new("cmd.exe")
+            .current_dir(root)
+            .args(["/d", "/c", "mklink", "/j", link, target])
+            .output()
+            .expect("run the directory junction fixture");
+        assert!(
+            output.status.success(),
+            "create directory junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    });
+}
+
+#[test]
+#[ignore = "native evidence fixture requires local NTFS and permission to create symlinks"]
+fn symlink_alias_resolves_but_a_replaced_canonical_path_exposes_the_symlink() {
+    assert_reparse_alias(|root, link, target| {
+        symlink_dir(root.join(target), root.join(link)).expect("create directory symlink");
+    });
 }
