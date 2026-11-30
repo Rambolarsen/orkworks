@@ -53,13 +53,18 @@ export interface GroupedIntegrationStatus {
   status: IntegrationStatus;
 }
 
-function hasOutdatedHook(status: IntegrationStatus): boolean {
+function hasOwnedHookDriftReport(status: IntegrationStatus): boolean {
   return status.registration === "drifted"
     && status.ownership === "ork_works"
-    && status.diagnostics.length > 0
-    && status.diagnostics.every(({ code }) =>
-      INFORMATIONAL_DIAGNOSTIC_CODES.has(code) || OUTDATED_HOOK_DIAGNOSTIC_CODES.has(code),
-    );
+    && status.diagnostics.length > 0;
+}
+
+function firstActionableDiagnostic(status: IntegrationStatus) {
+  const drifted = status.registration === "drifted";
+  return status.diagnostics.find(({ code }) =>
+    !INFORMATIONAL_DIAGNOSTIC_CODES.has(code)
+      && !(drifted && OUTDATED_HOOK_DIAGNOSTIC_CODES.has(code)),
+  );
 }
 
 export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]) {
@@ -69,7 +74,7 @@ export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]
     const names = consumers.map(({ harnessName }) => harnessName).join(", ");
     const hook = `The OrkWorks hook for ${names}`;
     let text: string;
-    if (hasOutdatedHook(status)) {
+    if (hasOwnedHookDriftReport(status) && !firstActionableDiagnostic(status)) {
       text = `${hook} is outdated. OrkWorks may miss session attention updates.`;
     } else if (status.registration === "absent" && status.confirmation?.relativePaths.length) {
       text = `${hook} is missing.`;
@@ -167,7 +172,8 @@ export function deriveIntegrationDisplayState({
   }
 
   const current = status.status;
-  if (enabled && hasOutdatedHook(current)) {
+  const diagnostic = firstActionableDiagnostic(current);
+  if (enabled && !diagnostic && hasOwnedHookDriftReport(current)) {
     const description = "Enabled, but the installed OrkWorks hook is out of date.";
     return displayState(
       "needs-you",
@@ -177,11 +183,6 @@ export function deriveIntegrationDisplayState({
       "neutral",
     );
   }
-
-  const diagnostic = current.diagnostics.find((d) =>
-    !INFORMATIONAL_DIAGNOSTIC_CODES.has(d.code)
-      && !(current.registration === "drifted" && OUTDATED_HOOK_DIAGNOSTIC_CODES.has(d.code)),
-  );
 
   if (diagnostic) {
     return displayState(
