@@ -57,10 +57,11 @@ export function WorkspaceHistoryList({
     (pin ?? openOtherFolder.current)?.focus();
   }, [snapshot]);
 
-  if (!snapshot) return null;
-
+  const pinned = snapshot?.pinned ?? [];
+  const recent = snapshot?.recent ?? [];
+  const diagnostic = snapshot?.diagnostic;
   const labelCounts = new Map<string, number>();
-  for (const path of [...snapshot.pinned, ...snapshot.recent]) {
+  for (const path of [...pinned, ...recent]) {
     const label = workspaceLabel(path);
     labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
   }
@@ -112,26 +113,26 @@ export function WorkspaceHistoryList({
     );
   };
 
-  const isEmpty = snapshot.pinned.length === 0 && snapshot.recent.length === 0;
+  const isEmpty = snapshot !== null && pinned.length === 0 && recent.length === 0;
 
   return (
     <div ref={list} className="workspace-history-list">
-      {snapshot.diagnostic && (
-        <p role="alert" className="workspace-history-diagnostic">{snapshot.diagnostic.message}</p>
+      {diagnostic && (
+        <p role="alert" className="workspace-history-diagnostic">{diagnostic.message}</p>
       )}
-      {snapshot.pinned.length > 0 && (
+      {pinned.length > 0 && (
         <>
           <p className="workspace-history-section-label">{VOCAB.workspaceHistoryPinnedSection}</p>
-          <ul className="workspace-history-rows">{snapshot.pinned.map((path) => renderRow(path, true))}</ul>
+          <ul className="workspace-history-rows">{pinned.map((path) => renderRow(path, true))}</ul>
         </>
       )}
-      {snapshot.recent.length > 0 && (
+      {recent.length > 0 && (
         <>
           <p className="workspace-history-section-label">{VOCAB.workspaceHistoryRecentSection}</p>
-          <ul className="workspace-history-rows">{snapshot.recent.map((path) => renderRow(path, false))}</ul>
+          <ul className="workspace-history-rows">{recent.map((path) => renderRow(path, false))}</ul>
         </>
       )}
-      {isEmpty && !snapshot.diagnostic && (
+      {isEmpty && !diagnostic && (
         <p className="workspace-history-empty">{VOCAB.workspaceHistoryEmpty}</p>
       )}
       <button
