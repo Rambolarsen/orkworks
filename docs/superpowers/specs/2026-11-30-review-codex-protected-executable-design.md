@@ -328,6 +328,27 @@ account for this fixture. The Windows planning host cannot run it.
   create or modify accounts, run stock Codex, or use a public PR job to reach
   the named host.
 
+### Hosted Standard account follow-up
+
+The owner approved one eight-minute hosted macOS arm64 run using
+`sysadminctl`, with no retries.
+[Run 46416310559, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46416310559/job/141839769323)
+ran [the pinned fixture](https://github.com/Rambolarsen/orkworks/blob/708ebedd36785e1adca38f57c17e3e3b29af9baa/scripts/qualify-protected-codex-hosted-account.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5.
+
+The fixture progressed through account creation, account record validation,
+and its disabled secure token check. It stopped at the `sudo` policy check:
+the expected explicit denial was not confirmed. The fixture retained neither
+the policy command's exit status nor its response. The result leaves the
+worker's sudo access undetermined. The account removal check also failed to
+confirm cleanup. The runner was ephemeral.
+
+The worker did not start. The fixture did not create the protected
+installation or run the marker or seven mutation checks. Separate-account
+qualification remains open. The run allowance is spent and the temporary
+workflow and fixture were removed. A later proposal needs independently
+verified account policy and cleanup checks and separate approval.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
