@@ -112,6 +112,11 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   before running them, preventing a platform gate from producing an empty pass.
   The same Windows job runs the workspace update socket/native watcher tests,
   with required discovery of atomic-update and directory-recovery regressions.
+  The Windows documentation fixture job runs `pnpm docs:check` when the
+  offline validation files, their linked parent fixtures, or their CI and
+  toolchain inputs change. It checks Git checkout with `core.autocrlf=true`
+  and Python using the Windows locale encoding. The Linux documentation job
+  continues to build the site on every PR.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
   proof and SDK decoder tests on a macOS arm64 runner for Rust changes on PRs
