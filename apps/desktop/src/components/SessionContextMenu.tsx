@@ -82,9 +82,17 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
       event.preventDefault();
       const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
       if (!items.length) return;
+      if (event.key === "Home") {
+        items[0].focus();
+        return;
+      }
+      if (event.key === "End") {
+        items[items.length - 1].focus();
+        return;
+      }
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
-      items[next].focus();
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      items[(index + step + items.length) % items.length].focus();
     }}>
     {actions.map(({ action, label }) => {
       const Icon = actionIcons[action];

@@ -203,8 +203,16 @@ if (process.versions.electron) {
       assert.equal(await evaluate('fixture.selections.length'),0,'More does not select or acknowledge');
       assert.equal(await evaluate('document.activeElement.textContent'),'Archive');
       assert.deepEqual(await menuLabels(), ['Archive', 'Favorite', 'Delete…']);
-      await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true}))');
-      assert.equal(await evaluate('document.activeElement.textContent'),'Delete…');
+      for (const [key, label] of [
+        ['ArrowUp', 'Delete…'],
+        ['ArrowDown', 'Archive'],
+        ['ArrowDown', 'Favorite'],
+        ['Home', 'Archive'],
+        ['End', 'Delete…'],
+      ]) {
+        await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${javascriptLiteral(key)},bubbles:true}))`);
+        assert.equal(await evaluate('document.activeElement.textContent'), label, `${key} focuses ${label}`);
+      }
       await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
       await wait('document.activeElement.classList.contains("session-row-more")');
       await evaluate('fixture.pauseAction=true');
