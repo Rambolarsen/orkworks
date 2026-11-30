@@ -327,6 +327,22 @@ suggestion grounded in that work or the live issue board. Board-based suggestion
 follow the current priority and scope rules above; the suggestion is a handoff
 for a separate task, not authorization to begin it in the same session.
 
+### When GitHub CLI reports no required checks
+
+If `gh pr checks --required` reports no required checks, the required-check
+result is unverified. Record the current PR head SHA and base branch, then
+inspect the full check inventory for that head:
+
+```bash
+gh pr checks "$pr" --repo "$repo" --json name,bucket,state,workflow,link
+```
+
+Compare the inventory with the required contexts configured for the base
+branch. If a required check is absent, recheck on the normal monitoring
+cadence and record any missing context as unresolved. Repeat the inventory
+if the PR head changes. Apply the normal merge gate once every configured
+required check has an acceptable result for the current head.
+
 ### When an Actions log download is blocked
 
 GitHub can redirect Actions log downloads to a storage host. A sandbox denial
