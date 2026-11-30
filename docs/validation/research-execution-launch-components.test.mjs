@@ -182,6 +182,20 @@ for (const [name, mutate] of [
   });
 }
 
+for (const [phase, select] of [
+  ['spawn outcome', p => p.phase4SpawnRunning.outcome],
+  ['UI resume', p => p.ordinaryLifecycle.uiResume],
+]) {
+  for (const field of ['attachmentDigest', 'launchGeneration']) {
+    test(`${phase} rejects a session reference with the wrong ${field}`, () => {
+      const p = packet();
+      const {sessionAfter} = select(p);
+      sessionAfter.value.body.runtime[field] = '0'.repeat(64);
+      assert.throws(() => validateResearchExecutionLaunch(p), /session runtime attachment/);
+    });
+  }
+}
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;

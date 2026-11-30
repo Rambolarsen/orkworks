@@ -293,6 +293,11 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(rt1.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt1.value.body));
   assert(size({key: rt1.key, value: rt1.value}) <= 4096, '4 KiB runtime attachment wrapper cap');
   assert.equal(p4.outcome.sessionAfter.value.body.state, 'nonterminal');
+  same(
+    p4.outcome.sessionAfter.value.body.runtime,
+    {...rt1.key, attachmentDigest: rt1.value.digest},
+    'spawn session runtime attachment',
+  );
   assert.equal(p4.outcome.sessionAfter.value.body.producerRevision, '2');
   assert.equal(p4.outcome.launchAfter.value.body.phase, 'running');
   same(p4.outcome.launchAfter.value.body.spawnRuntime, p4.intent.launchAfter.value.body.spawnRuntime);
@@ -323,6 +328,11 @@ export function validateResearchExecutionLaunch(p) {
   assert.equal(rt2.value.digest, digest('orkworks.research-source-runtime-attachment.v1', rt2.value.body));
   assert.notEqual(rt2.key.launchGeneration, rt1.key.launchGeneration, 'UI resume gets a fresh launchGeneration');
   assert.equal(ol.uiResume.sessionAfter.value.body.state, 'nonterminal');
+  same(
+    ol.uiResume.sessionAfter.value.body.runtime,
+    {...rt2.key, attachmentDigest: rt2.value.digest},
+    'UI resume session runtime attachment',
+  );
   assert.equal(ol.uiResume.sessionAfter.value.body.producerRevision, '4');
   same(
     ol.uiResume.launchAfter.value.body.spawnRuntime,
