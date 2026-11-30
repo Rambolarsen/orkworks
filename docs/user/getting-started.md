@@ -17,7 +17,8 @@ The source desktop app starts in the workspace picker, even when history
 contains remembered workspaces. The picker shows pinned and recently opened
 workspaces, if any, and an **Open workspace** button for choosing a new folder.
 Click a remembered workspace to open it again. Workspaces with the same folder
-name show their full paths in both Pinned and Recent. This idle state does not
+name show their full paths in both Pinned and Recent. Choose **Open other
+folder…** while history loads or if it can’t be read. This idle state does not
 indicate a backend outage and does not offer backend recovery. If workspace
 history is corrupt, the picker reports it and preserves the original history
 file.

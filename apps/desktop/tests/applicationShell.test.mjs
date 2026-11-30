@@ -1058,6 +1058,11 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'app-skills-picker') {
         await waitFor('document.querySelector(".workspace-picker-screen")');
+        await waitFor('typeof fixture.finishWorkspaceHistory==="function"');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder:enabled")'),
+          true, 'startup browsing is available before history loads');
+        await evaluate('fixture.finishWorkspaceHistory({pinned:[],recent:["/tmp/test","/tmp/other"],diagnostic:null})');
+        await waitFor('document.querySelector(".workspace-picker-screen .workspace-history-row-open")');
         assert.equal(await evaluate('Array.from(document.querySelectorAll(".workspace-picker-screen button")).some(button => button.textContent.trim() === "Skills")'), false);
         assert.equal(await evaluate('!!document.querySelector(".workspace-picker-screen .workspace-history-other-folder")'), true);
         await win.setContentSize(900, 580);
@@ -3530,6 +3535,14 @@ if (process.versions.electron) {
           await evaluate('document.querySelector(".shell-navigation-menu summary").click();fixture.advanceWorkspace()');
           await waitFor('fixture.workspaceGeneration===2');
           assert.equal(await evaluate('document.querySelector(".shell-navigation-menu").open'),false,'programmatic workspace generation also dismisses menu');
+
+          await evaluate('window.orkworks.getWorkspaceHistory=async()=>{throw new Error("history read failed")};');
+          await evaluate('document.querySelector(".shell-navigation-menu summary").click(); document.querySelector(".titlebar-switch-button").click()');
+          await waitFor('fixture.workspaceHistoryError==="Couldn\'t load workspace history."');
+          assert.equal(await evaluate('!!document.querySelector(".workspace-history-empty")'), false, 'unreadable history is not reported as empty');
+          const folderOpens = await evaluate('fixture.workspaceFolderOpens');
+          await evaluate('document.querySelector(".workspace-history-other-folder").click()');
+          await waitFor(`fixture.workspaceFolderOpens===${folderOpens + 1}`);
         } else if (scenario === 'short-sidebar') {
           await win.setContentSize(1280,500);
           win.webContents.setZoomFactor(2);
@@ -4192,6 +4205,7 @@ if (process.versions.electron) {
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
           fixture.runtimeCount=()=>getLiveTerminalCount();
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
+          if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
           fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
           window.orkworks.inspectSessionApp=async(workspace,id,destination)=>{
             fixture.nativeInspections.push([workspace,id,destination]);
@@ -4565,7 +4579,7 @@ if (process.versions.electron) {
             return <ApplicationShell
               workspace={{
                 info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
-                control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={path=>{fixture.workspaceOpens++;fixture.openedWorkspacePath=path;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{}} onError={()=>{}}/></div>,
+                control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={path=>{fixture.workspaceOpens++;fixture.openedWorkspacePath=path;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{fixture.workspaceFolderOpens=(fixture.workspaceFolderOpens??0)+1}} onError={message=>{fixture.workspaceHistoryError=message}}/></div>,
                 generation,
                 isSwitching:false,
                 backendStatus,
