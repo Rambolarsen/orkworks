@@ -128,10 +128,14 @@ pub(super) const MARKER: &str = "orkworks:harness-integration:v2:codex";
 // merely mentions the marker (e.g. in an echo or comment) from being
 // misidentified as ours.
 pub(super) const MARKER_PREFIX: &str = "orkworks:harness-integration:";
-const MARKER_FLAGS: [&str; 2] = ["--marker '", "-Marker '"];
+const MARKER_FLAGS: [(&str, char); 3] = [
+    ("--marker '", '\''),
+    ("-Marker '", '\''),
+    ("-Marker \"", '"'),
+];
 
 pub(super) fn extract_marker(command: &str) -> Option<&str> {
-    for flag in MARKER_FLAGS {
+    for (flag, closing_quote) in MARKER_FLAGS {
         let Some(pos) = command.find(flag) else {
             continue;
         };
@@ -139,7 +143,7 @@ pub(super) fn extract_marker(command: &str) -> Option<&str> {
         if !rest.starts_with(MARKER_PREFIX) {
             continue;
         }
-        let end = rest.find('\'').unwrap_or(rest.len());
+        let end = rest.find(closing_quote).unwrap_or(rest.len());
         return Some(&rest[..end]);
     }
     None
