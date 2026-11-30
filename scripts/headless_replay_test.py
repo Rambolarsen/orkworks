@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -16,6 +17,13 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 CID = 'a' * 64
+COMMAND_PHASE_RECORD = re.compile(
+    r'\[command=(?:info|build|image|create|container|start|inspect|stop|kill|cp|rm|other) '
+    r'event=(?:admitted remaining_ms=-?[0-9]+\.[0-9]{3}'
+    r'|spawned pid=[0-9]+ elapsed_ms=[0-9]+\.[0-9]{3}'
+    r'|finished status=-?[0-9]+ elapsed_ms=[0-9]+\.[0-9]{3} '
+    r'remaining_ms=-?[0-9]+\.[0-9]{3})\]'
+)
 FAKE = r'''#!/usr/bin/env python3
 import io,json,os,pathlib,sys,tarfile,time
 args=sys.argv[1:]; mode=os.environ.get('FAKE_MODE','ok'); state=pathlib.Path(os.environ['FAKE_STATE'])
@@ -76,6 +84,17 @@ if cmd in ['stop','kill','rm'] and mode in ['unreachable','loses-access']:sys.ex
 '''
 
 
+def command_phase_evidence(log_paths):
+    records = []
+    for path in log_paths:
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        records.extend(line for line in lines if COMMAND_PHASE_RECORD.fullmatch(line))
+    return '\n'.join(records) or 'No command lifecycle records were available.'
+
+
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -110,6 +129,11 @@ class ReplayTests(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in (self.state/'calls').read_text().splitlines()] if (self.state/'calls').exists() else []
+
+    def assert_removed_with_phase_evidence(self):
+        if ['rm',CID] not in self.calls():
+            phases = command_phase_evidence([self.out/'run.log'])
+            self.fail('Expected exact CID removal.\n' + phases)
 
     def test_success_uses_fixed_isolation_and_cleans_exact_cid(self):
         self.assertEqual(self.run_fixture(),0)
@@ -210,7 +234,24 @@ class ReplayTests(unittest.TestCase):
     def test_create_timeout_uses_written_cid_for_cleanup(self):
         self.budgets['create']=0.5
         self.assertNotEqual(self.run_fixture('create-timeout'),0)
-        self.assertIn(['rm',CID],self.calls())
+        self.assert_removed_with_phase_evidence()
+
+    def test_create_timeout_failure_reports_command_phase(self):
+        (self.bin/'podman').write_text(
+            '#!/usr/bin/env python3\n'
+            'import sys\n'
+            'print("[command=private-phase-sentinel '
+            'event=admitted remaining_ms=1.000]", file=sys.stderr)\n'
+            'raise SystemExit(7)\n'
+        )
+        with self.assertRaises(AssertionError) as failure:
+            self.test_create_timeout_uses_written_cid_for_cleanup()
+        self.assertIn('private-phase-sentinel', (self.out/'run.log').read_text())
+        message = str(failure.exception)
+        self.assertIn('[command=info event=admitted', message)
+        self.assertIn('[command=info event=spawned', message)
+        self.assertIn('[command=info event=finished status=7', message)
+        self.assertNotIn('private-phase-sentinel', message)
 
     def test_test_failure_exports_evidence_and_removes_container(self):
         self.assertNotEqual(self.run_fixture('test-fail'),0)
@@ -240,7 +281,9 @@ class ReplayTests(unittest.TestCase):
         deadline=time.monotonic()+5
         while not (self.state/'started').exists() and time.monotonic()<deadline:
             time.sleep(.02)
-        self.assertTrue((self.state/'started').exists())
+        if not (self.state/'started').exists():
+            phases = command_phase_evidence(self.base.glob('orkworks-replay-*/run.log'))
+            self.fail('Timed out waiting for the fake engine start marker.\n' + phases)
         process.send_signal(signal.SIGTERM)
         stdout,stderr=process.communicate(timeout=5)
         self.assertNotEqual(process.returncode,0,stderr.decode())
@@ -289,7 +332,7 @@ class ReplayTests(unittest.TestCase):
                 (self.state/'calls').unlink(missing_ok=True)
                 self.assertNotEqual(self.run_fixture(mode),0)
                 self.assertFalse(any(c[0]=='start' for c in self.calls()))
-                self.assertIn(['rm',CID],self.calls())
+                self.assert_removed_with_phase_evidence()
                 self.assertNotIn('private-qualification-sentinel',(self.out/'run.log').read_text())
                 self.assertNotIn('private-qualification-sentinel',(self.out/'result.json').read_text())
 
