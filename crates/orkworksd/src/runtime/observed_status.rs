@@ -361,6 +361,7 @@ pub(crate) fn mirror_committed_attention(
     }
     match options.provenance {
         ProvenanceSync::Full => {
+            handle.info.summary.clone_from(&stored.summary);
             handle.info.provenance = stored.provenance.clone();
         }
         ProvenanceSync::AttentionOnly => {
@@ -1117,6 +1118,35 @@ mod tests {
         );
         assert!(handle.pending_work_signal.is_none());
         assert_eq!(handle.runtime.active_prompt_kind, None);
+    }
+
+    #[test]
+    fn full_provenance_mirror_keeps_summary_text_with_committed_provenance() {
+        let mut handle = live_handle("s-summary");
+        handle.info.summary = Some("Previous summary".into());
+        let mut stored = sample_meta("s-summary");
+
+        mirror_committed_attention(&mut handle, &stored, AttentionMirrorOptions::peon(false));
+        assert_eq!(handle.info.summary.as_deref(), Some("Updated summary"));
+        assert_eq!(
+            handle.info.provenance.summary_source.as_deref(),
+            Some("agent")
+        );
+        assert_eq!(handle.info.provenance.summary_confidence, Some(0.95));
+        assert_eq!(
+            handle.info.provenance.summary_observed_at.as_deref(),
+            Some("after-summary")
+        );
+
+        stored.summary = None;
+        stored.provenance.summary_source = None;
+        stored.provenance.summary_confidence = None;
+        stored.provenance.summary_observed_at = None;
+        mirror_committed_attention(&mut handle, &stored, AttentionMirrorOptions::peon(false));
+        assert!(handle.info.summary.is_none());
+        assert!(handle.info.provenance.summary_source.is_none());
+        assert!(handle.info.provenance.summary_confidence.is_none());
+        assert!(handle.info.provenance.summary_observed_at.is_none());
     }
 
     #[test]
