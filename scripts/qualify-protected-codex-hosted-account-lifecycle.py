@@ -1,0 +1,169 @@
+"""One hosted account-lifecycle qualification for ADR 0127."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+
+ACCOUNT = "orkworkscustodyfixture"
+SUDO = "/usr/bin/sudo"
+ARCHIVED_FIXTURE = (
+    "708ebedd36785e1adca38f57c17e3e3b29af9baa"
+    ":scripts/qualify-protected-codex-hosted-account.py"
+)
+FIXTURE_PATH = "scripts/qualify-protected-codex-hosted-account-lifecycle.py"
+
+
+def classify_policy(result, host):
+    if result.returncode != 0 or result.stderr:
+        return "unexpected"
+    if result.stdout == f"User {ACCOUNT} is not allowed to run sudo on {host}.\n":
+        return "denied"
+    if f"User {ACCOUNT} may run the following commands on {host}:" in result.stdout.splitlines():
+        return "privileges-present"
+    return "unexpected"
+
+
+def check_policy():
+    try:
+        result = subprocess.run(
+            [SUDO, "-n", "-u", "root", "--", "/usr/bin/env", "-i", "LC_ALL=C",
+             SUDO, "-n", "-l", "-U", ACCOUNT],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("sudo policy query did not complete") from None
+    verdict = classify_policy(result, platform.node().split(".")[0])
+    print(f"sudo_exit={result.returncode} sudo_policy={verdict}", flush=True)
+    if verdict != "denied":
+        raise RuntimeError("worker account sudo denial was not confirmed")
+
+
+def local_account_present():
+    try:
+        result = subprocess.run(
+            ["/usr/bin/dscl", ".", "-list", "/Users"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    names = result.stdout.splitlines()
+    if result.returncode != 0 or result.stderr or "root" not in names:
+        return None
+    return ACCOUNT in names
+
+
+def lookup_uid(uid):
+    try:
+        return pwd.getpwuid(uid)
+    except KeyError:
+        return None
+
+
+def remove_account(archived, home, uid):
+    record = archived["account"]()
+    if record is None or record.pw_uid != uid or Path(record.pw_dir) != home:
+        raise RuntimeError("fixture account identity changed")
+    result = archived["sysadminctl"]("-deleteUser", ACCOUNT)
+    directory = local_account_present()
+    posix_name_present = archived["account"]() is not None
+    posix_uid_present = lookup_uid(uid) is not None
+    home_present = os.path.lexists(home)
+    print(
+        f"delete_exit={result.returncode} local_record_present={directory} "
+        f"posix_name_present={posix_name_present} posix_uid_present={posix_uid_present} "
+        f"home_present={home_present}",
+        flush=True,
+    )
+    if result.returncode or directory is not False or any((
+        posix_name_present, posix_uid_present, home_present,
+    )):
+        raise RuntimeError("fixture account removal was not confirmed")
+
+
+def read_git_object(repo, spec):
+    return subprocess.check_output(
+        ["/usr/bin/git", "--no-replace-objects", "show", spec],
+        cwd=repo, stdin=subprocess.DEVNULL, timeout=10,
+    )
+
+
+def qualify(commit):
+    if (
+        platform.system() != "Darwin"
+        or platform.machine() != "arm64"
+        or not platform.mac_ver()[0].startswith("15.")
+        or os.getuid() != os.geteuid()
+        or os.geteuid() == 0
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("GITHUB_REPOSITORY") != "Rambolarsen/orkworks"
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+    ):
+        raise RuntimeError("requires the approved first-attempt hosted macOS 15 arm64 runner")
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise RuntimeError("requires the full approved fixture commit")
+    script_path = Path(__file__).resolve()
+    repo = script_path.parent.parent
+    script = script_path.read_bytes()
+    if script != read_git_object(repo, f"{commit}:{FIXTURE_PATH}"):
+        raise RuntimeError("running fixture does not match the approved commit")
+    print(f"fixture_commit={commit} fixture_sha256={hashlib.sha256(script).hexdigest()}", flush=True)
+    for command in (["/usr/bin/sw_vers"], ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"]):
+        subprocess.run(command, stdin=subprocess.DEVNULL, check=True, timeout=10)
+
+    with ExitStack() as scratch:
+        folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-account-", dir="/private/tmp"))
+        scratch.callback(shutil.rmtree, folder)
+        worker_script = folder / "account_worker.py"
+        worker_script.write_bytes(read_git_object(repo, ARCHIVED_FIXTURE))
+        worker_script.chmod(0o644)
+        folder.chmod(0o755)
+        archived = runpy.run_path(str(worker_script))
+        if local_account_present() is not False or archived["account"]() is not None:
+            raise RuntimeError("fixture account absence was not confirmed before provisioning")
+        archived["check_sysadminctl"]()
+        home = folder / "standard-account-home"
+
+        def keep_scratch():
+            scratch.pop_all()
+            print("account cleanup unconfirmed; retained fixture scratch", flush=True)
+
+        try:
+            uid = archived["provision_account"](home)
+        except (Exception, KeyboardInterrupt):
+            keep_scratch()
+            raise
+        try:
+            check_policy()
+        except (Exception, KeyboardInterrupt):
+            # The worker has not started, so the owned account can be removed.
+            try:
+                remove_account(archived, home, uid)
+            except (Exception, KeyboardInterrupt):
+                keep_scratch()
+                raise
+            raise
+        try:
+            archived["run_worker"](folder, worker_script, "--preflight", str(uid))
+            remove_account(archived, home, uid)
+        except (Exception, KeyboardInterrupt):
+            keep_scratch()
+            raise
+
+    print("PASS Standard account preflight and confirmed removal", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--commit", required=True, help="full approved fixture commit")
+    qualify(parser.parse_args().commit)

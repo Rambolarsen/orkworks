@@ -365,6 +365,21 @@ to determine whether this explains its result. A future hosted fixture can
 record the status and a fixed denial, privileges, or unexpected classification
 without retaining raw policy output.
 
+### Proposed hosted account lifecycle check
+
+Use one separately approved first-attempt hosted macOS 15 arm64 job, at most
+eight minutes with no retries. Pin the reviewed commit and the archived
+account-creation procedure. The candidate lives at
+`scripts/qualify-protected-codex-hosted-account-lifecycle.py`. The job
+creates one temporary Standard account, confirms secure token absence and
+the exact sudo policy denial, and runs the account identity and writable-home
+control. It then attempts removal once and checks the local directory,
+account name, UID and scratch home. Retain exit status and coarse results.
+An unconfirmed worker or removal result stops the experiment and retains
+scratch until the ephemeral runner is disposed. This run covers account
+setup and removal only. The protected marker and mutation checks require
+a later independently approved run.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
