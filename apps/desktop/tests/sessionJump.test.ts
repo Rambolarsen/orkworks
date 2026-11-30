@@ -25,6 +25,15 @@ test("recent order is pruned to current candidates and query matches title branc
 });
 
 
+test("all query terms must match the same session across any searchable fields", () => {
+  const visible = filterSessionsForList(sessions, "all");
+  const ids = (query: string) => jumpCandidates(visible, query, ["b", "a"]).map(session => session.id);
+  assert.deepEqual(ids("  TREE\t  FIX/SECOND\nbeT  "), ["b"]);
+  assert.deepEqual(ids("alpha second-tree"), []);
+  assert.deepEqual(ids("alpha missing"), []);
+  assert.deepEqual(ids(" \t "), ["b", "a"]);
+});
+
 test("worktree name search accepts Windows paths", () => {
   const windows = [{ id: "win", label: "Windows session", worktreeBinding: { root: "C:\\work\\WinTree" } }] as never;
   assert.deepEqual(jumpCandidates(windows, "wintree", []).map(s => s.id), ["win"]);
