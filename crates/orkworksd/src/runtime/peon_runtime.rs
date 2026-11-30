@@ -1143,10 +1143,12 @@ where
                     if !post_context.is_current() {
                         return;
                     }
+                    let Some(capture) = output_boundary.as_ref() else {
+                        return;
+                    };
                     let active_work_hook = {
                         let sessions = post_context.state().sessions.lock().unwrap();
                         sessions.get(&id).and_then(|handle| {
-                            let capture = output_boundary.as_ref()?;
                             (capture.is_current(
                                 handle.runtime.input_generation,
                                 handle.runtime.min_peon_output_revision,
@@ -1194,6 +1196,7 @@ where
                         crate::session_application::SessionApplication::new(state_clone.clone())
                             .persist_peon_observation(
                                 &post_context,
+                                capture,
                                 inference.as_ref(),
                                 provider_result.observation.as_ref(),
                                 history_summary.as_deref(),
@@ -2010,12 +2013,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn output_label_update_cannot_restore_a_topic_after_reset() {
-        let _lease_guard = diagnostic_test_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(dir.path());
-        let session_id = "output-label-reset";
+    fn test_output_capture(runtime_identity: &RuntimeIdentity) -> PeonOutputCaptureIdentity {
+        PeonOutputCaptureIdentity {
+            input_generation: 0,
+            min_revision: 0,
+            first_revision: 1,
+            last_revision: 2,
+            runtime_instance_id: runtime_identity.runtime_instance_id.clone(),
+            run_generation: runtime_identity.run_generation,
+        }
+    }
+
+    fn output_attempt_fixture(
+        path: &std::path::Path,
+        session_id: &str,
+    ) -> (Arc<AppState>, AttemptContext) {
+        let state = crate::test_support::test_app_state_with_workspace(path);
         let runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
         let runtime_identity = runtime.identity();
         let (kill_tx, _) = tokio::sync::watch::channel(false);
@@ -2025,7 +2038,7 @@ mod tests {
                 info: test_session_info(
                     session_id,
                     "Old topic",
-                    dir.path().display().to_string(),
+                    path.display().to_string(),
                     "running",
                     "now",
                 ),
@@ -2050,7 +2063,7 @@ mod tests {
             .write_session(&crate::test_support::test_session_metadata(
                 session_id,
                 "Old topic",
-                dir.path().display().to_string(),
+                path.display().to_string(),
                 "running",
                 "now",
                 "now",
@@ -2067,10 +2080,132 @@ mod tests {
             .begin_attempt(session_id, runtime_identity)
             .expect("output attempt should start");
         let context = attempt_context(state.clone(), session_id, &attempt);
+        (state, context)
+    }
+
+    #[test]
+    fn peon_summary_requires_output_captured_after_committed_input() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let session_id = "peon-summary-input-fence";
+        let (state, context) = output_attempt_fixture(dir.path(), session_id);
+        let runtime_identity = context.attempt().runtime_identity.clone();
+        let capture = test_output_capture(&runtime_identity);
+        let view = context.view();
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let handle = &sessions[session_id];
+            assert!(capture.is_current(
+                handle.runtime.input_generation,
+                handle.runtime.min_peon_output_revision,
+                &handle.runtime.identity(),
+            ));
+        }
+
+        crate::runtime::observed_status::mark_committed_input_working(
+            &state,
+            session_id,
+            crate::runtime::observed_status::CommittedInput {
+                output_boundary: Some(capture.last_revision),
+                line_completed: true,
+                printable_keystroke: false,
+                mouse_button_event: false,
+            },
+        );
+        let fresh_capture = {
+            let sessions = state.sessions.lock().unwrap();
+            let handle = &sessions[session_id];
+            assert!(view.is_current_with_session(handle));
+            assert_eq!(handle.runtime.committed_input_sequence, 1);
+            assert!(!capture.is_current(
+                handle.runtime.input_generation,
+                handle.runtime.min_peon_output_revision,
+                &handle.runtime.identity(),
+            ));
+            PeonOutputCaptureIdentity {
+                input_generation: handle.runtime.input_generation,
+                min_revision: handle.runtime.min_peon_output_revision,
+                first_revision: 3,
+                last_revision: 4,
+                ..capture.clone()
+            }
+        };
+
+        let application = crate::session_application::SessionApplication::new(state.clone());
+        let inference = peon::parse_inference(r#"{"status":"working","confidence":0.85}"#);
+        let stored_summary = || {
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(session_id)
+                .unwrap()
+                .summary
+        };
+        let stale = application.persist_peon_observation(
+            &view,
+            &capture,
+            inference.as_ref(),
+            None,
+            Some("Pre-input output"),
+            "2026-11-30T10:00:00Z",
+        );
+        assert!(!stale.inference_persisted);
+        assert_eq!(stored_summary(), None);
+        assert!(state.sessions.lock().unwrap()[session_id]
+            .info
+            .summary
+            .is_none());
+        assert!(application.get_summary_log(session_id).is_empty());
+
+        drop(context);
+        state
+            .peon
+            .in_flight
+            .write()
+            .unwrap()
+            .insert(session_id.into());
+        let fresh_attempt = state
+            .peon
+            .begin_attempt(session_id, runtime_identity)
+            .expect("fresh output attempt should start");
+        let fresh_context = attempt_context(state.clone(), session_id, &fresh_attempt);
+        let fresh = application.persist_peon_observation(
+            &fresh_context.view(),
+            &fresh_capture,
+            inference.as_ref(),
+            None,
+            Some("Post-input output"),
+            "2026-11-30T10:00:01Z",
+        );
+        assert!(fresh.inference_persisted);
+        assert_eq!(stored_summary().as_deref(), Some("Post-input output"));
+        assert_eq!(
+            state.sessions.lock().unwrap()[session_id]
+                .info
+                .summary
+                .as_deref(),
+            Some("Post-input output")
+        );
+        let history = application.get_summary_log(session_id);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].summary, "Post-input output");
+    }
+
+    #[test]
+    fn output_label_update_cannot_restore_a_topic_after_reset() {
+        let _lease_guard = diagnostic_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let session_id = "output-label-reset";
+        let (state, context) = output_attempt_fixture(dir.path(), session_id);
         let inference = peon::parse_inference(r#"{"status":"working","confidence":0.85}"#);
         let persistence = crate::session_application::SessionApplication::new(state.clone())
             .persist_peon_observation(
                 &context.view(),
+                &test_output_capture(&context.attempt().runtime_identity),
                 inference.as_ref(),
                 None,
                 Some("Old inferred topic"),
@@ -2624,6 +2759,7 @@ mod tests {
         let inference = peon::parse_inference(r#"{"status":"blocked","confidence":0.9}"#);
         let persisted = application.persist_peon_observation(
             &context_view,
+            &test_output_capture(&runtime_identity),
             inference.as_ref(),
             None,
             Some("cancelled attempt summary"),
@@ -2876,6 +3012,7 @@ mod tests {
             !application
                 .persist_peon_observation(
                     &old_context.view(),
+                    &test_output_capture(&new_attempt.runtime_identity),
                     result.inference.as_ref(),
                     None,
                     None,
