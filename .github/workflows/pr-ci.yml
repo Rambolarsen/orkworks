@@ -196,8 +196,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: docs
       - run: node --test docs/.vitepress/*.test.mjs scripts/docs-audit-scope.test.mjs
-      - name: Test offline Copilot loopback rehearsal
-        run: node --test docs/validation/copilot-plan-review-loopback.test.mjs
+      - name: Test offline Copilot loopback rehearsal and preflight
+        run: >-
+          node --test docs/validation/copilot-plan-review-loopback.test.mjs
+          docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
       - name: Test compile-only qualification workflow contract
         run: node --test scripts/qualification/pair-sqlite-compile-evidence.test.mjs
       - name: Test passive session CPU diagnostics
