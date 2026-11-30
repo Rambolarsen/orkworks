@@ -130,9 +130,14 @@ export function validateResearchExecutionLaunch(p) {
   same(ae.grantLabels, {grantState: 'active', grantSource: 'supplied-fresh-volatile', serialized: false});
 
   const re = ae.reapproval;
-  assert.equal(re.runBefore.state, 'awaiting_resume_approval');
-  assert.equal(re.runBefore.resumeTarget, 'executing');
-  assert.equal(re.runAfter.value.body.state, 'executing');
+  const originalRunVersion = ae.runAfter.value.body.runVersion;
+  same(re.runBefore, {
+    ...re.runAfter.value.body, runVersion: originalRunVersion,
+    state: 'awaiting_resume_approval', resumeTarget: 'executing',
+  }, 'retained reapproval prestate must preserve the same run, plan, and input');
+  assert.equal(re.runAfter.value.body.runVersion, originalRunVersion + 1, 'reapproval advances the run version once');
+  assert.equal(re.runAfter.value.body.pendingPlan, null, 'same-plan reapproval carries no pending plan');
+  validateExecutingGates(re.runAfter, 'same-plan reapproval');
   assert.equal(re.runAfter.value.body.pauseReason, null, 'reapproval clears pauseReason');
   assert.equal(re.runAfter.value.body.resumeTarget, null, 'reapproval clears resumeTarget');
   assert.equal(re.planAfter.value.body.status, 'active', 'reapproval restores active plan status');
@@ -343,6 +348,7 @@ export function validateResearchExecutionLaunch(p) {
     ordinarySchemaVersion: 2,
   });
   exact(p3.ordinaryMember, 'schemaVersion assignmentIdentity attachmentId assignmentSourceDigest preparationCommit');
+  assert.equal(p3.ordinaryMember.schemaVersion, 1, 'ordinary preparation linkage version');
   same(p3.ordinaryMember.assignmentIdentity, idP, 'ordinary member frozen assignment');
   assert.equal(p3.ordinaryMember.attachmentId, attachBody.attachmentId, 'ordinary member attachment');
   assert.equal(p3.ordinaryMember.assignmentSourceDigest, expectedAssignDigest);

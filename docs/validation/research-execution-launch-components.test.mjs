@@ -566,6 +566,27 @@ for (const [name, select] of [
   });
 }
 
+test('ordinary preparation rejects a shared unsupported linkage version', () => {
+  const p = packet();
+  const {ordinaryMember, ordinaryLineage} = p.phase3AttachmentPreparation;
+  ordinaryMember.schemaVersion = ordinaryLineage.linkage.schemaVersion = 9;
+  assert.throws(() => validateResearchExecutionLaunch(p), /ordinary preparation linkage version/);
+});
+
+for (const [name, mutate] of [
+  ['current input', run => { run.currentInput.inputDigest = '0'.repeat(64); }],
+  ['current plan', run => { run.currentPlan.planId = 'foreign-plan'; }],
+  ['run identity', run => { run.parentSessionId = 'parent-9'; }],
+  ['run version', run => { run.runVersion++; }],
+  ['retained blocker', run => { run.blockers.push({kind: 'source-changed'}); }],
+]) {
+  test(`same-plan reapproval rejects a mismatched prestate ${name}`, () => {
+    const p = packet();
+    mutate(p.approvalExecuting.reapproval.runBefore);
+    assert.throws(() => validateResearchExecutionLaunch(p), /retained reapproval prestate/);
+  });
+}
+
 test('width validator enforces 1 MiB ordinary joint-job ceiling and 4 KiB runtime cap', () => {
   const p = packet();
   const rt = p.phase4SpawnRunning.outcome.runtimeRow;
