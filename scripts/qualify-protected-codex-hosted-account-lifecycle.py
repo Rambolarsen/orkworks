@@ -12,11 +12,13 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 ACCOUNT = "orkworkscustodyfixture"
 SUDO = "/usr/bin/sudo"
 STAFF_GID = 20
+REMOVAL_OBSERVATION_SECONDS = (0, 5, 15, 30, 60, 120)
 ARCHIVED_FIXTURE = (
     "708ebedd36785e1adca38f57c17e3e3b29af9baa"
     ":scripts/qualify-protected-codex-hosted-account.py"
@@ -79,20 +81,28 @@ def remove_account(archived, home, uid):
     if record is None or record.pw_uid != uid or Path(record.pw_dir) != home:
         raise RuntimeError("fixture account identity changed")
     result = archived["sysadminctl"]("-deleteUser", ACCOUNT)
-    directory = local_account_present()
-    posix_name_present = archived["account"]() is not None
-    posix_uid_present = lookup_uid(uid) is not None
-    home_present = os.path.lexists(home)
-    print(
-        f"delete_exit={result.returncode} local_record_present={directory} "
-        f"posix_name_present={posix_name_present} posix_uid_present={posix_uid_present} "
-        f"home_present={home_present}",
-        flush=True,
-    )
-    if result.returncode or directory is not False or any((
-        posix_name_present, posix_uid_present, home_present,
-    )):
-        raise RuntimeError("fixture account removal was not confirmed")
+    started = time.monotonic()
+    print(f"delete_exit={result.returncode}", flush=True)
+    for offset in REMOVAL_OBSERVATION_SECONDS:
+        wait = started + offset - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        directory = local_account_present()
+        posix_name_present = archived["account"]() is not None
+        posix_uid_present = lookup_uid(uid) is not None
+        home_present = os.path.lexists(home)
+        print(
+            f"removal_elapsed_s={time.monotonic() - started:.1f} "
+            f"local_record_present={directory} posix_name_present={posix_name_present} "
+            f"posix_uid_present={posix_uid_present} home_present={home_present}",
+            flush=True,
+        )
+        # Observe only the specific disagreement seen after successful deletion.
+        if result.returncode or directory is not False or home_present:
+            break
+        if not posix_name_present and not posix_uid_present:
+            return
+    raise RuntimeError("fixture account removal was not confirmed")
 
 
 def read_git_object(repo, spec):

@@ -437,10 +437,22 @@ account removal unconfirmed and do not establish whether the disagreement
 would clear. The fixture retained its own scratch and the hosted job failed.
 No protected executable was installed. The temporary workflow was retired.
 
-A further account-only proposal can distinguish a transient lookup result
-from persistent disagreement by observing the same removal checks over a
-bounded interval after one deletion. It needs separate approval and keeps
-the write and cleanup gates closed while any result is unresolved.
+### Proposed hosted removal observation
+
+Use one separately approved hosted macOS 15 arm64 account-only job with the
+same eight-minute limit and zero retries. Keep the worker and its deadline
+unchanged. After the single deletion, sample the local directory, POSIX
+name and UID lookups, and account home immediately. If deletion succeeded,
+the local directory and home show absence, and POSIX still resolves the
+name or UID, sample those same read-only checks again. Schedule at most
+six observations at 0, 5, 15, 30, 60, and 120 seconds after the deletion
+returns. Record the elapsed time and coarse presence values.
+
+Finish successfully as soon as all four checks show absence. Stop with
+cleanup unconfirmed on deletion failure, a present or indeterminate local
+record, a remaining home, or disagreement at the final sample. Each
+observation uses read-only lookups. This fixture continues to cover
+account qualification only.
 
 ## Corrected stock probe attempt
 
