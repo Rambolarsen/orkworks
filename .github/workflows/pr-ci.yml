@@ -157,6 +157,17 @@ jobs:
         shell: pwsh
         run: ./scripts/qualification/pair-sqlite-compile-evidence.test.ps1
 
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version-file: .nvmrc
+      - name: Test repository verifier prerequisites and ordering on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          node --test scripts/verify-repo.test.mjs
+          bash scripts/verify-repo.test.sh
+
   native-session-app-windows:
     needs: changes
     if: needs.changes.outputs.native_session_app_changed == 'true'
