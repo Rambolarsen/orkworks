@@ -480,6 +480,16 @@ if (process.versions.electron) {
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
+        await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
+        const query = async value => evaluate(`(() => { const input = document.activeElement;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
+        await query("release-worktree");
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1');
+        assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Branch: feature\/shared-name/);
+        assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Worktree: release-worktree/);
+        await query("");
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===2');
         await key('ArrowDown');
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
         assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
