@@ -21,7 +21,6 @@ interface ActiveAlert {
 
 interface ActiveAutoArchiveAlert {
   scope: string;
-  key: string;
   close: () => void;
 }
 
@@ -59,32 +58,30 @@ export function useSessionAttentionAlerts(options: Options): void {
   }, []);
 
   useLayoutEffect(() => {
+    const notificationScope = desktopEnabled ? scope : null;
     const currentWarningKeys = new Set<string>();
-    if (scope !== null && desktopEnabled) {
+    if (notificationScope !== null) {
       for (const session of sessions) {
-        if (session.sessionState !== "active" || session.favorited === true) continue;
         const key = autoArchiveWarningKey(session);
         if (key) currentWarningKeys.add(key);
       }
     }
     for (const [key, alert] of activeAutoArchive.current) {
-      if (desktopEnabled && scope !== null && alert.scope === scope && currentWarningKeys.has(key)) continue;
+      if (alert.scope === notificationScope && currentWarningKeys.has(key)) continue;
       activeAutoArchive.current.delete(key);
       alert.close();
     }
-    if (!desktopEnabled || scope === null) {
-      if (scope === null) autoArchiveState.current = null;
-      return;
-    }
-    const { state, toNotify } = collectNewAutoArchiveWarnings(autoArchiveState.current, scope, sessions);
+    if (scope === null) autoArchiveState.current = null;
+    if (notificationScope === null) return;
+
+    const { state, toNotify } = collectNewAutoArchiveWarnings(autoArchiveState.current, notificationScope, sessions);
     autoArchiveState.current = state;
     for (const session of toNotify) {
       const key = autoArchiveWarningKey(session);
       if (!key) continue;
       const notificationId = crypto.randomUUID();
       const alert: ActiveAutoArchiveAlert = {
-        scope,
-        key,
+        scope: notificationScope,
         close: () => {
           void window.orkworks.closeSessionAttentionNotification(notificationId).catch(() => {});
         },
