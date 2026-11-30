@@ -311,7 +311,7 @@ as Standard through [macOS Users & Groups](https://support.apple.com/guide/mac-h
 Select the host and review the exact fixture before approving a new run.
 The hosted runner image used for the previous run has no verified standard
 account for this fixture. The Windows planning host cannot run it.
-The [fixture candidate](../../../scripts/qualify-protected-codex-standard-account.py)
+The [fixture candidate](https://github.com/Rambolarsen/orkworks/blob/805dd03957e36dd6f8cec6d421750e9a8a021b86/scripts/qualify-protected-codex-standard-account.py)
 requires the exact host name, the existing Standard account's short name,
 and the full approved fixture commit. It compares the running script with
 that commit and records both the commit and file digest.
