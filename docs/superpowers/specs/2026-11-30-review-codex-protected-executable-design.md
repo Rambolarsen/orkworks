@@ -249,3 +249,35 @@ credentials, model calls, or normal Codex session. Run no retries. The job
 would establish only stock probe output for this digest. Functional isolation,
 selected-model evidence, SessionStart context, and the Stage 3 runner join
 remain separate qualification work. The fixture allowance awaits review.
+
+## One-time stock probe attempt
+
+The owner approved one attempt for asset `785021284` and its exact oversized
+executable digest. The [macOS fixture](https://github.com/Rambolarsen/orkworks/actions/runs/46376054777/job/141703713392)
+ran once at `64dfbb8ea872f696cc9feefa88b384355751ea0a` on macOS 15.8.2
+(24H232) arm64 with SDK 15.5. Both pinned SHA-256 values matched. The
+unelevated verifier checked the protected boot Data volume and hashed the
+304,630,320-byte retained executable in 202 ms. The approved size allowance
+applied only to this fixture.
+
+The job stopped at `developer-id-assessment:1` and removed the protected
+fixture installation. Gatekeeper and both Codex probes were never reached.
+The fixture retained the exit category and no signing stderr.
+
+Offline inspection of the exact archive found a non-ad-hoc CodeDirectory
+with OpenAI Team ID `2DC432GLL2` and an embedded CMS certificate identifying
+OpenAI OpCo, LLC. Embedded certificate metadata alone cannot verify
+signature integrity, trust, revocation or notarization.
+
+The [fixture source](https://github.com/Rambolarsen/orkworks/blob/64dfbb8ea872f696cc9feefa88b384355751ea0a/scripts/qualify-stock-codex-fixture.py)
+passed literal requirement text to `codesign -R` without Apple's required
+leading equals character. This is a fixture invocation error. The run does
+not establish whether the correctly invoked Developer ID check would pass.
+[Apple's requirement documentation](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
+shows the literal form. Any separately approved attempt must pass the same
+complete requirement as an argument beginning with `=anchor apple generic`,
+retain bounded failure categories, and still require Gatekeeper acceptance
+before either probe.
+
+The single attempt is spent and its temporary workflow has been removed.
+There is no successful stock probe or Stage 3 join evidence from this run.
