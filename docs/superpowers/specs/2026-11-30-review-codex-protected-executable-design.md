@@ -159,7 +159,7 @@ dormant Rust runner is built. This design sets no production availability.
 ## Native protected installation fixture
 
 The owner approved the layout and bounded fixture on 2026-11-30. The
-[one-time GitHub Actions job](https://github.com/Rambolarsen/orkworks/actions/runs/46371201335/job/141688178167)
+[recorded GitHub Actions job](https://github.com/Rambolarsen/orkworks/actions/runs/46371201335/job/141688178167)
 ran on macOS 15.8.2 (24H232), arm64, SDK 15.5. The
 [fixture source](https://github.com/Rambolarsen/orkworks/blob/741f5dc9486a239721795352921d07b2947464ae/scripts/qualify-protected-codex-fixture.py)
 was checked out at `741f5dc9486a239721795352921d07b2947464ae`.
@@ -168,7 +168,9 @@ The fixture saw APFS and `/Library` on the boot Data volume
 
 - Two locally built marker executables ran at their own protected digest
   paths. The first retained the same identity and still ran after publishing
-  the second. The probe process was unelevated (effective UID 501).
+  the second. The probes and mutation attempts ran with effective UID 501.
+  That runner account belonged to the admin group and used passwordless
+  `sudo` for provisioning and cleanup.
 - Seven unelevated changes were denied: opening the executable for writing,
   changing its mode or ACL, renaming or deleting it, and renaming either
   its version directory or the managed root.
@@ -177,10 +179,17 @@ The fixture saw APFS and `/Library` on the boot Data volume
   script wrapper, and a different Mach-O binary under the original digest.
   The job confirmed cleanup of the owned installation.
 
-This is one native result for the protected directory and marker boundary on
-the stated platform. The fixture used a single trusted provisioner and did
-not exercise concurrent administrator publication, a disallowed mounted
-volume, or the maximum file size. The stock Codex release and probe context,
-production source ownership, bounded version/help runner and the five Stage 3
-capture/status passes remain open. The temporary workflow was removed after
-the run. The fixture source stays available at the pinned commit.
+This run establishes the observed permission denials for operations performed
+without elevation on the stated platform. The check with a separate fixture
+account that lacks administrator and `sudo` access remains open. Any later
+native run needs its own authorization. The fixture used a single trusted
+provisioner. Concurrent administrator publication, a disallowed mounted volume,
+and the maximum file size remain untested. The stock Codex release and probe
+context, production source ownership, bounded version/help runner, and the
+five Stage 3 capture/status passes remain open.
+
+GitHub recorded one run, at attempt 1. The temporary workflow's attempt guard
+applied to reruns of a single workflow run. A new matching push could have
+started another run while the workflow was present. The workflow was removed
+after the recorded run. The fixture source stays available at the pinned
+commit.

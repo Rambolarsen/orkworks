@@ -33,7 +33,11 @@ instead of the unresolved descriptor launch or suspended-image checks below.
 Use the [protected installation design](../specs/2026-11-30-review-codex-protected-executable-design.md)
 for the replacement native step. The rest of this plan still governs the
 dormant probe and capture joins after the installation proof. The first native
-fixture passed against marker binaries in the [recorded native run](../specs/2026-11-30-review-codex-protected-executable-design.md#native-protected-installation-fixture). Stock Codex and the remaining Stage 4A joins are separate.
+fixture exercised marker binaries and recorded filesystem denials without
+elevation. The separate account check is still open. See the
+[recorded native run](../specs/2026-11-30-review-codex-protected-executable-design.md#native-protected-installation-fixture)
+for the findings and limits. Stock Codex and the remaining Stage 4A joins
+are separate.
 
 Keep this operation private to the Rust sidecar and callable only by controlled
 qualification fixtures in this slice. Production routes, UI, startup, manual
