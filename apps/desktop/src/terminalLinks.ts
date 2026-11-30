@@ -113,9 +113,9 @@ function firstLogicalLineRow(terminal: Terminal, y: number): number {
   return start;
 }
 
-function logicalLine(terminal: Terminal, y: number): Array<{ y: number; line: IBufferLine; text: string; skip: number }> {
+function logicalLine(terminal: Terminal, y: number) {
   const start = firstLogicalLineRow(terminal, y);
-  const lines = [];
+  const lines: Array<{ y: number; line: IBufferLine; text: string; skip: number }> = [];
   let stripIndent = false;
   for (let current = start; current - start < MAX_LOGICAL_LINE_ROWS; current += 1) {
     const line = terminal.buffer.active.getLine(current - 1);
