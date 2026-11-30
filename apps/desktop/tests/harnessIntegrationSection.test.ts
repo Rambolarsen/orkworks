@@ -119,23 +119,26 @@ for (const diagnosticCode of ["owned_fragment_drifted", "reporter_asset_drifted"
   });
 }
 
-test("deriveIntegrationDisplayState keeps actionable diagnostics ahead of outdated-hook status", () => {
+test("the Settings row and workspace notice agree when drift has actionable diagnostics", () => {
+  const group = workspaceGroup({
+    registration: "drifted",
+    diagnostics: [
+      { code: "reporter_asset_drifted", message: "Installed hook differs from current version." },
+      { code: "needs_repair", message: "The hook needs repair." },
+      { code: "needs_trust", message: "The hook needs approval." },
+    ],
+  });
   const display = deriveIntegrationDisplayState({
     harnessName: "Codex",
     enabled: true,
-    status: integrationStatus({
-      registration: "drifted",
-      diagnostics: [
-        { code: "reporter_asset_drifted", message: "Installed hook differs from current version." },
-        { code: "needs_repair", message: "The hook needs repair." },
-      ],
-    }),
+    status: { ok: true, status: group.status },
   });
 
   assert.equal(display.appearance, "needs-you");
   assert.equal(display.label, "action required");
   assert.equal(display.glyph, "warning");
-  assert.match(display.description, /needs repair/i);
+  assert.equal(display.description, "The hook needs repair.");
+  assert.deepEqual(workspaceHookNotices([group]), []);
 });
 
 test("deriveIntegrationDisplayState returns needs-you for enabled but absent integrations", () => {
@@ -361,7 +364,10 @@ test("workspace hook notice names the enabled consumers of an outdated hook", ()
   const group = workspaceGroup({
     registration: "drifted",
     activation: "needs_trust",
-    diagnostics: [{ code: "reporter_asset_drifted", message: "Outdated" }],
+    diagnostics: [
+      { code: "no_native_session_id", message: "No native session ID" },
+      { code: "reporter_asset_drifted", message: "Outdated" },
+    ],
   });
   group.consumers.push({ harnessId: "codex-local", harnessName: "Local Codex" });
   assert.deepEqual(workspaceHookNotices([group]), [
