@@ -105,6 +105,11 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-shell-settings]")');
         await evaluate('document.querySelector("[data-shell-settings]").focus();document.activeElement.click()');
         await waitFor(inSettings);
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
+          'Jump to Session cannot open over Settings');
+        assert.equal(await evaluate(inSettings), true);
         const settingsHeading = await evaluate('(() => { const r = document.querySelector("#settings-title").getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()');
         win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...settingsHeading});
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
@@ -212,7 +217,12 @@ if (process.versions.electron) {
         await evaluate('fixture.menu({action:"focus",panelId:"recommendations"})');
         await waitFor('document.querySelector(".recommendation-fix")');
         await evaluate('document.querySelector(".recommendation-fix").click()');
-        await waitFor('document.querySelector("#fix-with-ai-prompt")');
+        await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector(".session-jump-dialog")'), false,
+          'Jump to Session cannot open over the fix confirmation');
+        assert.equal(await evaluate('document.activeElement.id'), 'fix-with-ai-prompt');
         await evaluate('document.querySelector("[data-session-id=other] .session-row-select").click()');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.selected === "true"');
         await evaluate('document.querySelector("[role=dialog] .new-session-confirm").click()');
@@ -512,6 +522,9 @@ if (process.versions.electron) {
         await waitFor(`document.querySelector(${JSON.stringify(opener)})`);
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus()`);
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions',
+          'background focus requests cannot escape the picker');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
         await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
         const query = async value => evaluate(`(() => { const input = document.activeElement;
@@ -527,6 +540,12 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
         assert.equal(await evaluate('fixture.selections || 0'), 0, 'highlighting does not select');
         await key('Escape');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("data-shell-command")'), 'jump-to-session');
+        await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
+        await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
+        win.webContents.sendInputEvent({ type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 });
+        win.webContents.sendInputEvent({ type: 'mouseUp', x: 5, y: 5, button: 'left', clickCount: 1 });
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('document.activeElement?.getAttribute("data-shell-command")'), 'jump-to-session');
         await evaluate('document.querySelector("[data-session-id=other]").click()');
@@ -579,6 +598,7 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("#session-jump-coding .session-jump-title").click()');
         await waitFor('fixture.activeSessionId==="coding" && !document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 4, 'clicking a result opens its exact session');
+        await waitFor('document.activeElement?.matches("[data-shell-terminal-focus], .xterm-helper-textarea")');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
         await evaluate('fixture.advanceWorkspace()');

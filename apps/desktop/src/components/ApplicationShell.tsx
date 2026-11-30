@@ -226,6 +226,7 @@ export default function ApplicationShell(props: Props) {
       rememberJumpSelection(jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [], sessions.activeId, sessions.items));
   }, [jumpWorkspaceKey, sessions.activeId, workspaceGeneration]);
   const openJump = () => {
+    if (document.querySelector('dialog:modal, [role="dialog"][aria-modal="true"]')) return;
     const focused = document.activeElement;
     jumpInvokerRef.current = focused instanceof HTMLElement && focused !== document.body
       ? focused : rootRef.current?.querySelector<HTMLElement>('[data-shell-command="jump-to-session"]') ?? rootRef.current;
