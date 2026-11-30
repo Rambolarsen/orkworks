@@ -62,14 +62,20 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
           const status = sessionAttentionStatus(session);
           const statusLabel = attentionRowLabel(status, liveAttentionReason(session, status))
             || (session.sessionState === "archived" ? "Archived" : "Closed");
-          return <li key={session.id} id={`session-jump-${session.id}`} role="option"
-          aria-selected={highlighted?.id === session.id}>
-          <button type="button" onMouseEnter={() => setHighlightedId(session.id)} onClick={() => onPick(session.id)}>
-            <span className="session-jump-title">{session.label}</span>
-            <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
-            {location && <span className="session-jump-meta session-jump-location">{location}</span>}
-          </button>
-        </li>;
+          return (
+            <li
+              key={session.id}
+              id={`session-jump-${session.id}`}
+              role="option"
+              aria-selected={highlighted?.id === session.id}
+              onMouseEnter={() => setHighlightedId(session.id)}
+              onClick={() => onPick(session.id)}
+            >
+              <span className="session-jump-title">{session.label}</span>
+              <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
+              {location && <span className="session-jump-meta session-jump-location">{location}</span>}
+            </li>
+          );
         })}
       </ul>
       {candidates.length === 0 && <p className="session-jump-empty">No matching sessions.</p>}
