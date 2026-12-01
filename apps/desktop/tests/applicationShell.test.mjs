@@ -1390,6 +1390,22 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-session-app-vscode]").click()');
         await waitFor('fixture.nativeOpened.length===1');
         assert.deepEqual(await evaluate('fixture.nativeOpened'), [['/real/test','coding','vscode']]);
+        await waitFor('!document.querySelector(".session-app-popover")');
+
+        const inspectionsBeforeBinding = await evaluate('fixture.nativeInspections.length');
+        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/first-worktree"}})');
+        await waitFor(`fixture.nativeInspections.length === ${inspectionsBeforeBinding + 2}`);
+        const warmedBinding = await evaluate('fixture.nativeInspections.length');
+        await evaluate('fixture.setSessionState({cwd:"",enrichment:{state:"pending",checkedAt:null}})');
+        await evaluate('new Promise(resolve => setTimeout(resolve, 400))');
+        const pendingInspections = await evaluate('fixture.nativeInspections.length');
+        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/first-worktree"},enrichment:{state:"unavailable",checkedAt:null}})');
+        await evaluate('new Promise(resolve => setTimeout(resolve, 400))');
+        assert.equal(pendingInspections, warmedBinding, 'a pending location keeps the warm checks');
+        assert.equal(await evaluate('fixture.nativeInspections.length'), warmedBinding, 'restoring the same location keeps the warm checks');
+        await evaluate('fixture.setSessionState({cwd:"/tmp/available-vscode",worktreeBinding:{root:"/tmp/second-worktree"}})');
+        await waitFor(`fixture.nativeInspections.length === ${warmedBinding + 2}`);
+
         await evaluate('fixture.nativeOpened=[];document.querySelector("[data-session-app-trigger]").click()');
         await waitFor('document.querySelector("[data-session-app-open]")');
         await evaluate('fixture.nativeInspectionFailure=true;fixture.setSessionState({cwd:"/tmp/failed-inspection"})');
