@@ -256,6 +256,36 @@ measured capacity cannot cover those allocations.
 [GitHub runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
 · [Windows Server storage requirements](https://learn.microsoft.com/windows-server/get-started/hardware-requirements)
 
+#### Observed host-only readiness
+
+A fresh [Ubuntu 24.04 x64 diagnostic job](https://github.com/Rambolarsen/orkworks/actions/runs/46742401723/job/142982803349)
+used runner image `20261122.23.1` and kernel `7.0.0-1018-aws`. Runner
+scratch and `/mnt` shared the root filesystem, which had 94,472,241,152
+bytes free after tool installation. The job allocated a 16 MiB scratch
+file to confirm write access. It retained the runner's tool caches.
+
+The default account in the [initial job](https://github.com/Rambolarsen/orkworks/actions/runs/46741523561/job/142979683793)
+could not open `/dev/kvm` (`root:kvm`, mode `0660`). In the successful
+job, the probe ran as the original non-root UID with `kvm` as its
+effective group and no new privileges. It returned KVM API `12`, user
+memory capability `1`, and in-kernel interrupt controller capability
+`1`. The probe used host queries only. [KVM API](https://docs.kernel.org/virt/kvm/api.html#kvm-get-api-version)
+
+| Observed file | Package version | SHA-256 |
+| --- | --- | --- |
+| `qemu-system-x86_64` | `1:8.2.2+ds-0ubuntu1.18` | `8a35ccba41582fc6c38b9df85fc9e35fa1d42f414d2d7d8090ee9b2f5e7c0854` |
+| `OVMF_CODE_4M.secboot.fd` | `2024.02-2ubuntu0.10` | `1286f2a3217d09b374d05951355d7a561c8bacecd74845c8a1fbb71a48c0de8d` |
+| `OVMF_VARS_4M.fd` | `2024.02-2ubuntu0.10` | `5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e` |
+| `OVMF_VARS_4M.ms.fd` | `2024.02-2ubuntu0.10` | `a9b2b13aba3d4629593913471af7545bd8eef1d414f33cab4c86fff7d5bc09b9` |
+
+The observed QEMU build advertised KVM and listed `q35` aliases for both
+`pc-q35-noble` and `pc-q35-8.2`. Pin the full machine name and the chosen
+OVMF variables template in the reviewed profile before approving a device
+inventory. The capacity and fingerprints describe the sampled runner.
+Recheck them on the job selected for provisioning or qualification.
+
+#### Qualification evidence
+
 The qualification controller would start one guest with the merged
 `-nic none` profile and retain the original QEMU process and private QMP
 connection. Use a fresh scratch copy of the pinned disk and firmware
@@ -280,10 +310,10 @@ boot observations, and the teardown result. The qualification allowance
 would be one boot, ten minutes through the receipt, and 60 seconds for
 teardown, with no reruns.
 
-**Disposition — Investigate.** The ISO bytes and source image are pinned,
-and the KVM precedent is available. The exact provisioning profile,
-installed image, independently reviewed device inventory, and measured
-host capacity are still pending. Dependencies **4** and uncertainty **4**
+**Disposition — Investigate.** The ISO bytes and source image are pinned.
+A host-only run measured runner capacity, KVM access, and toolchain
+fingerprints. The exact provisioning profile, installed image, reviewed
+device inventory, and capacity recheck on the selected runner remain pending. Dependencies **4** and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
 private scratch with a bounded process owner. Review the separate offline
