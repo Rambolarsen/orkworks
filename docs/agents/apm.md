@@ -172,6 +172,7 @@ Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/s
 | `adding-harness` | Checklist for adding or changing a harness adapter |
 | `working-on-recommendation` | Resolves a Taskmaster recommendation, scopes the work, and reports verified completion |
 | `reviewing-plans` | Delivery complexity assessment and scope, simplicity, clarity, and verification checks before plan handoff |
+| `reviewing-maintainability` | On-demand diff review for needless indirection, complexity, dependencies, and recurring fixes |
 | `troubleshooting-github-connectivity` | Separates stale RTK output, network failures, and GitHub authentication errors |
 | `clean-ddd-hexagonal` | Clean Architecture + DDD + Hexagonal patterns, language-agnostic |
 | `surfacing-blind-spots` | Planning checkpoint, end-of-session self-critique, and quality-improvement audit for investigated quality risks |
