@@ -624,7 +624,7 @@ impl Drop for PendingPtyWrite {
 pub(crate) struct AttachmentClaim {
     pub(crate) runtime_identity: RuntimeIdentity,
     pub(crate) generation: u64,
-    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
+    pub(crate) terminal_color: Option<super::terminal_color::TerminalColorBinding>,
     pub(crate) replay_from: u64,
     pub(crate) replay_to: u64,
     pub(crate) replay_chunks: Vec<(u64, Vec<u8>)>,
@@ -837,7 +837,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     diagnostic_cleanup: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) terminal_status_active: bool,
-    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
+    pub(crate) terminal_color: Option<super::terminal_color::TerminalColorBinding>,
     pub(crate) terminal_status_profile: Option<super::terminal_status::Profile>,
     pub(crate) terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
@@ -1048,7 +1048,7 @@ impl SessionRuntime {
                 managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
-                terminal_color_mode: None,
+                terminal_color: None,
                 terminal_status_profile: None,
                 terminal_status_request: None,
                 #[cfg(test)]
@@ -1120,7 +1120,7 @@ impl SessionRuntime {
             managed_worktree_root: None,
             attention_owner: super::observed_status::AttentionOwner::default(),
             terminal_status_active: false,
-            terminal_color_mode: None,
+            terminal_color: None,
             terminal_status_profile: None,
             terminal_status_request: None,
             #[cfg(test)]
@@ -1485,16 +1485,39 @@ fn reassemble_peon_records(
     output
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AttachmentRefusal {
+    Unavailable,
+    IncompatibleColorReply,
+}
+
+#[cfg(test)]
 pub(crate) fn claim_attachment(state: &Arc<AppState>, id: &str) -> Option<AttachmentClaim> {
+    claim_renderer_attachment(state, id, false).ok()
+}
+
+pub(crate) fn claim_renderer_attachment(
+    state: &Arc<AppState>,
+    id: &str,
+    supports_managed_color_replies: bool,
+) -> Result<AttachmentClaim, AttachmentRefusal> {
     let mut sessions = state.sessions.lock().unwrap();
-    let handle = sessions.get_mut(id)?;
+    let handle = sessions.get_mut(id).ok_or(AttachmentRefusal::Unavailable)?;
+    if !supports_managed_color_replies
+        && handle
+            .runtime
+            .terminal_color
+            .is_some_and(|color| color.reply_palette.is_some())
+    {
+        return Err(AttachmentRefusal::IncompatibleColorReply);
+    }
     let status = handle.info.status.as_str();
     let lifecycle_phase = handle.info.lifecycle_phase.as_str();
     if matches!(status, "killed" | "ended" | "error")
         || matches!(lifecycle_phase, "ending" | "ended")
         || handle.runtime.attached_generation.is_some()
     {
-        return None;
+        return Err(AttachmentRefusal::Unavailable);
     }
     handle.runtime.attachment_generation += 1;
     let generation = handle.runtime.attachment_generation;
@@ -1504,10 +1527,10 @@ pub(crate) fn claim_attachment(state: &Arc<AppState>, id: &str) -> Option<Attach
     let replay_from = handle.runtime.replay.start_cursor();
     let replay_to = handle.runtime.replay.next_cursor();
     let replay_chunks = handle.runtime.replay.snapshot();
-    Some(AttachmentClaim {
+    Ok(AttachmentClaim {
         runtime_identity: handle.runtime.identity(),
         generation,
-        terminal_color_mode: handle.runtime.terminal_color_mode,
+        terminal_color: handle.runtime.terminal_color,
         replay_from,
         replay_to,
         replay_chunks,
@@ -1992,7 +2015,7 @@ pub(crate) async fn handle_runtime_exit(
             return false;
         };
         handle.runtime.attached_generation = None;
-        handle.runtime.terminal_color_mode = None;
+        handle.runtime.terminal_color = None;
         handle.terminal_attached = false;
         // ADR 0065: no further rows can arrive once the runtime exits, so a
         // held full-width row must join the logical buffer view before the
@@ -2748,7 +2771,7 @@ fn start_session_runtime_inner(
             instruction_fixture: handle.runtime.instruction_fixture.clone(),
             worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
             managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
-            terminal_color_mode: handle.runtime.terminal_color_mode,
+            terminal_color_mode: handle.runtime.terminal_color.map(|color| color.mode),
             terminal_status_request: handle.runtime.terminal_status_request.clone(),
             #[cfg(test)]
             terminal_status_fixture: handle.runtime.terminal_status_fixture,

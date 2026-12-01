@@ -4,12 +4,12 @@ use crate::{metadata, AppState};
 use axum::{
     extract::{
         ws::{Message, WebSocketUpgrade},
-        Path, State,
+        Path, Query, State,
     },
     response::IntoResponse,
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 #[derive(Serialize)]
@@ -134,9 +134,16 @@ pub(crate) async fn get_session_workflow_observations(
     Json(WorkflowObservationsResponse { observations })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TerminalAttachmentQuery {
+    terminal_color_reply_version: Option<String>,
+}
+
 pub(crate) async fn session_terminal_handler(
     ws: WebSocketUpgrade,
     Path(id): Path<String>,
+    Query(query): Query<TerminalAttachmentQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     // Every branch must select the offered subprotocol: a browser fails the
@@ -159,7 +166,15 @@ pub(crate) async fn session_terminal_handler(
                 let _ = ws.close().await;
             })
         }
-        Some(_) => ws.on_upgrade(move |ws| handle_session_terminal(ws, id, state)),
+        Some(_) => {
+            let supports_managed_color_replies =
+                query.terminal_color_reply_version.is_some_and(|version| {
+                    version == super::terminal_color::REPLY_PROTOCOL_VERSION.to_string()
+                });
+            ws.on_upgrade(move |ws| {
+                handle_session_terminal(ws, id, state, supports_managed_color_replies)
+            })
+        }
     }
 }
 

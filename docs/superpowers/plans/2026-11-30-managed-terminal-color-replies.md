@@ -83,6 +83,17 @@ alternate-buffer wheel fix.
    protocol fixtures in both compatibility directions. Compare the exact
    foreground/background bytes used by Rust with the pinned renderer palette
    so a future palette edit cannot silently make the two owners disagree.
+   Use `terminalColorReplyVersion: 1` in the authenticated harness capability
+   response and launch/resume body. Send `terminalColorReplyVersion=1` on the
+   authenticated terminal WebSocket URL. Check it under the attachment lock
+   before claiming the runtime. Prepend the bound mode and
+   `terminalColorReplyPalette: "phosphor-v1"` to the replay frame. Keep that
+   palette for the lifetime of the renderer attachment, including application
+   appearance changes. Unknown managed identities and output before
+   `replay-start` refuse the stream. Existing sidecars already send that
+   marker before output. The
+   exact existing Unix Shell fixture exercises negotiation before the writer
+   lands. Production command qualification stays empty.
 3. **Recognize original live queries.** Add a bounded scanner beside
    `crates/orkworksd/src/runtime/terminal_color.rs` and feed it only from the
    original `DriverEvent::Output` path in `session_runtime.rs`, before the
@@ -113,22 +124,21 @@ alternate-buffer wheel fix.
 
 ## Plan review
 
-**Disposition: Investigate before execution.** The pinned renderer has no
-verified public per-report suppression API, and the sidecar's PTY abstraction
-has not yet proved the required line-discipline check on the selected Unix
-platform. Resolve both with the bounded first-unit fixtures and review the
-dependency choice before product code changes. The remaining units trace to
-ADR 0128's ownership, compatibility, color-certainty and replay gates; the
-separate harness matrix stays under #2348.
+**Disposition: Ready for negotiation.** The native Electron fixture proves
+per-report suppression in the pinned renderer. A macOS PTY experiment read
+the child line discipline from the master and distinguished canonical echo
+from immediate raw input. That evidence supports inspection. The bounded
+write and the child changing discipline before dispatch still require their
+own verification before end-to-end replies.
 
 | Risk dimension | Rating and reason |
 | --- | --- |
 | Dependencies | 4 — xterm, renderer and sidecar must agree before spawn and attach. |
 | Blast radius | 4 — terminal parser and writer paths serve every session, though eligibility starts test-only. |
 | State changes | 2 — mode, palette certainty and reply ownership live only with one runtime. |
-| Reversibility | Unknown — a pinned dependency patch has not been selected or rollback-tested. |
-| Uncertainty | 5 — exact suppression and native line-discipline inspection remain unproved. |
+| Reversibility | 3 — downgrade legacy pairs by omitting the capability. A retained managed runtime requires a compatible renderer until it exits. |
+| Uncertainty | 4 — suppression and line-discipline inspection have native evidence. The bounded writer and end-to-end fixture remain open. |
 
-No aggregate score is assigned while reversibility is unknown. The first
-implementation PR must resolve the two investigation gates and rerun this
-review only if its scope, interfaces or acceptance checks change materially.
+The negotiation review covers both version directions, retained-runtime
+refusal before attachment, and the bound palette. The remaining units trace
+to ADR 0128's writer, color-certainty and replay gates.

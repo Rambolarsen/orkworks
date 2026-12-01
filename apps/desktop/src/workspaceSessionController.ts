@@ -415,10 +415,10 @@ export function createWorkspaceSessionController(
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
-      const terminalColorMode = colorModeRequest && await colorModeRequest;
+      const terminalColor = colorModeRequest && await colorModeRequest;
       // A newer create supersedes this request. Unrelated row actions only fence its receipt.
       if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
-      const launchOptions = terminalColorMode ? { ...optionsForCreate, terminalColorMode } : optionsForCreate;
+      const launchOptions = terminalColor ? { ...optionsForCreate, ...terminalColor } : optionsForCreate;
       const created = await deps.createSession(baseUrl, launchOptions);
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       // A list started while creation was pending may not include this record.
@@ -467,10 +467,10 @@ export function createWorkspaceSessionController(
       // Workspace replacement clears the reservation even if admission stays open.
       if (!ownsResume()) return;
       const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
-      const terminalColorMode = colorModeRequest && await colorModeRequest;
+      const terminalColor = colorModeRequest && await colorModeRequest;
       if (!ownsResume()) return;
-      const resumed = await (terminalColorMode
-        ? deps.resumeSession(baseUrl, id, strategy, terminalColorMode)
+      const resumed = await (terminalColor
+        ? deps.resumeSession(baseUrl, id, strategy, terminalColor)
         : deps.resumeSession(baseUrl, id, strategy));
       if (!ownsResume()) return;
       // Reads begun during resume can still carry the previous runtime.

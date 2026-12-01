@@ -50,6 +50,7 @@ export interface HarnessListResponse {
   documentRevision: string | null;
   harnesses: HarnessConfigEntry[];
   terminalColorHintVersion?: number;
+  terminalColorReplyVersion?: number;
 }
 
 export type HarnessEditorMode = "create" | "custom" | "override";
@@ -566,8 +567,12 @@ function findDuplicateJsonKey(text: string): { key: string; offset: number } | n
   return value();
 }
 
-export interface CreateSessionOptions {
-  terminalColorMode?: ResolvedTheme;
+export interface TerminalColorLaunchOptions {
+  terminalColorMode: ResolvedTheme;
+  terminalColorReplyVersion?: 1;
+}
+
+export interface CreateSessionOptions extends Partial<TerminalColorLaunchOptions> {
   reasoningEffort?: string;
   initialImages?: Array<{name: string; mimeType: string; dataBase64: string}>;
   imageWorkspacePath?: string;

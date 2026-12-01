@@ -1462,8 +1462,11 @@ async fn send_replay<S: TerminalSocket>(
         "type": "replay-start",
         "cursor": attachment.replay_from,
     });
-    if let Some(mode) = attachment.terminal_color_mode {
-        start_frame["terminalColorMode"] = serde_json::json!(mode);
+    if let Some(color) = attachment.terminal_color {
+        start_frame["terminalColorMode"] = serde_json::json!(color.mode);
+        if let Some(palette) = color.reply_palette {
+            start_frame["terminalColorReplyPalette"] = serde_json::json!(palette);
+        }
     }
     let start_outcome =
         send_with_deadline(ws, Message::Text(start_frame.to_string()), deadline).await;
@@ -1524,26 +1527,54 @@ async fn send_output_recovery<S: TerminalSocket>(
     SocketWriteOutcome::Sent
 }
 
-pub(crate) async fn handle_session_terminal(ws: WebSocket, id: String, state: Arc<AppState>) {
-    handle_session_terminal_with_timeout(ws, id, state, TERMINAL_WS_WRITE_TIMEOUT).await;
+pub(crate) async fn handle_session_terminal(
+    ws: WebSocket,
+    id: String,
+    state: Arc<AppState>,
+    supports_managed_color_replies: bool,
+) {
+    handle_session_terminal_socket(
+        ws,
+        id,
+        state,
+        TERMINAL_WS_WRITE_TIMEOUT,
+        supports_managed_color_replies,
+    )
+    .await;
 }
 
+#[cfg(test)]
 async fn handle_session_terminal_with_timeout<S: TerminalSocket>(
-    mut ws: S,
+    ws: S,
     id: String,
     state: Arc<AppState>,
     write_timeout: Duration,
 ) {
-    let attachment = match crate::runtime::session_runtime::claim_attachment(&state, &id) {
-        Some(claim) => claim,
-        None => {
+    handle_session_terminal_socket(ws, id, state, write_timeout, false).await;
+}
+
+async fn handle_session_terminal_socket<S: TerminalSocket>(
+    mut ws: S,
+    id: String,
+    state: Arc<AppState>,
+    write_timeout: Duration,
+    supports_managed_color_replies: bool,
+) {
+    use super::session_runtime::{claim_renderer_attachment, AttachmentRefusal};
+    let attachment = match claim_renderer_attachment(&state, &id, supports_managed_color_replies) {
+        Ok(claim) => claim,
+        Err(refusal) => {
+            let reason = match refusal {
+                AttachmentRefusal::Unavailable => "already-attached",
+                AttachmentRefusal::IncompatibleColorReply => "terminal-color-reply-version",
+            };
             tracing::warn!(session_id = %id, "rejected terminal WebSocket: session unavailable for attach");
             let outcome = send_bounded(
                 &mut ws,
                 Message::Text(
                     serde_json::json!({
                         "type": "terminal-unavailable",
-                        "reason": "already-attached"
+                        "reason": reason,
                     })
                     .to_string(),
                 ),

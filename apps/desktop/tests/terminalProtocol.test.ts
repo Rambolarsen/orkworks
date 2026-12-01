@@ -25,6 +25,22 @@ test("replay-start accepts only closed terminal color modes", () => {
   }
 });
 
+test("managed replay requires a supported palette and a valid bound mode", () => {
+  const frame = { type: "replay-start", cursor: 0, terminalColorMode: "light" };
+  const managed = { ...frame, terminalColorReplyPalette: "phosphor-v1" };
+  assert.deepEqual(parseTerminalControlMessage(JSON.stringify(managed)), managed);
+  for (const invalid of [
+    { terminalColorReplyPalette: "phosphor-v2" },
+    { terminalColorReplyPalette: null },
+    { terminalColorMode: "auto" },
+    { cursor: -1 },
+  ]) {
+    assert.deepEqual(parseTerminalControlMessage(JSON.stringify({ ...managed, ...invalid })), {
+      type: "terminal-incompatible-color-reply",
+    });
+  }
+});
+
 test("parseTerminalControlMessage parses typed error frames", () => {
   assert.deepEqual(
     parseTerminalControlMessage('{"type":"error","code":"pty_wait_failed","message":"boom"}'),

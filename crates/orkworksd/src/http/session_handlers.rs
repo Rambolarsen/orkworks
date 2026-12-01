@@ -409,8 +409,9 @@ pub(crate) async fn create_session(
     let projection_state = state.clone();
     SessionApplication::new(state)
         .create_session(crate::session_application::CreateSessionCommand {
-            terminal_color_mode: crate::runtime::terminal_color::TerminalColorMode::from_request(
+            terminal_color: crate::runtime::terminal_color::TerminalColorRequest::from_request(
                 &req.terminal_color_mode,
+                Some(&req.terminal_color_reply_version),
             ),
             reasoning_effort: req.reasoning_effort,
             initial_images: req.initial_images,
@@ -439,6 +440,7 @@ struct ResumeRequest {
     strategy: Option<harness::ResumeStrategy>,
     #[serde(default, deserialize_with = "deserialize_present")]
     terminal_color_mode: Option<serde_json::Value>,
+    terminal_color_reply_version: Option<serde_json::Value>,
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -476,13 +478,15 @@ pub(crate) async fn resume_session(
             }
         }
     };
-    let terminal_color_mode = request
-        .terminal_color_mode
-        .as_ref()
-        .and_then(crate::runtime::terminal_color::TerminalColorMode::from_request);
+    let terminal_color = request.terminal_color_mode.as_ref().and_then(|mode| {
+        crate::runtime::terminal_color::TerminalColorRequest::from_request(
+            mode,
+            request.terminal_color_reply_version.as_ref(),
+        )
+    });
     let projection_state = state.clone();
     SessionApplication::new(state)
-        .resume_session(&id, request.strategy, terminal_color_mode)
+        .resume_session(&id, request.strategy, terminal_color)
         .await
         .map(|mut info| {
             crate::session_projection::project_live_peon_diagnostics_one(
@@ -866,6 +870,8 @@ pub(crate) async fn apply_debug_attention(
 pub(crate) struct CreateSessionRequest {
     #[serde(rename = "terminalColorMode", default)]
     pub(crate) terminal_color_mode: serde_json::Value,
+    #[serde(rename = "terminalColorReplyVersion", default)]
+    pub(crate) terminal_color_reply_version: serde_json::Value,
     #[serde(rename = "expectedWorkspacePath", default)]
     pub(crate) expected_workspace_path: Option<String>,
     #[serde(rename = "initialImages", default)]
@@ -10263,6 +10269,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revision["terminalColorHintVersion"], 1);
+        assert_eq!(revision["terminalColorReplyVersion"], 1);
         let shell = serde_json::json!({"command":"/bin/sh","args":["-c", SHELL_FIXTURE_SCRIPT]});
         let definition = client
             .post(url("/harnesses"))
@@ -10291,7 +10298,11 @@ mod tests {
         let created = client
             .post(url("/sessions"))
             .header(RENDERER_TOKEN_HEADER, "terminal-color-fixture-token")
-            .json(&serde_json::json!({"harnessId": SHELL_FIXTURE_ID, "terminalColorMode": "light"}))
+            .json(&serde_json::json!({
+                "harnessId": SHELL_FIXTURE_ID,
+                "terminalColorMode": "light",
+                "terminalColorReplyVersion": 1
+            }))
             .send()
             .await
             .unwrap()
@@ -10302,13 +10313,8 @@ mod tests {
             .unwrap();
         let id = created["id"].as_str().unwrap();
         let inherited_hint = std::env::var("COLORFGBG").unwrap_or_else(|_| "<unset>".into());
-        for (replay_mode, hint, detach, next_mode) in [
-            (Some("light"), "0;15", true, None),
-            (Some("light"), "0;15", false, Some("dark")),
-            (Some("dark"), "15;0", false, Some("legacy")),
-            (None, inherited_hint.as_str(), false, None),
-        ] {
-            let mut request = format!("ws://{addr}/sessions/{id}/terminal")
+        let connect = |attach_capability| async move {
+            let mut request = format!("ws://{addr}/sessions/{id}/terminal{attach_capability}")
                 .into_client_request()
                 .unwrap();
             request.headers_mut().insert(
@@ -10317,8 +10323,41 @@ mod tests {
                     .parse()
                     .unwrap(),
             );
-            let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            tokio_tungstenite::connect_async(request).await.unwrap().0
+        };
+        for unsupported in ["", "?terminalColorReplyVersion=2"] {
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut socket = connect(unsupported).await;
+                let frame = socket.next().await.unwrap().unwrap();
+                let refusal: serde_json::Value =
+                    serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(
+                    refusal,
+                    serde_json::json!({
+                        "type": "terminal-unavailable",
+                        "reason": "terminal-color-reply-version"
+                    })
+                );
+                assert!(!state.sessions.lock().unwrap()[id].terminal_attached);
+                assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+            })
+            .await
+            .unwrap();
+        }
+        for (replay_mode, hint, managed, detach, next_mode) in [
+            (Some("light"), "0;15", true, true, None),
+            (Some("light"), "0;15", true, false, Some("dark")),
+            (Some("dark"), "15;0", true, false, Some("legacy")),
+            (Some("dark"), "15;0", false, false, Some("no-hint")),
+            (None, inherited_hint.as_str(), false, false, None),
+        ] {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut socket = connect(if managed || replay_mode.is_none() {
+                    "?terminalColorReplyVersion=1"
+                } else {
+                    ""
+                })
+                .await;
                 let frame = socket.next().await.unwrap().unwrap();
                 let start: serde_json::Value =
                     serde_json::from_str(frame.to_text().unwrap()).unwrap();
@@ -10326,6 +10365,12 @@ mod tests {
                 assert_eq!(
                     start.get("terminalColorMode"),
                     replay_mode.map(serde_json::Value::from).as_ref(),
+                );
+                assert_eq!(
+                    start
+                        .get("terminalColorReplyPalette")
+                        .and_then(|value| value.as_str()),
+                    managed.then_some("phosphor-v1")
                 );
                 let mut output = Vec::new();
                 let expected = format!("launch-color={hint}");
@@ -10389,8 +10434,13 @@ mod tests {
             .unwrap();
             if let Some(next_mode) = next_mode {
                 let mut resume = serde_json::json!({"strategy":"latest_cwd"});
-                if next_mode == "dark" {
+                if next_mode != "no-hint" {
                     resume["terminalColorMode"] = serde_json::json!("dark");
+                }
+                if next_mode == "dark" {
+                    resume["terminalColorReplyVersion"] = serde_json::json!(1);
+                } else if next_mode == "legacy" {
+                    resume["terminalColorReplyVersion"] = serde_json::json!(2);
                 }
                 client
                     .post(url(&format!("/sessions/{id}/resume")))
