@@ -36,6 +36,25 @@ When active instructions require a wrapper, use it for every probe; here that is
 5. **Separate permission errors from rate limits.** `403` can mean missing permission or a limit; `429` can indicate rate limiting. Inspect the original safe request with the same host and authentication: for API calls, `gh api --include <same-endpoint> --hostname <host>` shows status, headers, and error body. Check `x-ratelimit-resource`, `x-ratelimit-remaining`, and `retry-after`; inspect the body locally if needed, without logging or sharing it. Do not replace the failing endpoint with an unrelated one, use unauthenticated `curl` to infer an authenticated token's quota, or use `gh api --verbose` (prints the full request). For non-API commands, inspect that command's response/context ([rate-limit guidance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)).
 6. **Use an authorized network-enabled path if isolated.** Retry the minimal read-only request and report which environment failed and which succeeded.
 
+## When a PR file lookup returns 404
+
+Confirm the PR's base and head repository, commit SHA, and exact file path.
+Use the path and revision that match the side of the change you are reviewing.
+For a rename, use the old path on the base and the new path on the head.
+Read the intended revision explicitly because the Contents API defaults to
+the repository's default branch. Set `repo` to `OWNER/REPO`, `file` to the
+URL-encoded repository path, and `revision` to that side's commit SHA.
+
+```bash
+gh api --method GET "repos/$repo/contents/$file" -f ref="$revision" --jq '{path,type}'
+```
+
+Check the changed-file list to see whether the file was added, moved or
+removed at that revision. GitHub also [returns 404 for some private resources
+when access is missing](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#404-not-found-for-an-existing-resource).
+If the lookup remains unresolved, record the file as unavailable at that
+repository, path and SHA. State which part of the review lacks evidence.
+
 ## Auxiliary requests blocked during PR monitoring
 
 Retain the exact failed command, denied hostname and error. An auxiliary-host
