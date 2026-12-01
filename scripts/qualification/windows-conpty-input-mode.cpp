@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -9,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -38,7 +41,85 @@ void child_report(HANDLE input, HANDLE output, const char* name, bool line_and_e
     write_text(output, text, static_cast<DWORD>(length));
 }
 
-void child_fixture() {
+std::vector<DWORD> console_host_children() {
+    // Keep only console hosts directly parented to this disposable fixture process.
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) fail("console process snapshot", GetLastError());
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    check(Process32FirstW(snapshot, &entry), "first console process snapshot entry");
+    std::vector<DWORD> children;
+    do {
+        if (entry.th32ParentProcessID == GetCurrentProcessId() &&
+            (_wcsicmp(entry.szExeFile, L"conhost.exe") == 0 ||
+             _wcsicmp(entry.szExeFile, L"OpenConsole.exe") == 0))
+            children.push_back(entry.th32ProcessID);
+    } while (Process32NextW(snapshot, &entry));
+    const DWORD end = GetLastError();
+    CloseHandle(snapshot);
+    if (end != ERROR_NO_MORE_FILES) fail("console process snapshot enumeration", end);
+    return children;
+}
+
+void report_console_host_child(const std::vector<DWORD>& before) {
+    DWORD candidate = 0;
+    for (DWORD pid : console_host_children()) {
+        if (std::find(before.begin(), before.end(), pid) != before.end()) continue;
+        if (candidate) fail("ambiguous console host child", 0);
+        candidate = pid;
+    }
+    if (!candidate) {
+        std::puts("console_host_child=unavailable");
+        return;
+    }
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, candidate);
+    if (!process) fail("open console host child", GetLastError());
+    wchar_t image[32768]{};
+    DWORD length = _countof(image);
+    check(QueryFullProcessImageNameW(process, 0, image, &length), "console host child image");
+    CloseHandle(process);
+    std::printf("console_host_child=%ls\n", image);
+}
+
+std::wstring read_input_events(HANDLE input, std::chrono::milliseconds window) {
+    const auto deadline = std::chrono::steady_clock::now() + window;
+    std::wstring received;
+    for (;;) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        const DWORD ready = WaitForSingleObject(input, static_cast<DWORD>(remaining));
+        if (ready == WAIT_TIMEOUT) break;
+        if (ready != WAIT_OBJECT_0) fail("wait for query input", GetLastError());
+        INPUT_RECORD events[16]{};
+        DWORD count = 0;
+        check(ReadConsoleInputW(input, events, _countof(events), &count), "read query input events");
+        for (DWORD index = 0; index < count; ++index) {
+            const auto& event = events[index];
+            if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+            const wchar_t character = event.Event.KeyEvent.uChar.UnicodeChar;
+            if (character) received.append(event.Event.KeyEvent.wRepeatCount, character);
+            if (received.size() > 128) fail("query character cap", 0);
+        }
+    }
+    return received;
+}
+
+void query_color(HANDLE input, HANDLE output, unsigned code, const char* query, DWORD query_length) {
+    write_text(output, query, query_length);
+    const std::wstring received = read_input_events(input, 350ms);
+    const std::wstring prefix = L"\x1b]" + std::to_wstring(code) + L";rgb:";
+    const auto start = received.find(prefix);
+    const bool report = start != std::wstring::npos &&
+        (received.find(L'\x07', start + prefix.size()) != std::wstring::npos ||
+         received.find(L"\x1b\\", start + prefix.size()) != std::wstring::npos);
+    char line[80];
+    const auto size = std::snprintf(line, sizeof(line), "OW_QUERY_%u chars=%zu report=%s\r\n",
+        code, received.size(), report ? "yes" : "no");
+    write_text(output, line, static_cast<DWORD>(size));
+}
+
+void child_fixture(bool query_only) {
     // The launcher redirects standard streams. Open the attached console buffers directly.
     constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
     const HANDLE input = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, share,
@@ -52,6 +133,29 @@ void child_fixture() {
     constexpr DWORD line_echo = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
     check(SetConsoleMode(input, original & ~line_echo), "set raw mode");
     child_report(input, output, "OW_RAW", false);
+    if (query_only) {
+        DWORD output_mode = 0;
+        check(GetConsoleMode(output, &output_mode), "query output mode");
+        check(SetConsoleMode(output, output_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING), "enable VT output");
+        const DWORD query_mode = (original & ~(line_echo | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        check(SetConsoleMode(input, query_mode), "enable raw VT input");
+        constexpr char foreground[] = "\x1b]10;?\x1b\\";
+        constexpr char background[] = "\x1b]11;?\x1b\\";
+        query_color(input, output, 10, foreground, sizeof(foreground) - 1);
+        query_color(input, output, 11, background, sizeof(background) - 1);
+        INPUT_RECORD sentinel{};
+        sentinel.EventType = KEY_EVENT;
+        sentinel.Event.KeyEvent.bKeyDown = TRUE;
+        sentinel.Event.KeyEvent.wRepeatCount = 1;
+        sentinel.Event.KeyEvent.uChar.UnicodeChar = L'Q';
+        DWORD injected = 0;
+        check(WriteConsoleInputW(input, &sentinel, 1, &injected), "positive input control");
+        if (injected != 1 || read_input_events(input, 50ms) != L"Q") fail("query input control", injected);
+        check(SetConsoleMode(input, original & ~line_echo), "restore raw input");
+        check(SetConsoleMode(output, output_mode), "restore output mode");
+        constexpr char done[] = "OW_QUERY_DONE\r\n";
+        write_text(output, done, sizeof(done) - 1);
+    }
 
     DWORD length = 0;
     char buffer[64]{};
@@ -82,17 +186,36 @@ void mode_unavailable(const char* phase, const char* end, HANDLE pipe) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wcscmp(argv[1], L"--fixture-child") == 0) {
-        child_fixture();
+        child_fixture(false);
         return 0;
     }
-    if (argc != 1) return 2;
+    if (argc == 2 && std::wcscmp(argv[1], L"--fixture-query-child") == 0) {
+        child_fixture(true);
+        return 0;
+    }
+    const bool query_only = argc == 2 && std::wcscmp(argv[1], L"--query-only") == 0;
+    if (argc != 1 && !query_only) return 2;
+    if (query_only) {
+        const auto kernel = GetModuleHandleW(L"kernel32.dll");
+        const auto entry = GetProcAddress(kernel, "CreatePseudoConsole");
+        HMODULE module = nullptr;
+        check(entry && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(entry), &module),
+            "CreatePseudoConsole module");
+        wchar_t module_path[32768]{};
+        const DWORD length = GetModuleFileNameW(module, module_path, _countof(module_path));
+        if (!length || length == _countof(module_path)) fail("API module image", GetLastError());
+        std::printf("create_module=%ls\n", module_path);
+    }
 
     HANDLE child_input = nullptr, host_input = nullptr, host_output = nullptr, child_output = nullptr;
     check(CreatePipe(&child_input, &host_input, nullptr, 0), "input CreatePipe");
     check(CreatePipe(&host_output, &child_output, nullptr, 0), "output CreatePipe");
+    const auto hosts_before = query_only ? console_host_children() : std::vector<DWORD>{};
     HPCON console = nullptr;
     const HRESULT created = CreatePseudoConsole({120, 30}, child_input, child_output, 0, &console);
     if (FAILED(created)) fail("CreatePseudoConsole", static_cast<unsigned long>(created));
+    if (query_only) report_console_host_child(hosts_before);
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
@@ -117,7 +240,8 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t path[32768]{};
     const auto path_length = GetModuleFileNameW(nullptr, path, _countof(path));
     if (path_length == 0 || path_length == _countof(path)) fail("GetModuleFileNameW", GetLastError());
-    std::wstring command = L"\"" + std::wstring(path) + L"\" --fixture-child";
+    const wchar_t* child_argument = query_only ? L" --fixture-query-child" : L" --fixture-child";
+    std::wstring command = L"\"" + std::wstring(path) + L"\"" + child_argument;
     PROCESS_INFORMATION child{};
     check(CreateProcessW(path, command.data(), nullptr, nullptr, FALSE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr, &startup.StartupInfo, &child),
@@ -160,6 +284,7 @@ int wmain(int argc, wchar_t** argv) {
     require_marker("OW_RAW=");
     mode_unavailable("raw", "input-write", host_input);
     mode_unavailable("raw", "output-read", host_output);
+    if (query_only) require_marker("OW_QUERY_DONE");
     write_text(host_input, "R", 1);
     require_marker("OW_RAW_ORDINARY_INPUT_OK");
     require_marker("OW_LINE_ECHO=");
@@ -189,6 +314,20 @@ int wmain(int argc, wchar_t** argv) {
         std::puts(output.substr(from, to - from).c_str());
     }
     std::puts("Raw input, line input, and echo verified.");
+    if (query_only) {
+        for (const char* marker : {"OW_QUERY_10 ", "OW_QUERY_11 "}) {
+            const auto from = output.find(marker);
+            if (from == std::string::npos) fail("missing query receipt", 0);
+            const auto to = output.find_first_of("\r\n", from);
+            std::puts(output.substr(from, to - from).c_str());
+        }
+        for (const char* selector : {"10", "11"}) {
+            const std::string query = std::string("\x1b]") + selector + ";?";
+            const bool seen = output.find(query + '\x07') != std::string::npos ||
+                output.find(query + "\x1b\\") != std::string::npos;
+            std::printf("host_query_%s=%s\n", selector, seen ? "yes" : "no");
+        }
+    }
     std::puts("PASS");
     return 0;
 }
