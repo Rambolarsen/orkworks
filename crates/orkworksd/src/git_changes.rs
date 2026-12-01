@@ -751,6 +751,14 @@ impl WalkCells {
     }
 }
 
+/// Match filesystem walk entries to Git's slash-separated index paths.
+fn git_relative_path(path: &Path) -> Option<String> {
+    path.iter()
+        .map(|part| part.to_str())
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
 /// File-callback logic: budgeted comparisons of one worktree leaf.
 fn visit_worktree_entry(
     sets: &CaptureSets<'_>,
@@ -762,7 +770,7 @@ fn visit_worktree_entry(
     if cells.over(sets.start) {
         return false;
     }
-    let Some(p) = entry.path.to_str() else {
+    let Some(p) = git_relative_path(&entry.path) else {
         cells.exceeded.set(true);
         #[cfg(test)]
         if cells.exceeded_reason.get().is_none() {
@@ -772,11 +780,11 @@ fn visit_worktree_entry(
         }
         return true;
     };
-    if sets.gitlinks.contains(p) {
-        seen_modules.insert(p.to_owned());
+    if sets.gitlinks.contains(&p) {
+        seen_modules.insert(p.clone());
     }
-    if !sets.old.contains_key(p)
-        && !sets.tracked.contains(p)
+    if !sets.old.contains_key(&p)
+        && !sets.tracked.contains(&p)
         && sets
             .scratch
             .status_should_ignore(&entry.path)
@@ -785,10 +793,10 @@ fn visit_worktree_entry(
         return true;
     }
     if matches!(entry.content, Ok(None)) {
-        staging.visited.insert(p.to_owned());
+        staging.visited.insert(p);
         return true;
     }
-    if let Err(e) = staging.compare(p, entry.content.map(|b| b.map(|b| (b, entry.mode)))) {
+    if let Err(e) = staging.compare(&p, entry.content.map(|b| b.map(|b| (b, entry.mode)))) {
         *cells.failure.borrow_mut() = Some(e);
         return false;
     }
@@ -806,7 +814,7 @@ fn descend_worktree(
     if cells.over(sets.start) {
         return false;
     }
-    let Some(p) = path.to_str() else {
+    let Some(p) = git_relative_path(path) else {
         cells.exceeded.set(true);
         #[cfg(test)]
         if cells.exceeded_reason.get().is_none() {
@@ -816,7 +824,7 @@ fn descend_worktree(
         }
         return false;
     };
-    if is_dir && sets.gitlinks.contains(p) {
+    if is_dir && sets.gitlinks.contains(&p) {
         return false;
     }
     if is_dir {
@@ -826,8 +834,8 @@ fn descend_worktree(
         }
     }
     let prefix = format!("{p}/");
-    sets.old.contains_key(p)
-        || sets.tracked.contains(p)
+    sets.old.contains_key(&p)
+        || sets.tracked.contains(&p)
         || sets.tracked.iter().any(|k| k.starts_with(&prefix))
         || sets.old.keys().any(|k| k.starts_with(&prefix))
         || !sets.scratch.status_should_ignore(path).unwrap_or(true)
@@ -839,7 +847,8 @@ fn expect_worktree_mode(
     path: &Path,
     mode: i32,
 ) -> Result<(Option<Oid>, crate::git_changes_eol::Eol), String> {
-    let path = path.to_str().ok_or("Unsupported path.")?;
+    let git_path = git_relative_path(path).ok_or("Unsupported path.")?;
+    let path = git_path.as_str();
     let mode = sets.effective_mode(path, mode);
     let expected = sets
         .old
@@ -1988,7 +1997,11 @@ mod tests {
         std::fs::write(d.path().join("ignored/new.txt"), "staged content\n").unwrap();
         git(d.path(), &["add", "-f", "ignored/new.txt"]);
         let c = capture(d.path(), Comparison::Uncommitted, None).unwrap();
-        assert!(c.files.iter().any(|f| f.path == "ignored/new.txt"));
+        assert!(
+            c.files.iter().any(|f| f.path == "ignored/new.txt"),
+            "captured paths: {:?}",
+            c.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
     }
     #[test]
     fn deleted_binary_files_obey_the_aggregate_capture_budget() {
@@ -2011,6 +2024,8 @@ mod tests {
     fn unchanged_oversized_files_are_not_reported_as_deltas() {
         let d = init();
         std::fs::write(d.path().join("large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-qm", "large baseline"]);
         let a = capture(d.path(), Comparison::Uncommitted, None).unwrap();
@@ -2295,12 +2310,17 @@ mod tests {
     #[test]
     fn forced_text_normalization_cannot_hide_large_raw_equal_changes() {
         let d = init();
+        git(d.path(), &["config", "core.autocrlf", "false"]);
         std::fs::write(d.path().join("large.txt"), "abc\r\n".repeat(230000)).unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-qm", "raw CRLF"]);
         std::fs::write(d.path().join(".gitattributes"), "*.txt text\n").unwrap();
         let c = capture(d.path(), Comparison::Uncommitted, None).unwrap();
-        assert!(c.partial);
+        assert!(
+            c.partial,
+            "captured paths: {:?}",
+            c.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
         assert!(c.files.iter().any(|f| f.path == "large.txt"));
     }
     #[cfg(unix)]
