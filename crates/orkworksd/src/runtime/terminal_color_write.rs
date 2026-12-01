@@ -188,13 +188,41 @@ fn is_raw_no_echo(fd: BorrowedFd<'_>) -> bool {
         && mode.c_cflag & (libc::CSIZE | libc::PARENB) == libc::CS8
 }
 
+pub(super) fn open_test_pty() -> (std::fs::File, std::fs::File) {
+    use std::fs::File;
+    use std::os::fd::FromRawFd;
+
+    let mut master = -1;
+    let mut slave = -1;
+    // SAFETY: The outputs refer to writable integers; null requests default
+    // tty options and no pathname. On success both descriptors are owned.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "{}", io::Error::last_os_error());
+    // SAFETY: openpty succeeded and returned two independent owned handles.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for handle in [&master, &slave] {
+        // SAFETY: handle owns the open descriptor. The only flag set is CLOEXEC.
+        let result = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+    }
+    (master, slave)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::terminal_color::{TerminalColorMode, TerminalColorReplyPalette};
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::time::{Duration, Instant};
 
     const REPLY: &[u8; 25] = b"\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\";
@@ -231,30 +259,6 @@ mod tests {
         assert!(queue.take(now).is_none());
         queue.observe(b"\x1b]10;?\x07", now, now);
         assert!(queue.take(now).is_none());
-    }
-
-    fn pty() -> (File, File) {
-        let mut master = -1;
-        let mut slave = -1;
-        // SAFETY: The outputs refer to writable integers; null requests default
-        // tty options and no pathname. On success both descriptors are owned.
-        let result = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(result, 0, "{}", io::Error::last_os_error());
-        // SAFETY: openpty succeeded and returned two independent owned handles.
-        unsafe {
-            (
-                File::from(OwnedFd::from_raw_fd(master)),
-                File::from(OwnedFd::from_raw_fd(slave)),
-            )
-        }
     }
 
     fn set_line_discipline(fd: BorrowedFd<'_>, raw: bool, echo: bool) {
@@ -360,7 +364,7 @@ mod tests {
 
     #[test]
     fn terminal_color_native_writer_rechecks_line_discipline_at_dispatch() {
-        let (mut master, mut slave) = pty();
+        let (mut master, mut slave) = open_test_pty();
         let mut reader = master.try_clone().unwrap();
         let mut writer = NonblockingPty::prepare(master.as_fd()).unwrap();
         assert_ne!(status_flags(reader.as_fd()).unwrap() & libc::O_NONBLOCK, 0);
@@ -404,7 +408,7 @@ mod tests {
 
     #[test]
     fn terminal_color_native_writer_drops_immediately_when_master_is_saturated() {
-        let (mut master, slave) = pty();
+        let (mut master, slave) = open_test_pty();
         let mut writer = NonblockingPty::prepare(master.as_fd()).unwrap();
         assert_ne!(status_flags(master.as_fd()).unwrap() & libc::O_NONBLOCK, 0);
         set_line_discipline(slave.as_fd(), true, false);

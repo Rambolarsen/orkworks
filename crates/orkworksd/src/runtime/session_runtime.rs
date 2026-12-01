@@ -2168,6 +2168,18 @@ fn startup_generation_is_ending(state: &AppState, id: &str, generation: RuntimeG
 }
 
 #[cfg(all(test, unix))]
+fn wait_for_color_child_exit(
+    child: &mut dyn portable_pty::Child,
+    child_exited: Option<&AtomicBool>,
+) -> ChildExitResult {
+    let result = child.wait().map_err(|error| error.to_string());
+    if let Some(exited) = child_exited {
+        exited.store(true, Ordering::Release);
+    }
+    result
+}
+
+#[cfg(all(test, unix))]
 fn can_dispatch_color_reply(
     state: &AppState,
     id: &str,
@@ -3413,11 +3425,10 @@ async fn run_session_runtime(
     #[cfg(all(test, unix))]
     let child_exit_signal = managed_child_exited.clone();
     tokio::task::spawn_blocking(move || {
-        let result = child.wait().map_err(|e| e.to_string());
         #[cfg(all(test, unix))]
-        if let Some(exited) = child_exit_signal {
-            exited.store(true, Ordering::Release);
-        }
+        let result = wait_for_color_child_exit(child.as_mut(), child_exit_signal.as_deref());
+        #[cfg(not(all(test, unix)))]
+        let result = child.wait().map_err(|e| e.to_string());
         let _ = child_exit_tx.send(result);
     });
 
@@ -4210,6 +4221,121 @@ mod tests {
         state.sessions.lock().unwrap().get_mut(id).unwrap().runtime =
             SessionRuntime::live(24, 80).0;
         assert!(!allowed());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_color_pending_reply_is_dropped_after_shell_exit() {
+        use super::super::terminal_color::{
+            TerminalColorBinding, TerminalColorMode, TerminalColorReplyPalette,
+        };
+        use super::super::terminal_color_write::{
+            open_test_pty, ColorReplyQueue, FixedColorReply, NonblockingPty,
+        };
+        use std::io::ErrorKind;
+        use std::os::fd::AsFd;
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+
+        let id = "managed-color-exit";
+        let state = test_state_with_runtime_session(id);
+        let generation = state.sessions.lock().unwrap()[id].runtime.run_generation();
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let reader_closed = AtomicBool::new(false);
+        let child_exited = AtomicBool::new(false);
+        let eligible = || {
+            can_dispatch_color_reply(
+                &state,
+                id,
+                generation,
+                &stop_rx,
+                &reader_closed,
+                Some(&child_exited),
+            )
+        };
+
+        let (mut master, slave) = open_test_pty();
+        let mut writer = NonblockingPty::prepare(master.as_fd()).unwrap();
+        // Use the slave as stdio without making the Shell a session leader.
+        // On macOS a session leader's exit can make the master reject input.
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"stty raw -echo -iexten -echonl && printf '\033]11;?\007' && IFS= read -r token && [ "$token" = finish ]"#,
+            ])
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut bytes = [0; 7];
+        let mut read = 0;
+        while read < bytes.len() && tokio::time::Instant::now() < deadline {
+            match master.read(&mut bytes[read..]) {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("reading Shell query: {error}");
+                }
+            }
+        }
+        if bytes != *b"\x1b]11;?\x07" {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("expected the fresh Shell query, read {bytes:?}");
+        }
+
+        let now = Instant::now();
+        let mut queue = ColorReplyQueue::default();
+        queue.observe(&bytes, now, now);
+        let eligible_before_finish = eligible();
+        let finish_input = master.write_all(b"finish\n");
+        if finish_input.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        finish_input.unwrap();
+        let exited = tokio::time::timeout(Duration::from_secs(2), async {
+            while child.try_wait()?.is_none() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Ok::<(), std::io::Error>(())
+        })
+        .await;
+        if !matches!(exited, Ok(Ok(()))) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Shell did not exit after the finish input: {exited:?}");
+        }
+        // The child's wait status is cached, so the shared waiter can publish
+        // the same real exit without blocking past the test deadline.
+        let status = wait_for_color_child_exit(&mut child, Some(&child_exited)).unwrap();
+        assert!(status.success());
+        assert!(eligible_before_finish);
+
+        // Keep the queue clock fixed to test exit independently of expiry.
+        let (_, query) = queue
+            .take(now)
+            .expect("the original query is still pending");
+        let reply = FixedColorReply::for_query(
+            TerminalColorBinding {
+                mode: TerminalColorMode::Dark,
+                reply_palette: Some(TerminalColorReplyPalette::PhosphorV1),
+            },
+            query,
+        )
+        .unwrap();
+        assert!(!writer.try_reply(&reply, eligible));
+        // The parent still holds the slave. A valid reply could be written,
+        // so closing the child did not make the exit-gate assertion vacuous.
+        assert!(writer.try_reply(&reply, || true));
+        drop(slave);
     }
 
     #[cfg(unix)]

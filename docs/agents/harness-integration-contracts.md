@@ -225,7 +225,10 @@ marker that carries a color mode without a managed palette leaves the renderer
 responsible for the replies. The native Electron fixture checks both OSC 10
 and OSC 11 reply bytes for the bound dark mode. Color changes,
 uncertainty about raw input, loss of the reader, and stop or exit prevent a
-pending reply from being sent. Production harness qualification is empty.
+pending reply from being sent. The native exit fixture keeps the raw PTY open
+after its Shell child exits and checks that the observed exit blocks the
+pending reply while the PTY still accepts writes. Production harness
+qualification is empty.
 
 ### Codex terminal status
 
