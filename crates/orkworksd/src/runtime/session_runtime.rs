@@ -1343,8 +1343,24 @@ impl SessionRuntime {
 }
 
 enum DriverEvent {
-    Output(Vec<u8>),
+    Output(DriverOutput),
     ReaderClosed,
+}
+
+struct DriverOutput {
+    data: Vec<u8>,
+    #[cfg(all(test, unix))]
+    read_at: std::time::Instant,
+}
+
+impl DriverEvent {
+    fn output(data: Vec<u8>) -> Self {
+        Self::Output(DriverOutput {
+            data,
+            #[cfg(all(test, unix))]
+            read_at: std::time::Instant::now(),
+        })
+    }
 }
 
 type ChildExitResult = Result<ExitStatus, String>;
@@ -2131,6 +2147,28 @@ fn startup_generation_is_ending(state: &AppState, id: &str, generation: RuntimeG
     })
 }
 
+#[cfg(all(test, unix))]
+fn can_dispatch_color_reply(
+    state: &AppState,
+    id: &str,
+    generation: RuntimeGeneration,
+    stop: &tokio::sync::watch::Receiver<bool>,
+    reader_closed: &AtomicBool,
+    child_exited: Option<&AtomicBool>,
+) -> bool {
+    let owns_runtime = state.sessions.try_lock().is_ok_and(|sessions| {
+        sessions.get(id).is_some_and(|handle| {
+            handle.runtime.run_generation() == generation
+                && handle.info.lifecycle == "alive"
+                && handle.info.lifecycle_phase == "active"
+        })
+    });
+    owns_runtime
+        && !reader_closed.load(Ordering::Acquire)
+        && child_exited.is_some_and(|exited| !exited.load(Ordering::Acquire))
+        && !*stop.borrow()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeObserverFailure {
     ServerExited,
@@ -2731,7 +2769,7 @@ struct RuntimeStartup {
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
     managed_worktree_root: Option<String>,
-    terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
+    terminal_color: Option<super::terminal_color::TerminalColorBinding>,
     terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
     terminal_status_fixture: bool,
@@ -2771,7 +2809,7 @@ fn start_session_runtime_inner(
             instruction_fixture: handle.runtime.instruction_fixture.clone(),
             worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
             managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
-            terminal_color_mode: handle.runtime.terminal_color.map(|color| color.mode),
+            terminal_color: handle.runtime.terminal_color,
             terminal_status_request: handle.runtime.terminal_status_request.clone(),
             #[cfg(test)]
             terminal_status_fixture: handle.runtime.terminal_status_fixture,
@@ -2824,7 +2862,7 @@ async fn run_session_runtime(
         instruction_fixture,
         worktree_instruction_request,
         managed_worktree_root,
-        terminal_color_mode,
+        terminal_color,
         terminal_status_request,
         #[cfg(test)]
         terminal_status_fixture,
@@ -2937,6 +2975,21 @@ async fn run_session_runtime(
         pair
     };
     let pair = pair.map_err(|error| StartupError::classified(Code::PtyOpenFailed, error))?;
+    let terminal_color_mode = terminal_color.map(|color| color.mode);
+    #[cfg(all(test, unix))]
+    let mut managed_replies = terminal_color
+        .filter(|color| color.reply_palette.is_some())
+        .and_then(|color| {
+            let fd = pair.master.as_raw_fd()?;
+            // SAFETY: pair.master owns an open descriptor while we clone it.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+            let writer = super::terminal_color_write::NonblockingPty::prepare(fd).ok()?;
+            Some((color, writer))
+        });
+    #[cfg(all(test, unix))]
+    let managed_read = managed_replies.is_some();
+    #[cfg(all(test, unix))]
+    let managed_child_exited = managed_read.then(|| Arc::new(AtomicBool::new(false)));
 
     #[cfg(windows)]
     let program = {
@@ -3253,6 +3306,11 @@ async fn run_session_runtime(
             None => writer,
         }
     };
+    #[cfg(all(test, unix))]
+    let writer = match managed_replies.as_ref() {
+        Some((_, pty)) => pty.wrap_human_writer(writer),
+        None => writer,
+    };
 
     let master = Arc::new(Mutex::new(pair.master));
     let killer = Arc::new(Mutex::new(child.clone_killer()));
@@ -3305,11 +3363,15 @@ async fn run_session_runtime(
                 Ok(0) => break,
                 Ok(n) => {
                     if reader_tx
-                        .blocking_send(DriverEvent::Output(buf[..n].to_vec()))
+                        .blocking_send(DriverEvent::output(buf[..n].to_vec()))
                         .is_err()
                     {
                         break;
                     }
+                }
+                #[cfg(all(test, unix))]
+                Err(error) if managed_read && error.kind() == std::io::ErrorKind::WouldBlock => {
+                    continue
                 }
                 Err(e) => {
                     if !reader_cancel_task.load(Ordering::Acquire) {
@@ -3319,13 +3381,23 @@ async fn run_session_runtime(
                 }
             }
         }
+        #[cfg(all(test, unix))]
+        if managed_read {
+            reader_cancel_task.store(true, Ordering::Release);
+        }
         let _ = reader_tx.blocking_send(DriverEvent::ReaderClosed);
         reader_thread_finished(&reader_thread_state_task);
     });
 
     let (child_exit_tx, mut child_exit_rx) = make_child_exit_channel();
+    #[cfg(all(test, unix))]
+    let child_exit_signal = managed_child_exited.clone();
     tokio::task::spawn_blocking(move || {
         let result = child.wait().map_err(|e| e.to_string());
+        #[cfg(all(test, unix))]
+        if let Some(exited) = child_exit_signal {
+            exited.store(true, Ordering::Release);
+        }
         let _ = child_exit_tx.send(result);
     });
 
@@ -3390,6 +3462,8 @@ async fn run_session_runtime(
         codex_report_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut writer = Some(writer);
         let mut pending_write: Option<PendingPtyWrite> = None;
+        #[cfg(all(test, unix))]
+        let mut color_reply_queue = super::terminal_color_write::ColorReplyQueue::default();
         let mut pending_commands = VecDeque::from(pending_commands);
         let mut persist_buffer: Vec<u8> = Vec::new();
         let mut pending_utf8: Vec<u8> = Vec::new();
@@ -3518,6 +3592,42 @@ async fn run_session_runtime(
                             let _ = driver_killer.lock().unwrap().kill();
                             continue;
                         }
+                    }
+                }
+            }
+            #[cfg(all(test, unix))]
+            if !kill_requested
+                && child_exit.is_none()
+                && !reader_closed
+                && !reader_drain_finished
+                && pending_write.is_none()
+                && pending_commands.is_empty()
+                && control_rx.is_empty()
+                && driver_rx.is_empty()
+                && initial_editor.is_none()
+            {
+                if let Some((binding, writer)) = managed_replies.as_mut() {
+                    if let Some((deadline, query)) =
+                        color_reply_queue.take(std::time::Instant::now())
+                    {
+                        if let Some(reply) =
+                            super::terminal_color_write::FixedColorReply::for_query(*binding, query)
+                        {
+                            writer.try_reply(&reply, || {
+                                control_rx.is_empty()
+                                    && driver_rx.is_empty()
+                                    && can_dispatch_color_reply(
+                                        &driver_state,
+                                        &driver_id,
+                                        run_generation,
+                                        &kill_rx,
+                                        &reader_cancel,
+                                        managed_child_exited.as_deref(),
+                                    )
+                                    && std::time::Instant::now() < deadline
+                            });
+                        }
+                        continue;
                     }
                 }
             }
@@ -3693,7 +3803,12 @@ async fn run_session_runtime(
                     reader_drain_finished,
                 ) => {
                     match event {
-                        DriverEvent::Output(data) => {
+                        DriverEvent::Output(output) => {
+                            let data = output.data;
+                            #[cfg(all(test, unix))]
+                            if managed_replies.is_some() {
+                                color_reply_queue.observe(&data, output.read_at, std::time::Instant::now());
+                            }
                             if let Some(reader) = &mut terminal_status_reader {
                                 let statuses: Vec<_> = reader.feed(&data).into_iter().collect();
                                 if !statuses.is_empty() {
@@ -3856,6 +3971,10 @@ async fn run_session_runtime(
                             reader_closed = true;
                             reader_drain_finished = true;
                             reader_drain_deadline = None;
+                            #[cfg(all(test, unix))]
+                            if managed_replies.take().is_some() {
+                                color_reply_queue = Default::default();
+                            }
                         }
                     }
 
@@ -4035,6 +4154,252 @@ mod tests {
     use std::sync::atomic::AtomicU16;
     use std::sync::{Arc, Mutex, RwLock};
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_color_driver_requires_current_live_unstopped_runtime() {
+        let id = "managed-color-authority";
+        let state = test_state_with_runtime_session(id);
+        let generation = state.sessions.lock().unwrap()[id].runtime.run_generation();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let reader_closed = AtomicBool::new(false);
+        let child_exited = AtomicBool::new(false);
+        let allowed = || {
+            can_dispatch_color_reply(
+                &state,
+                id,
+                generation,
+                &stop_rx,
+                &reader_closed,
+                Some(&child_exited),
+            )
+        };
+        assert!(allowed());
+        {
+            let _busy = state.sessions.lock().unwrap();
+            assert!(!allowed());
+        }
+        reader_closed.store(true, Ordering::Release);
+        assert!(!allowed());
+        reader_closed.store(false, Ordering::Release);
+        child_exited.store(true, Ordering::Release);
+        assert!(!allowed());
+        child_exited.store(false, Ordering::Release);
+        stop_tx.send_replace(true);
+        assert!(!allowed());
+        stop_tx.send_replace(false);
+        state.sessions.lock().unwrap().get_mut(id).unwrap().runtime =
+            SessionRuntime::live(24, 80).0;
+        assert!(!allowed());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_color_driver_replies_to_fresh_output_and_never_to_replay() {
+        use super::super::terminal_color::{
+            TerminalColorBinding, TerminalColorMode, TerminalColorReplyPalette,
+        };
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = "managed-color-driver";
+        let state = test_state_with_runtime_session(id);
+        let (mut runtime, control_rx) = SessionRuntime::live(24, 80);
+        runtime.terminal_color = Some(TerminalColorBinding {
+            mode: TerminalColorMode::Light,
+            reply_palette: Some(TerminalColorReplyPalette::PhosphorV1),
+        });
+        let output = runtime.output_tx.clone();
+        let mut events = output.subscribe();
+        let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.runtime = runtime;
+            handle.kill_tx = kill_tx.clone();
+        }
+        let script = r#"
+            stty raw -echo -iexten -echonl || exit 1
+            printf '\033]11;?\007'
+            printf 'background='
+            dd bs=1 count=25 2>/dev/null | od -An -v -tx1
+            printf '\nready-for-input\n'
+            token=$(dd bs=1 count=1 2>/dev/null)
+            printf 'input=%s size=' "$token"
+            stty size
+            printf '\033]10;?\033\\'
+            printf 'foreground='
+            dd bs=1 count=25 2>/dev/null | od -An -v -tx1
+            stty icanon echo || exit 2
+            printf '\033]11;?\007\ncanonical-ready\n'
+            IFS= read -r token
+            printf 'canonical-input=%s\n' "$token"
+            stty raw -echo -iexten -echonl || exit 3
+            printf '\033]10;#112233\007\033]11;?\007'
+            printf '\nafter-setter\n'
+            token=$(dd bs=1 count=1 2>/dev/null)
+            printf 'last-input=%s\n' "$token"
+        "#;
+        start_session_runtime(
+            state.clone(),
+            id.into(),
+            harness::CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            None,
+            control_rx,
+            output,
+            kill_rx,
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        )
+        .await
+        .unwrap();
+
+        async fn collect_until(
+            events: &mut broadcast::Receiver<RuntimeEvent>,
+            marker: &str,
+        ) -> String {
+            let mut captured = Vec::new();
+            loop {
+                match events.recv().await.unwrap() {
+                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
+                    event => panic!("terminal stopped before {marker}: {event:?}"),
+                }
+                let text = String::from_utf8_lossy(&captured);
+                if text.contains(marker) {
+                    return text.into_owned();
+                }
+            }
+        }
+        fn hex_bytes(bytes: &[u8]) -> String {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<Vec<_>>()
+                .join("")
+        }
+        fn compact(text: &str) -> String {
+            text.chars()
+                .filter(|ch| !ch.is_ascii_whitespace())
+                .collect()
+        }
+
+        let observed = AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(5), async {
+            let first = collect_until(&mut events, "ready-for-input\n").await;
+            assert!(
+                compact(&first).contains(&format!(
+                    "background={}",
+                    hex_bytes(b"\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\")
+                )),
+                "{first:?}"
+            );
+            for _ in 0..2 {
+                let attachment = claim_renderer_attachment(&state, id, true)
+                    .ok()
+                    .expect("managed attachment");
+                let replay = attachment
+                    .replay_chunks
+                    .iter()
+                    .flat_map(|(_, bytes)| bytes.iter().copied())
+                    .collect::<Vec<_>>();
+                assert!(replay.windows(7).any(|bytes| bytes == b"\x1b]11;?\x07"));
+                let recovery = recover_attachment_output(
+                    &state,
+                    id,
+                    &attachment.runtime_identity,
+                    attachment.generation,
+                    attachment.replay_from,
+                )
+                .expect("recover retained original output");
+                assert_eq!(recovery.to, attachment.replay_to);
+                assert!(recovery.checkpoint.is_none());
+                assert_eq!(recovery.chunks.concat(), replay);
+                release_attachment(
+                    &state,
+                    id,
+                    &attachment.runtime_identity,
+                    attachment.generation,
+                );
+            }
+            apply_runtime_size_without_waiting_for_persistence(&state, id, 31, 97)
+                .await
+                .unwrap();
+            send_runtime_command(
+                &state,
+                id,
+                RuntimeCommand::Input {
+                    data: "x".into(),
+                    accepted: None,
+                },
+            )
+            .await
+            .unwrap();
+            let second = collect_until(&mut events, "canonical-ready").await;
+            assert!(compact(&second).contains("input=xsize=3197"), "{second:?}");
+            assert!(
+                compact(&second).contains(&format!(
+                    "foreground={}",
+                    hex_bytes(b"\x1b]10;rgb:1f1f/2323/2828\x1b\\")
+                )),
+                "{second:?}"
+            );
+            send_runtime_command(
+                &state,
+                id,
+                RuntimeCommand::Input {
+                    data: "c\n".into(),
+                    accepted: None,
+                },
+            )
+            .await
+            .unwrap();
+            let after_setter = collect_until(&mut events, "after-setter").await;
+            assert!(
+                after_setter.contains("canonical-input=c"),
+                "{after_setter:?}"
+            );
+            send_runtime_command(
+                &state,
+                id,
+                RuntimeCommand::Input {
+                    data: "y".into(),
+                    accepted: None,
+                },
+            )
+            .await
+            .unwrap();
+            let last = collect_until(&mut events, "last-input=y").await;
+            assert!(last.contains("last-input=y"), "{last:?}");
+        }))
+        .catch_unwind()
+        .await;
+        // Stop and drain while the current-thread executor can still poll the
+        // driver. A failed assertion may leave the child waiting on input.
+        kill_tx.send_replace(true);
+        let cleanup = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match events.recv().await {
+                    Ok(RuntimeEvent::Output { .. })
+                    | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    _ => break,
+                }
+            }
+        })
+        .await;
+        match observed {
+            Ok(result) => result.expect("managed shell did not receive the exact fresh replies"),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+        cleanup.expect("managed Shell fixture did not stop");
+    }
 
     #[test]
     fn initial_prompt_uses_enter_to_submit_and_preserves_embedded_newlines() {
@@ -9308,13 +9673,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (tx, mut rx) = make_driver_event_channel();
 
         for _ in 0..DRIVER_EVENT_BUFFER_CAPACITY {
-            tx.try_send(DriverEvent::Output(vec![1]))
+            tx.try_send(DriverEvent::output(vec![1]))
                 .expect("driver queue should accept up to its configured capacity");
         }
 
         assert!(
             matches!(
-                tx.try_send(DriverEvent::Output(vec![2])),
+                tx.try_send(DriverEvent::output(vec![2])),
                 Err(tokio::sync::mpsc::error::TrySendError::Full(
                     DriverEvent::Output(_)
                 ))
@@ -9331,7 +9696,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let child_exit = Ok(ExitStatus::with_exit_code(0));
 
         for _ in 0..DRIVER_EVENT_BUFFER_CAPACITY {
-            tx.try_send(DriverEvent::Output(vec![1]))
+            tx.try_send(DriverEvent::output(vec![1]))
                 .expect("reader output should fill the bounded driver queue");
         }
 
@@ -9373,7 +9738,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (exit_tx, mut exit_rx) = make_child_exit_channel();
         for _ in 0..DRIVER_EVENT_BUFFER_CAPACITY {
             event_tx
-                .try_send(DriverEvent::Output(vec![1]))
+                .try_send(DriverEvent::output(vec![1]))
                 .expect("output queue should fill to its capacity");
         }
 

@@ -14,8 +14,7 @@ pub(crate) mod prompt_authority;
 pub(crate) mod retention;
 pub(crate) mod session_runtime;
 pub(crate) mod terminal_color;
-// Keep the recognition slice test-only until renderer negotiation and reply
-// provenance are available together.
+// The Shell fixture owns managed replies. Production qualification is empty.
 #[cfg(test)]
 mod terminal_color_queries;
 #[cfg(all(test, unix))]

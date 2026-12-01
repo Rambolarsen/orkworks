@@ -610,7 +610,9 @@ attachment negotiate reply support independently. A qualified Unix Shell test
 runtime binds the mode and Phosphor palette before spawn. Its initial replay
 marker enables renderer foreground and background report suppression. An
 incompatible renderer receives a refusal before claiming the live attachment.
-The bounded PTY reply writer and production qualification are pending.
+The fixture driver scans original PTY reads and makes one bounded write for
+each admitted reply. Replay and recovery never reach that scanner.
+Production qualification remains empty.
 
 ### API access
 

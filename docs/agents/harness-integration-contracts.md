@@ -211,6 +211,16 @@ Other launches retain the inherited environment and the manual terminal
 appearance setting. The [color detection design](../superpowers/specs/2026-11-30-terminal-color-detection-design.md)
 records the qualification gates.
 
+### Managed terminal color replies
+
+[ADR 0128](../adr/0128-live-pty-color-reply-ownership.md) gives the live PTY
+driver authority over fixed OSC 10 and 11 replies in a qualified runtime.
+The test-only Unix Shell fixture exercises a fresh query before attachment
+and authenticated replies while attached in light and dark modes.
+Attachment replay forwards the original bytes. Color changes, uncertainty
+about raw input, loss of the reader, and stop or exit prevent a pending
+reply from being sent. Production harness qualification is empty.
+
 ### Codex terminal status
 
 The sidecar reads live OSC 7501 frames for Codex sessions (ADR 0093). Once a

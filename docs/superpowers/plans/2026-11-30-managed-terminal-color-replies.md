@@ -96,9 +96,8 @@ alternate-buffer wheel fix.
    palette for the lifetime of the renderer attachment, including application
    appearance changes. Unknown managed identities and output before
    `replay-start` refuse the stream. Existing sidecars already send that
-   marker before output. The
-   exact existing Unix Shell fixture exercises negotiation before the writer
-   lands. Production command qualification stays empty.
+   marker before output. The exact Unix Shell fixture exercises negotiation
+   and queries while attached. Production command qualification stays empty.
 3. **Recognize original live queries.** Add a bounded scanner beside
    `crates/orkworksd/src/runtime/terminal_color.rs` and feed it only from the
    original `DriverEvent::Output` path in `session_runtime.rs`, before the
@@ -124,7 +123,16 @@ alternate-buffer wheel fix.
    for a nonblocking master, observes raw input without echo, and checks
    eligibility again. It writes a code-owned 25-byte sequence in one call.
    A short write, interruption, or full queue offers no retry. The proof is
-   built only in tests until those checks are wired into the live driver.
+   built only in tests. The fixture driver observes the original read
+   timestamp and carries at most four queued queries for 250 milliseconds.
+   It admits at most 16 per one-second window. The driver checks pending
+   controls and human writes first and revalidates runtime ownership and
+   stop state immediately before the native attempt. Losing color certainty
+   or the output reader clears the queue. Stop and child exit checks are
+   point-in-time observations. The reply never enters the human
+   write-completion path.
+   The Shell fixtures explicitly disable extended input processing with
+   `-iexten` and newline echo with `-echonl` when entering raw mode.
 5. **Verify the Shell path end to end.** In an isolated native Shell fixture,
    query before first attachment and while attached under both modes. Confirm
    exact fixed-format bytes, one reply per fresh query, none from replay after
@@ -137,13 +145,13 @@ alternate-buffer wheel fix.
 
 ## Plan review
 
-**Disposition: Verify native write before driver integration.** The native Electron fixture proves
+**Disposition: Ready for the test-only live driver.** The native Electron fixture proves
 per-report suppression in the pinned renderer. A macOS PTY experiment read
 the child line discipline from the master and distinguished canonical echo
-from immediate raw input. The native write fixture exercises the one-attempt
-operation, mode changes, and saturation. Driver serialization and the
-end-to-end Shell query fixture still need verification before replies are
-delivered by the runtime.
+from immediate raw input. The native write fixture passed on macOS and Linux
+and exercises the one-attempt operation, mode changes, and saturation.
+Verify serialization and unchanged replay bytes against the live Shell
+fixture. Production qualification stays empty.
 
 | Risk dimension | Rating and reason |
 | --- | --- |
