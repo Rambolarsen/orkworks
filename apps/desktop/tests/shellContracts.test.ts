@@ -508,13 +508,13 @@ test("TerminalPanel replays dead sessions without retaining their interactive ha
   assert.match(controller, /!isHistoricalSession\(session\)/);
 });
 
-test("App routes user-facing error catches through the toast feedback primitive", () => {
+test("App routes shell errors and background controller errors through toast feedback", () => {
   const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 
   assert.match(source, /import \{ pushToast \} from "\.\/feedback"/);
   assert.match(source, /pushToast\("error", "Couldn't open workspace\."\)/);
   assert.match(source, /load app settings/);
-  assert.match(source, /pushToast\("error", "Couldn't start a new session\."\)/);
+  assert.match(source, /onError: \(\{ message \}\) => pushToast\("error", message\)/);
   assert.doesNotMatch(source, /\/\* ignore \*\//);
 });
 
