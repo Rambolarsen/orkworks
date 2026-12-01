@@ -899,9 +899,24 @@ async fn submit_input_with_admission(
         if let Err(error) = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _bookkeeping_guard = StageExitGuard::enter_bookkeeping(&bookkeeping_diag);
-            with_current_runtime_input(&worker_state, &worker_id, &identity, || {
-                record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
-            });
+            with_current_runtime_input_fenced(
+                &worker_state,
+                &worker_id,
+                &identity,
+                || {
+                    #[cfg(test)]
+                    bookkeeping_diag.set_stage(
+                        crate::runtime::session_runtime::InputOwnerStage::BookkeepingValidatingRuntime,
+                    );
+                },
+                || {
+                    #[cfg(test)]
+                    bookkeeping_diag.set_stage(
+                        crate::runtime::session_runtime::InputOwnerStage::BookkeepingApplyingEffects,
+                    );
+                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
+                },
+            );
         }).await {
             // A bookkeeping failure must not turn a confirmed delivery into a
             // rejected prompt that callers might submit a second time.
@@ -920,9 +935,20 @@ pub(crate) fn with_current_runtime_input<T>(
     identity: &crate::runtime::session_runtime::RuntimeIdentity,
     apply: impl FnOnce() -> T,
 ) -> Option<T> {
+    with_current_runtime_input_fenced(state, id, identity, || {}, apply)
+}
+
+fn with_current_runtime_input_fenced<T>(
+    state: &Arc<AppState>,
+    id: &str,
+    identity: &crate::runtime::session_runtime::RuntimeIdentity,
+    projection_acquired: impl FnOnce(),
+    apply: impl FnOnce() -> T,
+) -> Option<T> {
     // Resume admission and workspace replacement share this projection gate.
     // Keep it across validation and all synchronous effect sinks, never await.
     let _projection = state.projection_lock.lock().unwrap();
+    projection_acquired();
     let owns_runtime = state
         .sessions
         .lock()
