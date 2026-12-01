@@ -53,6 +53,7 @@ windows_docs:
   - '.github/ci-paths.yml'
   - '.github/workflows/pr-ci.yml'
   - 'docs/.vitepress/okf.mjs'
+  - 'docs/.vitepress/okf.test.mjs'
   - 'docs/package.json'
   - 'docs/pnpm-lock.yaml'
   - 'docs/pnpm-workspace.yaml'
