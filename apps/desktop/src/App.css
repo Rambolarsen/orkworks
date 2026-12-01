@@ -3662,7 +3662,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .readiness-panel button, .readiness-panel select { background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 7px 10px; }
 .readiness-panel button:not(:disabled):hover { background: var(--surface-3); }
 .readiness-panel button:disabled { opacity: .5; }
-.readiness-panel button:focus-visible, .readiness-panel select:focus-visible, .readiness-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.readiness-panel button:focus-visible, .readiness-panel select:focus-visible, .readiness-panel summary:focus-visible { outline-offset: 3px; }
 .readiness-summary p { margin: 6px 0; }
 @media (max-width: 700px) {
   .recommendations-panel { padding: var(--space-4); }
