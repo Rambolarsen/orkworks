@@ -531,6 +531,27 @@ pre-deletion lookup process and the post-exit verifier each get ten seconds.
 Retain only coarse results. Protected executable qualification remains
 a separate step.
 
+### Hosted post-exit cleanup result
+
+[Run 46592983097, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46592983097/job/142455123428)
+ran the [approved account-only fixture](https://github.com/Rambolarsen/orkworks/blob/2117bf7035fafc13b7b5ea5e0bca9caf205d88b1/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+on macOS 15.8.2 (24H232), arm64, SDK 15.5. The script verified its commit
+and file digest. One job finished successfully in 50 seconds.
+
+The sudo query confirmed denial. The Standard worker exited successfully
+with the expected credentials and private scratch proof. A fresh POSIX
+lookup and the current local directory record matched the fixture before
+its one deletion, which returned exit 0. The controller observed a
+successful manager exit and validated its receipt before starting the
+verifier. The verifier exited 0 and confirmed the local directory record,
+home path, POSIX name and POSIX UID were all absent. The controller
+removed its scratch and reported confirmed removal.
+
+This qualifies the hosted account lifecycle under the approved post-exit
+criterion on the recorded runner. Protected executable qualification still
+requires a separately approved marker and mutation run with the Standard
+worker. The account-only allowance is spent and its workflow was retired.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
