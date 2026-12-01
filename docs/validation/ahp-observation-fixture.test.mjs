@@ -41,7 +41,7 @@ test("only one verified local directory in the selected workspace is observed", 
     summary("ahp-session:/remote", ["file://remote-host/share/workspace-a"], INPUT_NEEDED),
     summary("ahp-session:/not-file", ["https://example.invalid/workspace-a"], INPUT_NEEDED),
     summary("ahp-session:/invalid-status", [aUri], 1 << 4),
-  ], nextCursor: null });
+  ] });
   assert.deepEqual(observer.snapshot().sessions, [
     { key: "host-a\u0000ahp-session:/match", attention: "working" },
   ]);
@@ -49,7 +49,7 @@ test("only one verified local directory in the selected workspace is observed", 
 
   const otherHost = createObserver({ hostId: "host-b", workspaceRoot: a });
   const otherGeneration = connect(otherHost);
-  page(otherHost, otherGeneration, { items: [summary("ahp-session:/match", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(otherHost, otherGeneration, { items: [summary("ahp-session:/match", [aUri], INPUT_NEEDED)] });
   const otherSnapshot = otherHost.snapshot();
   assert.deepEqual(otherSnapshot.sessions, [
     { key: "host-b\u0000ahp-session:/match", attention: "needs_you" },
@@ -61,7 +61,7 @@ test("disconnect clears attention and an overlapping refresh requires a clean ca
   const { a, aUri } = fixture(t);
   const observer = createObserver({ hostId: "host-a", workspaceRoot: a });
   const first = connect(observer);
-  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.deepEqual(observer.snapshot().alerts, ["host-a\u0000ahp-session:/one"]);
   observer.notification(first, { method: "root/sessionSummaryChanged", params: {
     channel: "ahp-root://", session: "ahp-session:/one", changes: { modifiedAt: "2026-12-01T00:00:02Z" },
@@ -74,12 +74,12 @@ test("disconnect clears attention and an overlapping refresh requires a clean ca
   observer.notification(second, { method: "root/sessionSummaryChanged", params: {
     channel: "ahp-root://", session: "ahp-session:/one", changes: { status: RUNNING },
   } });
-  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.equal(observer.snapshot().freshness, "refreshing");
-  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
   const third = connect(observer);
-  page(observer, third, { items: [summary("ahp-session:/one", [aUri], RUNNING)], nextCursor: null });
+  page(observer, third, { items: [summary("ahp-session:/one", [aUri], RUNNING)] });
   assert.deepEqual(observer.snapshot(), { freshness: "current", sessions: [
     { key: "host-a\u0000ahp-session:/one", attention: "working" },
   ], alerts: [] });
@@ -97,7 +97,7 @@ test("a buffered notification cannot override a newer catalogue summary", t => {
     channel: "ahp-root://", summary: summary("ahp-session:/one", [aUri], INPUT_NEEDED),
   } });
   page(observer, generation, { items: [{ ...summary("ahp-session:/one", [aUri], RUNNING),
-    modifiedAt: "2026-12-01T00:00:02Z" }], nextCursor: null });
+    modifiedAt: "2026-12-01T00:00:02Z" }] });
   assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
 });
 
@@ -111,11 +111,11 @@ test("a delayed same-generation page cannot complete a different cursor request"
   });
   assert.equal(observer.outbound().at(-1).params.cursor, "page-2");
   observer.page(generation, firstRequestId, {
-    items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null,
+    items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)],
   });
   assert.deepEqual(observer.snapshot(), { freshness: "refreshing", sessions: [], alerts: [] });
   page(observer, generation, {
-    items: [summary("ahp-session:/two", [aUri], INPUT_NEEDED)], nextCursor: null,
+    items: [summary("ahp-session:/two", [aUri], INPUT_NEEDED)],
   });
   assert.deepEqual(observer.snapshot().sessions, [
     { key: "host-a\u0000ahp-session:/one", attention: "working" },
@@ -132,6 +132,16 @@ test("an explicitly empty next cursor cannot complete the catalogue", t => {
   });
   assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
   assert.deepEqual(observer.outbound().map(message => message.method), ["initialize", "listSessions"]);
+});
+
+test("an explicitly null next cursor cannot complete the catalogue", t => {
+  const { a, aUri } = fixture(t);
+  const observer = createObserver({ hostId: "host-a", workspaceRoot: a });
+  const generation = connect(observer);
+  page(observer, generation, {
+    items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null,
+  });
+  assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
 });
 
 test("incomplete pagination stays unavailable and outbound messages remain read-only", t => {
@@ -159,11 +169,11 @@ test("a continuing wait is not alerted again after reconnect, but a later wait i
   const { a, aUri } = fixture(t);
   const observer = createObserver({ hostId: "host-a", workspaceRoot: a });
   const first = connect(observer);
-  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.equal(observer.snapshot().alerts.length, 1);
   observer.disconnect();
   const second = connect(observer);
-  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.deepEqual(observer.snapshot().alerts, []);
   observer.notification(second, { method: "root/sessionSummaryChanged", params: {
     channel: "ahp-root://", session: "ahp-session:/one", changes: { status: INPUT_NEEDED },
@@ -183,17 +193,17 @@ test("removed waits, unsupported protocol and stalled pagination remain unavaila
   const { a, aUri } = fixture(t);
   const observer = createObserver({ hostId: "host-a", workspaceRoot: a });
   const first = connect(observer);
-  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, first, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   observer.snapshot();
   observer.disconnect();
   const second = connect(observer);
   observer.notification(second, { method: "root/sessionRemoved", params: {
     channel: "ahp-root://", session: "ahp-session:/one",
   } });
-  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: null });
+  page(observer, second, { items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)] });
   assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
   const settled = connect(observer);
-  page(observer, settled, { items: [], nextCursor: null });
+  page(observer, settled, { items: [] });
   assert.deepEqual(observer.snapshot(), { freshness: "current", sessions: [], alerts: [] });
   const third = connect(observer);
   page(observer, third, { items: [], nextCursor: "page-2" });
