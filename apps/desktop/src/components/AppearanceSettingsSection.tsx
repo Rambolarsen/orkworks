@@ -1,9 +1,9 @@
 import { Check } from "lucide-react";
-import type { KeyboardEvent } from "react";
 import type { AppearanceMode, AppearancePaletteId, AppearanceSettings, ResolvedTheme } from "../appSettingsTypes";
 import { APPEARANCE_MODES, APPEARANCE_PALETTE_OPTIONS } from "../theme";
 import SegmentedControl from "./SegmentedControl";
 import Toggle from "./Toggle";
+import { handleRadioGroupKeyDown } from "./radioGroupKeyboard";
 
 interface AppearanceSettingsSectionProps {
   appearance: AppearanceSettings;
@@ -26,29 +26,6 @@ export default function AppearanceSettingsSection({
   function handlePaletteChange(palette: AppearancePaletteId) {
     if (palette === appearance.palette) return;
     onChange({ ...appearance, palette });
-  }
-
-  function handlePaletteKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const count = APPEARANCE_PALETTE_OPTIONS.length;
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (index + 1) % count;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (index - 1 + count) % count;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = count - 1;
-    }
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const target = APPEARANCE_PALETTE_OPTIONS[nextIndex];
-    if (target) {
-      handlePaletteChange(target.id);
-      const group = event.currentTarget.parentElement;
-      const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-      buttons?.[nextIndex]?.focus();
-    }
   }
 
   return (
@@ -89,7 +66,7 @@ export default function AppearanceSettingsSection({
                 data-palette-option={option.id}
                 className={`appearance-palette-card ${selected ? "appearance-palette-card--active" : ""}`}
                 onClick={() => handlePaletteChange(option.id)}
-                onKeyDown={(event) => handlePaletteKeyDown(event, index)}
+                onKeyDown={(event) => handleRadioGroupKeyDown(event, index, APPEARANCE_PALETTE_OPTIONS, handlePaletteChange)}
               >
                 <span className="appearance-swatch-bar" aria-hidden="true" style={{ background: swatch.surface }}>
                   <span className="appearance-swatch-panel" style={{ background: swatch.panel }}>
