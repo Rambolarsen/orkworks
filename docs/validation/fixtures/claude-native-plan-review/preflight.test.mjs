@@ -59,7 +59,7 @@ test('a harmless child reaches the bound loopback peer and receives an Anthropic
   assert.match(events, /event: message_stop/);
   const child = await call(peer);
   assert.match(child.body, /Synthetic review finding/);
-  assert.deepEqual(peer.observations()[1], { id: child.id, planDigest });
+  assert.deepEqual(peer.observations()[1], { id: child.id, planDigest, replyFinished: true });
 });
 
 test('the peer records no digest for changed or competing copies', async t => {
@@ -67,7 +67,7 @@ test('the peer records no digest for changed or competing copies', async t => {
   t.after(() => peer.close());
   await call(peer, { body: modelRequest(approvedPlans.B) });
   const competing = modelRequest(approvedPlans.A);
-  competing.messages[0].content.push({ type: 'text', text: approvedPlans.B });
+  competing.messages[0].content.push({ type: 'text', text: approvedPlans.A + 'Unapproved edit' });
   await call(peer, { body: competing });
   await call(peer, { body: modelRequest(approvedPlans.A) });
   assert.deepEqual(peer.observations().map(row => row.planDigest), [null, null, planDigest]);
@@ -97,6 +97,7 @@ test('cancel settles a held response and a later release cannot produce a report
   peer.release();
   await outcome;
   assert.equal(peer.observations().length, 2);
+  assertUnavailableWithPeerRow(peer.observations()[1]);
 });
 
 test('a scripted disconnect cannot turn into a successful retry', async t => {
@@ -105,6 +106,7 @@ test('a scripted disconnect cannot turn into a successful retry', async t => {
   await call(peer);
   await assert.rejects(call(peer), { code: 'ECONNRESET' });
   assert.equal((await call(peer)).status, 409);
+  assertUnavailableWithPeerRow(peer.observations()[1]);
 });
 
 test('the artifact pin rejects changed bytes and unsupported pins', async t => {
@@ -129,16 +131,26 @@ const expected = {
 const complete = {
   live: {
     attempt: 'approval-A', worktree: 'selected-worktree', session: 'owned-session',
-    requestUuids: ['request-A'], agentCall: 'tool-A', resultFor: 'tool-A', child: 'child-A',
+    requestUuids: ['request-A'], agentCall: 'tool-A', callSequence: 2, resultFor: 'tool-A', resultSequence: 4,
+    child: 'child-A',
     output: 'output-A', outputDigest: 'a'.repeat(64), childRequest: 'response-A', outcome: 'success',
   },
-  peer: [{ id: 'response-A', planDigest }],
-  saved: {
+  peer: [{ id: 'response-A', planDigest, replyFinished: true }],
+  saved: [{
     worktree: 'selected-worktree', session: 'owned-session', agentCall: 'tool-A', child: 'child-A',
     output: 'output-A', outputDigest: 'a'.repeat(64),
-  },
+  }],
   lifecycle: { attempt: 'approval-A', canceled: false, ownerExited: true, treeSettled: true },
 };
+
+function assertUnavailableWithPeerRow(row) {
+  assert.equal(row.replyFinished, false);
+  assert.equal(row.planDigest, planDigest);
+  const evidence = structuredClone(complete);
+  evidence.live.childRequest = row.id;
+  evidence.peer = [row];
+  assert.equal(verifyReviewEvidence(expected, evidence), 'unavailable');
+}
 
 test('the verifier accepts a complete synthetic join after independent lifecycle and saved-read checks', () => {
   assert.equal(verifyReviewEvidence(expected, complete), 'synthetic-complete');
@@ -150,12 +162,16 @@ const refusals = {
   'missing approval echo': evidence => { evidence.live.requestUuids = []; },
   'report from another approval': evidence => { evidence.live.attempt = 'approval-B'; },
   'result for another tool': evidence => { evidence.live.resultFor = 'tool-B'; },
-  'matching output in a linked worktree': evidence => { evidence.saved.worktree = 'linked-worktree'; },
-  'duplicate child claim': evidence => { evidence.peer.push(evidence.peer[0]); },
+  'same tool result before its call': evidence => { evidence.live.resultSequence = 1; },
+  'matching output in a linked worktree': evidence => { evidence.saved[0].worktree = 'linked-worktree'; },
+  'competing saved children for one call': evidence => {
+    evidence.saved.push({ ...evidence.saved[0], child: 'other-child' });
+  },
+  'duplicate peer request observation': evidence => { evidence.peer.push(evidence.peer[0]); },
   'nonmatching child bytes': evidence => { evidence.peer[0].planDigest = null; },
   'unobserved child request': evidence => { evidence.live.childRequest = 'response-B'; },
-  'rewritten saved invocation after resume': evidence => { evidence.saved.agentCall = 'tool-B'; },
-  'saved payload drift': evidence => { evidence.saved.outputDigest = 'b'.repeat(64); },
+  'rewritten saved invocation after resume': evidence => { evidence.saved[0].agentCall = 'tool-B'; },
+  'saved payload drift': evidence => { evidence.saved[0].outputDigest = 'b'.repeat(64); },
   'failed tool': evidence => { evidence.live.outcome = 'failed'; },
   'late result after cancellation': evidence => { evidence.lifecycle.canceled = true; },
   'stale cancellation or cleanup acknowledgement': evidence => { evidence.lifecycle.attempt = 'approval-B'; },

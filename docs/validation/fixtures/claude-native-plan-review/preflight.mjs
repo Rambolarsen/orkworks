@@ -48,7 +48,8 @@ export async function startReviewPeer({ revision = 'A', behavior = 'complete', d
 
       const index = observations.length;
       const id = 'req_fixture_' + randomUUID();
-      observations.push({ id, planDigest: observePlan(input.messages, plan) });
+      const observation = { id, planDigest: observePlan(input.messages, plan), replyFinished: false };
+      observations.push(observation);
       if (index === 1 && behavior === 'disconnect') {
         disconnected = true;
         response.destroy();
@@ -62,6 +63,7 @@ export async function startReviewPeer({ revision = 'A', behavior = 'complete', d
           return;
         }
       }
+      response.once('finish', () => { observation.replyFinished = response.statusCode === 200; });
       reply(response, id, input.stream === true, replies[index]);
     } catch (error) {
       if (!response.destroyed) reject(request, response, error instanceof RangeError ? 413 : 400);
@@ -100,11 +102,9 @@ export async function startReviewPeer({ revision = 'A', behavior = 'complete', d
 function observePlan(messages, plan) {
   const planBlocks = messages.flatMap(message => {
     if (message?.role !== 'user' || !Array.isArray(message.content)) return [];
-    return message.content
-      .filter(block => block?.type === 'text' && Object.values(approvedPlans).includes(block.text))
-      .map(block => block.text);
+    return message.content.filter(block => block?.type === 'text');
   });
-  return planBlocks.length === 1 && planBlocks[0] === plan ? digest(plan) : null;
+  return planBlocks.length === 1 && planBlocks[0].text === plan ? digest(plan) : null;
 }
 
 async function readBody(request) {
@@ -174,7 +174,7 @@ export async function matchesArtifactPin(file, pin) {
 // fixture actors. The peer's observation alone never identifies a child.
 export function verifyReviewEvidence(expected, evidence) {
   const { live, peer, saved, lifecycle } = evidence ?? {};
-  if (!expected || !live || !Array.isArray(peer) || !saved || !lifecycle) return unavailable;
+  if (!expected || !live || !Array.isArray(peer) || !Array.isArray(saved) || !lifecycle) return unavailable;
   if (![expected.attempt, expected.worktree, expected.session, expected.requestUuid,
     live.agentCall, live.child, live.output, live.childRequest].every(identifier) ||
     typeof expected.planDigest !== 'string' || !hexDigest.test(expected.planDigest) ||
@@ -183,13 +183,19 @@ export function verifyReviewEvidence(expected, evidence) {
   if (live.attempt !== expected.attempt || live.worktree !== expected.worktree || live.session !== expected.session ||
       !Array.isArray(live.requestUuids) || live.requestUuids.length !== 1 || live.requestUuids[0] !== expected.requestUuid ||
       live.outcome !== 'success' || live.resultFor !== live.agentCall ||
+      !Number.isSafeInteger(live.callSequence) || !Number.isSafeInteger(live.resultSequence) ||
+      live.callSequence < 1 || live.resultSequence <= live.callSequence ||
       lifecycle.attempt !== expected.attempt || lifecycle.canceled !== false ||
       lifecycle.ownerExited !== true || lifecycle.treeSettled !== true) return unavailable;
 
   const matches = peer.filter(row => row?.id === live.childRequest);
-  if (matches.length !== 1 || matches[0].planDigest !== expected.planDigest) return unavailable;
-  if (saved.worktree !== expected.worktree || saved.session !== expected.session ||
-      saved.agentCall !== live.agentCall || saved.child !== live.child ||
-      saved.output !== live.output || saved.outputDigest !== live.outputDigest) return unavailable;
+  if (matches.length !== 1 || matches[0].planDigest !== expected.planDigest ||
+      matches[0].replyFinished !== true) return unavailable;
+  const savedMatches = saved.filter(row => row?.worktree === expected.worktree &&
+    row.session === expected.session && row.agentCall === live.agentCall);
+  if (savedMatches.length !== 1) return unavailable;
+  const [original] = savedMatches;
+  if (original.child !== live.child || original.output !== live.output ||
+      original.outputDigest !== live.outputDigest) return unavailable;
   return 'synthetic-complete';
 }
