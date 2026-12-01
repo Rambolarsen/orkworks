@@ -26,7 +26,8 @@ a workspace on a local drive.
 
 In current source builds, Git workspaces with at least one commit show a
 **Location** picker in the introductory sentence. It starts at
-**the current workspace** every time you open the composer. Choose
+**the current workspace** every time you open the composer. Hover over
+**Location** while this option is selected to see the full workspace path. Choose
 **a new worktree** to reveal the **Base branch** picker after “from” in the same
 sentence. The picker starts at the repository’s default branch when available,
 falling back to the current branch. Hover over **Base branch** to reveal the full

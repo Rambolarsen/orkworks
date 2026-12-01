@@ -876,6 +876,7 @@ function App() {
         composer={{
           content: showNewSession ? <NewSessionDialog
             workspacePath={workspace?.workspaceIdentity ?? ""}
+            workspaceDisplayPath={workspace?.path}
             key={shellNavigation.workspaceGeneration}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
