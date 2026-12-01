@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Claude review trial preflight](2026-12-01-claude-review-trial-preflight.md) — Source-only disposition and entry checks for #2550.
+
 - [Managed terminal color replies for a Shell fixture](2026-11-30-managed-terminal-color-replies.md) — Scoped OSC 10/11 implementation handoff with renderer and PTY investigation gates.
 
 - [Prepare cold session record decoding outside the input fence](2026-11-30-cold-session-decode-input-fence.md) — Proposed #1222 cold history preparation with authoritative byte comparison and input timing checks.
