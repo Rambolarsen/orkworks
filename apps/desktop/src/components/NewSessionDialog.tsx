@@ -93,6 +93,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [imageBusy, setImageBusy] = useState(false);
   const imageBusyRef = useRef(false);
   const [imageError, setImageError] = useState("");
+  const [launchError, setLaunchError] = useState("");
   const [imageTools, setImageTools] = useState<string[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [modelCatalog, setModelCatalog] = useState<(ProviderModelsResponse & { harnessId: string }) | null>(null);
@@ -276,23 +277,24 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     launchInvoker.current = document.activeElement === invoker ? invoker : null;
     setConfirmBusy(true);
     setImageError("");
+    setLaunchError("");
     try {
       if (selectedHarness && selectedHarness.id !== "generic-shell") {
         try {
           const freshStatus = await getHarnessDetectionStatus(selectedHarness);
           if (generation !== confirmationGeneration.current) return;
           if (freshStatus.ok !== true) {
-            setImageError(`Cannot check ${selectedHarness.name} availability. Check the coding tool settings and try again.`);
+            setLaunchError(`Cannot check ${selectedHarness.name} availability. Check the coding tool settings and try again.`);
             return;
           }
           if (!freshStatus.status.toolDetected) {
-            setImageError(`${selectedHarness.name} could not be found. Check that it is installed and try again.`);
+            setLaunchError(`${selectedHarness.name} could not be found. Check that it is installed and try again.`);
             return;
           }
           setDetectionStatuses((current) => ({ ...current, [selectedHarness.id]: freshStatus }));
         } catch {
           if (generation !== confirmationGeneration.current) return;
-          setImageError(`Cannot check ${selectedHarness.name} availability. Check the coding tool settings and try again.`);
+          setLaunchError(`Cannot check ${selectedHarness.name} availability. Check the coding tool settings and try again.`);
           return;
         }
       }
@@ -308,7 +310,6 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       } catch {
         // Remembering the selection is optional; submit the current draft.
       }
-      setImageError("");
       await onConfirm({
         harnessId,
         model,
@@ -324,7 +325,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
         ...(imagesRef.current.length ? { imageWorkspacePath: workspacePath, initialImages: imagesRef.current.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })) } : {}),
       });
     } catch (error) {
-      if (generation === confirmationGeneration.current) setImageError(error instanceof Error ? error.message : "Could not start this session.");
+      if (generation === confirmationGeneration.current) setLaunchError(error instanceof Error ? error.message : "Could not start this session.");
     } finally {
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
@@ -565,6 +566,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
           </div>
 
           <footer className="new-session-footer">
+            {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">A prompt is optional. Enter to start · Shift+Enter for a new line</span>
             <div className="new-session-actions">
               <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
