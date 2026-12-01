@@ -9429,6 +9429,28 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         );
     }
 
+    fn exit_fixture_command(cwd: &std::path::Path, code: u8) -> harness::CommandSpec {
+        let exit = format!("exit {code}");
+        #[cfg(windows)]
+        let (program, args) = {
+            let root = std::env::var_os("SystemRoot").expect("Windows system root");
+            let cmd = std::path::Path::new(&root).join(r"System32\cmd.exe");
+            (
+                cmd.to_str()
+                    .expect("Windows command interpreter path")
+                    .to_owned(),
+                vec!["/D".into(), "/C".into(), exit],
+            )
+        };
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/sh".to_owned(), vec!["-c".into(), exit]);
+        harness::CommandSpec {
+            program,
+            args,
+            cwd: cwd.display().to_string(),
+        }
+    }
+
     #[tokio::test]
     async fn session_exit_clears_pending_input_buffer() {
         let dir = tempfile::tempdir().unwrap();
@@ -9448,11 +9470,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
 
-        let command = harness::CommandSpec {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "exit 0".into()],
-            cwd: dir.path().display().to_string(),
-        };
+        let command = exit_fixture_command(dir.path(), 0);
 
         {
             let mut sessions = state.sessions.lock().unwrap();
@@ -9461,7 +9479,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        let _runtime_task = tokio::spawn(start_session_runtime(
+        let runtime_task = tokio::spawn(start_session_runtime(
             state.clone(),
             session_id.to_string(),
             command,
@@ -9481,6 +9499,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         // in a task detached from start_session_runtime's own returned future,
         // so wait for the Ended event rather than the outer future resolving.
         tokio::time::timeout(Duration::from_secs(3), async {
+            runtime_task
+                .await
+                .expect("runtime startup task should finish")
+                .expect("exit fixture should start");
             loop {
                 match events.recv().await {
                     Ok(RuntimeEvent::Ended { .. }) => break,
@@ -9585,7 +9607,6 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .any(|record| { record == &crate::metadata::TerminalOutputRecord::raw("three", "") }));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn runtime_exit_reports_nonzero_child_status() {
         let dir = tempfile::tempdir().unwrap();
@@ -9620,11 +9641,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         start_session_runtime(
             state.clone(),
             id.into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), "exit 7".into()],
-                cwd,
-            },
+            exit_fixture_command(dir.path(), 7),
             None,
             control_rx,
             output_tx,
