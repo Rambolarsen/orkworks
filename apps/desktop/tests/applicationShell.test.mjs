@@ -1884,11 +1884,31 @@ if (process.versions.electron) {
         assert.equal(await textVisibleInDiff('targetHunk1050'), true, 'targetHunk1050 stays visible after resizing between visits');
 
         // 4a. Replace the plan while in Changes -> returning to Review shows fresh plan from top + visible reset reason.
-        await evaluate('fixture.currentImplementation = "# Replaced Plan\\n\\nFresh replacement requirement at top."; fixture.sessionList[0] = { ...fixture.sessionList[0], planDocuments: { ...fixture.sessionList[0].planDocuments, steps: fixture.sessionList[0].planDocuments.steps.map(step => step.kind === "implementation" ? { ...step, selectionId: "b".repeat(64) } : step) } }');
+        const replacementSelectionId = "b".repeat(64);
+        const replacementSessionLabel = "Replacement plan fixture";
+        await evaluate(`(() => {
+          const session = fixture.sessionList[0];
+          fixture.currentImplementation = ${javascriptLiteral("# Replaced Plan\n\nFresh replacement requirement at top.")};
+          fixture.sessionList[0] = {
+            ...session,
+            label: ${javascriptLiteral(replacementSessionLabel)},
+            planDocuments: {
+              ...session.planDocuments,
+              steps: session.planDocuments.steps.map(step => step.kind === "implementation"
+                ? { ...step, selectionId: ${javascriptLiteral(replacementSelectionId)} }
+                : step)
+            }
+          };
+        })()`);
+        // The title confirms that the renderer has applied the replacement session snapshot.
+        await waitFor(`document.querySelector(".shell-context h1")?.textContent === ${javascriptLiteral(replacementSessionLabel)}`);
+        const readsBeforeReplacement = await evaluate('fixture.documentSelectionIds.length');
         await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
-        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Fresh replacement requirement")');
+        await waitFor(`document.querySelector(".review-plan-content")?.textContent.includes("Fresh replacement requirement")
+          && /Document changed/i.test(document.querySelector(".review-change-notice[role=status]")?.textContent || "")`);
+        assert.equal(await evaluate(`fixture.documentSelectionIds[${readsBeforeReplacement}]`), replacementSelectionId,
+          'replacement Review requests the current selection');
         assert.equal(await evaluate('document.querySelector(".review-plan-content").scrollTop'), 0, 'replaced document starts at top');
-        assert.match(await evaluate('document.querySelector(".review-change-notice")?.textContent || ""'), /Document changed/i);
 
         // 4b. Modify uncommitted patch without moving HEAD -> returning to Changes keeps file selected at first hunk + visible reset reason.
         await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
@@ -2495,6 +2515,41 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.reads.length'), 2);
         } else {
           await waitFor('document.querySelector("[data-session-plan]")?.disabled===false && document.querySelector("[data-review-changes]")?.disabled===false');
+          await evaluate(`fixture.branchEnrichment = (revision, branch, title) => ({
+            id:"created",revision,state:"ready",checkedAt:Date.now(),
+            data:{cwd:"/tmp/test",branch,repoRoot:"/tmp/test",hasOpenablePlan:true,
+              planDocuments:{branch,sharedSessions:1,steps:[
+                {kind:"design",title,available:true,pinned:true,selectionId:"d".repeat(64)},
+                {kind:"implementation",available:false,pinned:false}
+              ]}}
+          });
+          window.orkworks.useLatestPlanDocument = () => new Promise((_resolve, reject) => {
+            fixture.rejectLatest = reject;
+          });
+          fixture.workspaceFrame({type:"session-enrichment-delta",base:1,sequence:2,
+            changed:[fixture.branchEnrichment("r1","feature","Previous design")]})`);
+          await waitFor('document.querySelector(".branch-documents > summary")');
+          await evaluate('document.querySelector(".branch-documents > summary").click()');
+          await waitFor('document.querySelector(".branch-documents")?.open');
+          await evaluate('document.querySelector(".branch-document-latest").click()');
+          await waitFor('fixture.rejectLatest && document.querySelector(".branch-document-latest").disabled');
+          await evaluate(`fixture.workspaceFrame({type:"session-status-delta",base:2,sequence:3,removed:[],
+            changed:fixture.sessionList.filter(row=>row.id==="created").map(({cwd,branch,repoRoot,hasOpenablePlan,...row})=>({
+              ...row,enrichmentRevision:"r2"
+            }))})`);
+          await waitFor('document.querySelector(".session-detail [role=status]")?.textContent.includes("Checking Git and documents")');
+          assert.equal(await evaluate('document.querySelector(".branch-documents")?.open'), true, 'the disclosure stays expanded during the check');
+          assert.equal(await evaluate('document.querySelector(".branch-documents")?.textContent.includes("Previous design")'), false);
+          assert.equal(await evaluate('!!document.querySelector("[data-document-kind=design]:enabled")'), false);
+          await evaluate(`fixture.workspaceFrame({type:"session-enrichment-delta",base:3,sequence:4,
+            changed:[fixture.branchEnrichment("r2","next-work","Current design")]})`);
+          await waitFor('document.querySelector("[data-document-kind=design]")?.textContent.includes("Current design")');
+          assert.equal(await evaluate('document.querySelector("[data-document-kind=design]").checkVisibility()'), true, 'current documents appear without reopening the disclosure');
+          const latestDisabled = await evaluate('document.querySelector(".branch-document-latest").disabled');
+          await evaluate(`fixture.rejectLatest(new Error("Previous branch changed"));
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+          assert.equal(await evaluate('!!document.querySelector(".branch-documents [role=alert]")'), false, 'the previous branch error stays out of the current disclosure');
+          assert.equal(latestDisabled, false, 'the previous branch action leaves the current controls enabled');
         }
         await evaluate('fixture.releaseSessions()');
         assert.deepEqual(await evaluate('fixture.errors'), []);

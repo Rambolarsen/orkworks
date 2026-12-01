@@ -26,7 +26,7 @@ Each observation applies to its recorded build, platform and input method.
 | Release check | Recorded evidence | Still needed |
 | --- | --- | --- |
 | macOS native chrome | At measured 200% zoom, native automation exercised Close, Minimize and Finder restore, fullscreen, and green-control Zoom. The live Shell survived fullscreen and Zoom. [Close](#november-30-macos-native-close-at-200-zoom) · [Minimize and restore](#november-30-macos-native-minimize-and-restore-at-200-zoom) · [Fullscreen](#november-30-macos-native-green-button-fullscreen-at-200-zoom) · [Zoom and edge comparison](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) | Complete the manual narrow-window pass at 200%, including title dragging, pointer edge resizing, and the native controls. |
-| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
+| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. At measured 200%, a right-edge drag narrowed a live Shell window and preserved its terminal connection. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) · [Live Shell edge resize](#december-1-windows-live-shell-edge-resize-at-200) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
 | Linux native chrome | The short Actions regression ran in a rendered fixture on Ubuntu x64 under WSL2. [Actions regression](https://github.com/Rambolarsen/orkworks/pull/2542) | Verify native Linux window controls, dragging and resizing at narrow width and measured 200%. |
 | Screen reader | The walkthroughs recorded accessible labels, pressed state, separator values and focus. The October VoiceOver attempt could not capture spoken output. [VoiceOver attempt](#october-22-continuation) · [Windows accessibility samples](#november-30-windows-shell-checks-at-measured-zoom) | Record reader and version, spoken navigation and selection, region headings, separator orientation and bounds, utility returns and focus announcements. |
 | Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
@@ -642,6 +642,29 @@ real renderer, sample sessions, and a simulated terminal connection.
   name. At 200%, Show next action focused the session needing attention.
   Escape restored toolbar focus and sent zero terminal input.
 
-Human pointer operation, the Windows system reduced-motion preference,
-spoken screen-reader output, and native live-terminal resizing remain open
-under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+Human pointer operation, the Windows system reduced-motion preference, and
+spoken screen-reader output remain open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836). See the live Shell
+sample below for a Windows edge resize.
+
+## December 1 Windows live Shell edge resize at 200%
+
+The desktop and sidecar came from [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300 x64 with Electron 45.4.1. The test used a disposable
+Electron profile and workspace. A fixture-only home directory override kept
+the sidecar's files separate. The Shell used a real Windows pseudoterminal.
+
+At exactly 200%, an injected drag from the outer right edge narrowed the
+window from 1280 × 700 to 1040 × 700. Windows entered and exited its native
+resize loop. The left edge stayed fixed, and the CSS-pixel viewport narrowed
+from 640 × 350 to 520 × 350. The terminal sent a resize from 88 × 24 to
+80 × 24 columns and rows.
+
+The same Shell session and terminal connection stayed active and delivered
+new output after the drag. Details then covered Terminal. The Shell produced a
+marker while hidden, and the returned Terminal displayed that marker and the
+earlier post-resize output. The disposable Shell and sidecar then exited.
+
+This sample covers native edge resizing with injected pointer input and a
+live Shell. Human pointer operation remains open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836).
