@@ -1,7 +1,7 @@
 ---
 type: Validation Report
 title: Fixed shell native validation
-description: Partial macOS native walkthrough evidence and remaining release gates for the fixed desktop shell.
+description: Recorded macOS and Windows shell validation and the manual evidence still required for release.
 tags: [orkworks, desktop, accessibility, validation]
 status: draft
 ---
@@ -16,6 +16,23 @@ walkthrough. Automated layout fixtures cannot complete the remaining native gate
 The expected behavior comes from the
 [application-shell contract](../superpowers/specs/2026-10-05-application-shell-navigation-design.md#keyboard-accessibility-and-motion)
 and [MVP shell scope](../../specs/orkworks-mvp.md#electron-desktop-shell).
+
+## Remaining release evidence
+
+This summary maps the evidence recorded through November 30 to the manual
+release checklist in [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+Each observation applies to its recorded build, platform and input method.
+
+| Release check | Recorded evidence | Still needed |
+| --- | --- | --- |
+| macOS native chrome | At measured 200% zoom, native automation exercised Close, Minimize and Finder restore, fullscreen, and green-control Zoom. The live Shell survived fullscreen and Zoom. [Close](#november-30-macos-native-close-at-200-zoom) · [Minimize and restore](#november-30-macos-native-minimize-and-restore-at-200-zoom) · [Fullscreen](#november-30-macos-native-green-button-fullscreen-at-200-zoom) · [Zoom and edge comparison](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) | Complete the manual narrow-window pass at 200%, including title dragging, pointer edge resizing, and the native controls. |
+| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
+| Linux native chrome | The short Actions regression ran in a rendered fixture on Ubuntu x64 under WSL2. [Actions regression](https://github.com/Rambolarsen/orkworks/pull/2542) | Verify native Linux window controls, dragging and resizing at narrow width and measured 200%. |
+| Screen reader | The walkthroughs recorded accessible labels, pressed state, separator values and focus. The October VoiceOver attempt could not capture spoken output. [VoiceOver attempt](#october-22-continuation) · [Windows accessibility samples](#november-30-windows-shell-checks-at-measured-zoom) | Record reader and version, spoken navigation and selection, region headings, separator orientation and bounds, utility returns and focus announcements. |
+| Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
+| Reduced motion | macOS system Reduce Motion stopped the live Working spinner and preserved sampled Actions navigation. The Windows renderer also responded to an emulated preference. [Live macOS sample](#october-22-continuation) · [macOS Actions](#november-30-actions-walkthrough-with-macos-reduce-motion) · [Windows renderer sample](#november-30-windows-shell-checks-at-measured-zoom) | Exercise the Windows system preference and remaining live attention transitions and status cues. |
+| Native zoom and narrow layout | macOS Zoom retained the same live Shell at measured 200% in compact mode. Windows View → Actual Size crossed to the wide layout and retained output from the simulated terminal connection. [macOS live Shell](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) · [Windows breakpoint transition](#november-30-windows-shell-checks-at-measured-zoom) | Verify a native narrow-to-wide transition with a live terminal, reachable controls and one central surface. Check retained output after hiding and returning. |
+| Defect follow-up | The Windows Alt-menu correction was retested at 200%. Rendered fixtures also reproduced and verified the short Actions outline correction. [Alt-menu retest](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Actions retest](https://github.com/Rambolarsen/orkworks/pull/2542) | Repeat affected walkthroughs on the release candidate after confirmed fixes. The focused Open in Escape report still needs physical-keyboard evidence. [#1961](https://github.com/Rambolarsen/orkworks/issues/1961) |
 
 ## Build and observation context
 
@@ -80,30 +97,6 @@ Each result below applies only to the stated steps and build.
 - Existing keyboard-focus work is tracked by
   [#850](https://github.com/Rambolarsen/orkworks/issues/850). This report does not
   accept its fix or substitute for current-head validation.
-
-## Remaining release evidence
-
-Keep #836 open. None of its broad acceptance checkboxes is fully established
-by this partial run.
-
-- Human macOS title drag, minimize/restore, fullscreen and close/control checks,
-  including narrow and exact 200% conditions.
-- Exact 200% zoom qualification. The recorded native zoom was 207.36%; do not
-  relabel it as 200%. Repeat at target zoom with explicit measurement.
-- Full keyboard walkthrough, including inspector separator bounds, utility
-  return variants, terminal Escape/arrow passthrough, saved custom shortcuts,
-  focus visibility and modal interaction.
-- Screen-reader walkthrough with reader/version, spoken names, list selection,
-  headings, separator orientation/current/min/max, return controls and meaningful
-  focus announcements. Native AX visibility alone cannot satisfy this gate.
-- Reduced-motion live attention/transition checks, beyond preference detection
-  and static navigation, with the original OS setting restored afterward.
-- Windows titlebar overlay, reserved controls, Alt menu and native window checks;
-  Linux native chrome/window checks, each at narrow width and target zoom.
-- Retest any confirmed defects after fixes on an explicitly identified build;
-  rerun relevant checks when the shell or build changes. Review, Actions and
-  Workflow delivery remain separately gated.
-
 
 ## October 16 continuation
 
