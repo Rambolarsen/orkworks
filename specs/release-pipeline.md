@@ -186,6 +186,84 @@ delivery prerequisites, not assumed available.
 - [electron-builder auto-update requirements](https://www.electron.build/v26/docs/features/auto-update/)
 - [Electron code signing](https://www.electronjs.org/docs/latest/tutorial/code-signing)
 
+## Proposed scope extension — Private Microsoft Store beta
+
+This proposal needs owner approval before implementation. The pilot would give
+invited Windows 11 testers a Store install and update path without importing a
+test certificate. The signed GitHub stable and nightly channels continue to
+follow the approved requirements above. Track review in [#2605](https://github.com/Rambolarsen/orkworks/issues/2605).
+
+### Package, audience, and update ownership
+
+- Publish one Windows x64 AppX/MSIX build from a recorded `main` commit to a
+  **Private audience**. Set acquisition to free and leave public scheduling
+  disabled. The owner maintains one Partner Center known-user group. Testers use
+  their invited personal Microsoft accounts, and tester addresses stay in
+  Partner Center. [Microsoft visibility options](https://learn.microsoft.com/windows/apps/publish/publish-your-app/msix/visibility-options#private-audience)
+- Use the exact Package Name, Publisher, and Publisher Display Name assigned
+  in Partner Center. The test AppX and Store identity are distinct, so testers
+  start from a fresh Store install. Use strictly increasing four-part versions
+  within the Store identity, with the fourth part initially zero. Record the
+  source commit, package version and SHA-256 for each submitted artifact.
+  [Package requirements](https://learn.microsoft.com/windows/apps/publish/publish-your-app/app-package-requirements?pivots=store-installer-msix)
+- Bundle the Electron app, sidecar and native resources. Reuse the
+  [qualified x64 AppX build](https://github.com/Rambolarsen/orkworks/pull/2559)
+  with the C runtime linked into the sidecar. Declare `runFullTrust` for the
+  desktop executable, bundled sidecar and user-selected shell workflows. Explain
+  the capability and ordinary workspace flow to the certification reviewer.
+- Use Store certification and signing, followed by manual owner-controlled
+  publication. Build a reviewable artifact with no publisher credentials in
+  GitHub CI. The owner reviews the listing, privacy-policy URL, declarations,
+  age rating, audience and publication settings in Partner Center before each
+  submission. [Store readiness checklist](https://learn.microsoft.com/windows/apps/publish/store-readiness-checklist)
+- Give the Store sole ownership of app updates for this build. The Electron
+  main process identifies the Store build using packaged metadata and skips the
+  GitHub updater. Settings and the native menu identify the Store as the update
+  source. The Store controls update timing, including any user or device
+  policy for automatic updates.
+- Use a dedicated app profile for Store settings and qualification on a
+  disposable workspace. Keep existing sessions and configuration usable in
+  their original installation. The pilot starts with testers closing OrkWorks
+  after ending their sessions before applying an update. Record how a pending
+  Store update behaves while a workspace and shell session are active before
+  broadening participation. Recovery uses a corrected, higher-version
+  submission through the same private audience. Retain the previous source and
+  artifacts for diagnosis and rebuilding.
+
+### Delivery and acceptance
+
+1. The owner verifies an Individual Microsoft developer account, reserves
+   OrkWorks, and supplies the Product identity fields. Confirm the approved
+   audience, a privacy policy for the actual build, and certification notes.
+   Record the distribution and updater ownership decision before implementation.
+2. Add the Store packaging profile and verify the manifest, app dependencies,
+   hashes, identity and version. On clean Windows 11 x64, use a test certificate
+   for the local preflight and record Windows App Certification Kit results.
+   Verify launch, workspace open, ordinary shell startup and session cleanup.
+   Run the existing AppX and GitHub release/update checks for the touched paths.
+3. The owner reviews and submits the first private package. From a clean test
+   machine, verify that an invited account can install from the Store without a
+   test certificate, and that an uninvited account cannot acquire the same
+   listing through its link. Verify that the Store build makes no GitHub
+   updater requests.
+4. Submit one higher package version to the same audience. Verify the Store
+   upgrades the installed package and the app remembers the workspace and
+   recovers an ended session. Record what happens with an active shell during a
+   pending update. The pilot is complete when both installed versions and the
+   audience boundary have been verified. A public listing or nightly Store
+   publication is a separate approval.
+
+### Plan review
+
+Ready for owner review. The existing AppX tests establish runtime behavior after
+sideloading. Store certification, acquisition and update timing need evidence
+from Partner Center and a real Store install. Dependencies are moderate given
+the owner and Microsoft certification. Blast radius is low with a private
+audience and dedicated identity. State changes are additive with a separate
+profile and disposable workspace. Reversibility depends on stopping acquisition
+and rolling forward with a higher version. Handling of active shells during
+Store updates remains unverified and is part of the pilot.
+
 ## Existing alpha baseline (historical scope)
 
 Electron + Rust sidecar cross-platform release pipeline for internal/alpha testing.
