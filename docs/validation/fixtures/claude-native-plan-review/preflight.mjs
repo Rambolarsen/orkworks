@@ -100,11 +100,14 @@ export async function startReviewPeer({ revision = 'A', behavior = 'complete', d
 }
 
 function observePlan(messages, plan) {
-  const planBlocks = messages.flatMap(message => {
-    if (message?.role !== 'user' || !Array.isArray(message.content)) return [];
-    return message.content.filter(block => block?.type === 'text');
+  const planTexts = messages.flatMap(message => {
+    if (message?.role !== 'user') return [];
+    const { content } = message;
+    if (typeof content === 'string') return [content];
+    if (!Array.isArray(content)) return [null];
+    return content.filter(block => block?.type === 'text').map(block => block.text);
   });
-  return planBlocks.length === 1 && planBlocks[0].text === plan ? digest(plan) : null;
+  return planTexts.length === 1 && planTexts[0] === plan ? digest(plan) : null;
 }
 
 async function readBody(request) {

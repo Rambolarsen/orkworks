@@ -73,6 +73,18 @@ test('the peer records no digest for changed or competing copies', async t => {
   assert.deepEqual(peer.observations().map(row => row.planDigest), [null, null, planDigest]);
 });
 
+test('the peer counts string and block user messages together', async t => {
+  const peer = await startReviewPeer();
+  t.after(() => peer.close());
+  const competing = modelRequest(approvedPlans.A);
+  competing.messages.push({ role: 'user', content: approvedPlans.B });
+  await call(peer, { body: competing });
+  const single = modelRequest(approvedPlans.A);
+  single.messages[0].content = approvedPlans.A;
+  await call(peer, { body: single });
+  assert.deepEqual(peer.observations().map(row => row.planDigest), [null, planDigest]);
+});
+
 test('invalid routes, credentials, malformed or oversized requests cannot advance the script', async t => {
   const peer = await startReviewPeer();
   t.after(() => peer.close());
