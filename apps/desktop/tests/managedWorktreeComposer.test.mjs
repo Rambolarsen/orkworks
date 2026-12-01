@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
 
+const longBranchName = "origin/feature/prepare-a-separate-worktree-for-session-navigation-and-workspace-setup-improvements";
+const longBranchRef = `refs/remotes/${longBranchName}`;
+
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import("electron");
   app.disableHardwareAcceleration();
@@ -38,8 +41,28 @@ if (process.versions.electron) {
       assert.equal(await evaluate("fixture.submitted.length"), 0);
       assert.deepEqual(
         await evaluate('Array.from(document.querySelector("#nsd-base-ref").options, o => o.value)'),
-        ["refs/heads/main", "refs/heads/origin/main", "refs/remotes/origin/main"],
+        ["refs/heads/main", "refs/heads/origin/main", "refs/remotes/origin/main", longBranchRef],
       );
+      win.setContentSize(360, 860);
+      await wait("innerWidth === 360");
+      await evaluate(`fixture.choose("#nsd-base-ref", ${JSON.stringify(longBranchRef)})`);
+      await wait(`document.querySelector("#nsd-base-ref").value === ${JSON.stringify(longBranchRef)}`);
+      const branchDisplay = await evaluate(`(() => {
+        const select = document.querySelector("#nsd-base-ref");
+        const bounds = select.getBoundingClientRect();
+        const sentence = select.closest(".new-session-introduction").getBoundingClientRect();
+        const phrase = select.closest(".new-session-phrase");
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          wholePhrase: phrase.textContent.startsWith("from") && phrase.textContent.endsWith(".")
+            && phrase.getBoundingClientRect().height <= bounds.height + 2,
+          overflow: getComputedStyle(select).textOverflow,
+          label: select.title,
+        };
+      })()`);
+      assert.deepEqual(branchDisplay, { fits: true, wholePhrase: true, overflow: "ellipsis", label: `${longBranchName} (remote)` });
+      win.setContentSize(1200, 860);
+      await wait("innerWidth === 1200");
       await evaluate('fixture.choose("#nsd-base-ref", "refs/heads/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
@@ -180,6 +203,7 @@ if (process.versions.electron) {
                   { name: 'main', fullRef: 'refs/heads/main', kind: 'local' },
                   { name: 'origin/main', fullRef: 'refs/heads/origin/main', kind: 'local' },
                   { name: 'origin/main', fullRef: 'refs/remotes/origin/main', kind: 'remote' },
+                  { name: ${JSON.stringify(longBranchName)}, fullRef: ${JSON.stringify(longBranchRef)}, kind: 'remote' },
                 ],
               },
             };
