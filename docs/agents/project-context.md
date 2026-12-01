@@ -152,6 +152,11 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   encoding. The Linux documentation job
   continues to build the site on every PR. Both jobs run the same offline
   Copilot loopback and preflight tests.
+  Changes to the harmless structured Claude review fixtures or their CI inputs
+  run the synthetic host isolation checks on Ubuntu 24.04. A Windows Server
+  2022 x64 job checks synthetic guest observations and builds and exercises the
+  fixed harmless launcher with Node from `.nvmrc`.
+  These checks use no actual guest, Claude SDK or hosted provider.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
   proof and SDK decoder tests on a macOS arm64 runner for Rust changes on PRs

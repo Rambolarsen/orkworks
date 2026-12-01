@@ -82,6 +82,16 @@ local_analysis:
   - 'Containerfile'
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
+claude_harmless:
+  - 'scripts/qualification/claude_guest_isolation.py'
+  - 'scripts/qualification/claude_guest_isolation.test.py'
+  - 'scripts/qualification/claude-guest-isolation.ps1'
+  - 'scripts/qualification/claude-guest-isolation.test.ps1'
+  - 'scripts/qualification/claude-harmless-launcher.cpp'
+  - 'scripts/qualification/claude-harmless-launcher.test.mjs'
+  - '.nvmrc'
+  - '.github/workflows/pr-ci.yml'
+  - '.github/ci-paths.yml'
 native_session_app:
   - 'apps/desktop/electron/sessionAppOpener.ts'
   - 'apps/desktop/tests/sessionAppOpener.test.ts'

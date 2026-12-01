@@ -74,6 +74,54 @@ jobs:
         timeout-minutes: 5
         run: node scripts/qualification/pair-root-diagnostic-windows-build.test.mjs
 
+  claude-harmless-fixtures:
+    needs: changes
+    if: needs.changes.outputs.claude_harmless_changed == 'true'
+    name: Claude harmless fixtures (${{ matrix.os }})
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test synthetic host isolation checks
+        if: runner.os == 'Linux'
+        run: python3 -B scripts/qualification/claude_guest_isolation.test.py
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version-file: .nvmrc
+          architecture: x64
+      - name: Test synthetic Windows guest observations
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/qualification/claude-guest-isolation.test.ps1
+      - name: Compile and test the fixed harmless launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC instance unavailable' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $source = (Resolve-Path 'scripts/qualification/claude-harmless-launcher.cpp').Path
+          $launcher = Join-Path $env:RUNNER_TEMP 'claude-harmless-launcher.exe'
+          $object = Join-Path $env:RUNNER_TEMP 'claude-harmless-launcher.obj'
+          $build = Join-Path $env:RUNNER_TEMP 'build-harmless.cmd'
+          @('@echo off', "call ""$vcvars""", 'if errorlevel 1 exit /b 1',
+            "cl /nologo /std:c++17 /EHsc /W4 /MT /Fo:""$object"" /Fe:""$launcher"" ""$source""") |
+            Set-Content -LiteralPath $build -Encoding ascii
+          & cmd.exe /d /c $build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ORKWORKS_HARMLESS_LAUNCHER = $launcher
+          node --test scripts/qualification/claude-harmless-launcher.test.mjs
+          exit $LASTEXITCODE
+
   workspace-reporting:
     name: Workspace reporting (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -266,6 +314,7 @@ jobs:
     outputs:
       review_diagnostics_changed: ${{ steps.filter.outputs.review_diagnostics }}
       local_analysis_changed: ${{ steps.filter.outputs.local_analysis }}
+      claude_harmless_changed: ${{ steps.filter.outputs.claude_harmless }}
       native_session_app_changed: ${{ steps.filter.outputs.native_session_app }}
       desktop_changed: ${{ steps.filter.outputs.desktop }}
       rust_changed: ${{ steps.filter.outputs.rust }}
