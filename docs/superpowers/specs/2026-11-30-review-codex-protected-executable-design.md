@@ -707,3 +707,63 @@ bytes and this probe context. The 256 MiB production cap remains in effect.
 General Gatekeeper compatibility, independent selected-model and functional
 isolation evidence, SessionStart context, dormant Rust integration, and
 the Stage 3 capture/status qualification remain separate gates.
+
+## Stock Codex 0.160.0 preflight
+
+The official [Codex 0.160.0 release](https://github.com/openai/codex/releases/tag/rust-v0.160.0)
+supplies an Apple Silicon candidate within the accepted 256 MiB bound.
+Static inspection verified the downloaded archive against the published
+SHA-256 and streamed its sole regular entry for hashing and Mach-O checks.
+
+| Item | Observed value |
+| --- | --- |
+| GitHub release asset | `604061152`, `codex-aarch64-apple-darwin.tar.gz`, 95,893,648 bytes |
+| Archive SHA-256 | `07c3c7ca376a8f791115342f53138dda37e97cfa29b8125d0652d93784894b5d` |
+| Executable | Thin arm64 `MH_EXECUTE`, 241,555,024 bytes |
+| Executable SHA-256 | `112fae7a5a1223e673c8a1791d32338f37df8b527ff1159bb8adac6c4dbf1b4b` |
+| Margin below 256 MiB | 26,880,432 bytes |
+
+The 31 load commands include a signature record, `/usr/lib/dyld`, and
+15 library or framework references under `/usr/lib` or
+`/System/Library`. No rpath or relative library reference appeared.
+The [tagged CLI source](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/cli.rs)
+declares `--no-daemon`. The static inspection did not execute the binary.
+The temporary archive was removed. This leaves signature, notarization,
+live probe output, and functional isolation open for these bytes.
+
+### Proposed hosted Standard-user stock probes
+
+Use the verified 0.160.0 asset for a single, separately approved
+GitHub-hosted macOS 15 arm64 job. Bound it to the reviewed fixture commit,
+eight minutes, and zero retries. Reuse the
+[Standard account admission and post-exit verification](#hosted-protected-marker-result)
+and the [private-home probe contract](#private-home-stock-probe-result).
+Keep the 256 MiB executable bound.
+
+1. Confirm the fresh account's credentials, explicit sudo denial, and
+   scratch access before provisioning. Verify archive and executable
+   size and digest. Require the protected root to be vacant. Use the
+   administrator account for the sudo policy query, provisioning, and cleanup.
+2. As that Standard user, require the protected descriptor, path, and
+   selected digest to agree. Require strict OpenAI Developer ID and exact
+   standalone notarization, and the expected platform loader profile
+   before either probe. Use an empty fixture workspace and a private
+   worker-owned probe home outside the system temporary tree. Pass the
+   fixed fixture environment with null stdin.
+3. Run one literal `--version`. Only after the exact `codex-cli 0.160.0`
+   record and empty stderr, run one literal `--help` and require exact
+   `--no-daemon` advertisement. Recheck the protected identity around
+   each probe. Keep the three-second deadline, 64 KiB per stream, and
+   process-group disappearance check. Record the digests, private-home
+   and identity checks, parsed version, advertisement, and cleanup
+   disposition.
+4. After confirmed worker and probe exit, remove the protected
+   installation and fixture scratch. Delete the identity-checked account
+   once and confirm its local record, configured home, POSIX name, and
+   POSIX UID are absent in a fresh process after the manager exits.
+   Leave the fixture on the ephemeral runner if worker or probe cleanup
+   is uncertain. Retire the workflow after the single attempt.
+
+This would qualify the exact artifact and bounded probes at the accepted
+size limit. Functional isolation, selected-model capability, SessionStart,
+and the Stage 3 capture and status joins still need their own evidence.
