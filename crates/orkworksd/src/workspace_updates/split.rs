@@ -123,7 +123,7 @@ struct Display {
     enrichment: HashMap<String, Arc<Value>>,
     recommendations: u64,
     captured_request: Option<u64>,
-    captured_enrichment: u64,
+    captured_generation: (u64, u64),
     last_output_change: Option<tokio::time::Instant>,
 }
 fn key(prepared: &StreamProjection, id: &str, epoch: u64) -> String {
@@ -171,8 +171,8 @@ fn pending_entry(entry: &Value) -> Arc<Value> {
         "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
 }
 impl Display {
-    fn admits_snapshot(&self, required_status: u64, current_enrichment: u64) -> bool {
-        self.captured_enrichment == current_enrichment
+    fn admits_snapshot(&self, required_status: u64, current_generation: (u64, u64)) -> bool {
+        self.captured_generation == current_generation
             && self
                 .captured_request
                 .is_some_and(|revision| revision >= required_status)
@@ -404,10 +404,10 @@ async fn publish(
     let mut archived_status = HashMap::new();
     let mut consumed_request = *requests.borrow_and_update();
     let mut status: Option<Job> = None;
-    let mut status_epoch = consumed.enrichment;
+    let mut status_generation = consumed.inspection_generation();
     let mut status_request = consumed_request;
     let mut inspection: Option<Job> = None;
-    let mut inspection_epoch = consumed.enrichment;
+    let mut inspection_generation = consumed.inspection_generation();
     let mut inspection_started = now_millis();
     let mut next_status = tokio::time::Instant::now();
     let mut last_inspection = tokio::time::Instant::now();
@@ -432,6 +432,11 @@ async fn publish(
             publish_dirty = true;
         }
         let requested = *requests.borrow_and_update();
+        if current.session_inputs != consumed.session_inputs {
+            // Capture changed row keys before launching a new inspection;
+            // the status diff will mark only mismatched rows pending.
+            next_status = tokio::time::Instant::now();
+        }
         if current.sessions != consumed.sessions || requested != consumed_request {
             status_dirty = true;
         }
@@ -457,7 +462,7 @@ async fn publish(
             publish_dirty = false;
         }
         if status.is_none() && status_dirty && now >= next_status {
-            status_epoch = current.enrichment;
+            status_generation = current.inspection_generation();
             status_request = requested;
             status = Some(launch(&state, false));
             status_dirty = false;
@@ -465,11 +470,13 @@ async fn publish(
         }
         let next_inspection = inspection_deadline(last_inspection, display.last_output_change, now);
         // Publish the initial complete status capture before starting Git work.
-        let can_inspect = display.captured_request.is_some() && inspection.is_none();
+        let can_inspect = display.captured_request.is_some()
+            && display.captured_generation.1 == current.session_inputs
+            && inspection.is_none();
         if can_inspect && (inspection_dirty || now >= next_inspection) {
             inspection = Some(launch(&state, true));
             inspection_dirty = false;
-            inspection_epoch = current.enrichment;
+            inspection_generation = current.inspection_generation();
             inspection_started = now_millis();
             last_inspection = now;
         }
@@ -479,7 +486,7 @@ async fn publish(
         } else {
             reconcile
         };
-        let inspect_deadline = if display.captured_request.is_some() && inspection.is_none() {
+        let inspect_deadline = if can_inspect && inspection.is_none() {
             next_inspection
         } else {
             reconcile
@@ -503,8 +510,8 @@ async fn publish(
                     let valid = {
                         let _fence = validate_state.projection_lock.lock().unwrap();
                         validate_owner.current(&validate_state)
-                            && status_epoch == validate_state.updates.revisions.borrow().enrichment
                             && LocationInputs::matches_captured(&validate_state, &prepared.locations)
+                            && status_generation == validate_state.updates.revisions.borrow().inspection_generation()
                     };
                     (valid, prepared)
                 })
@@ -517,9 +524,9 @@ async fn publish(
                 if !valid {
                     status_dirty = true; continue;
                 }
-                inspection_dirty |= display.status(&prepared, status_epoch, &mut archived_status);
+                inspection_dirty |= display.status(&prepared, status_generation.0, &mut archived_status);
                 display.captured_request = Some(status_request);
-                display.captured_enrichment = status_epoch;
+                display.captured_generation = status_generation;
                 publish_dirty = true;
             },
             result = async { inspection.as_mut().unwrap().await }, if inspection.is_some() => {
@@ -533,12 +540,12 @@ async fn publish(
                             let valid = {
                                 let _fence = validate_state.projection_lock.lock().unwrap();
                                 validate_owner.current(&validate_state)
-                                    && validate_state.updates.revisions.borrow().enrichment
-                                        == inspection_epoch
                                     && LocationInputs::matches_captured(
                                         &validate_state,
                                         &prepared.locations,
                                     )
+                                    && inspection_generation
+                                        == validate_state.updates.revisions.borrow().inspection_generation()
                             };
                             (valid, prepared)
                         })
@@ -550,7 +557,7 @@ async fn publish(
                         if !owner.current(&state) { break; }
                         if valid {
                             consecutive_stale_inspections = 0;
-                            display.inspect(&prepared, inspection_epoch, inspection_started);
+                            display.inspect(&prepared, inspection_generation.0, inspection_started);
                             publish_dirty = true;
                         } else {
                             inspection_dirty = true;
@@ -609,12 +616,12 @@ pub(super) async fn run(
         }
         let next = updates.borrow_and_update().clone();
         if let Some(next) = next.filter(|next| {
-            if baseline.is_some() {
-                return true;
-            }
             let revisions = *state.updates.revisions.borrow();
+            if baseline.is_some() {
+                return next.captured_generation.1 == revisions.session_inputs;
+            }
             revisions.workspace == owner.generation
-                && next.admits_snapshot(required_status, revisions.enrichment)
+                && next.admits_snapshot(required_status, revisions.inspection_generation())
                 && (status_first || next.enrichment_checked())
         }) {
             let mut messages = Vec::new();
@@ -833,15 +840,22 @@ mod tests {
         let (_dir, state, _) = fixture();
         let mut display = Display::default();
         display.captured_request = Some(1);
-        let captured = state.updates.revisions.borrow().enrichment;
-        display.captured_enrichment = captured;
+        let captured = state.updates.revisions.borrow().inspection_generation();
+        display.captured_generation = captured;
         assert!(display.admits_snapshot(1, captured));
         state.updates.output_changed();
-        assert!(display.admits_snapshot(1, state.updates.revisions.borrow().enrichment));
+        assert!(
+            display.admits_snapshot(1, state.updates.revisions.borrow().inspection_generation())
+        );
         assert!(!display.admits_snapshot(2, captured));
 
+        state.updates.session_inputs_changed();
+        let scoped = state.updates.revisions.borrow().inspection_generation();
+        assert_eq!(scoped.0, captured.0);
+        assert!(!display.admits_snapshot(1, scoped));
+
         state.updates.sessions_changed();
-        let superseding = state.updates.revisions.borrow().enrichment;
+        let superseding = state.updates.revisions.borrow().inspection_generation();
         assert!(!display.admits_snapshot(1, superseding));
     }
 

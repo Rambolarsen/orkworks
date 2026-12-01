@@ -4129,6 +4129,10 @@ impl SessionApplication {
         &self,
         signal: AttentionMergeSignal,
     ) -> Result<metadata::AttentionMergeResult, SessionError> {
+        // Serialize plan-reference writes with projection admission. Ordinary
+        // attention reports keep the existing workspace/session lock path.
+        let _projection = (signal.plan_path != metadata::PlanPathUpdate::Unchanged)
+            .then(|| self.state.projection_lock.lock().unwrap());
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
@@ -4168,7 +4172,7 @@ impl SessionApplication {
         if let Some(stop) = reject_stale_hook_observation(handle, &signal) {
             return Ok(stop);
         }
-        let result = workspace.metadata.merge_agent_attention_signal_with_plan(
+        let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
             &signal.session_id,
             &signal.observed_status,
             signal.message.as_deref(),
@@ -4185,6 +4189,9 @@ impl SessionApplication {
         if result == metadata::AttentionMergeResult::Accepted {
             if let Some(handle) = sessions.get_mut(&signal.session_id) {
                 bind_accepted_attention(handle, workspace, &signal);
+            }
+            if plan_changed {
+                self.state.updates.session_inputs_changed();
             }
         }
         Ok(result)
@@ -4885,9 +4892,27 @@ impl SessionApplication {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn report_prompt_attention(
         &self,
         request: PromptAttentionRequest<'_>,
+    ) -> Result<(), SessionError> {
+        self.report_prompt_attention_with_effect(request).0
+    }
+
+    pub(crate) fn report_prompt_attention_with_effect(
+        &self,
+        request: PromptAttentionRequest<'_>,
+    ) -> (Result<(), SessionError>, bool) {
+        let mut write_attempted = false;
+        let result = self.apply_prompt_attention(request, &mut write_attempted);
+        (result, write_attempted)
+    }
+
+    fn apply_prompt_attention(
+        &self,
+        request: PromptAttentionRequest<'_>,
+        write_attempted: &mut bool,
     ) -> Result<(), SessionError> {
         let PromptAttentionRequest {
             id,
@@ -5014,6 +5039,9 @@ impl SessionApplication {
             }
             PromptEvent::ClearDialog | PromptEvent::ClearUrl => return Ok(()),
         };
+        // A failure from here can follow a durable write even if the live
+        // authority or projection was not updated.
+        *write_attempted = true;
         let committed = merge_prompt_record(&workspace.metadata, id, action)?;
         if prompt_wait && !authority.activate(id, harness_id, generation, native_session_id) {
             return Err(SessionError::EmptyBadRequest);
@@ -5021,12 +5049,7 @@ impl SessionApplication {
         handle.pending_work_signal = None;
         apply_prompt_commit(handle, committed, next_kind, observed_at, receipt_sequence);
         if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-            self.state
-                .peon
-                .reported_cwd
-                .write()
-                .unwrap()
-                .insert(id.to_string(), cwd.to_string());
+            update_reported_attention_cwd(&self.state, id, cwd.to_string());
         }
         Ok(())
     }
@@ -6430,12 +6453,7 @@ fn opencode_hook_by_source(source: &Option<String>) -> bool {
 /// non-descriptive buffered input that attention now explains.
 fn note_accepted_attention_buffers(state: &AppState, id: &str, cwd: Option<String>) {
     if let Some(cwd) = cwd {
-        state
-            .peon
-            .reported_cwd
-            .write()
-            .unwrap()
-            .insert(id.to_string(), cwd);
+        update_reported_attention_cwd(state, id, cwd);
     }
     let mut bufs = state.peon.input_buf.write().unwrap();
     if bufs
@@ -6443,6 +6461,14 @@ fn note_accepted_attention_buffers(state: &AppState, id: &str, cwd: Option<Strin
         .is_some_and(|buf| !peon::is_descriptive_input(buf))
     {
         bufs.remove(id);
+    }
+}
+
+fn update_reported_attention_cwd(state: &AppState, id: &str, cwd: String) {
+    let mut reported = state.peon.reported_cwd.write().unwrap();
+    if reported.get(id) != Some(&cwd) {
+        reported.insert(id.to_string(), cwd);
+        state.updates.session_inputs_changed();
     }
 }
 
