@@ -59,10 +59,50 @@ does not identify the corresponding console implementation or its output mode.
 [Startup controls](https://github.com/microsoft/terminal/blob/bcf957a1cda0ea733f6bd784d21e5b4cea0383b5/src/host/VtIo.cpp#L196-L206) ·
 [Shutdown controls](https://github.com/microsoft/terminal/blob/bcf957a1cda0ea733f6bd784d21e5b4cea0383b5/src/host/VtIo.cpp#L252-L262)
 
-A follow-up transport control can compare the existing command against a fixed
-Windows child that reads and sets its console output mode before writing the
-same rows through `WriteConsoleW`. Record the console implementation, the actual
-mode, and the startup, payload and exit bytes. Accept fixture equivalence only
-after the native capture has the required physical rows and the runtime tests
-prove the same rejoining, cross-read continuation and held-row flush. Retain the
-complete captured stream for the raw replay comparison. [Issue #2634](https://github.com/Rambolarsen/orkworks/issues/2634)
+## Native WriteConsoleW control
+
+On hosted Windows x64 reporting version `10.0.26100.0`, a disposable
+fixture used the system `CreatePseudoConsole` export from
+`System32\KERNEL32.DLL` version `10.0.26100.33822`. The new console
+host process was `System32\conhost.exe` version `10.0.26100.1`. The
+fixture used creation flags zero, a 24-row screen and the width of each
+original fixture. It ran the existing raw-input and query controls first.
+[Hosted job and executable hashes](https://github.com/Rambolarsen/orkworks/actions/runs/46742233800/job/142982206142)
+
+Each child started with output mode `0x7`. The legacy arms cleared
+`ENABLE_VIRTUAL_TERMINAL_PROCESSING` and confirmed effective mode `0x3`.
+The VT arms confirmed `0x7`, including both processed output and VT
+processing. Each successful `WriteConsoleW` reported the complete
+payload length independently of the host capture. The host drained the
+stream through closure and retained its startup and shutdown controls.
+[Console output modes](https://learn.microsoft.com/en-us/windows/console/setconsolemode) ·
+[WriteConsoleW](https://learn.microsoft.com/en-us/windows/console/writeconsole) ·
+[Binary captures and mode receipts](https://github.com/Rambolarsen/orkworks/actions/runs/46742233800/artifacts/15536639909)
+
+| Mode | Payload | Written characters | Captured bytes | LF bytes | CRLF pairs | Full-width rows followed by LF or CRLF | Exact contiguous payload |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Legacy | Logical lines | 95 | 196 | 2 | 2 | 0 | No |
+| Legacy | Read spanning | 8,212 | 8,430 | 14 | 9 | 4 | No |
+| Legacy | Exit flush | 82 | 183 | 0 | 0 | 0 | No |
+| VT | Logical lines | 95 | 192 | 3 | 3 | 1 | Yes |
+| VT | Read spanning | 8,212 | 8,309 | 16 | 16 | 16 | Yes |
+| VT | Exit flush | 82 | 179 | 1 | 1 | 1 | Yes |
+
+On this host, VT processing kept every fixture payload and its CRLF
+boundaries in the native stream. The system transport control used a
+different creation profile from the sidecar's pinned `portable-pty`
+route. [Measurement source](https://github.com/Rambolarsen/orkworks/blob/26ee97a168063d1aeb058bdf8f38bf6e6f1affd2/scripts/qualification/windows-conpty-input-mode.cpp) ·
+[Issue #2634](https://github.com/Rambolarsen/orkworks/issues/2634)
+
+## Sidecar fixtures
+
+The three sidecar regressions run the original shell fixtures on Unix and
+a native Windows PowerShell child on Windows. The Windows child opens
+`CONOUT$`, enables processed VT output and checks the `WriteConsoleW`
+count for each fixed CRLF payload. The logical assertions account for the
+console's VT envelope. The read-spanning test also checks all sixteen
+physical rows and compares raw replay byte for byte with the runtime's
+output events. Before the final fixture exits, it waits for the test to
+confirm the full-width row is held and that the logical buffer is empty.
+[Sidecar fixture source](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/tests/fixtures/windows-terminal-wrap.ps1) ·
+[Native CI and review](https://github.com/Rambolarsen/orkworks/pull/2684)

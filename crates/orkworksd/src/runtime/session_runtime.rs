@@ -7325,6 +7325,35 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
     }
 
+    #[cfg(windows)]
+    async fn collect_hard_wrap_output(
+        mut events: tokio::sync::broadcast::Receiver<RuntimeEvent>,
+        limit: Duration,
+    ) -> Vec<u8> {
+        tokio::time::timeout(limit, async {
+            let mut captured = Vec::new();
+            loop {
+                match events
+                    .recv()
+                    .await
+                    .expect("complete hard-wrap fixture events")
+                {
+                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
+                    RuntimeEvent::Ended { status } => {
+                        assert_eq!(status, "ended");
+                        break captured;
+                    }
+                    event @ RuntimeEvent::Error { .. } => {
+                        panic!("hard-wrap fixture failed: {event:?}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("hard-wrap fixture completion event")
+    }
+
     fn hard_wrap_logical_lines(snapshot: Vec<String>) -> Vec<String> {
         // The Windows console contributes its own VT startup and shutdown controls.
         #[cfg(windows)]
@@ -7443,7 +7472,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (runtime, control_rx) = SessionRuntime::live(24, cols);
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
-        let mut events = output_tx.subscribe();
+        let events = output_tx.subscribe();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7470,6 +7499,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .unwrap();
 
         let expected = format!("{}tail", row.repeat(row_count));
+        #[cfg(not(windows))]
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let ended = {
@@ -7486,28 +7516,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .expect("the short-lived fixture should end within 10s");
 
         #[cfg(windows)]
-        let captured = tokio::time::timeout(Duration::from_secs(3), async {
-            let mut captured = Vec::new();
-            loop {
-                match events
-                    .recv()
-                    .await
-                    .expect("complete hard-wrap fixture events")
-                {
-                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
-                    RuntimeEvent::Ended { status } => {
-                        assert_eq!(status, "ended");
-                        break captured;
-                    }
-                    event @ RuntimeEvent::Error { .. } => {
-                        panic!("hard-wrap fixture failed: {event:?}")
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("hard-wrap fixture completion event");
+        let captured = collect_hard_wrap_output(events, Duration::from_secs(10)).await;
 
         let sessions = state.sessions.lock().unwrap();
         let handle = &sessions[session_id];
@@ -7536,7 +7545,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             );
             let raw = std::str::from_utf8(&actual_raw).expect("UTF-8 hard-wrap fixture stream");
             let (prefix, suffix) = raw
-                .split_once(&expected_raw)
+                .split_once(expected_raw.as_str())
                 .expect("unaltered hard-wrap payload");
             assert!(
                 peon::strip_ansi(prefix).trim().is_empty(),
@@ -7963,6 +7972,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (runtime, control_rx) =
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
+        #[cfg(windows)]
+        let events = output_tx.subscribe();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -8007,8 +8018,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .await
             .expect("Windows fixture should hold a full-width row before exit");
             std::fs::write(dir.path().join("allow-exit"), b"").expect("release hard-wrap fixture");
+            let _ = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
         }
 
+        #[cfg(not(windows))]
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let done = {

@@ -27,7 +27,12 @@ public static class TerminalWrapFixture
     {
         const uint processedOutput = 0x1;
         const uint virtualTerminalProcessing = 0x4;
-        using (var output = CreateFileW("CONOUT$", 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        const uint readWrite = 0xc0000000;
+        const uint shareReadWrite = 3;
+        const uint openExisting = 3;
+        // The native launcher supplies an attached console, with invalid standard handles.
+        using (var output = CreateFileW("CONOUT$", readWrite, shareReadWrite,
+            IntPtr.Zero, openExisting, 0, IntPtr.Zero))
         {
             if (output.IsInvalid)
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Open CONOUT$");
