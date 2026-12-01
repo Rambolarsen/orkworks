@@ -223,7 +223,10 @@ query without sending another reply. Native Electron applies the checkpoint
 and forwards human input without sending a renderer reply. A legacy replay
 marker that carries a color mode without a managed palette leaves the renderer
 responsible for the replies. The native Electron fixture checks both OSC 10
-and OSC 11 reply bytes for the bound dark mode. Color changes,
+and OSC 11 reply bytes for the bound dark mode. The authenticated Unix
+Shell fixture confirms that a client can answer the original OSC 11 query
+with its own palette bytes on both legacy paths, with or without a bound
+launch hint. Color changes,
 uncertainty about raw input, loss of the reader, and stop or exit prevent a
 pending reply from being sent. The native exit fixture keeps the raw PTY open
 after its Shell child exits and checks that the observed exit blocks the

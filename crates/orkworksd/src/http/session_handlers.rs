@@ -10266,6 +10266,11 @@ mod tests {
             client::IntoClientRequest, http::header::SEC_WEBSOCKET_PROTOCOL, Message,
         };
 
+        const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x07";
+        // Use a different palette from the managed driver so the Shell's
+        // capture distinguishes a client reply from an accidental PTY reply.
+        const LEGACY_BACKGROUND_REPLY: &str = "\x1b]11;rgb:abcd/1234/5678\x1b\\";
+
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());
         let router = crate::build_router_with_access(
@@ -10414,19 +10419,38 @@ mod tests {
                         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                     }
                 } else {
-                    let input = if managed { "query\r" } else { "done\r" };
                     socket
                         .send(Message::Text(
-                            serde_json::json!({ "type": "input", "data": input })
+                            serde_json::json!({ "type": "input", "data": "query\r" })
                                 .to_string()
                                 .into(),
                         ))
                         .await
                         .unwrap();
                     let mut reply_output = Vec::new();
+                    let mut legacy_reply = (!managed).then_some(LEGACY_BACKGROUND_REPLY);
                     loop {
                         match socket.next().await.unwrap().unwrap() {
-                            Message::Binary(bytes) => reply_output.extend(bytes),
+                            Message::Binary(bytes) => {
+                                reply_output.extend(bytes);
+                                if let Some(reply) = legacy_reply.take_if(|_| {
+                                    reply_output
+                                        .windows(BACKGROUND_QUERY.len())
+                                        .any(|bytes| bytes == BACKGROUND_QUERY)
+                                }) {
+                                    socket
+                                        .send(Message::Text(
+                                            serde_json::json!({
+                                                "type": "input",
+                                                "data": reply
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
                             Message::Text(text) => {
                                 if serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"]
                                     == "ended"
@@ -10437,22 +10461,21 @@ mod tests {
                             message => panic!("unexpected terminal frame: {message:?}"),
                         }
                     }
-                    if managed {
-                        let expected = if replay_mode == Some("light") {
-                            "1b5d31313b7267623a663766372f663866382f663966391b5c"
-                        } else {
-                            "1b5d31313b7267623a313131312f313331332f313931391b5c"
-                        };
-                        let output = String::from_utf8_lossy(&reply_output);
-                        let compact: String = output
-                            .chars()
-                            .filter(|ch| !ch.is_ascii_whitespace())
-                            .collect();
-                        assert!(
-                            compact.contains(&format!("background={expected}")),
-                            "{output:?}"
-                        );
-                    }
+                    let expected = match (managed, replay_mode) {
+                        (true, Some("light")) => "\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\",
+                        (true, _) => "\x1b]11;rgb:1111/1313/1919\x1b\\",
+                        (false, _) => LEGACY_BACKGROUND_REPLY,
+                    };
+                    let output = String::from_utf8_lossy(&reply_output);
+                    let compact: String = output
+                        .chars()
+                        .filter(|ch| !ch.is_ascii_whitespace())
+                        .collect();
+                    assert_eq!(
+                        compact.split_once("background=").map(|(_, bytes)| bytes),
+                        Some(hex::encode(expected).as_str()),
+                        "managed={managed}, mode={replay_mode:?}, output={output:?}"
+                    );
                     if next_mode.is_some() {
                         loop {
                             let durable_ended = state
