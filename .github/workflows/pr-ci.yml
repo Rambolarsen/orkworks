@@ -122,114 +122,6 @@ jobs:
           node --test scripts/qualification/claude-harmless-launcher.test.mjs
           exit $LASTEXITCODE
 
-  conpty-wrap-evidence:
-    name: Native ConPTY hard-wrap evidence
-    runs-on: windows-latest
-    timeout-minutes: 6
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Compile and compare native console output
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'MSVC instance unavailable' }
-          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-          $source = (Resolve-Path 'scripts/qualification/windows-conpty-input-mode.cpp').Path
-          $scratch = Join-Path $env:RUNNER_TEMP 'conpty-wrap'
-          New-Item -ItemType Directory -Path $scratch | Out-Null
-          $fixture = Join-Path $scratch 'conpty-wrap.exe'
-          $object = Join-Path $scratch 'conpty-wrap.obj'
-          $build = Join-Path $scratch 'build-fixture.cmd'
-          @('@echo off', "call ""$vcvars""", 'if errorlevel 1 exit /b 1',
-            "cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /MT /Fo:""$object"" /Fe:""$fixture"" ""$source""") |
-            Set-Content -LiteralPath $build -Encoding ascii
-          & cmd.exe /d /c $build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "OS=$([Environment]::OSVersion.Version) ARCH=$env:RUNNER_ARCH"
-          Write-Host "source_sha256=$((Get-FileHash -LiteralPath $source).Hash)"
-          Write-Host "fixture_sha256=$((Get-FileHash -LiteralPath $fixture).Hash)"
-
-          function Invoke-Fixture($caseName, [string[]] $arguments) {
-              $directory = Join-Path $scratch $caseName
-              New-Item -ItemType Directory -Path $directory | Out-Null
-              $out = Join-Path $directory 'host.txt'
-              $err = Join-Path $directory 'error.txt'
-              $processParams = @{
-                  FilePath = $fixture
-                  WorkingDirectory = $directory
-                  WindowStyle = 'Hidden'
-                  PassThru = $true
-                  RedirectStandardOutput = $out
-                  RedirectStandardError = $err
-              }
-              if ($arguments.Count -gt 0) { $processParams.ArgumentList = $arguments }
-              $child = Start-Process @processParams
-              $null = $child.Handle
-              if (!$child.WaitForExit(15000)) {
-                  $child.Kill()
-                  $child.WaitForExit()
-                  throw "$caseName exceeded its deadline"
-              }
-              $report = Get-Content -LiteralPath $out
-              Write-Host "$caseName"
-              $report | Write-Host
-              Get-Content -LiteralPath $err | Write-Host
-              if ($child.ExitCode -ne 0 -or $report -notcontains 'PASS') { throw "$caseName failed" }
-              foreach ($line in $report) {
-                  if ($line -match '^(create_module|console_host_child)=([A-Za-z]:\\.+)$') {
-                      $image = Get-Item -LiteralPath $Matches[2]
-                      Write-Host "$($Matches[1])_version=$($image.VersionInfo.FileVersion)"
-                      Write-Host "$($Matches[1])_sha256=$((Get-FileHash -LiteralPath $image.FullName).Hash)"
-                  }
-              }
-              return $directory
-          }
-
-          $null = Invoke-Fixture 'input-control' @()
-          $null = Invoke-Fixture 'query-control' @('--query-only')
-          $cases = @(
-              @{ Name = 'logical'; Columns = 80; Rows = 1; Tail = "tail`r`nafter`r`n" },
-              @{ Name = 'spanning'; Columns = 511; Rows = 16; Tail = 'tail' },
-              @{ Name = 'exit'; Columns = 80; Rows = 1; Tail = '' }
-          )
-          foreach ($mode in @('legacy', 'vt')) {
-              foreach ($case in $cases) {
-                  $directory = Invoke-Fixture "wrap-$mode-$($case.Name)" @("--wrap-$mode", $case.Name)
-                  $capture = Join-Path $directory 'conpty-output.bin'
-                  $receipt = Get-Content -LiteralPath (Join-Path $directory 'console-mode.txt')
-                  $bytes = [IO.File]::ReadAllBytes($capture)
-                  $text = [Text.Encoding]::Latin1.GetString($bytes)
-                  $row = 'a' * $case.Columns
-                  $payload = (($row + "`r`n") * $case.Rows) + $case.Tail
-                  if ($receipt -notmatch '^original=0x[0-9a-f]+ effective=0x([0-9a-f]+) written=([0-9]+)$') {
-                      throw 'Missing wrap mode and write receipt'
-                  }
-                  $effective = [Convert]::ToInt32($Matches[1], 16)
-                  if ([int] $Matches[2] -ne $payload.Length -or ($effective -band 4) -ne $(if ($mode -eq 'vt') { 4 } else { 0 })) {
-                      throw 'Unexpected mode or short fixture write'
-                  }
-                  if ($bytes.Length -eq 0) { throw 'Empty ConPTY transport capture' }
-                  $lf = [regex]::Matches($text, "`n").Count
-                  $crlf = [regex]::Matches($text, "`r`n").Count
-                  $fullRows = [regex]::Matches($text, ($row + "`r?`n")).Count
-                  $payloadSeen = $text.Contains($payload, [StringComparison]::Ordinal)
-                  Write-Host "case=$mode-$($case.Name) $receipt bytes=$($bytes.Length) lf=$lf crlf=$crlf delimited_rows=$fullRows exact_payload=$payloadSeen sha256=$((Get-FileHash -LiteralPath $capture).Hash)"
-              }
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-conpty-hard-wrap-captures
-          path: |
-            ${{ runner.temp }}/conpty-wrap/**/conpty-output.bin
-            ${{ runner.temp }}/conpty-wrap/**/console-mode.txt
-            ${{ runner.temp }}/conpty-wrap/**/host.txt
-          if-no-files-found: error
-
   workspace-reporting:
     name: Workspace reporting (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -585,6 +477,9 @@ jobs:
             "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status",
             "runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix",
+            "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
+            "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
+            "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer",
             "procfs::tests::live_cwd_resolves_a_running_child_process",
             "procfs::tests::live_cwds_resolves_multiple_pids_in_one_batched_scan",
             "procfs::tests::windows_cwd_fixture_child",
@@ -605,6 +500,18 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status -- --exact
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix -- --exact
+      - name: Test native terminal hard-wrap fixtures
+        shell: pwsh
+        run: |
+          $fixtures = @(
+            "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
+            "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
+            "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer"
+          )
+          foreach ($test in $fixtures) {
+            cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd $test -- --exact
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Test owned short probe processes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process -- --test-threads=1
       - name: Test harness tool detection

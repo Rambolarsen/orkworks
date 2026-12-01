@@ -175,70 +175,6 @@ void child_fixture(bool query_only) {
     CloseHandle(output);
 }
 
-struct WrapFixture {
-    const wchar_t* name;
-    SHORT columns;
-    int rows;
-    const wchar_t* tail;
-};
-
-const WrapFixture* find_wrap_fixture(const wchar_t* name) {
-    static constexpr WrapFixture fixtures[] = {
-        {L"logical", 80, 1, L"tail\r\nafter\r\n"},
-        {L"spanning", 511, 16, L"tail"},
-        {L"exit", 80, 1, L""},
-    };
-    for (const auto& fixture : fixtures) {
-        if (std::wcscmp(name, fixture.name) == 0) return &fixture;
-    }
-    return nullptr;
-}
-
-void wrap_child(const WrapFixture& fixture, bool vt) {
-    constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    const HANDLE output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, share,
-        nullptr, OPEN_EXISTING, 0, nullptr);
-    if (output == INVALID_HANDLE_VALUE) fail("open wrap child CONOUT$", GetLastError());
-
-    DWORD original = 0;
-    check(GetConsoleMode(output, &original), "read initial wrap output mode");
-    const DWORD legacy = (original | ENABLE_PROCESSED_OUTPUT) & ~ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    const DWORD requested = vt ? legacy | ENABLE_VIRTUAL_TERMINAL_PROCESSING : legacy;
-    check(SetConsoleMode(output, requested), "set wrap output mode");
-    DWORD effective = 0;
-    check(GetConsoleMode(output, &effective), "read effective wrap output mode");
-    if (effective != requested) fail("unexpected wrap output mode", effective);
-
-    std::wstring payload;
-    for (int row = 0; row < fixture.rows; ++row) {
-        payload.append(fixture.columns, L'a');
-        payload.append(L"\r\n");
-    }
-    payload.append(fixture.tail);
-    DWORD written = 0;
-    check(WriteConsoleW(output, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr),
-        "write wrap payload");
-    if (written != payload.size()) fail("short wrap write", written);
-
-    // Keep mode and write evidence out of the observed console stream.
-    std::FILE* report = nullptr;
-    const auto error = _wfopen_s(&report, L"console-mode.txt", L"w");
-    if (error) fail("open wrap mode report", error);
-    if (std::fprintf(report, "original=0x%lx effective=0x%lx written=%lu\n",
-        original, effective, written) < 0 || std::fclose(report) != 0)
-        fail("write wrap mode report", 0);
-    CloseHandle(output);
-}
-
-void save_wrap_capture(const std::string& output) {
-    std::FILE* capture = nullptr;
-    const auto error = _wfopen_s(&capture, L"conpty-output.bin", L"wb");
-    if (error) fail("open wrap capture", error);
-    if (std::fwrite(output.data(), 1, output.size(), capture) != output.size() ||
-        std::fclose(capture) != 0)
-        fail("write wrap capture", 0);
-}
-
 void mode_unavailable(const char* phase, const char* end, HANDLE pipe) {
     DWORD mode = 0;
     const BOOL ok = GetConsoleMode(pipe, &mode);
@@ -258,18 +194,8 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     const bool query_only = argc == 2 && std::wcscmp(argv[1], L"--query-only") == 0;
-    const WrapFixture* wrap = argc == 3 ? find_wrap_fixture(argv[2]) : nullptr;
-    const bool wrap_vt = wrap && std::wcscmp(argv[1], L"--wrap-vt") == 0;
-    const bool wrap_legacy = wrap && std::wcscmp(argv[1], L"--wrap-legacy") == 0;
-    if (wrap && (std::wcscmp(argv[1], L"--fixture-wrap-vt") == 0 ||
-        std::wcscmp(argv[1], L"--fixture-wrap-legacy") == 0)) {
-        wrap_child(*wrap, std::wcscmp(argv[1], L"--fixture-wrap-vt") == 0);
-        return 0;
-    }
-    if (argc != 1 && !query_only && !wrap_vt && !wrap_legacy) return 2;
-    const bool measure_wrap = wrap_vt || wrap_legacy;
-    const bool report_host = query_only || measure_wrap;
-    if (report_host) {
+    if (argc != 1 && !query_only) return 2;
+    if (query_only) {
         const auto kernel = GetModuleHandleW(L"kernel32.dll");
         const auto entry = GetProcAddress(kernel, "CreatePseudoConsole");
         HMODULE module = nullptr;
@@ -285,12 +211,11 @@ int wmain(int argc, wchar_t** argv) {
     HANDLE child_input = nullptr, host_input = nullptr, host_output = nullptr, child_output = nullptr;
     check(CreatePipe(&child_input, &host_input, nullptr, 0), "input CreatePipe");
     check(CreatePipe(&host_output, &child_output, nullptr, 0), "output CreatePipe");
-    const auto hosts_before = report_host ? console_host_children() : std::vector<DWORD>{};
-    const COORD size = measure_wrap ? COORD{wrap->columns, 24} : COORD{120, 30};
+    const auto hosts_before = query_only ? console_host_children() : std::vector<DWORD>{};
     HPCON console = nullptr;
-    const HRESULT created = CreatePseudoConsole(size, child_input, child_output, 0, &console);
+    const HRESULT created = CreatePseudoConsole({120, 30}, child_input, child_output, 0, &console);
     if (FAILED(created)) fail("CreatePseudoConsole", static_cast<unsigned long>(created));
-    if (report_host) report_console_host_child(hosts_before);
+    if (query_only) report_console_host_child(hosts_before);
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
@@ -316,9 +241,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto path_length = GetModuleFileNameW(nullptr, path, _countof(path));
     if (path_length == 0 || path_length == _countof(path)) fail("GetModuleFileNameW", GetLastError());
     const wchar_t* child_argument = query_only ? L" --fixture-query-child" : L" --fixture-child";
-    if (measure_wrap) child_argument = wrap_vt ? L" --fixture-wrap-vt " : L" --fixture-wrap-legacy ";
     std::wstring command = L"\"" + std::wstring(path) + L"\"" + child_argument;
-    if (measure_wrap) command += wrap->name;
     PROCESS_INFORMATION child{};
     check(CreateProcessW(path, command.data(), nullptr, nullptr, FALSE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr, &startup.StartupInfo, &child),
@@ -358,23 +281,21 @@ int wmain(int argc, wchar_t** argv) {
         if (!read_marker(marker, 5000ms)) fail(marker, WAIT_TIMEOUT);
     };
 
-    if (!measure_wrap) {
-        require_marker("OW_RAW=");
-        mode_unavailable("raw", "input-write", host_input);
-        mode_unavailable("raw", "output-read", host_output);
-        if (query_only) require_marker("OW_QUERY_DONE");
-        write_text(host_input, "R", 1);
-        require_marker("OW_RAW_ORDINARY_INPUT_OK");
-        require_marker("OW_LINE_ECHO=");
-        mode_unavailable("line+echo", "input-write", host_input);
-        mode_unavailable("line+echo", "output-read", host_output);
-        constexpr char witness[] = "ow-mode-probe";
-        write_text(host_input, witness, sizeof(witness) - 1);
-        require_marker(witness);
-        if (read_marker("OW_LINE_ORDINARY_INPUT_OK", 150ms)) fail("line read before carriage return", 0);
-        write_text(host_input, "\r", 1);
-        require_marker("OW_LINE_ORDINARY_INPUT_OK");
-    }
+    require_marker("OW_RAW=");
+    mode_unavailable("raw", "input-write", host_input);
+    mode_unavailable("raw", "output-read", host_output);
+    if (query_only) require_marker("OW_QUERY_DONE");
+    write_text(host_input, "R", 1);
+    require_marker("OW_RAW_ORDINARY_INPUT_OK");
+    require_marker("OW_LINE_ECHO=");
+    mode_unavailable("line+echo", "input-write", host_input);
+    mode_unavailable("line+echo", "output-read", host_output);
+    constexpr char witness[] = "ow-mode-probe";
+    write_text(host_input, witness, sizeof(witness) - 1);
+    require_marker(witness);
+    if (read_marker("OW_LINE_ORDINARY_INPUT_OK", 150ms)) fail("line read before carriage return", 0);
+    write_text(host_input, "\r", 1);
+    require_marker("OW_LINE_ORDINARY_INPUT_OK");
     if (WaitForSingleObject(child.hProcess, 5000) != WAIT_OBJECT_0) fail("child exit", WAIT_TIMEOUT);
     DWORD status = 0;
     check(GetExitCodeProcess(child.hProcess, &status), "GetExitCodeProcess");
@@ -386,11 +307,6 @@ int wmain(int argc, wchar_t** argv) {
     reader.join();
     CloseHandle(host_output);
     CloseHandle(job);
-    if (measure_wrap) {
-        save_wrap_capture(output);
-        std::puts("PASS");
-        return 0;
-    }
     // Print fixed evidence only. ConPTY output can include the fixture's title and path.
     for (const char* marker : {"OW_RAW=", "OW_LINE_ECHO="}) {
         const auto from = output.find(marker);
