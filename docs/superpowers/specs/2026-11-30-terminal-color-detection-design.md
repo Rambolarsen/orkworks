@@ -253,3 +253,49 @@ assistant Markdown, and the before/after contents of `status.py` for the
 scratch diff. Use those inputs to seed the separate CLI trial. The preflight
 establishes independent signal inputs and exact PTY transfer. Codex startup,
 native resume, and rendered readability still require live observations.
+
+### Seed the synthetic conversation
+
+Start the [local Responses fixture](https://github.com/Rambolarsen/orkworks/blob/main/scripts/qualification/codex_terminal_color_response.py)
+in the separate trial environment. It binds an available IPv4 loopback port
+and prints the provider URL, model and exact prompt as JSON. It serves the
+preflight's fixed assistant Markdown as one SSE turn. The sender needs no
+credentials. Use the release's bundled model catalog for the explicitly
+configured model. The pinned Codex SSE decoder and its tests define the event
+shapes used here.
+[Pinned model catalog](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/models-manager/models.json)
+[Pinned SSE decoder](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/codex-api/src/sse/responses.rs#L752-L854)
+
+```sh
+python3 -B scripts/qualification/codex_terminal_color_response.test.py
+python3 -B scripts/qualification/codex_terminal_color_response.py
+```
+
+In the trial operator's disposable Codex configuration, replace the entire
+example `base_url` with the printed URL. Run the CLI in an isolated environment
+with external network access blocked and loopback available. Start with a fresh
+configuration and environment free of provider credentials.
+
+```toml
+model = "gpt-5.5"
+model_provider = "terminal-color-fixture"
+check_for_update_on_startup = false
+web_search = "disabled"
+
+[analytics]
+enabled = false
+
+[model_providers.terminal-color-fixture]
+name = "Terminal color fixture"
+base_url = "http://127.0.0.1:PORT/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+```
+
+For startup, submit the printed prompt in the scratch repository and verify
+the exact Markdown reply. For native resume, preserve the synthetic session
+ID after an orderly exit, then resume that ID in a fresh process. Use the
+same one-line scratch diff and the same transcript text across comparisons.
+The fixture's HTTP tests verify the message and event sequence. The pinned
+CLI's request and native session behavior remain part of the live trial.
