@@ -133,7 +133,10 @@ a replaced intermediate directory. A pre-move ACL failure preserves the
 old target. A post-move ACL failure leaves publication unconfirmed. The
 runner supplies the witnessed volume, ancestry and base identities. The
 writer records both registry directory identities, and recovery checks
-each identity before proceeding.
+each identity before proceeding. The local harness rejects incomplete,
+oversized, ambiguous or out-of-order markers and checks the marker
+against the witnessed volume, native directory and lock IDs, and pinned
+digests before accepting an interruption.
 
 Production registry ACL admission, unsupported-volume refusal, other
 reparse targets, full adapter recovery, and survival of an acknowledged

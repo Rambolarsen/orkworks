@@ -21,6 +21,8 @@ from ntfs_registry_durability_acl import OwnerAcl, READ_CONTROL
 
 ROOT_PREFIX = "orkworks-2376-fixture-"
 MAX_BYTES = 8 * 1024
+MAX_MARKER_BYTES = 16 * 1024
+CASES = ("initial", "first-use", "replacement")
 EPOCH = "73" * 16
 DOS_LOCATOR = base64.b64encode(r"C:\fixture\.git".encode("utf-16-le")).decode("ascii")
 
@@ -297,9 +299,62 @@ def _write_all(api, handle, data):
         raise OSError("short fixture write")
 
 
+def _unique_marker_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate fixture marker field")
+    return fields
+
+
+def read_marker(line, *, volume, case, nonce, previous=None):
+    """Validate one complete fixture receipt against this run's expectations."""
+    if len(line) > MAX_MARKER_BYTES or not line.endswith(b"\n") or line.count(b"\n") != 1:
+        raise ValueError("invalid fixture marker frame")
+    try:
+        marker = json.loads(line.decode("ascii"), object_pairs_hook=_unique_marker_fields)
+    except (ValueError, RecursionError) as error:
+        raise ValueError("invalid fixture marker JSON") from error
+
+    fields = {"case", "phase", "nonce", "parent", "directories", "lock", "prior", "stage"}
+    if not isinstance(marker, dict) or marker.keys() != fields:
+        raise ValueError("invalid fixture marker fields")
+    if case not in CASES or marker["case"] != case or marker["nonce"] != nonce:
+        raise ValueError("fixture marker belongs to another run")
+    if previous is None:
+        ordered = marker["phase"] == "before-move"
+    else:
+        ordered = (previous["phase"] == "before-move"
+                   and marker == {**previous, "phase": "after-move"})
+    if not ordered:
+        raise ValueError("unexpected fixture marker phase or changed witnesses")
+
+    def file_id(witness, digest=None):
+        keys = {"volume", "fileId"} if digest is None else {"volume", "fileId", "sha256"}
+        if not isinstance(witness, dict) or witness.keys() != keys or witness["volume"] != volume:
+            raise ValueError("invalid fixture marker identity")
+        identifier = witness["fileId"]
+        if (not isinstance(identifier, str) or not re.fullmatch("[0-9a-f]{32}", identifier)
+                or identifier == "0" * 32 or (digest is not None and witness["sha256"] != digest)):
+            raise ValueError("invalid fixture marker identity or digest")
+        return identifier
+
+    directories = marker["directories"]
+    if not isinstance(directories, list) or len(directories) != 2 or marker["parent"] != directories[-1]:
+        raise ValueError("invalid fixture marker directory chain")
+    identities = [file_id(directory) for directory in directories]
+    identities.extend((file_id(marker["lock"]), file_id(marker["stage"], NEW_DIGEST)))
+    if case == "replacement":
+        identities.append(file_id(marker["prior"], OLD_DIGEST))
+    elif marker["prior"] is not None:
+        raise ValueError("unexpected prior fixture record")
+    if len(set(identities)) != len(identities):
+        raise ValueError("fixture marker identifies different objects by the same ID")
+    return marker
+
+
 def publish(scratch, case, nonce, marker):
     """Offer the two cut points while the same writer holds the registry lock."""
-    if case not in ("initial", "first-use", "replacement"):
+    if case not in CASES:
         raise ValueError("unknown fixture publication case")
     if not isinstance(nonce, str) or not re.fullmatch("[A-Za-z0-9-]{1,64}", nonce):
         raise ValueError("invalid fixture nonce")
