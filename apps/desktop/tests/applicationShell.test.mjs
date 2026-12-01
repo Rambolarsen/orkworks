@@ -2087,6 +2087,34 @@ if (process.versions.electron) {
         await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="History").click()');
         assert.equal(await evaluate('document.querySelector(".readiness-history-controls").hidden'), false);
         assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'reports and history only read saved results');
+        const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+        await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+        // Force only the paint state because the hidden window may omit focus-visible.
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('DOM.enable');
+          await win.webContents.debugger.sendCommand('CSS.enable');
+          const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+          for (const selector of ['.readiness-panel button', '.readiness-history-controls select', '.readiness-failure summary']) {
+            const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
+            const outline=await evaluate(`(() => {
+              const style=getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
+              return [style.outlineColor,style.outlineStyle,style.outlineWidth,style.outlineOffset];
+            })()`);
+            assert.deepEqual(outline,['rgb(255, 211, 61)','solid','2px','3px'],selector+' uses the palette focus color and Readiness offset');
+          }
+        } finally {
+          win.webContents.debugger.detach();
+          await evaluate(`(() => {
+            const root=document.documentElement;
+            for (const [attribute,value] of Object.entries({'data-theme':${javascriptLiteral(appearance[0])},'data-palette':${javascriptLiteral(appearance[1])}})) {
+              if (value===null) root.removeAttribute(attribute);
+              else root.setAttribute(attribute,value);
+            }
+          })()`);
+        }
+
         await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="View report").click()');
         await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="History").click()');
         assert.equal(await evaluate('getComputedStyle(document.querySelector(".readiness-history-controls")).display'), 'flex', 'History reopens after the report was collapsed');
