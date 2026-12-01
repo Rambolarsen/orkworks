@@ -7344,7 +7344,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                         break captured;
                     }
                     event @ RuntimeEvent::Error { .. } => {
-                        panic!("hard-wrap fixture failed: {event:?}")
+                        panic!(
+                            "hard-wrap fixture failed: {event:?}, output={:?}",
+                            String::from_utf8_lossy(&captured)
+                        )
                     }
                     _ => {}
                 }
@@ -7390,6 +7393,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (runtime, control_rx) =
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
+        #[cfg(windows)]
+        let events = output_tx.subscribe();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7416,6 +7421,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .unwrap();
 
         let joined = format!("{row}tail");
+        #[cfg(windows)]
+        let captured = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
+        #[cfg(not(windows))]
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let done = {
@@ -7435,10 +7443,15 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let snapshot = state.sessions.lock().unwrap()[session_id]
             .output_buffer
             .snapshot();
+        #[cfg(windows)]
         assert_eq!(
             hard_wrap_logical_lines(snapshot),
-            vec![joined, "after".to_string()]
+            vec![joined, "after".to_string()],
+            "Windows terminal stream: {:?}",
+            String::from_utf8_lossy(&captured)
         );
+        #[cfg(not(windows))]
+        assert_eq!(snapshot, vec![joined, "after".to_string()]);
         let _ = kill_tx.send(true);
     }
 

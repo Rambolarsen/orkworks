@@ -508,10 +508,12 @@ jobs:
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer"
           )
+          $failed = $false
           foreach ($test in $fixtures) {
             cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd $test -- --exact
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
+          if ($failed) { exit 1 }
       - name: Test owned short probe processes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process -- --test-threads=1
       - name: Test harness tool detection
