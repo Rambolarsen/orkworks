@@ -17,6 +17,8 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelector("#nsd-harness").getAttribute("aria-label")'),'Coding tool','the inline tool selector has an accessible product name');
       assert.equal(await evaluate('document.querySelector("#nsd-model").getAttribute("aria-label")'),'Model','the inline model selector remains named');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").getAttribute("aria-label")'),'Initial prompt','the conversational prompt remains named');
+      await wait('fixture.finishInitialModels && fixture.modelLookupAnnouncement === "Checking available models…"');
+      await evaluate('fixture.finishInitialModels()');
       // A ready selected tool must not wait for an unrelated availability check.
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").selectedOptions[0].textContent'),'Codex');
@@ -44,20 +46,35 @@ if (process.versions.electron) {
       await wait('!!document.querySelector("#nsd-effort")');
       assert.equal(await evaluate('document.querySelector("#nsd-effort").value'),'');
       await evaluate('fixture.choose("#nsd-harness","other")');
-      await wait('document.querySelector("#nsd-model").options.length===1');
+      await wait('fixture.finishOther && document.querySelector("#nsd-model-status")?.textContent.includes("Checking available models")');
+      assert.deepEqual(await evaluate(`(() => {
+        const model = document.querySelector("#nsd-model");
+        return [model.selectedOptions[0].textContent, model.disabled, !!model.parentElement.querySelector("svg"),
+          document.querySelector("#nsd-model-status").getAttribute("role")];
+      })()`), ['my default model', true, false, 'status']);
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().model'),undefined,'Pending discovery must not submit a stale default');
       await evaluate('fixture.choose("#nsd-harness","codex");fixture.finishOther({models:["other-only"]})');
       await wait('document.querySelector("#nsd-model").options.length===4');
       assert.deepEqual(await evaluate('Array.from(document.querySelector("#nsd-model").options, option=>option.value)'),['','codex-fast','codex-review','__custom__']);
+      assert.equal(await evaluate('document.querySelector("#nsd-model-status").textContent'),'');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-model + svg")'),true);
+      await evaluate('fixture.finishOther=undefined;fixture.choose("#nsd-harness","other")');
+      await wait('fixture.finishOther && document.querySelector("#nsd-model-status").textContent.includes("Checking available models")');
+      await evaluate('fixture.finishOther({models:[]})');
+      await wait('document.querySelector("#nsd-model-status").textContent===""');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-model + svg")'),false);
+      await evaluate('fixture.choose("#nsd-harness","codex")');
+      await wait('document.querySelector("#nsd-model").options.length===4');
       await evaluate('fixture.failModels=true;fixture.choose("#nsd-harness","other")');
-      await wait('document.querySelector("#nsd-model").options.length===1');
+      await wait('document.querySelector("#nsd-model").options.length===1 && document.querySelector("#nsd-model-status").textContent===""');
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().model'),undefined,'Failed discovery must use tool default');
       await evaluate('fixture.choose("#nsd-harness","generic-shell")');
       await wait('document.querySelector("#nsd-model").options.length===1');
+      assert.equal(await evaluate('document.querySelector("#nsd-model-status").textContent'),'');
       await evaluate('fixture.choose("#nsd-harness","codex")');
       await wait('document.querySelector("#nsd-model").options.length===4');
       // Claude starts with family aliases; advanced choices never change the model just by expanding.
@@ -222,12 +239,38 @@ if (process.versions.electron) {
         import Composer from './src/components/NewSessionDialog';import './src/styles/tokens.css';import './src/App.css';
         window.fixture={png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',submitted:[],revoked:0,pickerClicks:0,errors:[]};
         const fixture=window.fixture;
+        const root=document.getElementById('root');
+        new MutationObserver(records=>{
+          if(records.some(record=>record.target.id==='nsd-model-status' || record.target.parentElement?.id==='nsd-model-status')){
+            fixture.modelLookupAnnouncement=document.querySelector('#nsd-model-status')?.textContent;
+          }
+        }).observe(root,{childList:true,characterData:true,subtree:true});
         localStorage.setItem('orkworks-new-session-harnessId','codex');localStorage.setItem('orkworks-new-session-model','removed-model');
         fixture.clearPrompt=()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'');prompt.dispatchEvent(new Event('input',{bubbles:true}))};
         fixture.choose=(selector,value)=>{const select=document.querySelector(selector);select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))};
         window.addEventListener('error',event=>fixture.errors.push(event.message));
         const originalRevoke=URL.revokeObjectURL.bind(URL);URL.revokeObjectURL=url=>{fixture.revoked++;originalRevoke(url)};
-        window.orkworks={getBackendUrl:async()=>'http://fixture',getProviderModels:async id=>{if(id==='codex')return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:'Fast'},{id:'high',description:'Deep'}]}]};if(id==='claude-code')return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]',${JSON.stringify(longModelId)}]};if(id==='other'){if(fixture.failModels)throw new Error('offline');return new Promise(resolve=>fixture.finishOther=resolve)}return {models:[]}},getHarnessIntegrationStatus:async id=>{if(id==='other'&&!fixture.finishDetection)return new Promise(resolve=>fixture.finishDetection=resolve);if(fixture.detectionFailure==='throw')throw new Error('detection transport failed');if(fixture.detectionFailure==='error')return {ok:false,error:'detection unavailable'};return {ok:true,status:{toolDetected:fixture.detectionFailure!=='missing'}}}};
+        window.orkworks={
+          getBackendUrl:async()=>'http://fixture',
+          getProviderModels:async id=>{
+            if(id==='codex'){
+              if(!fixture.finishInitialModels) await new Promise(resolve=>fixture.finishInitialModels=resolve);
+              return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:'Fast'},{id:'high',description:'Deep'}]}]};
+            }
+            if(id==='claude-code') return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]',${JSON.stringify(longModelId)}]};
+            if(id==='other'){
+              if(fixture.failModels) throw new Error('offline');
+              return new Promise(resolve=>fixture.finishOther=resolve);
+            }
+            return {models:[]};
+          },
+          getHarnessIntegrationStatus:async id=>{
+            if(id==='other'&&!fixture.finishDetection) return new Promise(resolve=>fixture.finishDetection=resolve);
+            if(fixture.detectionFailure==='throw') throw new Error('detection transport failed');
+            if(fixture.detectionFailure==='error') return {ok:false,error:'detection unavailable'};
+            return {ok:true,status:{toolDetected:fixture.detectionFailure!=='missing'}};
+          },
+        };
         window.fetch=async()=>new Response(JSON.stringify({version:1,supportedHarnesses:['codex']}));
         fixture.file=name=>new File([Uint8Array.from(atob(fixture.png),char=>char.charCodeAt(0))],name,{type:'image/png'});
         fixture.drop=files=>{const data=new DataTransfer();files.forEach(file=>data.items.add(file));document.querySelector('.new-session-composer').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}))};
@@ -235,7 +278,7 @@ if (process.versions.electron) {
         fixture.picker=files=>{const data=new DataTransfer();files.forEach(file=>data.items.add(file));const input=document.querySelector('input[type=file]');input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}))};
         fixture.delayedDrop=()=>{const file=fixture.file('late.png');const read=file.arrayBuffer.bind(file);file.arrayBuffer=()=>new Promise(resolve=>{fixture.finishRead=async()=>resolve(await read())});fixture.drop([file])};
         function App(){const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={null} onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
-        createRoot(document.getElementById('root')).render(<App/>);
+        createRoot(root).render(<App/>);
       `},bundle:true,write:false,outdir:directory,format:'iife',platform:'browser',define:{'process.env.NODE_ENV':'"development"'}});
       // Exercise the shipped CSP: an attachment row alone does not prove its thumbnail loaded.
       const appHtml=readFileSync(new URL('../index.html',import.meta.url),'utf8');
