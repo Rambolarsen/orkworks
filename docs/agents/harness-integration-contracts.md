@@ -220,7 +220,10 @@ and authenticated replies while attached in light and dark modes.
 Attachment replay forwards the original bytes. In the forced-eviction
 fixture, the sidecar reconstructs the checkpoint and recovers the retained
 query without sending another reply. Native Electron applies the checkpoint
-and forwards human input without sending a renderer reply. Color changes,
+and forwards human input without sending a renderer reply. A legacy replay
+marker that carries a color mode without a managed palette leaves the renderer
+responsible for the replies. The native Electron fixture checks both OSC 10
+and OSC 11 reply bytes for the bound dark mode. Color changes,
 uncertainty about raw input, loss of the reader, and stop or exit prevent a
 pending reply from being sent. Production harness qualification is empty.
 
