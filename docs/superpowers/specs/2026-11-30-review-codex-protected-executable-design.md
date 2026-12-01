@@ -548,11 +548,12 @@ home path, POSIX name and POSIX UID were all absent. The controller
 removed its scratch and reported confirmed removal.
 
 This qualifies the hosted account lifecycle under the approved post-exit
-criterion on the recorded runner. Protected executable qualification still
-requires a separately approved marker and mutation run with the Standard
-worker. The account-only allowance is spent and its workflow was retired.
+criterion on the recorded runner. The account-only allowance is spent
+and its workflow was retired. The separately approved Standard worker
+marker and mutation checks are documented in the
+[hosted protected marker result](#hosted-protected-marker-result).
 
-## Proposed hosted protected marker check
+## Hosted protected marker check
 
 A separate approval covers one first-attempt GitHub-hosted macOS 15 arm64
 job with an eight-minute cap and zero retries. The approved commit must
@@ -572,21 +573,23 @@ editing its ACL, renaming or deleting it, and replacing the version
 directory or managed root. The receipt records the validated APFS boot
 mount seen at `/Library` and the compiled marker's SHA-256. The manager
 requires every receipt and a successful worker exit before removing the
-marker and its fixture-owned directories. An unconfirmed marker worker exit or receipt leaves the
-installation, account, and scratch on the ephemeral runner.
+marker and its fixture-owned directories. An unconfirmed marker worker
+exit or receipt leaves the installation, account, and scratch on the
+ephemeral runner.
 
 After confirmed installation cleanup, the manager verifies the account
 still matches the original identity, deletes it once, and exits. A fresh
 process must confirm the absence of the local Directory Services record,
-configured home, POSIX name, and original numeric UID. The marker and
-mutation checks are pending native evidence.
+configured home, POSIX name, and original numeric UID.
 
 ## Hosted protected marker result
 
 [Run 46595467151, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46595467151/job/142463363813)
 used [fixture `8ff338cd`](https://github.com/Rambolarsen/orkworks/blob/8ff338cd3329dc603f12cd4b49ed9ae4974dcae9/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
 at trigger commit `363c8349962719d9b78cf3d32261874b6160813c`. One macOS 15.8.2 (24H232)
-arm64 job with SDK 15.5 completed in 52 seconds.
+arm64 job with SDK 15.5 completed in 52 seconds. The fixture verified
+its source commit and reported source SHA-256
+`2d96c86d3cdbb6e3a5d55831f9e4ae0dede06dcbaf515377a9fc2ed6b6782479`.
 
 The Standard worker ran with UID 502 and GID 20, passed its private
 scratch control, and had sudo denied. It launched the protected marker

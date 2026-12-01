@@ -34,9 +34,9 @@ Use the [protected installation design](../specs/2026-11-30-review-codex-protect
 for the replacement native step. The rest of this plan still governs the
 dormant probe and capture joins after the installation proof. The first native
 fixture exercised marker binaries and recorded filesystem denials without
-elevation. The separate account check is still open. See the
-[recorded native run](../specs/2026-11-30-review-codex-protected-executable-design.md#native-protected-installation-fixture)
-for the findings and limits. Stock Codex and the remaining Stage 4A joins
+elevation. The [hosted Standard worker run](../specs/2026-11-30-review-codex-protected-executable-design.md#hosted-protected-marker-result)
+also confirmed the exact marker launch, seven mutation denials, and
+post-exit account removal. Stock Codex and the remaining Stage 4A joins
 are separate.
 
 Keep this operation private to the Rust sidecar and callable only by controlled
