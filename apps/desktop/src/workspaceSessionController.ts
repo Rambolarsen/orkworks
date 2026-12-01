@@ -70,6 +70,7 @@ export interface WorkspaceSessionController {
   openWorkspace(path: string): Promise<void>;
   adoptRestoredWorkspace(workspace: WorkspaceInfo | null): Promise<void>;
   refreshSessions(): Promise<readonly SessionInfo[] | null>;
+  /** Rejects current request failures with a user-facing message. Returns false if superseded. */
   createSession(options: CreateSessionOptions, shouldSelect?: () => boolean): Promise<boolean>;
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
@@ -440,13 +441,10 @@ export function createWorkspaceSessionController(
       }
       return true;
     } catch (error) {
-      const preserveLaunchDraft = Boolean(optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new");
-      if (isCurrent(token)) {
-        const showMessage = error instanceof CreateSessionError || (error instanceof Error && preserveLaunchDraft);
-        publishError("create", showMessage ? error.message : "Couldn't start a new session.");
-      }
-      if (preserveLaunchDraft) throw error;
-      return false;
+      if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
+      const showLaunchDetails = optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new";
+      if (error instanceof CreateSessionError || (showLaunchDetails && error instanceof Error)) throw error;
+      throw new CreateSessionError("Couldn't start a new session.");
     }
   }
 

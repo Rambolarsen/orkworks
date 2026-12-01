@@ -2275,6 +2275,10 @@ if (process.versions.electron) {
         await evaluate('fixture.failCreation=true;document.querySelector(".new-session-confirm").click()');
         await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
         assert.deepEqual(await evaluate('fixture.navigation'),['review'],'failed creation preserves saved Review');
+        assert.equal(await evaluate('document.querySelector(".new-session-composer [role=alert]")?.textContent'),
+          "Couldn't start a new session.", 'failed creation stays beside the draft');
+        assert.equal(await evaluate(`Array.from(document.querySelectorAll('.toast-message')).some(node => node.textContent === "Couldn't start a new session.")`),
+          false, 'the rejected request is reported once');
         await evaluate('fixture.failCreation=false;document.querySelector(".new-session-confirm").click()');
         await waitFor('document.querySelector("[data-shell-region=terminal]") && document.querySelector(".shell-context h1")?.textContent==="new-created"');
         await waitFor('fixture.navigation.length===2');
@@ -2725,6 +2729,7 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.posts'),1,'failed preference persistence still submits creation');
         assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),'My initial task');
         assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'My initial task','failed creation retains the prompt');
+        assert.equal(await evaluate('document.querySelector(".new-session-composer [role=alert]")?.textContent'), "Couldn't start a new session.");
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('document.querySelector("#nsd-prompt").value===""');
         await evaluate('document.querySelector(".new-session-cancel").click()');

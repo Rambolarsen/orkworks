@@ -817,23 +817,28 @@ test("a text launch rejected with an explicit effort offers a safe retry", async
       onError: error => errors.push(error.message),
       scheduler: scheduler().scheduler,
     });
-    assert.equal(await controller.createSession(options), false);
+    await assert.rejects(controller.createSession(options), { message });
     assert.deepEqual(requests.at(-1), options);
-    assert.deepEqual(errors, [message]);
+    assert.deepEqual(errors, []);
     controller.dispose();
   }
   assert.equal(requests.length, 3);
 });
 
-test("failed session creation reports failure so the composer can preserve its draft", async () => {
+test("image and worktree launch rejections keep their inline details", async () => {
   const errors: string[] = [];
   const controller = createWorkspaceSessionController({
-    deps: deps({ createSession: async () => { throw new Error("offline"); } }),
+    deps: deps({ createSession: async () => { throw new Error("Launch details"); } }),
     onError: error => errors.push(error.message),
     scheduler: scheduler().scheduler,
   });
-  assert.equal(await controller.createSession({}), false);
-  assert.equal(errors.length, 1);
+  for (const options of [
+    { initialImages: [{ name: "fixture.png", mimeType: "image/png", dataBase64: "aA==" }] },
+    { worktreeMode: "new" },
+  ] satisfies CreateSessionOptions[]) {
+    await assert.rejects(controller.createSession(options), { message: "Launch details" });
+  }
+  assert.deepEqual(errors, []);
   controller.dispose();
 });
 
