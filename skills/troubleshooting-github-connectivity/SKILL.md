@@ -55,6 +55,21 @@ when access is missing](https://docs.github.com/en/rest/using-the-rest-api/troub
 If the lookup remains unresolved, record the file as unavailable at that
 repository, path and SHA. State which part of the review lacks evidence.
 
+### When the raw file host is blocked
+
+If the metadata lookup confirmed a file and the authenticated Contents API is
+authorized for that repository, request the bytes there using the same path
+and commit. Keep the request on the Contents API host by asking for its
+[raw media type](https://docs.github.com/en/rest/repos/contents#get-repository-content).
+
+```bash
+gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+  "repos/$repo/contents/$file" -f ref="$revision"
+```
+
+If the bytes are still unavailable through the authorized API, record the
+file and commit as an evidence gap in the review.
+
 ## Auxiliary requests blocked during PR monitoring
 
 Retain the exact failed command, denied hostname and error. An auxiliary-host
