@@ -51,6 +51,7 @@ interface SessionDetailPanelProps {
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
   onOpenSettings: () => void;
   onReviewPlan?: (kind?: PlanDocumentKind) => void;
+  onPreviewPlan?: (kind: PlanDocumentKind) => void;
   onReviewChanges?: () => void;
   onRequestPlanReview?: (sessionId: string) => Promise<void>;
   onOpenRecommendation?: (id: string) => void;
@@ -62,7 +63,7 @@ interface SessionDetailPanelProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
+function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -483,7 +484,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
         </p>
       )}
       {!showingActivity && showDocumentSteps && onReviewPlan && <BranchDocumentSteps key={active.id}
-        sessionId={active.id} documents={active.planDocuments} onOpen={kind => onReviewPlan(kind)}
+        sessionId={active.id} documents={active.planDocuments} onOpen={kind => onReviewPlan(kind)} onPreview={onPreviewPlan}
         onRetry={() => onTitleUpdated?.()}
         onReset={async recoveryId => { try { await window.orkworks.resetSavedPlanDocuments(active.id, recoveryId); } finally { onTitleUpdated?.(); } }}
         onUseLatest={async (kind, selectionId) => { await window.orkworks.useLatestPlanDocument(active.id, kind, selectionId); onTitleUpdated?.(); }} />}

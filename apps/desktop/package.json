@@ -32,6 +32,7 @@
     "@xterm/xterm": "^6.0.0",
     "electron-updater": "6.8.11",
     "fs-ext": "^2.1.1",
+    "github-slugger": "2.0.0",
     "js-yaml": "^5.5.0",
     "lucide-react": "^1.79.0",
     "react": "^19.3.1",

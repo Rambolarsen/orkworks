@@ -54,7 +54,7 @@ import { shouldEnableSessionPolling, type BackendStatus } from "./backendPolling
 import { probeBackendHealth } from "./backendHealthProbe";
 import { createBackendRetryGuard } from "./backendRetryGuard";
 import { createWorkspaceSessionController } from "./workspaceSessionController";
-import { createShellNavigationController, resolveVisibleReviewDocument } from "./shellNavigation";
+import { createShellNavigationController, resolveVisiblePreview, resolveVisibleReviewDocument } from "./shellNavigation";
 
 import ReviewPanel from "./components/ReviewPanel";
 
@@ -80,6 +80,7 @@ function App() {
   );
   const shellNavigation = navigationSnapshot.navigation;
   const review = navigationSnapshot.review;
+  const preview = navigationSnapshot.preview;
   const navigationDiagnostic = navigationSnapshot.navigationDiagnostic;
   const navigationRebuilding = navigationSnapshot.navigationRebuilding;
   const requestShellCommand = useCallback((command: ShellCommand, reveal = false) => {
@@ -316,6 +317,9 @@ function App() {
     shellNavigation.workspaceGeneration,
     backendStatus === "connected",
   );
+  const visiblePreview = resolveVisiblePreview(
+    preview, activeSession, shellNavigation.workspaceGeneration, backendStatus === "connected",
+  );
 
   useEffect(() => {
     shellNavigationController.syncRuntime({
@@ -338,6 +342,18 @@ function App() {
   );
   const selectTerminalPlan = useCallback(
     (sessionId: string, path: string) => shellNavigationController.selectTerminalPlan(sessionId, path),
+    [shellNavigationController],
+  );
+  const openDocumentPreview = useCallback(
+    (kind: import("./api").PlanDocumentKind) => shellNavigationController.openDocumentPreview(kind),
+    [shellNavigationController],
+  );
+  const refreshDocumentPreview = useCallback(
+    () => { void shellNavigationController.refreshDocumentPreview(); },
+    [shellNavigationController],
+  );
+  const openPreviewInReview = useCallback(
+    () => shellNavigationController.openPreviewInReview(),
     [shellNavigationController],
   );
   const refreshReview = useCallback(
@@ -854,6 +870,13 @@ function App() {
           onSelectPlan: selectTerminalPlan,
           onRequestPlanReview: requestIndependentReview,
           onClose: closeReview,
+        }}
+        preview={{
+          state: visiblePreview,
+          onOpen: openDocumentPreview,
+          onRefresh: refreshDocumentPreview,
+          onOpenReview: openPreviewInReview,
+          onClear: () => shellNavigationController.clearDocumentPreview(),
         }}
         composer={{
           content: showNewSession ? <NewSessionDialog

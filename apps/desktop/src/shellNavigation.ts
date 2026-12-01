@@ -17,6 +17,7 @@ export type TemporaryUtilityDestination =
   | "sessions"
   | "changes"
   | "details"
+  | "document"
   | "actions"
   | "recommendations"
   | "skills";
@@ -48,7 +49,7 @@ export function resolveInspectorSubject(
   activeSessionId: string | null,
   workspaceKey: string | null,
 ): InspectedSubject | null {
-  if ((destination === "details" || destination === "changes") && activeSessionId) {
+  if ((destination === "details" || destination === "document" || destination === "changes") && activeSessionId) {
     return { kind: "session", sessionId: activeSessionId };
   }
   if (destination === "skills" && !workspaceKey) return { kind: "personal" };
@@ -376,9 +377,51 @@ export interface ReviewState {
   changed: boolean;
 }
 
+export interface PreviewTarget {
+  sessionId: string;
+  generation: number;
+  kind: PlanDocumentKind;
+  selectionId: string;
+  branch?: string | null;
+  ownerBranch?: string | null;
+  title: string;
+}
+
+export interface PreviewDocument extends PreviewTarget {
+  artifactId: string;
+  content: string;
+}
+
+export interface PreviewState {
+  target: PreviewTarget | null;
+  document: PreviewDocument | null;
+  loading: boolean;
+  error: "unavailable" | "unexpected" | null;
+  disconnected: boolean;
+  activation: number;
+}
+
+export function resolveVisiblePreview(
+  preview: PreviewState,
+  session: SessionInfo | undefined,
+  generation: number,
+  backendConnected: boolean,
+): PreviewState {
+  const target = preview.target;
+  if (!target || !session || target.sessionId !== session.id || target.generation !== generation
+    || (target.ownerBranch ?? null) !== (session.planDocuments?.branch ?? session.branch ?? null)) {
+    return { target: null, document: null, loading: false, error: null, disconnected: false, activation: preview.activation };
+  }
+  if (!backendConnected) {
+    return { ...preview, document: null, loading: false, error: null, disconnected: true };
+  }
+  return preview;
+}
+
 export interface ShellNavigationSnapshot {
   navigation: ShellNavigationState;
   review: ReviewState;
+  preview: PreviewState;
   navigationDiagnostic: ShellMemoryDiagnostic | null;
   navigationRebuilding: boolean;
   visibleSubjectId: string | null;
@@ -430,6 +473,10 @@ export interface ShellNavigationController {
   inspect(destination: InspectorDestination | null): void;
   openReview(kind?: PlanDocumentKind): Promise<void>;
   selectTerminalPlan(sessionId: string, printedPath: string): Promise<void>;
+  openDocumentPreview(kind: PlanDocumentKind): Promise<void>;
+  refreshDocumentPreview(): Promise<void>;
+  openPreviewInReview(): Promise<void>;
+  clearDocumentPreview(): void;
   refreshReview(): Promise<void>;
   closeReview(): void;
   requestIndependentReview(sessionId: string, kind?: PlanDocumentKind, selectionId?: string): Promise<void>;
@@ -577,6 +624,16 @@ export function createShellNavigationController(
   let lastReviewDocument: ReviewDocument | null = null;
   const reviewRequests = new Map<string, Promise<void>>();
 
+  let previewTarget: PreviewTarget | null = null;
+  let previewDocument: PreviewDocument | null = null;
+  let previewLoading = false;
+  let previewError: PreviewState["error"] = null;
+  let previewRequest = 0;
+  let previewActivation = 0;
+  let previewSelectionRequest = 0;
+  let previewSelectionQueue: Promise<void> = Promise.resolve();
+  let previewNeedsRevalidation = false;
+
   // Runtime snapshot synced from React / caller.
   let runtime: ShellNavigationRuntime = {
     backendConnected: false,
@@ -624,6 +681,9 @@ export function createShellNavigationController(
   }
 
   function buildSnapshot(): ShellNavigationSnapshot {
+    const currentPreview = previewTarget?.sessionId === navigation.activeSessionId
+      && previewTarget.generation === navigation.workspaceGeneration
+      ? previewTarget : null;
     return {
       navigation,
       review: {
@@ -631,6 +691,14 @@ export function createShellNavigationController(
         loading: reviewLoading,
         error: reviewError,
         changed: reviewChanged,
+      },
+      preview: {
+        target: currentPreview,
+        document: currentPreview && runtime.backendConnected ? previewDocument : null,
+        loading: currentPreview ? previewLoading || (previewNeedsRevalidation && runtime.backendConnected) : false,
+        error: currentPreview ? previewError : null,
+        disconnected: !!currentPreview && !runtime.backendConnected,
+        activation: previewActivation,
       },
       navigationDiagnostic,
       navigationRebuilding,
@@ -664,6 +732,79 @@ export function createShellNavigationController(
     reviewError = false;
     explicitSelection = null;
     return changed;
+  }
+
+  function resetPreviewState(): boolean {
+    const changed = previewTarget !== null || previewDocument !== null || previewLoading || previewError !== null;
+    ++previewRequest;
+    ++previewSelectionRequest;
+    previewTarget = null;
+    previewDocument = null;
+    previewLoading = false;
+    previewError = null;
+    previewNeedsRevalidation = false;
+    return changed;
+  }
+
+  function invalidatePreviewForDisconnect(): boolean {
+    if (!previewTarget || previewNeedsRevalidation) return false;
+    ++previewRequest;
+    previewDocument = null;
+    previewLoading = false;
+    previewError = null;
+    previewNeedsRevalidation = true;
+    return true;
+  }
+
+  function previewTitle(kind: PlanDocumentKind, selectionId: string): string {
+    const step = activeSession()?.planDocuments?.steps.find(
+      (item) => item.kind === kind && item.selectionId === selectionId,
+    );
+    return step?.title?.trim() || (kind === "design" ? "Design / specification" : "Implementation plan");
+  }
+
+  async function loadPreview(target: PreviewTarget, activate = true): Promise<void> {
+    if (disposed || !runtime.backendConnected || navigation.activeSessionId !== target.sessionId
+      || navigation.workspaceGeneration !== target.generation) return;
+    const token = ++previewRequest;
+    if (activate) ++navigationIntent;
+    if (activate) ++previewActivation;
+    previewNeedsRevalidation = false;
+    previewTarget = target;
+    previewDocument = null;
+    previewLoading = true;
+    previewError = null;
+    if (activate) {
+      resetReviewState();
+      if (navigation.centralSurface.kind === "review") {
+        dispatch({ type: "review-closed", generation: target.generation });
+        void saveNavigation("terminal");
+      }
+    }
+    const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
+    const subject = resolveInspectorSubject("document", target.sessionId, workspaceKey);
+    if (activate && subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation: target.generation });
+    emit();
+    try {
+      const content = await port.getPlanContent(target.sessionId, target.kind, target.selectionId);
+      const artifactId = await digestFn(`${target.kind}\0${content}`);
+      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")
+        || navigation.activeSessionId !== target.sessionId
+        || navigation.workspaceGeneration !== target.generation || !runtime.backendConnected) return;
+      previewDocument = { ...target, content, artifactId };
+      previewError = null;
+      options.onPlanObserved?.(target.sessionId);
+    } catch (error) {
+      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")) return;
+      previewDocument = null;
+      previewError = error instanceof Error && /may have moved or is no longer available|Missing plan/i.test(error.message)
+        ? "unavailable" : "unexpected";
+    } finally {
+      if (!disposed && previewRequest === token) {
+        previewLoading = false;
+        emit();
+      }
+    }
   }
 
   function markReviewUnavailable(kind?: PlanDocumentKind, selectionId?: string): void {
@@ -951,6 +1092,7 @@ export function createShellNavigationController(
       lastHydrationKey = null;
       restoringReview = null;
       resetReviewState();
+      resetPreviewState();
       dispatch({ type: "workspace-generation-changed", generation });
       fencedScope = captureScopeTuple();
       syncedScope = { ...fencedScope };
@@ -960,12 +1102,31 @@ export function createShellNavigationController(
     fenceRuntime(patch) {
       if (disposed) return;
       runtime = { ...runtime, ...patch };
+      if (patch.backendConnected === false && invalidatePreviewForDisconnect()) emit();
       applySynchronousScopeFence();
     },
 
     syncRuntime(nextRuntime) {
       if (disposed) return;
       runtime = nextRuntime;
+      if (previewTarget && (navigation.activeSessionId !== previewTarget.sessionId
+        || navigation.workspaceGeneration !== previewTarget.generation
+        || (previewTarget.ownerBranch ?? null)
+          !== (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null))) {
+        resetPreviewState();
+        if (navigation.inspector === "document") {
+          const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
+          const subject = resolveInspectorSubject("details", navigation.activeSessionId, workspaceKey);
+          if (subject) dispatch({ type: "inspector-opened", destination: "details", subject, generation: navigation.workspaceGeneration });
+          else dispatch({ type: "inspector-closed", generation: navigation.workspaceGeneration });
+        }
+        emit();
+      }
+      if (previewTarget && !runtime.backendConnected && invalidatePreviewForDisconnect()) {
+        emit();
+      } else if (previewTarget && previewNeedsRevalidation && runtime.backendConnected && runtime.admissionEnabled) {
+        void loadPreview(previewTarget, false);
+      }
       if (!runtime.backendConnected) {
         lastHydrationKey = null;
       }
@@ -1071,6 +1232,7 @@ export function createShellNavigationController(
       }
       if (changed) {
         resetReviewState();
+        resetPreviewState();
         fencedScope = captureScopeTuple();
         syncedScope = { ...fencedScope };
         emit();
@@ -1082,6 +1244,7 @@ export function createShellNavigationController(
       ++navigationIntent;
       restoringReview = null;
       resetReviewState();
+      resetPreviewState();
       dispatch({
         type: "session-selected",
         sessionId,
@@ -1095,6 +1258,7 @@ export function createShellNavigationController(
 
     inspect(destination) {
       if (disposed) return;
+      if (destination === "document" && !previewTarget) return;
       ++navigationIntent;
       if (destination) {
         const workspaceKey = runtime.workspace
@@ -1128,8 +1292,87 @@ export function createShellNavigationController(
       if (disposed || !runtime.admissionEnabled || sessionId !== navigation.activeSessionId) {
         return Promise.reject(new Error("Select the session again before opening its document."));
       }
+      const generation = navigation.workspaceGeneration;
+      const intent = navigationIntent;
+      const ownerBranch = activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null;
+      const token = ++previewSelectionRequest;
+      const selection = previewSelectionQueue.then(async () => {
+        if (disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
+          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
+          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) {
+          return { current: false } as const;
+        }
+        return { current: true, value: await port.selectTerminalPlan(sessionId, printedPath) } as const;
+      });
+      previewSelectionQueue = selection.then(() => {}, () => {});
+      return selection.then(async result => {
+        if (!result.current || disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
+          || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
+          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) return;
+        const selected = result.value;
+        if (!selected) {
+          resetPreviewState();
+          resetReviewState();
+          reviewLoadIntent = ++navigationIntent;
+          await loadReview(true, false);
+          return;
+        }
+        const target: PreviewTarget = {
+          sessionId, generation, kind: selected.kind, selectionId: selected.selectionId,
+          branch: selected.branch,
+          ownerBranch,
+          title: previewTitle(selected.kind, selected.selectionId),
+        };
+        if (previewTarget?.sessionId === target.sessionId && previewTarget.kind === target.kind
+          && previewTarget.selectionId === target.selectionId && previewDocument && !previewError
+          && !reviewLoading && !reviewError && navigation.centralSurface.kind !== "review") {
+          const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
+          const subject = resolveInspectorSubject("document", sessionId, workspaceKey);
+          ++navigationIntent;
+          ++previewActivation;
+          if (subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation });
+          emit();
+          return;
+        }
+        await loadPreview(target);
+      });
+    },
+
+    openDocumentPreview(kind) {
+      const session = activeSession();
+      const step = session?.planDocuments?.steps.find(item => item.kind === kind && item.available);
+      if (disposed || !runtime.admissionEnabled || !session || !step?.selectionId) {
+        return Promise.reject(new Error("The selected document is unavailable."));
+      }
+      ++previewSelectionRequest;
+      return loadPreview({
+        sessionId: session.id, generation: navigation.workspaceGeneration, kind,
+        selectionId: step.selectionId, branch: session.planDocuments?.branch,
+        ownerBranch: session.planDocuments?.branch ?? session.branch,
+        title: step.title?.trim() || (kind === "design" ? "Design / specification" : "Implementation plan"),
+      });
+    },
+
+    refreshDocumentPreview() {
+      if (!previewTarget) return Promise.resolve();
+      ++previewSelectionRequest;
+      return loadPreview(previewTarget);
+    },
+
+    openPreviewInReview() {
+      if (!previewTarget || !runtime.admissionEnabled
+        || previewTarget.sessionId !== navigation.activeSessionId
+        || previewTarget.generation !== navigation.workspaceGeneration) {
+        return Promise.reject(new Error("The selected document is unavailable."));
+      }
+      const target = previewTarget;
+      ++previewSelectionRequest;
       reviewLoadIntent = ++navigationIntent;
-      return loadReview(true, false, printedPath);
+      return loadReview(true, false, undefined, target.kind, target.selectionId, target.branch);
+    },
+
+    clearDocumentPreview() {
+      if (resetPreviewState()) emit();
     },
 
     refreshReview() {

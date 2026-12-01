@@ -481,6 +481,39 @@ if (process.versions.electron) {
         await evaluate('document.querySelector(".branch-documents > summary").click()');
         await waitFor('document.querySelector("[data-document-kind=design]").checkVisibility()');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".branch-document-label")].map(el=>el.textContent)'), ['Design / specification','Implementation plan']);
+        await evaluate('fixture.previewMarkup="# Design document\\n\\n[local](../other.md) ![remote image](https://example.com/remote.png) <script>window.previewScriptRan=true</script>"');
+        await evaluate('document.querySelector("[data-document-preview=design]").click()');
+        await waitFor('document.querySelector("[data-shell-region=inspector] [data-document-preview-content]")?.textContent.includes("Design document")');
+        assert.equal(await evaluate('document.querySelector("[data-document-preview-content] img")'), null);
+        assert.equal(await evaluate('document.querySelectorAll("[data-document-preview-content] .document-preview-inert-link").length'), 2);
+        assert.equal(await evaluate('window.previewScriptRan || false'), false);
+        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading) [Punctuated](#a--b)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## A & B\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
+        await waitFor('document.querySelector("[data-document-preview-content] [data-preview-anchor=target-heading]")');
+        assert.equal(await evaluate('document.querySelectorAll("#sessions-list").length'), 1);
+        await evaluate('document.querySelector("[data-document-preview-content] a").click()');
+        assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true);
+        await evaluate('document.querySelector("[data-document-preview-content]").scrollTop=0;document.querySelectorAll("[data-document-preview-content] a")[1].click()');
+        assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true, 'punctuated heading fragment scrolls locally');
+        assert.equal(await evaluate('window.location.hash'), '');
+        await evaluate('fixture.previewMarkup=null');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=terminal]")'), true);
+        assert.equal(await evaluate('fixture.prompts'), 0);
+        win.webContents.setZoomFactor(2);
+        await waitFor('document.querySelector("[data-shell-region=utility] [data-document-preview-content]")?.textContent.includes("Design document")');
+        assert.equal(await evaluate('!!fixture.runtime() && !fixture.runtime().disposed'), true);
+        await evaluate('document.querySelector("[data-shell-region=utility] [data-shell-return]").click()');
+        await waitFor('!!document.querySelector("[data-shell-region=terminal]")');
+        await waitFor('document.activeElement?.getAttribute("data-shell-command")==="details"');
+        win.webContents.setZoomFactor(1);
+        await waitFor('document.querySelector(".shell-layout")?.dataset.mode!=="compact"');
+        await click('details');
+        await waitFor('document.querySelector("[data-document-kind=design]")');
+        await evaluate('if(!document.querySelector(".branch-documents").open)document.querySelector(".branch-documents > summary").click()');
+        await evaluate('document.querySelector("[data-document-preview=design]").click()');
+        await waitFor('document.querySelector("[data-shell-region=inspector] [data-document-preview-content]")?.textContent.includes("Design document")');
+        await evaluate('document.querySelector("[data-shell-mode=details]").click()');
+        await waitFor('document.querySelector("[data-document-kind=design]")');
+        await evaluate('fixture.documentKinds=[];fixture.documentSelectionIds=[];fixture.reads=[]');
         await evaluate('document.querySelector("[data-document-kind=design]").click()');
         await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Design document")');
         assert.deepEqual(await evaluate('fixture.documentKinds'), ['design']);
@@ -1281,6 +1314,10 @@ if (process.versions.electron) {
         await evaluate('fixture.finishSelection();fixture.deferSelection=false');
         assert.deepEqual(await evaluate('fixture.planSelections'), [['created','specs/clicked.md']]);
         await waitFor('fixture.reads.length===1');
+        await waitFor('document.querySelector("[data-shell-region=inspector] [data-document-preview-content]")?.textContent.includes("Clicked document")');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=terminal]")'), true);
+        assert.equal(await evaluate('fixture.prompts'), 0);
+        await evaluate('fixture.reads=[];fixture.documentKinds=[];fixture.documentSelectionIds=[];document.querySelector("[data-document-open-review]").click()');
         await waitFor('document.querySelector("[data-shell-region=review]")?.textContent.includes("Clicked document")');
         assert.deepEqual(await evaluate('fixture.planSelections'), [['created','specs/clicked.md']]);
         assert.equal(await evaluate('fixture.prompts'), 0, 'reading never requests an independent review');
@@ -1316,9 +1353,21 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseMove',...earlyPoint});
         await waitFor(`fixture.linkTrace.some(event=>event.type==='provider' && event.at>=${earlyAfter} && event.y===1 && event.state.cols===80 && event.state.rows===24 && event.state.line==='' && !event.links)`);
         await evaluate('fixture.releaseReplayWrite()');
+        await evaluate('fixture.selectedDocument={kind:"design",selectionId:"d".repeat(64),branch:"sibling"}');
         await activatePath(true);
-        await waitFor('document.querySelector("[data-shell-region=review]")?.textContent.includes("Other session plan")');
+        await waitFor('document.querySelector("[data-document-preview-content]")?.textContent.includes("Other session plan")');
         assert.deepEqual(await evaluate('fixture.planSelections.at(-1)'), ['other','specs/history.md']);
+        await evaluate('fixture.readsBeforeRepeat=fixture.reads.length;document.querySelector("[data-shell-terminal-focus]").focus()');
+        await waitFor('document.activeElement?.hasAttribute("data-shell-terminal-focus") || document.activeElement?.classList.contains("xterm-helper-textarea")');
+        await activatePath(true);
+        await waitFor('document.activeElement?.matches("[data-shell-region=inspector] [data-shell-page-heading]")');
+        assert.equal(await evaluate('fixture.reads.length'), await evaluate('fixture.readsBeforeRepeat'), 'reopening the same document keeps its bytes');
+        win.webContents.setZoomFactor(2);
+        await waitFor('document.querySelector("[data-shell-region=utility] [data-document-preview-content]")?.textContent.includes("Other session plan")');
+        await evaluate('document.querySelector("[data-shell-region=utility] [data-shell-return]").click()');
+        await waitFor('!!document.querySelector("[data-shell-region=terminal]")');
+        await waitFor('document.activeElement?.getAttribute("data-shell-command")==="details"');
+        win.webContents.setZoomFactor(1);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'open-session-app') {
@@ -4209,6 +4258,13 @@ if (process.versions.electron) {
           assert.notEqual(await evaluate('fixture.runtime()===fixture.oldRuntime'),true);
           assert.equal(await evaluate('fixture.socketCount'),2);
           assert.equal(await evaluate('fixture.runtime().unavailable'),false);
+        } else if (scenario === 'document-offline-switch') {
+          await click('details');
+          await waitFor('document.querySelector("[data-shell-mode=document]")');
+          await evaluate('fixture.setBackendStatus("unreachable")');
+          await evaluate('document.querySelector("[data-shell-mode=document]").click()');
+          await waitFor('document.querySelector("[data-document-preview]")?.textContent.includes("backend is disconnected")');
+          assert.equal(await evaluate('fixture.previewRefreshes || 0'), 0);
         }
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
@@ -4300,7 +4356,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -4513,7 +4569,7 @@ if (process.versions.electron) {
               rebuildWorkspaceNavigation:async()=>{fixture.navigationRebuilds++;if(fixture.cancelNavigationRebuild)return {ok:false,diagnostic:'user_cancelled'};fixture.navigationDiagnostic=null;return {ok:true}},
               resetSavedPlanDocuments:async (id,recoveryId)=>{fixture.documentResets.push([id,recoveryId]);await new Promise((resolve,reject)=>{fixture.finishDocumentReset=resolve;fixture.rejectDocumentReset=reject})},
               selectTerminalPlan:async (id,path)=>{fixture.planSelections.push([id,path]);if(fixture.selectionFailure)throw new Error('Document is unavailable');if(fixture.deferSelection)await new Promise(resolve=>fixture.finishSelection=resolve);return fixture.selectedDocument},
-              getPlanContent:async (id,kind,selectionId)=>{fixture.reads.push(id);if(kind){fixture.documentKinds.push(kind);fixture.documentSelectionIds.push(selectionId)}if(fixture.deferRead)return new Promise((resolve,reject)=>{fixture.resolveRead=resolve;fixture.rejectRead=reject});if(fixture.unreadable)throw new Error('Missing plan');if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})return kind==='design'?'# Design document':fixture.currentImplementation||'# Implementation document';return id==='other'?'# Other session plan':fixture.plan},
+              getPlanContent:async (id,kind,selectionId)=>{fixture.reads.push(id);if(kind){fixture.documentKinds.push(kind);fixture.documentSelectionIds.push(selectionId)}if(fixture.deferRead)return new Promise((resolve,reject)=>{fixture.resolveRead=resolve;fixture.rejectRead=reject});if(fixture.unreadable)throw new Error('Missing plan');if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})return kind==='design'?fixture.previewMarkup||'# Design document':fixture.currentImplementation||'# Implementation document';return id==='other'?'# Other session plan':fixture.plan},
               requestPlanReview:async (id,kind,selectionId)=>{fixture.prompts++;fixture.promptSession=id;fixture.promptKind=kind;fixture.promptSelectionId=selectionId;await new Promise((resolve,reject)=>{fixture.finishPrompt=resolve;fixture.rejectPrompt=reject})},
             });
             if (${scenario === 'app-workspace-hook-notice'}) {
@@ -4793,6 +4849,10 @@ if (process.versions.electron) {
                 content:<p>Current plan</p>,
                 onOpen:()=>setReviewing(true),
                 onClose:()=>setReviewing(false),
+              }}
+              preview={{
+                state:{target:${javascriptLiteral(scenario)}==='document-offline-switch'?{sessionId:'coding',generation,kind:'design',selectionId:'fixture-selection',title:'Fixture design'}:null,document:null,loading:false,error:null,disconnected:backendStatus!=='connected',activation:0},
+                onOpen:async()=>{},onRefresh:()=>{fixture.previewRefreshes=(fixture.previewRefreshes??0)+1},onOpenReview:async()=>{},onClear:()=>{},
               }}
               composer={{
                 content:creating ? <NewSessionDialog key={generation} harnesses={[]} providerRuntime={null} onConfirm={async opts=>{fixture.submitted=opts;fixture.finishCreate=new Promise(resolve=>fixture.resolveCreate=resolve);await fixture.finishCreate;setCreating(false);fixture.command("terminal")}} onCancel={()=>fixture.command("cancel-new-session")}/> : null,

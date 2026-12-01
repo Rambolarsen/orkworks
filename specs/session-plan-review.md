@@ -67,6 +67,22 @@ approval, completion or permission to proceed. The underlying coding workflow
 owns all approvals and gates. Retain the explicit fixed independent-review
 action for the selected document and live session.
 
+The approved [side preview design](../docs/superpowers/specs/2026-11-30-markdown-side-preview-design.md)
+adds a separate **Preview beside terminal** action for an available step. It
+reads the exact validated selection in the shared right inspector while the
+selected terminal stays central at wide widths; the existing step action and
+**Review plan** still open central Review. An eligible clicked terminal path
+uses the same narrow explicit selection and revalidation contract, but opens
+the inspector's Document mode rather than central Review. The clicked path
+still pins its branch slot. The preview's **Open in Review** action promotes
+that exact selection to central Review. Preview reads, refreshes, and closing
+never request independent review or change approval state. The document API's
+supported roots, containment, 1 MiB read limit, and revalidation remain in
+force; this extension adds no arbitrary workspace-file read.
+If the existing link-selection endpoint returns no opaque branch selection for
+a validated legacy session association, retain its central Review behavior.
+Do not present it as an exact side-preview target.
+
 Default to the latest document of each kind on the branch. A branch may be
 reused for several work items; OrkWorks does not infer a work-item hierarchy or
 try to pair documents semantically. A new spec can temporarily appear with the

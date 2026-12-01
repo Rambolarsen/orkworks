@@ -951,6 +951,16 @@ The first useful MVP should include:
   preserves the clicked surface's action and focus. Pinned inspectors and responsive
   temporary pages remain open; each content toggle and the resize handle retain
   their existing behavior.
+- The fixed right inspector can show a read-only Document mode for an
+  explicitly selected, validated plan/spec Markdown artifact. It shares the
+  panel with Details and the separately scoped local app preview, retaining
+  the existing overlay/pin, resize, and temporary-page behavior. At wide
+  widths, the selected terminal stays central beside or beneath the panel;
+  below 1180 CSS px the temporary Document page visually hides the still
+  attached terminal until Back. Document targets and reading positions are
+  transient. Central Review retains its selected-session review action and
+  explicit independent-review handoff. See the approved
+  [side preview design](../docs/superpowers/specs/2026-11-30-markdown-side-preview-design.md).
 - details follow the visible subject; Actions is available through
   the optional inspector or a labeled compact page. Recommendations replaces
   central content at every width, preserving the responsive Sessions sidebar.
