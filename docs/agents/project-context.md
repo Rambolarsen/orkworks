@@ -97,6 +97,29 @@ fixtures on Linux. The Windows workspace reporting job runs the same fixtures
 under Git Bash. These checks require no desktop dependency installation or
 native rebuild.
 
+#### When a test exits without useful output
+
+Recover the exact command, working directory, test filter and exit status
+from the tool or job record. If a rerun is appropriate, use the same runner
+and filter with output formatting that retains diagnostics. Keep the rerun
+focused on the affected test. If the original command is unavailable, record
+that any later check is a separate observation.
+
+Capture stdout and stderr together before inspecting or filtering the output.
+For example, to rerun the desktop terminal theme tests from the repo root
+in Bash:
+
+```bash
+test_log=$(mktemp "${TMPDIR:-/tmp}/orkworks-test.XXXXXX")
+test_status=0
+rtk proxy node --experimental-strip-types --test apps/desktop/tests/terminalTheme.test.ts >"$test_log" 2>&1 || test_status=$?
+printf 'Test exit status %s; combined output in %s\n' "$test_status" "$test_log"
+```
+
+Keep the command's recorded status even if reading the log succeeds. If the
+rerun passes or the log still has no diagnostic, record the original failure
+as unclassified.
+
 ### Hosted checks
 
 GitHub Actions separates validation, releases, documentation and audits into workflows:
