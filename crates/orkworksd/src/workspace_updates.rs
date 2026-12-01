@@ -99,9 +99,12 @@ pub(crate) async fn invalidate_mutations(
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
     );
     let workspace = request.uri().path() == "/workspace";
+    // This route only persists navigation memory, including on a partial write.
+    let selection = request.method() == axum::http::Method::POST
+        && request.uri().path() == "/workspace/active-session";
     let response = next.run(request).await;
     // Failed mutations can have completed partial work too; reconcile, never infer success.
-    if mutation {
+    if mutation && !selection {
         if workspace && response.status().is_success() {
             state
                 .updates
@@ -699,6 +702,97 @@ mod tests {
                 }
             }
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn active_session_write_preserves_status_first_enrichment() {
+        use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(directory.path());
+        let metadata = seed_sessions(&state, directory.path(), 2);
+        let access = crate::http::api_auth::ApiAccess::enforced("fixture-token".into());
+        let (server, address) = serve(crate::build_router_with_access(state.clone(), access)).await;
+        let mut url = url::Url::parse(&format!("ws://{address}/workspace/updates")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("workspace", &directory.path().display().to_string())
+            .append_pair("capability", "status-enrichment-v1")
+            .append_pair("snapshot", "status-first");
+        let mut request = url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            "orkworks.v1, orkworks.token.fixture-token".parse().unwrap(),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let snapshot = next_json(&mut socket).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        let mut cursor = snapshot["sequence"].as_u64().unwrap();
+        let rows = snapshot["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        if rows
+            .iter()
+            .any(|row| row["enrichment"]["state"] == "pending")
+        {
+            let checked = next_session_update(&mut socket, &mut cursor).await;
+            assert_eq!(checked["type"], "session-enrichment-delta");
+            let rows = checked["changed"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row["state"] == "ready"));
+        } else {
+            assert!(rows.iter().all(|row| row["enrichment"]["state"] == "ready"));
+        }
+
+        let before = state.updates.revisions.borrow().enrichment;
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap()
+            .post(format!("http://{address}/workspace/active-session"))
+            .header(
+                crate::http::api_auth::RENDERER_TOKEN_HEADER,
+                "fixture-token",
+            )
+            .json(&json!({"sessionId": "session-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            metadata
+                .read_workspace_memory()
+                .unwrap()
+                .last_active_session_id
+                .as_deref(),
+            Some("session-1")
+        );
+        assert_eq!(
+            state.updates.revisions.borrow().enrichment,
+            before,
+            "selection must preserve existing enrichment revisions"
+        );
+
+        let mut record = metadata
+            .try_read_revisioned_session("session-1")
+            .unwrap()
+            .unwrap()
+            .metadata;
+        record.label = "Still receiving status".into();
+        metadata.write_session(&record);
+        state.updates.status_changed();
+        let update = next_session_update(&mut socket, &mut cursor).await;
+        assert_eq!(update["type"], "session-status-delta");
+        let changed = update["changed"].as_array().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0]["id"], "session-1");
+        assert_eq!(changed[0]["label"], "Still receiving status");
+        let prior = rows.iter().find(|row| row["id"] == "session-1").unwrap();
+        assert_eq!(
+            changed[0]["enrichmentRevision"],
+            prior["enrichmentRevision"]
+        );
         server.abort();
     }
 
