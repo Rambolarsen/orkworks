@@ -3474,7 +3474,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .actions-inspection > button { margin-top:12px; max-width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; }
 .actions-inspection > .advice-warning { margin-bottom:12px; }
 .actions-row > .actions-inspection { margin-top:2px; }
-.actions-overview button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
 .actions-overview button { border:1px solid var(--border-default); background:var(--surface-2); color:var(--text-primary); padding:8px; border-radius:var(--radius-sm); cursor:pointer; font:inherit; }
 .actions-row > button[aria-pressed="true"] { background:var(--surface-3); }
