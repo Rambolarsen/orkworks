@@ -10,6 +10,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Windows ConPTY input mode visibility](windows-conpty-input-mode.md) — Native host pipe and attached child input mode evidence for #2599.
 
+- [Read-only Agent Host observation source qualification](ahp-observation-source-qualification.md) — Pinned AHP source, synthetic workspace/attention/reconnect fixture and the remaining local-host gate for #2495.
+
 - [Codex plan preview evidence](codex-plan-preview.md) — Pinned source and synthetic read-only replay for #2562.
 
 - [Claude saved review evidence](claude-saved-review-evidence.md) — Synthetic Windows x64 saved-session scope, completion and subagent attribution checks for #2505.
