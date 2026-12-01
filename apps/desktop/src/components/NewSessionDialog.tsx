@@ -96,10 +96,11 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [launchError, setLaunchError] = useState("");
   const [imageTools, setImageTools] = useState<string[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [modelCatalog, setModelCatalog] = useState<(ProviderModelsResponse & { harnessId: string }) | null>(null);
-  const selectedCatalog = modelCatalog?.harnessId === draft.harnessId ? modelCatalog : null;
+  const [modelLookup, setModelLookup] = useState<{ harnessId: string; catalog: ProviderModelsResponse | null } | null>(null);
+  const selectedLookup = modelLookup?.harnessId === draft.harnessId ? modelLookup : null;
+  const selectedCatalog = selectedLookup?.catalog;
   const models = selectedCatalog?.models ?? [];
-  const modelLookupPending = draft.harnessId && draft.harnessId !== "generic-shell" && !selectedCatalog;
+  const modelLookupPending = selectedLookup?.catalog === null && draft.harnessId !== "generic-shell";
   const [moreModels, setMoreModels] = useState(false);
   const visibleModels = draft.harnessId === "claude-code" && !moreModels
     ? models.filter(model => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
@@ -246,17 +247,23 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   }, [detectionComplete, selectable]);
 
   useEffect(() => {
+    const { harnessId } = draft;
+    if (!harnessId) {
+      setModelLookup(null);
+      return;
+    }
+
     let cancelled = false;
+    setModelLookup({ harnessId, catalog: null });
     async function load() {
       try {
-        const resp: ProviderModelsResponse = await window.orkworks.getProviderModels(draft.harnessId);
-        if (!cancelled) setModelCatalog({ harnessId: draft.harnessId, models: resp.models, modelOptions: resp.modelOptions });
+        const catalog = await window.orkworks.getProviderModels(harnessId);
+        if (!cancelled) setModelLookup({ harnessId, catalog });
       } catch {
-        if (!cancelled) setModelCatalog({ harnessId: draft.harnessId, models: [] });
+        if (!cancelled) setModelLookup({ harnessId, catalog: { models: [] } });
       }
     }
-    setModelCatalog(null);
-    if (draft.harnessId) load();
+    void load();
     return () => { cancelled = true; };
   }, [draft.harnessId]);
 
