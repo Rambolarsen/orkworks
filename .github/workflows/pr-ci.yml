@@ -201,6 +201,9 @@ jobs:
         run: >-
           node --test docs/validation/copilot-plan-review-loopback.test.mjs
           docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
+      - &ahp-observation-check
+        name: Test synthetic Agent Host observation
+        run: node --test docs/validation/ahp-observation-fixture.test.mjs
       - name: Test compile-only qualification workflow contract
         run: node --test scripts/qualification/pair-sqlite-compile-evidence.test.mjs
       - name: Test passive session CPU diagnostics
@@ -240,6 +243,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: docs/pnpm-lock.yaml
       - *offline-copilot-checks
+      - *ahp-observation-check
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
