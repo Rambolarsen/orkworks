@@ -33,6 +33,8 @@ if (process.versions.electron) {
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
+      const startButton = 'document.querySelector(".new-session-confirm")';
+      assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
       // Check the managed worktree Delete warning before resizing, which dismisses the menu.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
@@ -44,6 +46,11 @@ if (process.versions.electron) {
 
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
+      await evaluate('fixture.choose("#nsd-location", "current")');
+      await wait(startButton + '.textContent.trim() === "Start session"');
+      await evaluate('fixture.choose("#nsd-location", "new")');
+      await wait(startButton + '.textContent.trim() === "Start in new worktree"');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction #nsd-base-ref")?.getBoundingClientRect().height'), await evaluate('document.querySelector("#nsd-location").getBoundingClientRect().height'));
       assert.equal(await evaluate(`document.querySelector("#nsd-location").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`), true, "Enter stays with the native selector");
       assert.equal(await evaluate("fixture.submitted.length"), 0);
@@ -75,7 +82,6 @@ if (process.versions.electron) {
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
       // 2) Failed launch keeps the draft and returns focus unless the user moved it.
-      const startButton = 'document.querySelector(".new-session-confirm")';
       const prompt = 'document.querySelector("#nsd-prompt")';
       const cancelButton = 'document.querySelector(".new-session-cancel")';
       const clickStart = `${startButton}.focus(); ${startButton}.click()`;
@@ -118,6 +124,7 @@ if (process.versions.electron) {
       await evaluate('fixture.setBranchResponse({ eligible: false, reason: "unborn", defaultRef: null, refs: [] }); fixture.reopen()');
       await wait('document.querySelector("[data-worktree-ineligible=unborn]")');
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
       // 5) Non-Git and bare repos hide worktree controls completely.
       for (const reason of ["non_git", "bare"]) {

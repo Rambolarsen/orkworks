@@ -38,8 +38,8 @@ why the picker is unavailable. Choose **Retry branch lookup** to reload the
 branches without clearing your draft. You can still start in the current
 workspace while the retry runs.
 
-With **a new worktree** selected, starting the session creates an isolated Git
-worktree under
+With **a new worktree** selected, choose **Start in new worktree**. This creates
+an isolated Git worktree under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
 `orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
 worktree, and reconciles gitignored workspace hook files when safe (degrading
@@ -53,14 +53,13 @@ variants and special modes, or **Custom model…** to enter a model ID. A saved
 catalog selection remains visible and keeps its exact model ID. Hover over
 **Model** to see the full ID when the selection is shortened to fit.
 
-Current source builds recheck the chosen coding tool when you press **Start
-session**. If the check fails or the tool cannot be found, the composer explains
-the problem and keeps your tool, model, prompt and attachments. Check the tool
-settings or installation, then press **Start session** to retry. If a launch
-request fails, the composer keeps your draft and shows the error above **Start
-session**.
-If the failure leaves keyboard focus on the page, the composer returns it to
-the prompt or **Start session**, whichever you launched from.
+Current source builds recheck the chosen coding tool when you launch a session.
+If the check fails or the tool cannot be found, the composer explains the
+problem and keeps your tool, model, prompt and attachments. Check the tool
+settings or installation, then use the launch button to retry. If a launch
+request fails, the composer keeps your draft and shows the error above the
+launch button. If the failure leaves keyboard focus on the page, the composer
+returns it to the prompt or the launch button, whichever you launched from.
 
 Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require a workspace metadata
