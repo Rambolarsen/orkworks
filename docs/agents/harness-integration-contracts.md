@@ -687,6 +687,23 @@ probes and uses the same pinned executable for PTY launch. The sidecar retains
 verified image handles through launch and reports a startup error if an
 attachment is unreadable. See the [Windows qualification plan](../superpowers/plans/2026-11-26-windows-codex-image-storage.md).
 
+On 2026-11-29, the Windows x64 source route also qualified native Antigravity
+CLI `agy.exe` 1.5.20 (Gemini 4 Neon High) with fixed local NTFS storage
+([#2330](https://github.com/Rambolarsen/orkworks/issues/2330)). The opt-in
+`image_context::tests::qualify_installed_image_delivery` fixture ran in a
+trusted workspace with separate private metadata storage containing spaces and
+`é`. Antigravity read both attached PNGs directly through `read_file` without
+widening permissions or prompting for approval, returned `red green blue orange`
+in order for the two-image prompt, described the red circle and green square in
+a single turn for the image-only prompt, and failed before launch with
+`ImageAttachmentUnavailable` and no spawned PID when an attachment was
+exclusively locked. Windows x64 admits pinned native `agy.exe` when the bounded
+`--version` probe reports exactly `1.5.20` and `--help` advertises
+`--prompt-interactive`. OrkWorks passes explicit local image paths inside
+`--prompt-interactive=<prompt>`, disables queued PTY prompt submission, and
+keeps session labels and Peon hints bound to the clean user prompt. This is
+source qualification evidence, not a claim about published installers.
+
 Native Codex `--image` auto-submits startup content. Supplying only image argv and
 then using the queued PTY text creates two turns. The qualified route passes image
 paths and literal text together in argv and disables the queued prompt for that
