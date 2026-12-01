@@ -6205,7 +6205,21 @@ exit 17
         std::fs::write(dir.path().join(name), "#!/bin/sh\nexit 99\n").unwrap();
         std::fs::write(
             dir.path().join(format!("{name}.cmd")),
-            "@echo off\r\nset /p first=\r\necho {\"id\":1,\"result\":{}}\r\nset /p second=\r\nset /p third=\r\necho {\"id\":2,\"result\":{\"data\":[{\"id\":\"windows-shim-model\"}]}}\r\n",
+            // Read complete lines even when consecutive requests arrive together.
+            concat!(
+                "@echo off\r\n",
+                "powershell.exe -NoProfile -NonInteractive -Command \"",
+                "$ErrorActionPreference = 'Stop'; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'initialize' -or $request.id -ne 1) { exit 1 }; ",
+                "@{id = 1; result = @{}} | ConvertTo-Json -Compress; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'initialized') { exit 2 }; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'model/list' -or $request.id -ne 2) { exit 3 }; ",
+                "@{id = 2; result = @{data = @(@{id = 'windows-shim-model'})}} ",
+                "| ConvertTo-Json -Compress -Depth 4\"\r\n",
+            ),
         )
         .unwrap();
         let _path = FakePath::prepend(dir.path());
