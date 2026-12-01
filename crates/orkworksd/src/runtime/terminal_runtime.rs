@@ -7067,7 +7067,7 @@ mod tests {
     async fn terminal_ws_recovers_lagged_output_before_the_final_event() {
         use crate::runtime::session_runtime::{ReplayBuffer, RuntimeEvent, SessionRuntime};
 
-        let chunks: [&[u8]; 4] = [b"\x1b[?2004h", b"lost", b"retained", b"tail"];
+        let chunks: [&[u8]; 4] = [b"\x1b[?2004h", b"lost", b"\x1b]10;?\x1b\\", b"tail"];
         for capacity in [2, 4] {
             let id = "ws-lag";
             let (state, _root) = prompted_session_state(id);

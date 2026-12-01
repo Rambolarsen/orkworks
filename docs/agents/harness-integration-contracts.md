@@ -217,9 +217,12 @@ records the qualification gates.
 driver authority over fixed OSC 10 and 11 replies in a qualified runtime.
 The test-only Unix Shell fixture exercises a fresh query before attachment
 and authenticated replies while attached in light and dark modes.
-Attachment replay forwards the original bytes. Color changes, uncertainty
-about raw input, loss of the reader, and stop or exit prevent a pending
-reply from being sent. Production harness qualification is empty.
+Attachment replay forwards the original bytes. In the forced-eviction
+fixture, the sidecar reconstructs the checkpoint and recovers the retained
+query without sending another reply. Native Electron applies the checkpoint
+and forwards human input without sending a renderer reply. Color changes,
+uncertainty about raw input, loss of the reader, and stop or exit prevent a
+pending reply from being sent. Production harness qualification is empty.
 
 ### Codex terminal status
 

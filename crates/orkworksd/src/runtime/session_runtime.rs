@@ -4221,16 +4221,22 @@ mod tests {
         }
         let script = r#"
             stty raw -echo -iexten -echonl || exit 1
+            printf '\033[?2004h'
             printf '\033]11;?\007'
             printf 'background='
             dd bs=1 count=25 2>/dev/null | od -An -v -tx1
             printf '\nready-for-input\n'
+            token=$(dd bs=1 count=1 2>/dev/null)
+            printf 'evict-input=%s\n' "$token"
             token=$(dd bs=1 count=1 2>/dev/null)
             printf 'input=%s size=' "$token"
             stty size
             printf '\033]10;?\033\\'
             printf 'foreground='
             dd bs=1 count=25 2>/dev/null | od -An -v -tx1
+            printf '\nready-for-recovery\n'
+            token=$(dd bs=1 count=1 2>/dev/null)
+            printf 'recovery-input=%s\n' "$token"
             stty icanon echo || exit 2
             printf '\033]11;?\007\ncanonical-ready\n'
             IFS= read -r token
@@ -4329,6 +4335,37 @@ mod tests {
                     attachment.generation,
                 );
             }
+            // Evict startup output through the real reader and ReplayBuffer
+            // push. The Shell waits after this marker, so the first retained
+            // cursor for the next stage is independent of PTY chunking.
+            state
+                .sessions
+                .lock()
+                .unwrap()
+                .get_mut(id)
+                .unwrap()
+                .runtime
+                .replay
+                .capacity = 0;
+            send_runtime_command(
+                &state,
+                id,
+                RuntimeCommand::Input {
+                    data: "g".into(),
+                    accepted: None,
+                },
+            )
+            .await
+            .unwrap();
+            collect_until(&mut events, "evict-input=g\n").await;
+            let retained_from = {
+                let mut sessions = state.sessions.lock().unwrap();
+                let replay = &mut sessions.get_mut(id).unwrap().runtime.replay;
+                assert_eq!(replay.start_cursor(), replay.next_cursor());
+                replay.capacity = DEFAULT_REPLAY_CAPACITY;
+                replay.start_cursor()
+            };
+            assert!(retained_from > 0);
             apply_runtime_size_without_waiting_for_persistence(&state, id, 31, 97)
                 .await
                 .unwrap();
@@ -4342,7 +4379,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let second = collect_until(&mut events, "canonical-ready").await;
+            let second = collect_until(&mut events, "ready-for-recovery\n").await;
             assert!(compact(&second).contains("input=xsize=3197"), "{second:?}");
             assert!(
                 compact(&second).contains(&format!(
@@ -4350,6 +4387,41 @@ mod tests {
                     hex_bytes(b"\x1b]10;rgb:1f1f/2323/2828\x1b\\")
                 )),
                 "{second:?}"
+            );
+            let attachment = claim_renderer_attachment(&state, id, true)
+                .ok()
+                .expect("managed gap-recovery attachment");
+            let recovery = recover_attachment_output(
+                &state,
+                id,
+                &attachment.runtime_identity,
+                attachment.generation,
+                0,
+            )
+            .expect("recover across an evicted prefix");
+            assert_eq!(recovery.retained_from, retained_from);
+            assert_eq!(recovery.to, attachment.replay_to);
+            assert_eq!(
+                recovery.checkpoint.as_deref(),
+                Some(b"\x1b[?2004h".as_slice())
+            );
+            let retained = recovery.chunks.concat();
+            assert_eq!(retained, second.as_bytes());
+            assert!(retained.windows(8).any(|bytes| bytes == b"\x1b]10;?\x1b\\"));
+            send_runtime_command(
+                &state,
+                id,
+                RuntimeCommand::Input {
+                    data: "r".into(),
+                    accepted: None,
+                },
+            )
+            .await
+            .unwrap();
+            let after_recovery = collect_until(&mut events, "canonical-ready\n").await;
+            assert!(
+                after_recovery.contains("recovery-input=r\n"),
+                "{after_recovery:?}"
             );
             send_runtime_command(
                 &state,
