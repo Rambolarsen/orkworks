@@ -97,9 +97,9 @@ promotes or adopts a stage.
 
 ### Local fixture controls
 
-Run the synthetic writer and recovery reader on non-elevated x64 Windows
-Python with a fixed NTFS temporary directory and permission to create
-directory and file symlinks.
+Run the synthetic writer and recovery reader with non-elevated x64
+Windows Python 3.13 or later, permission to create directory and file symlinks, and
+an owned checkout on fixed local NTFS with reviewed ancestor custody.
 
 ```powershell
 python -B scripts/qualification/ntfs_registry_durability.test.py
@@ -109,21 +109,147 @@ The tests use a fresh temporary directory and nonce per case. The local parent
 receives each marker through a pipe and checks its nonce, phase, and ordering.
 It confirms that the paused writer still holds the registry lock. For an
 after-move case, the parent releases the first marker and checks that both
-markers describe the same file identities. At the selected marker the parent
+markers describe the same directory and file identities. At the selected marker the parent
 terminates its own child writer and waits for exit before reading recovery.
 These controls assume a stable scratch root and a single writer. The reader
 acquires the existing lock with read access and reports identities and
-SHA-256 digests for two exact synthetic v1 documents. A fresh-process control checks the read-only lock and guards
-against temporary-file probes. The other recovery controls check missing-lock
+SHA-256 digests for two exact synthetic v1 documents. A fresh-process control
+checks the read-only lock, guards native open and mutation calls, and blocks
+Python temporary-file probes. The other recovery controls check missing-lock
 handling and refusal of unpinned bytes and hard-linked files. The writer
 refuses an existing stage or a stage that changes file identity before the
 move.
 
 The module binds the publication calls and accepts only the pinned synthetic
-bytes under its temporary directory. Before any guest trial, review how the
+bytes under its witnessed scratch base. Before any guest trial, review how the
 guest runner establishes the approved scratch volume, protected directories,
 and a verified host marker receipt while the writer waits. PowerShell Direct
 marker delivery and cold-boot recovery still require guest trials.
+
+### Registry ACL controls
+
+On 2026-12-01, the owner replied "keep going" to the exact approval
+question for this disposable fixture rule. This records the scope in
+[PR #2544](https://github.com/Rambolarsen/orkworks/pull/2544). The production
+registry's ACL admission, compatibility and storage behavior still need
+separate evidence and review.
+
+**Evidence.** The Windows image store already checks an explicit protected
+owner-only DACL on the held object. A non-elevated Windows x64 `Get-Acl`
+snapshot of the Python temporary-directory pattern showed that the scratch root
+was owned by the process user and had a protected DACL with three entries.
+The child directory and seed file had the same owner but inherited three
+entries each and had unprotected DACLs. This sample describes the default
+descriptor shape on the observed Windows host.
+[Image store ACL verifier](https://github.com/Rambolarsen/orkworks/blob/0b0f56ed/crates/orkworksd/src/image_context/storage/windows/native.rs)
+
+**Admission rule.** Derive the expected SID from the non-elevated process
+token. Require that SID as owner, a present, non-null, protected DACL, and
+exactly one explicit access-allowed entry for that SID with
+`FILE_ALL_ACCESS` and no ACE flags. Stop on a descriptor or handle query
+error, malformed entry, or any other owner or DACL shape. Match binary SIDs
+and validate native buffer and entry bounds before use. Read the owner and
+DACL with `GetSecurityInfo` on the same handle used for the operation.
+Request `READ_CONTROL` where the existing access mask does not include it.
+Release the native descriptor after inspection.
+[GetSecurityInfo](https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) ?
+[NULL and empty DACLs](https://learn.microsoft.com/en-us/windows/win32/secauthz/null-dacls-and-empty-dacls)
+
+**Scratch bootstrap.** The local test harness or approved guest runner
+creates a new, uniquely named scratch base with the fixture prefix and
+the explicit owner-only descriptor. It does this as the approved
+standard user, as a direct child of a named trusted anchor on the test
+volume. A name collision stops setup. The runner supplies the same
+approved base path, volume serial, base file ID and ancestor IDs to both
+processes. Each process compares them with its retained handles.
+This replaces implicit `GetTempPathW` admission in the ACL controls.
+The reader only opens the existing base and the writer creates registry
+objects beneath it. An existing directory with an unexpected descriptor
+fails admission without any ACL change.
+
+**Scratch custody.** Before arming a guest trial, bind the trusted
+anchor to the stable drive-letter root and expected volume. Review that
+pathname chain through the scratch base for other ordinary principals'
+ability to replace a component. Include parent `FILE_DELETE_CHILD`
+access and reparse path checks. Use the same custody rule in local controls
+under a trusted local anchor. For the duration of pathname operations,
+the writer and reader retain ordinary directory handles without delete
+sharing from the stable volume root through the registry parent. Verify each existing component before using it to reach or
+create the next. Verify newly created directories before descending.
+Require the owner-only DACL from the scratch base downward. For
+ancestors above the base, apply the approved anchor policy. After
+reboot, the reader reestablishes custody read-only and checks the expected volume
+and recorded identities before following each component. Each marker
+records both registry directory identities and the lock identity. The
+reader validates those identities before opening the registry data. Stop if any required handle or custody check fails. Use the same
+standard-user SID for writing and recovery. The test assumes one writer
+and excludes interference by other processes running as the owner or by
+software with filesystem override privileges.
+[Windows file security and access rights](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights) ?
+[Windows deletion and rename access](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew)
+
+**Fixture behavior.** Use the image store's descriptor shape
+as the test oracle. Create each new scratch directory, lock, seed and
+stage with an explicit descriptor at creation. The writer must check a new
+lock before locking and the stage before writing. Windows applies the
+supplied descriptor only at creation. Check existing objects' ACLs and
+preserve them on mismatch. Check the exact opened directory chain before
+creating its children. Verify the parent, lock, canonical target if
+present, and stage before publication under the same lock. Close the
+flushed stage writer, reopen the stage with `GENERIC_READ` and no-follow
+semantics, and verify its ACL, original file ID and pinned bytes from that
+handle. The verifier has read access, including `READ_CONTROL`. Close it
+before the move. The retained
+directory chain, verified ACLs, and one-writer assumption cover the
+check-to-move interval within this fixture's threat boundary. Reopen the
+published target and verify its ACL, identity and exact bytes before the
+success marker. The reader checks existing objects before
+locking or reading and leaves their ACLs and contents intact. A mismatch
+stops the trial. A mismatch after publication leaves the result unconfirmed.
+[CreateDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createdirectoryw) ?
+[CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) ?
+[MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)
+
+**Qualification checks.** Extend the existing Windows fixture and tests in
+`scripts/qualification/ntfs_registry_durability*.py`. Run the owner-only
+profile through first use, replacement and fresh read-only recovery. Require
+that the observed default scratch ACL shape, an inherited ACL and an
+extra allow entry for a well-known non-owner SID fail closed on disposable
+objects. Exercise the wrong-owner,
+null-DACL, empty-DACL and malformed-entry cases with synthetic descriptors
+in memory. In an owned scratch tree, attempt to rename a retained ancestor
+and require a sharing violation. Replace a component before acquisition
+with a symlink into another disposable directory and require refusal
+before any lock, stage or marker is created. After publication, replace
+the intermediate registry directory and restore its original leaf and lock
+to verify that recovery still refuses the changed path. Check that a denied reader
+changes no files, that failure before the move emits no success marker
+and preserves the old target, and that a denial after publication is
+unconfirmed. Test deny cases with the same
+valid pinned registry bytes as the positive control. Record the fixture
+source, OS and Python versions, admitted and refused cases, and result
+classification. Omit account names and SIDs from receipts.
+
+**Local evidence.** The standard Windows temp path on the test host had
+two additional access entries with Delete on that directory. The local
+runner therefore uses disposable directories inside the owned checkout.
+Read-only inspection of that checkout's six-component ancestor chain found
+no matching allow entries granting the inspected namespace mutation rights
+to principals outside the test user and trusted Windows principals.
+That observation applies to this checkout. The fixture consumes a reviewed
+anchor, retains its ancestry and checks the witnessed identities. Review
+the actual guest anchor separately before running the interruption batch.
+The 23 local controls in `scripts/qualification/ntfs_registry_durability.test.py`
+passed under non-elevated Windows x64 build 10.0.26300.0 with Python 3.14.10.
+
+**ACL plan review.** Dependencies 2 because this uses the documented Win32
+handle APIs and the existing image-store rule. Blast radius 1 and state
+changes 2 because the work is limited to disposable fixture objects.
+Reversibility 1 because cleanup follows handle release and a fresh fixture
+can be created without a migration. Uncertainty 4 because the exact ACL
+creation and reopen sequence still needs native evidence under the selected
+guest stack. **Disposition:** Approved for the disposable local fixture.
+Guest custody, live trial setup and cold-boot evidence remain open.
 
 ### Budget and evidence
 
