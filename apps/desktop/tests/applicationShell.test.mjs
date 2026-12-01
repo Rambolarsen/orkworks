@@ -481,6 +481,34 @@ if (process.versions.electron) {
         await evaluate('document.querySelector(".branch-documents > summary").click()');
         await waitFor('document.querySelector("[data-document-kind=design]").checkVisibility()');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".branch-document-label")].map(el=>el.textContent)'), ['Design / specification','Implementation plan']);
+        const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+        await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+        // The hidden window may omit focus-visible, so apply only the paint state.
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('DOM.enable');
+          await win.webContents.debugger.sendCommand('CSS.enable');
+          const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+          for (const selector of ['.branch-documents > summary', '.branch-document-open', '[data-session-activity]', '.session-info > summary']) {
+            const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
+            const outline=await evaluate(`(() => {
+              const style=getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
+              return [style.outlineColor,style.outlineStyle,style.outlineWidth,style.outlineOffset];
+            })()`);
+            assert.deepEqual(outline,['rgb(255, 211, 61)','solid','2px','-2px'],selector+' uses the palette focus color and inset offset');
+          }
+        } finally {
+          win.webContents.debugger.detach();
+          await evaluate(`(() => {
+            const root=document.documentElement;
+            for (const [attribute,value] of Object.entries({'data-theme':${javascriptLiteral(appearance[0])},'data-palette':${javascriptLiteral(appearance[1])}})) {
+              if (value===null) root.removeAttribute(attribute);
+              else root.setAttribute(attribute,value);
+            }
+          })()`);
+        }
+
         await evaluate('fixture.previewMarkup="# Design document\\n\\n[local](../other.md) ![remote image](https://example.com/remote.png) <script>window.previewScriptRan=true</script>"');
         await evaluate('document.querySelector("[data-document-preview=design]").click()');
         await waitFor('document.querySelector("[data-shell-region=inspector] [data-document-preview-content]")?.textContent.includes("Design document")');
