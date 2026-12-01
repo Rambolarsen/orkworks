@@ -44,12 +44,14 @@ leaves other console mode bits as inherited.
 The host sent only the ordinary input controls. The child exited successfully
 and the fixture drained its output. A negative control that enabled line mode
 for the initial raw phase was rejected by the child's mode assertion.
+A forced invalid-handle output read after the last marker also failed the
+probe. The fixture waits for the normal pipe-close result from [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile).
 
 ## Reproduce
 
 From the repository root in PowerShell with the Visual Studio x64 C++ tools
 on `PATH`, build and run the owned fixture in a fresh temporary directory.
-The test process places its child in a kill-on-close job. The launcher
+The host assigns its child to a kill-on-close job at process creation. The launcher
 enforces a 35-second outer limit.
 
 ```powershell
@@ -79,8 +81,8 @@ try {
 
 Recorded build uses MSVC `19.52.37029` x64 and linker `14.52.37029.0`.
 SHA-256 values for the recorded source and compiled fixture are
-`e13419578b1f45286c2ba93931f3c3fa1554a5549c6fae4bb0f771f6c19fa0c0` and
-`2651629d10765eaba0e024beac6b040abe61c9e722594c20e8cbcd15e671252a`.
+`1d2647a8d9202f5a1e14759e07918cd6654dbc16b3922a727ff90dbe49bcd947` and
+`8df3a82c0c535c20a5d6a01c566e9388580298c8f6301d6758975a0bfbb46c93`.
 
 ## Qualification boundary
 

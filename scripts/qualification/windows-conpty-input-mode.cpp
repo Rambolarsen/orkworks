@@ -97,11 +97,11 @@ int wmain(int argc, wchar_t** argv) {
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     SIZE_T bytes = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+    InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
     startup.lpAttributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
         HeapAlloc(GetProcessHeap(), 0, bytes));
     if (!startup.lpAttributeList) fail("attribute allocation", 0);
-    check(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes), "attribute list");
+    check(InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &bytes), "attribute list");
     check(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
         console, sizeof(console), nullptr, nullptr), "pseudoconsole attribute");
 
@@ -110,6 +110,9 @@ int wmain(int argc, wchar_t** argv) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), "job limits");
+    HANDLE jobs[] = {job};
+    check(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        jobs, sizeof(jobs), nullptr, nullptr), "fixture child job attribute");
 
     wchar_t path[32768]{};
     const auto path_length = GetModuleFileNameW(nullptr, path, _countof(path));
@@ -119,11 +122,6 @@ int wmain(int argc, wchar_t** argv) {
     check(CreateProcessW(path, command.data(), nullptr, nullptr, FALSE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr, &startup.StartupInfo, &child),
         "fixture CreateProcessW");
-    if (!AssignProcessToJobObject(job, child.hProcess)) {
-        const DWORD error = GetLastError();
-        TerminateProcess(child.hProcess, 2);
-        fail("AssignProcessToJobObject", error);
-    }
     DeleteProcThreadAttributeList(startup.lpAttributeList);
     HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
     CloseHandle(child_input);
@@ -136,7 +134,13 @@ int wmain(int argc, wchar_t** argv) {
     std::thread reader([&] {
         char buffer[4096];
         DWORD length = 0;
-        while (ReadFile(host_output, buffer, sizeof(buffer), &length, nullptr) && length > 0) {
+        for (;;) {
+            if (!ReadFile(host_output, buffer, sizeof(buffer), &length, nullptr)) {
+                const DWORD error = GetLastError();
+                if (error == ERROR_BROKEN_PIPE) return;
+                fail("output ReadFile", error);
+            }
+            if (length == 0) continue;
             std::lock_guard<std::mutex> lock(mutex);
             output.append(buffer, length);
             if (output.size() > 32768) fail("fixture output cap", 0);
