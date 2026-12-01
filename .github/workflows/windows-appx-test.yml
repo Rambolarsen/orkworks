@@ -153,14 +153,17 @@ jobs:
             --volume "$RUNNER_TEMP/windows-storage:/storage" \
             --volume "$RUNNER_TEMP/oem:/oem:ro" \
             orkworks-windows-vm
-          set +e
-          timeout 1950 bash -c '
-            docker logs --follow orkworks-windows-vm 2>&1 | tr -d "\r" |
-              grep -m1 -E "^ORKWORKS_APPX_VM_(PASS|FAIL)$" | grep -qx ORKWORKS_APPX_VM_PASS
-          '
-          result=$?
-          docker logs orkworks-windows-vm 2>&1 | tail -n 180
-          exit "$result"
+          deadline=$((SECONDS + 1950))
+          while (( SECONDS < deadline )); do
+            docker logs orkworks-windows-vm > "$RUNNER_TEMP/windows-vm.log" 2>&1
+            marker=$(tr -d '\r' < "$RUNNER_TEMP/windows-vm.log" | grep -m1 -E '^ORKWORKS_APPX_VM_(PASS|FAIL)$' || true)
+            if [[ -n "$marker" ]] || [[ "$(docker inspect --format '{{.State.Running}}' orkworks-windows-vm)" != true ]]; then
+              break
+            fi
+            sleep 5
+          done
+          tail -n 180 "$RUNNER_TEMP/windows-vm.log"
+          test "$marker" = ORKWORKS_APPX_VM_PASS
       - name: Stop the disposable VM
         if: always()
         run: docker rm -f orkworks-windows-vm 2>/dev/null || true
