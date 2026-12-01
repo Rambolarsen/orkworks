@@ -2,6 +2,11 @@ import { useMemo, useRef, useState } from "react";
 import { parseGitPatch, splitDiffRows, tokenizeDiffLine, type DiffLine } from "../gitDiff";
 
 const batchSize = 1000;
+const contextMarker = { sign: " ", label: "" };
+const changeMarkers: Partial<Record<DiffLine["kind"], typeof contextMarker>> = {
+  addition: { sign: "+", label: "Added: " },
+  deletion: { sign: "−", label: "Removed: " },
+};
 
 export default function GitDiff({
   patch,
@@ -23,12 +28,19 @@ export default function GitDiff({
   const split = useMemo(() => mode === "split" ? splitDiffRows(lines) : [], [lines, mode]);
   const code = (line: DiffLine) => <code>{tokenizeDiffLine(line.text).map((token, i) =>
     <span key={i} className={`git-token-${token.kind}`}>{token.text}</span>)}</code>;
+  const lineContent = (line: DiffLine) => {
+    const marker = changeMarkers[line.kind] ?? contextMarker;
+    return <>
+      <span className="git-diff-sign" aria-hidden="true">{marker.sign}</span>
+      <span className="sr-only">{marker.label}</span>
+      {code(line)}
+    </>;
+  };
   const number = (value: number | null) => <span className="git-diff-number" aria-hidden="true">{value}</span>;
-  const sign = (line: DiffLine) => <span className="git-diff-sign" aria-hidden="true">{line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}</span>;
   const annotation = (line: DiffLine, key: number) => <div key={key} data-diff-row={key} className={`git-diff-annotation git-diff-${line.kind}`}><code>{line.text}</code></div>;
   const cell = (line: DiffLine | null, side: "left" | "right", note?: string) => <div className={`git-diff-cell git-diff-${line?.kind ?? "empty"}`}>
-    {number(line ? side === "left" ? line.oldLine : line.newLine : null)}
-    {line && <><span className="sr-only">{line.kind === "addition" ? "Added: " : line.kind === "deletion" ? "Removed: " : ""}</span>{sign(line)}{code(line)}</>}
+    {number(line?.[side === "left" ? "oldLine" : "newLine"] ?? null)}
+    {line && lineContent(line)}
     {note && <span className="git-diff-note">{note}</span>}
   </div>;
   const rowCount = mode === "unified" ? lines.length : split.length;
@@ -37,8 +49,7 @@ export default function GitDiff({
     {mode === "split" && <div className="git-diff-sides"><span>Before</span><span>After</span></div>}
     {mode === "unified" ? lines.slice(0, effectiveVisibleRows).map((line, i) => line.kind === "metadata" || line.kind === "hunk" ? annotation(line, i) :
       <div key={i} data-diff-row={i} className={`git-diff-line git-diff-${line.kind}`}>
-        {number(line.oldLine)}{number(line.newLine)}{sign(line)}
-        <span className="sr-only">{line.kind === "addition" ? "Added: " : line.kind === "deletion" ? "Removed: " : ""}</span>{code(line)}
+        {number(line.oldLine)}{number(line.newLine)}{lineContent(line)}
       </div>) : split.slice(0, effectiveVisibleRows).map((row, i) => row.full ? annotation(row.full, i) :
       <div className="git-diff-pair" key={i} data-diff-row={i}>{cell(row.left, "left", row.leftNote)}{cell(row.right, "right", row.rightNote)}</div>)}
   </div>{rowCount > effectiveVisibleRows && <div className="git-diff-more">
