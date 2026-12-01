@@ -11,6 +11,11 @@ files relevant to the task. Follow links when their trigger applies; the
 [knowledge index](docs/agents/index.md) is a map, not a reading checklist.
 Use **pnpm** for all Node.js package management, including desktop and docs.
 
+If a repo-owned skill is missing from the harness catalog, open its
+`skills/<name>/SKILL.md` directly. To populate this checkout's discovery
+directories offline, run `node scripts/sync-repo-skills.mjs` from the repo root.
+See [repo-level skills](docs/agents/apm.md#repo-level-skills) for setup and checks.
+
 Size preparation to the actual decisions and risks:
 
 | Work | Preparation before implementation |

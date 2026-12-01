@@ -1,6 +1,6 @@
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionAttention, WorkflowRecommendation, WorkspaceInfo } from "./api";
-import type { AppSettings, DebugSettings, HotkeySettings, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
+import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedAppearance, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
 import type { ProviderModelsResponse, RetentionApplyStatus, PeonAppliedState, PeonProviderVerificationResponse, PeonSelectionSaveResult, PeonSelection } from "./providerTypes";
 import type { HarnessConfig, IntegrationStatusResult } from "./harnessTypes";
 
@@ -211,6 +211,9 @@ declare global {
       saveHotkeys: (hotkeys: HotkeySettings) => Promise<SaveHotkeysResult>;
       saveRetention: (retention: RetentionSettings) => Promise<{ ok: boolean; retentionApplyStatus?: RetentionApplyStatus }>;
       saveDebugSettings: (debug: DebugSettings) => Promise<{ ok: true; settings: AppSettings }>;
+      getInitialAppearance?: () => ResolvedAppearance;
+      saveAppearance?: (appearance: AppearanceSettings) => Promise<{ ok: true; settings: AppSettings; resolved: ResolvedAppearance }>;
+      onAppearanceChange?: (callback: (appearance: ResolvedAppearance) => void) => () => void;
       saveDesktopSessionNotifications: (enabled: boolean) => Promise<void>;
       showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning") => Promise<boolean>;
       closeSessionAttentionNotification: (id: string) => Promise<void>;
@@ -229,8 +232,11 @@ declare global {
       inspectSessionApp: (workspacePath: string, sessionId: string, destination?: "native" | "vscode") => Promise<{ label: string; available: boolean; reason?: string; installed?: boolean }>;
       openSessionApp: (workspacePath: string, sessionId: string, destination?: "native" | "vscode") => Promise<void>;
       openExternalLink: (url: string) => Promise<void>;
+      copyToClipboard?: (text: string) => Promise<void>;
+      pasteIntoTerminal?: () => Promise<void>;
       readGitChanges: (request: GitChangesRequest) => Promise<GitChangesResult>;
       sessionTitle: (request: import("./sessionTitleTypes").SessionTitleRequest) => Promise<import("./sessionTitleTypes").SessionTitleResult>;
+      sessionAttentionOverride?: (request: import("./sessionAttentionOverrideTypes").SessionAttentionOverrideRequest) => Promise<import("./sessionAttentionOverrideTypes").SessionAttentionOverrideResult>;
       prepareStartupBugReport?: (sessionId: string) => Promise<import("./startupBugReport").StartupBugReportDiagnostics>;
       getPlanContent: (sessionId: string, kind?: import("./api").PlanDocumentKind, selectionId?: string) => Promise<string>;
       requestPlanReview: (sessionId: string, kind?: import("./api").PlanDocumentKind, selectionId?: string) => Promise<void>;

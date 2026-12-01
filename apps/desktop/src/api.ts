@@ -15,6 +15,7 @@ import {
   type StartupFailure,
 } from "./startupDiagnostics.ts";
 import { backendFetch } from "./backendAccess.ts";
+import type { ResolvedTheme } from "./appSettingsTypes.ts";
 
 export type { StartupFailure, StartupFailureCode } from "./startupDiagnostics.ts";
 
@@ -228,6 +229,8 @@ export interface BranchDocuments {
   notice?: string | null;
 }
 
+export class CreateSessionError extends Error {}
+
 export async function createSession(
   baseUrl: string,
   opts?: import("./harnessTypes").CreateSessionOptions,
@@ -239,7 +242,12 @@ export async function createSession(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(opts ?? {}),
   });
-  if (!resp.ok) throw new Error(`create session failed: ${resp.status}`);
+  if (!resp.ok) {
+    if (resp.status === 400 && opts?.reasoningEffort) {
+      throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
+    }
+    throw new Error(`create session failed: ${resp.status}`);
+  }
   return resp.json();
 }
 
@@ -301,6 +309,20 @@ export async function listHarnesses(baseUrl: string): Promise<HarnessListRespons
     documentRevision,
     harnesses,
   };
+}
+
+export function negotiateTerminalColorMode(baseUrl: string): Promise<ResolvedTheme | undefined> | undefined {
+  const getInitialAppearance = typeof window === "undefined" ? undefined : window.orkworks?.getInitialAppearance;
+  if (!getInitialAppearance) return;
+  return backendFetch(`${baseUrl}/harnesses`, { signal: AbortSignal.timeout(500) }).then(async response => {
+    if (response.ok) {
+      const capabilities: Pick<HarnessListResponse, "terminalColorHintVersion"> = await response.json();
+      if (capabilities.terminalColorHintVersion === 1) {
+        const mode = getInitialAppearance().resolvedTheme;
+        if (mode === "light" || mode === "dark") return mode;
+      }
+    }
+  }).catch(() => undefined);
 }
 
 export interface HarnessApiDiagnostic {
@@ -600,10 +622,13 @@ export async function resumeSession(
   baseUrl: string,
   id: string,
   strategy?: ResumeStrategy,
+  terminalColorMode?: ResolvedTheme,
 ): Promise<SessionInfo> {
   const resp = await backendFetch(`${baseUrl}/sessions/${id}/resume`, {
     method: "POST",
-    ...(strategy ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy }) } : {}),
+    ...(strategy || terminalColorMode
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy, terminalColorMode }) }
+      : {}),
   });
   if (!resp.ok) {
     const body = await readResponseTextBounded(resp, 1024);
@@ -687,8 +712,12 @@ export interface SummaryLogEntry {
 export async function getSummaryLog(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<SummaryLogEntry[]> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/summary-log`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/summary-log`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get summary log failed: ${resp.status}`);
   const data = await resp.json();
   return data.entries ?? [];
@@ -710,8 +739,12 @@ export interface WorkflowObservationEntry {
 export async function getSessionWorkflowObservations(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<WorkflowObservationEntry[]> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/workflow-observations`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/workflow-observations`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get workflow observations failed: ${resp.status}`);
   const data = await resp.json();
   return data.observations ?? [];

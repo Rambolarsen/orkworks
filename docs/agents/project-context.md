@@ -56,9 +56,25 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. Its read-only first
-step checks the Node major from `.nvmrc`, the installed direct dependencies of
-both `apps/desktop/` and `docs/`, and whether `fs-ext` loads in host Node. Select
+Run `bash scripts/verify-repo.sh` from an owned checkout. In Windows PowerShell,
+put the Git for Windows `bin` directory first in the current process's `PATH`
+before running the verifier or its fixtures. For a default installation:
+
+```powershell
+$gitBin = Join-Path $env:ProgramFiles 'Git\bin'
+$env:Path = "$gitBin;$env:Path"
+bash scripts/verify-repo.sh --dry-run
+```
+
+Use your installation's `bin` directory if Git is installed elsewhere.
+
+The offline fixtures in `pnpm --dir docs docs:check` use `python` on
+Windows and `python3` on other platforms. Install Python 3 on `PATH` under
+that command name.
+
+The verifier's read-only first step checks the Node major from `.nvmrc`, the
+installed direct dependencies of both `apps/desktop/` and `docs/`, and whether
+`fs-ext` loads in host Node. Select
 the pinned Node version, then prepare both surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for
@@ -72,8 +88,37 @@ establish GUI or loopback-socket access: sandbox restrictions remain visible tes
 failures and require an authorized execution environment. The later native ABI
 repair, builds and tests retain their existing behavior.
 
+On POSIX, local verification and the hosted Rust jobs run the 12-publisher
+completion test before the bulk Rust suite. The test uses the real publisher and
+file syncs, with the rest of the unit fixtures scheduled separately.
+
 The PR documentation job runs the verifier's isolated prerequisite and ordering
-fixtures without installing desktop dependencies or rebuilding native modules.
+fixtures on Linux. The Windows workspace reporting job runs the same fixtures
+under Git Bash. These checks require no desktop dependency installation or
+native rebuild.
+
+#### When a test exits without useful output
+
+Recover the exact command, working directory, test filter and exit status
+from the tool or job record. If a rerun is appropriate, use the same runner
+and filter with output formatting that retains diagnostics. Keep the rerun
+focused on the affected test. If the original command is unavailable, record
+that any later check is a separate observation.
+
+Capture stdout and stderr together before inspecting or filtering the output.
+For example, to rerun the desktop terminal theme tests from the repo root
+in Bash:
+
+```bash
+test_log=$(mktemp "${TMPDIR:-/tmp}/orkworks-test.XXXXXX")
+test_status=0
+rtk proxy node --experimental-strip-types --test apps/desktop/tests/terminalTheme.test.ts >"$test_log" 2>&1 || test_status=$?
+printf 'Test exit status %s; combined output in %s\n' "$test_status" "$test_log"
+```
+
+Keep the command's recorded status even if reading the log succeeds. If the
+rerun passes or the log still has no diagnostic, record the original failure
+as unclassified.
 
 ### Hosted checks
 
@@ -98,6 +143,12 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   before running them, preventing a platform gate from producing an empty pass.
   The same Windows job runs the workspace update socket/native watcher tests,
   with required discovery of atomic-update and directory-recovery regressions.
+  The Windows documentation fixture job runs `pnpm docs:check` when the
+  offline validation files, their linked parent fixtures, or their CI and
+  toolchain inputs change. It checks Git checkout with `core.autocrlf=true`
+  and Python using the Windows locale encoding. The Linux documentation job
+  continues to build the site on every PR. Both jobs run the same offline
+  Copilot loopback and preflight tests.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
   proof and SDK decoder tests on a macOS arm64 runner for Rust changes on PRs

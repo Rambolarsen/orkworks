@@ -221,6 +221,9 @@ async fn windows_antigravity_delivery(
         return None;
     }
     let (executable, qualified) = pin_windows_executable(command)?;
+    if !is_antigravity_executable(&executable) {
+        return None;
+    }
     let version = probe_image_version(&executable).await?;
     if !is_qualified_antigravity_version(&version) {
         return None;
@@ -231,24 +234,15 @@ async fn windows_antigravity_delivery(
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_antigravity_executable(executable: &Path) -> bool {
+    executable
+        .file_name()
+        .is_some_and(|filename| filename.eq_ignore_ascii_case("agy.exe"))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn is_qualified_antigravity_version(raw: &str) -> bool {
-    let mut parts = raw.trim().split('.');
-    let parse_part = |part: Option<&str>| {
-        let part = part?;
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        part.parse::<u64>().ok()
-    };
-    let (Some(major), Some(minor), Some(patch), None) = (
-        parse_part(parts.next()),
-        parse_part(parts.next()),
-        parse_part(parts.next()),
-        parts.next(),
-    ) else {
-        return false;
-    };
-    (major, minor, patch) >= (1, 5, 20)
+    raw.trim() == "1.5.20"
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
@@ -454,8 +448,16 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_version_and_help_evidence_require_stable_release_and_interactive_prompt_flag() {
-        for version in ["1.5.20", "1.5.20\n", "1.5.20\r\n", "1.5.21", "2.0.0"] {
+    fn antigravity_image_delivery_requires_native_executable_name() {
+        assert!(is_antigravity_executable(Path::new("agy.exe")));
+        assert!(is_antigravity_executable(Path::new("AgY.EXE")));
+        assert!(!is_antigravity_executable(Path::new("other.exe")));
+        assert!(!is_antigravity_executable(Path::new("agy.cmd")));
+    }
+
+    #[test]
+    fn antigravity_delivery_requires_qualified_version_and_interactive_prompt_flag() {
+        for version in ["1.5.20", "1.5.20\n", "1.5.20\r\n"] {
             assert!(
                 is_qualified_antigravity_version(version),
                 "expected qualified version for {version:?}"
@@ -463,6 +465,9 @@ mod tests {
         }
         for version in [
             "1.5.19",
+            "1.5.21",
+            "2.0.0",
+            "01.05.020",
             "1.5.20-beta",
             "1.5.20+meta",
             "agy 1.5.20",

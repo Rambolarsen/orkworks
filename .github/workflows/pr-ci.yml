@@ -157,6 +157,17 @@ jobs:
         shell: pwsh
         run: ./scripts/qualification/pair-sqlite-compile-evidence.test.ps1
 
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version-file: .nvmrc
+      - name: Test repository verifier prerequisites and ordering on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          node --test scripts/verify-repo.test.mjs
+          bash scripts/verify-repo.test.sh
+
   native-session-app-windows:
     needs: changes
     if: needs.changes.outputs.native_session_app_changed == 'true'
@@ -185,6 +196,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: docs
       - run: node --test docs/.vitepress/*.test.mjs scripts/docs-audit-scope.test.mjs
+      - &offline-copilot-checks
+        name: Test offline Copilot loopback rehearsal and preflight
+        run: >-
+          node --test docs/validation/copilot-plan-review-loopback.test.mjs
+          docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
       - name: Test compile-only qualification workflow contract
         run: node --test scripts/qualification/pair-sqlite-compile-evidence.test.mjs
       - name: Test passive session CPU diagnostics
@@ -204,6 +220,40 @@ jobs:
       - run: pnpm docs:build
         working-directory: docs
 
+  windows-docs:
+    needs: changes
+    if: needs.changes.outputs.windows_docs_changed == 'true'
+    name: Documentation fixtures (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'true'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+      - *offline-copilot-checks
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pnpm install --frozen-lockfile
+        working-directory: docs
+      - name: Run documentation fixtures with Windows encoding
+        working-directory: docs
+        env:
+          PYTHONUTF8: '0'
+        run: |
+          python -c "import locale; print(locale.getencoding())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm docs:check
+
   changes:
     name: Detect changed surfaces
     runs-on: ubuntu-latest
@@ -213,6 +263,7 @@ jobs:
       native_session_app_changed: ${{ steps.filter.outputs.native_session_app }}
       desktop_changed: ${{ steps.filter.outputs.desktop }}
       rust_changed: ${{ steps.filter.outputs.rust }}
+      windows_docs_changed: ${{ steps.filter.outputs.windows_docs }}
       windows_inference_changed: ${{ steps.filter.outputs.windows_inference }}
       windows_ownership_changed: ${{ steps.filter.outputs.windows_ownership }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
@@ -303,7 +354,7 @@ jobs:
         run: cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check
 
       - name: Run Rust tests
-        run: cargo test --manifest-path crates/orkworksd/Cargo.toml
+        run: bash scripts/test-rust.sh
 
       - name: Test OpenCode session reporter
         run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
@@ -354,6 +405,7 @@ jobs:
             "taskmaster::evaluator::activation_tests::custom_evaluation_discards_output_revoked_while_child_is_running",
             "taskmaster::evaluator::activation_tests::custom_evaluation_recovers_after_reapproval_or_reenable",
             "taskmaster::store::tests::replaces_an_existing_recommendation",
+            "taskmaster::coordinator_store::durability_tests::store_open_identifies_lock_file_open_failure",
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
@@ -361,6 +413,11 @@ jobs:
             "harness::detect::tests::probe_installed_tool_resolves_windows_style_executable_name",
             "taskmaster::inference_trust::identity::tests::defaulted_identity_is_stable_but_execution_changes_invalidate_it",
             "workspace_runtime::tests::native_identity_rejects_missing_windows_identity_parts",
+            "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
+            "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
+            "repository_identity::platform::windows_tests::retained_handle_distinguishes_relocation_from_same_path_replacement",
+            "repository_identity::platform::windows_tests::junction_alias_resolves_but_a_replaced_canonical_path_exposes_the_junction",
+            "repository_identity::platform::windows_tests::symlink_alias_resolves_but_a_replaced_canonical_path_exposes_the_symlink",
             "runtime::session_runtime::windows_cwd::tests::npm_cmd_shim_starts_in_selected_workspace",
             "workspace_updates::tests::real_socket_publishes_changed_row_then_removal_without_full_retransmission",
             "workspace_updates::tests::established_directory_disappearance_is_unavailable_then_recreation_resynchronizes",
@@ -403,8 +460,12 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
+      - name: Test coordinator store on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::coordinator
       - name: Test native workspace identity on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml workspace_runtime
+      - name: Run Windows NTFS repository identity probes
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
       - name: Test PowerShell hook lifecycle source validation
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources -- --exact --test-threads=1
       - name: Test PowerShell native scalar transport and fallback

@@ -72,3 +72,21 @@ follows publication outside the workspace lock. The terminal input fence and
 delivery ordering in ADR 0075 still apply.
 
 The owner approved this scope on 2026-11-19.
+
+## Amendment 2026-11-30: cold history decoding
+
+The owner approved the measured cold-refresh tradeoff in
+[#1222](https://github.com/Rambolarsen/orkworks/issues/1222). The
+[cold decoding plan](../superpowers/plans/2026-11-30-cold-session-decode-input-fence.md)
+allows bounded preparation of historical records on leased Unix stores.
+One nonblocking slot owns preparation. An occupied slot leaves other
+refreshes on the existing path. Preparation uses read-only directory
+handles and releases its strong lease reference before scanning records.
+
+The fenced listing still determines which records exist and reads the
+current bytes. It reuses a prepared decode only after byte-for-byte
+comparison and revalidates the exact workspace reader. Identity checking,
+legacy timestamp hydration, failures, and the existing stat cache retain
+their authority. A new workspace or reader cannot inherit prepared rows.
+Established directories, Windows, and unleased stores use the existing
+read path. There is no higher authority for preparation and no migration.

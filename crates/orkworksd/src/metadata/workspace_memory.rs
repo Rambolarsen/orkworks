@@ -20,6 +20,9 @@ impl Owner {
             editing: AtomicBool::new(false),
         })
     }
+    pub(super) fn is_editing(&self) -> bool {
+        self.editing.load(Ordering::Acquire)
+    }
     pub(super) fn edit(self: &Arc<Self>) -> io::Result<Edit> {
         self.editing
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)

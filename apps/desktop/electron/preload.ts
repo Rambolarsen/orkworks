@@ -1,5 +1,11 @@
+import type { AppearanceSettings, ResolvedAppearance } from "./appearance";
+import type { RendererSettings } from "./settingsMemory";
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
+import type {
+  SessionAttentionOverrideRequest,
+  SessionAttentionOverrideResult,
+} from "./sessionAttentionOverride";
 import type { StartupBugReportDiagnostics } from "./startupBugReportContext";
 import { contextBridge, ipcRenderer } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
@@ -118,6 +124,14 @@ contextBridge.exposeInMainWorld("orkworks", {
   saveRetention: (retention: unknown): Promise<{ ok: boolean; retentionApplyStatus?: { appliedRevision: number | null; appliedAt: string | null; lastApplyError: string | null } }> =>
     ipcRenderer.invoke("save-retention", retention),
   saveDebugSettings: (debug: unknown): Promise<unknown> => ipcRenderer.invoke("save-debug-settings", debug),
+  getInitialAppearance: (): ResolvedAppearance => ipcRenderer.sendSync("get-initial-appearance-sync"),
+  saveAppearance: (appearance: AppearanceSettings): Promise<{ ok: true; settings: RendererSettings; resolved: ResolvedAppearance }> =>
+    ipcRenderer.invoke("save-appearance", appearance),
+  onAppearanceChange: (callback: (appearance: ResolvedAppearance) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, appearance: ResolvedAppearance) => callback(appearance);
+    ipcRenderer.on("orkworks:appearance-changed", handler);
+    return () => ipcRenderer.removeListener("orkworks:appearance-changed", handler);
+  },
   saveDesktopSessionNotifications: (enabled: boolean): Promise<void> => ipcRenderer.invoke("save-desktop-session-notifications", enabled),
   showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning"): Promise<boolean> =>
     kind === undefined
@@ -140,8 +154,11 @@ contextBridge.exposeInMainWorld("orkworks", {
   inspectSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<import("./sessionAppOpener").SessionAppAvailability> => ipcRenderer.invoke("inspect-session-app", workspacePath, sessionId, destination),
   openSessionApp: (workspacePath: string, sessionId: string, destination: "native" | "vscode" = "native"): Promise<void> => ipcRenderer.invoke("open-session-app", workspacePath, sessionId, destination),
   openExternalLink: (url: string): Promise<void> => ipcRenderer.invoke("open-external-link", url),
+  copyToClipboard: (text: string): Promise<void> => ipcRenderer.invoke("copy-to-clipboard", text),
+  pasteIntoTerminal: (): Promise<void> => ipcRenderer.invoke("paste-into-terminal"),
   readGitChanges: (request: GitChangesRequest): Promise<GitChangesResult> => ipcRenderer.invoke("read-git-changes", request),
   sessionTitle: (request: SessionTitleRequest): Promise<SessionTitleResult> => ipcRenderer.invoke("session-title", request),
+  sessionAttentionOverride: (request: SessionAttentionOverrideRequest): Promise<SessionAttentionOverrideResult> => ipcRenderer.invoke("session-attention-override", request),
   prepareStartupBugReport: (sessionId: string): Promise<StartupBugReportDiagnostics> => ipcRenderer.invoke("prepare-startup-bug-report", sessionId),
   getPlanContent: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<string> => ipcRenderer.invoke("get-plan-content", sessionId, kind, selectionId),
   requestPlanReview: (sessionId: string, kind?: "design" | "implementation", selectionId?: string): Promise<void> => ipcRenderer.invoke("request-plan-review", sessionId, kind, selectionId),

@@ -1,5 +1,6 @@
 import { sidecarSend, errorFromBody, type SidecarFetchImpl } from "./sidecarClient.ts";
 export interface ImageCreation {
+  terminalColorMode?: "light" | "dark";
   harnessId: string; model?: string; reasoningEffort?: string; initialPrompt?: string; expectedWorkspacePath: string;
   initialImages: Array<{name: string; mimeType: string; dataBase64: string}>;
 }
@@ -23,7 +24,10 @@ export function normalizeImageCreation(value: unknown): ImageCreation {
     if (!matches) throw new Error("Image type does not match its contents.");
     return {name,mimeType,dataBase64};
   });
-  return {harnessId:input.harnessId, reasoningEffort:input.reasoningEffort as string | undefined, model:input.model as string | undefined, initialPrompt:input.initialPrompt as string | undefined, expectedWorkspacePath:input.imageWorkspacePath, initialImages};
+  const { terminalColorMode } = input;
+  return {harnessId:input.harnessId, reasoningEffort:input.reasoningEffort as string | undefined, model:input.model as string | undefined, initialPrompt:input.initialPrompt as string | undefined, expectedWorkspacePath:input.imageWorkspacePath, initialImages,
+    ...(terminalColorMode === "light" || terminalColorMode === "dark" ? { terminalColorMode } : {}),
+  };
 }
 export async function submitImageSession(port: number, token: string, request: ImageCreation, signal?: AbortSignal, fetchImpl?: SidecarFetchImpl): Promise<unknown> {
   const response = await sidecarSend(port,"session-image-context",{signal,timeoutMs:10000,fetchImpl});

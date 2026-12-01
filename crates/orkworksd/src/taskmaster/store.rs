@@ -14,6 +14,7 @@ mod operation;
 use super::completion::CompletionMutationRequest;
 use super::rollup::stable_rollup_id;
 use super::{DismissalWatermark, Recommendation, RecommendationStatus, RecommendationType};
+use crate::session_projection::SessionFileStamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -21,6 +22,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 use uuid::Uuid;
 
 const ROLLUP_TRANSACTION_DIR: &str = ".rollup-transactions";
@@ -348,10 +351,10 @@ struct Replacement {
     new: Option<Vec<u8>>,
 }
 
-struct StoredRecommendation {
-    recommendation: Recommendation,
-    bytes: Vec<u8>,
-    hash: String,
+pub(super) struct StoredRecommendation {
+    pub(super) recommendation: Recommendation,
+    pub(super) bytes: Vec<u8>,
+    pub(super) hash: String,
 }
 
 #[cfg(test)]
@@ -467,7 +470,7 @@ impl RecommendationStore {
             .collect();
         let recommendations = stored
             .into_iter()
-            .map(|record| record.recommendation)
+            .map(|record| record.recommendation.clone())
             .collect();
         Ok((recommendations, hashes))
     }
@@ -484,14 +487,10 @@ impl RecommendationStore {
             return Ok(None);
         }
         let path = self.path_for(id);
-        match fs::read_to_string(path) {
-            Ok(json) => {
-                let recommendation = serde_json::from_str(&json).map_err(StoreError::Json)?;
-                validate_recommendation(&recommendation)?;
-                Ok(Some(recommendation))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(StoreError::Io(error)),
+        match self.read_stored_path(&path) {
+            Ok(stored) => Ok(Some(stored.recommendation.clone())),
+            Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -504,7 +503,8 @@ impl RecommendationStore {
         self.recover_transactions()?;
         validate_recommendation(recommendation)?;
         let json = serde_json::to_vec_pretty(recommendation).map_err(StoreError::Json)?;
-        let path = self.path_for(&recommendation.id);
+        let file_name = recommendation_filename(&recommendation.id);
+        let path = self.dir.join(&file_name);
         let temp = path.with_extension("json.tmp");
         let mut file = fs::File::create(&temp).map_err(StoreError::Io)?;
         use std::io::Write;
@@ -512,8 +512,10 @@ impl RecommendationStore {
         file.sync_all().map_err(StoreError::Io)?;
         drop(file);
         let target_existed = path.exists();
+        self.owner.invalidate_file(OsStr::new(&file_name));
         crate::harness::integration::atomic_replace(&temp, &path, target_existed)
             .map_err(StoreError::Io)?;
+        self.owner.invalidate_file(OsStr::new(&file_name));
         if let Ok(directory) = fs::File::open(&self.dir) {
             let _ = directory.sync_all();
         }
@@ -530,8 +532,16 @@ impl RecommendationStore {
     ) -> Result<(), StoreError> {
         let _operation = self.try_operation()?;
         self.recover_transactions()?;
-        self.validate_graph()?;
-        let stored = self.read_all_stored_by_id()?;
+        let stored_records = self.read_all_stored()?;
+        let current_records = stored_records
+            .iter()
+            .map(|record| record.recommendation.clone())
+            .collect::<Vec<_>>();
+        validate_graph_records(&current_records)?;
+        let stored = stored_records
+            .into_iter()
+            .map(|record| (record.recommendation.id.clone(), record))
+            .collect::<BTreeMap<_, _>>();
         let current = stored
             .iter()
             .map(|(id, record)| (id.clone(), record.recommendation.clone()))
@@ -569,6 +579,13 @@ impl RecommendationStore {
         }
         let mut replacements = BTreeMap::new();
         for (id, record) in &next {
+            if !expected.contains_key(id)
+                && stored
+                    .get(id)
+                    .is_some_and(|previous| &previous.recommendation == record)
+            {
+                continue;
+            }
             let new = serde_json::to_vec_pretty(record).map_err(StoreError::Json)?;
             let old = stored.get(id).map(|previous| previous.bytes.clone());
             if old.as_ref() != Some(&new) {
@@ -1055,42 +1072,60 @@ impl RecommendationStore {
                 )));
             }
             fs::rename(path, encoded).map_err(StoreError::Io)?;
+            self.owner.clear_file_cache();
         }
         Ok(())
     }
 
-    fn read_path(&self, path: &Path) -> Result<Recommendation, StoreError> {
+    fn read_stored_path(&self, path: &Path) -> Result<Arc<StoredRecommendation>, StoreError> {
+        let file_name = path.file_name();
+        let before_stamp = file_name.and_then(|name| {
+            let meta = fs::symlink_metadata(path).ok()?;
+            let now = SystemTime::now();
+            if SessionFileStamp::is_cache_eligible(&meta, now) {
+                let stamp = SessionFileStamp::from_metadata(&meta);
+                Some((name, stamp))
+            } else {
+                None
+            }
+        });
+        if let Some((name, ref stamp)) = before_stamp {
+            if let Some(cached) = self.owner.get_cached_file(name, stamp) {
+                return Ok(cached);
+            }
+        }
+        #[cfg(test)]
+        self.owner.record_disk_read();
         let bytes = crate::durable_file::read_metadata_file(path).map_err(StoreError::Io)?;
         let json = std::str::from_utf8(&bytes)
             .map_err(|error| StoreError::Io(io::Error::new(io::ErrorKind::InvalidData, error)))?;
         let recommendation = serde_json::from_str(json).map_err(StoreError::Json)?;
         validate_recommendation(&recommendation)?;
-        Ok(recommendation)
-    }
-
-    fn read_stored_path(&self, path: &Path) -> Result<StoredRecommendation, StoreError> {
-        let bytes = crate::durable_file::read_metadata_file(path).map_err(StoreError::Io)?;
-        let recommendation = serde_json::from_slice(&bytes).map_err(StoreError::Json)?;
-        validate_recommendation(&recommendation)?;
-        Ok(StoredRecommendation {
+        let stored = Arc::new(StoredRecommendation {
             recommendation,
             hash: hash_bytes(&bytes),
             bytes,
-        })
+        });
+        if let Some((name, stamp)) = before_stamp {
+            if let Ok(after_meta) = fs::symlink_metadata(path) {
+                let after_now = SystemTime::now();
+                if SessionFileStamp::is_cache_eligible(&after_meta, after_now)
+                    && SessionFileStamp::from_metadata(&after_meta) == stamp
+                {
+                    self.owner
+                        .insert_cached_file(name.to_os_string(), stamp, Arc::clone(&stored));
+                }
+            }
+        }
+        Ok(stored)
     }
 
     fn read_all(&self) -> Result<Vec<Recommendation>, StoreError> {
-        let mut recommendations = Vec::new();
-        for entry in fs::read_dir(&self.dir).map_err(StoreError::Io)? {
-            let path = entry.map_err(StoreError::Io)?.path();
-            if !path.is_file()
-                || path.extension().and_then(|extension| extension.to_str()) != Some("json")
-            {
-                continue;
-            }
-            recommendations.push(self.read_path(&path)?);
-        }
-        Ok(recommendations)
+        Ok(self
+            .read_all_stored()?
+            .into_iter()
+            .map(|record| record.recommendation.clone())
+            .collect())
     }
 
     fn read_all_by_id(&self) -> Result<BTreeMap<String, Recommendation>, StoreError> {
@@ -1101,21 +1136,27 @@ impl RecommendationStore {
             .collect())
     }
 
-    fn read_all_stored(&self) -> Result<Vec<StoredRecommendation>, StoreError> {
+    fn read_all_stored(&self) -> Result<Vec<Arc<StoredRecommendation>>, StoreError> {
         let mut recommendations = Vec::new();
+        let mut seen = HashSet::new();
         for entry in fs::read_dir(&self.dir).map_err(StoreError::Io)? {
-            let path = entry.map_err(StoreError::Io)?.path();
+            let entry = entry.map_err(StoreError::Io)?;
+            let path = entry.path();
             if !path.is_file()
                 || path.extension().and_then(|extension| extension.to_str()) != Some("json")
             {
                 continue;
             }
+            seen.insert(entry.file_name());
             recommendations.push(self.read_stored_path(&path)?);
         }
+        self.owner.retain_cached_files(&seen);
         Ok(recommendations)
     }
 
-    fn read_all_stored_by_id(&self) -> Result<BTreeMap<String, StoredRecommendation>, StoreError> {
+    fn read_all_stored_by_id(
+        &self,
+    ) -> Result<BTreeMap<String, Arc<StoredRecommendation>>, StoreError> {
         Ok(self
             .read_all_stored()?
             .into_iter()
@@ -1328,8 +1369,11 @@ impl RecommendationStore {
         entry: &RollupTransactionEntry,
     ) -> Result<(), StoreError> {
         let target = OsStr::new(&entry.target);
+        self.owner.invalidate_file(target);
         if !entry.new_exists {
-            return recommendations.remove_file(target).map_err(StoreError::Io);
+            let result = recommendations.remove_file(target).map_err(StoreError::Io);
+            self.owner.invalidate_file(target);
+            return result;
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         let current = optional_rollup(recommendations.read(target))?;
@@ -1355,8 +1399,11 @@ impl RecommendationStore {
         let replace = recommendations
             .file_exists(target)
             .map_err(StoreError::Io)?;
-        leaf.publish(recommendations, target, replace)
-            .map_err(StoreError::Io)
+        let result = leaf
+            .publish(recommendations, target, replace)
+            .map_err(StoreError::Io);
+        self.owner.invalidate_file(target);
+        result
     }
 
     fn preflight_transactions(&self) -> Result<(), StoreError> {
@@ -1376,7 +1423,11 @@ impl RecommendationStore {
         else {
             return Ok(());
         };
-        for name in transaction_entries(&journal)? {
+        let entries = transaction_entries(&journal)?;
+        if !entries.is_empty() {
+            self.owner.clear_file_cache();
+        }
+        for name in entries {
             let Some(directory) = journal.open_candidate(&name).map_err(StoreError::Io)? else {
                 continue;
             };
@@ -1454,6 +1505,7 @@ impl RecommendationStore {
         transaction: &RollupTransaction,
         entries: &[RollupTransactionEntry],
     ) -> Result<(), StoreError> {
+        self.owner.clear_file_cache();
         for entry in entries {
             let target = OsStr::new(&entry.target);
             if entry.old_exists {
@@ -3603,6 +3655,134 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn recommendation_store_caches_aged_files_and_invalidates_on_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+        let mut first = recommendation("rec-cached-1", "session-1");
+        let second = recommendation("rec-cached-2", "session-2");
+        store.put(&first).unwrap();
+        store.put(&second).unwrap();
+
+        let aged = SystemTime::now() - std::time::Duration::from_secs(15);
+        for id in [&first.id, &second.id] {
+            let path = store.path_for(id);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        }
+
+        let before_reads = store.owner.disk_read_count();
+        let (listed_first, hashes_first) = store.list_with_hashes().unwrap();
+        assert_eq!(listed_first.len(), 2);
+        assert_eq!(hashes_first.len(), 2);
+        let after_first = store.owner.disk_read_count();
+        assert_eq!(
+            after_first - before_reads,
+            2,
+            "first scan of aged files must read each file once"
+        );
+
+        let (listed_second, hashes_second) = store.list_with_hashes().unwrap();
+        assert_eq!(listed_second, listed_first);
+        assert_eq!(hashes_second, hashes_first);
+        assert_eq!(store.list().unwrap(), listed_first);
+        assert_eq!(store.get(&first.id).unwrap(), Some(first.clone()));
+        assert_eq!(
+            store.owner.disk_read_count(),
+            after_first,
+            "repeated list/list_with_hashes/get calls on unchanged aged files must hit cache"
+        );
+
+        first.title = "Updated cached recommendation".into();
+        store.put(&first).unwrap();
+        let fetched = store.get(&first.id).unwrap().unwrap();
+        assert_eq!(fetched.title, "Updated cached recommendation");
+
+        // External on-disk modification must bypass/refresh the cache even without store.put.
+        let mut external = second.clone();
+        external.title = "Externally modified recommendation".into();
+        fs::write(
+            store.path_for(&external.id),
+            serde_json::to_vec_pretty(&external).unwrap(),
+        )
+        .unwrap();
+        let external_fetched = store.get(&external.id).unwrap().unwrap();
+        assert_eq!(external_fetched.title, "Externally modified recommendation");
+
+        // Re-age both files, mutate only `first` via a graph transaction, and confirm
+        // the empty `.rollup-transactions` directory does not evict `second` from cache.
+        for id in [&first.id, &second.id] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(store.path_for(id))
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        }
+        let (before_tx, before_tx_hashes) = store.list_with_hashes().unwrap();
+        let mut updated_first = before_tx
+            .iter()
+            .find(|item| item.id == first.id)
+            .unwrap()
+            .clone();
+        updated_first.title = "Graph-updated recommendation".into();
+        let next_records: Vec<_> = before_tx
+            .iter()
+            .map(|item| {
+                if item.id == first.id {
+                    updated_first.clone()
+                } else {
+                    item.clone()
+                }
+            })
+            .collect();
+        let expected =
+            BTreeMap::from([(first.id.clone(), before_tx_hashes.get(&first.id).cloned())]);
+        store
+            .apply_recommendation_graph_transaction(&expected, &next_records)
+            .unwrap();
+        let reads_after_tx = store.owner.disk_read_count();
+        let after_tx = store.list().unwrap();
+        assert_eq!(
+            after_tx
+                .iter()
+                .find(|item| item.id == first.id)
+                .unwrap()
+                .title,
+            "Graph-updated recommendation"
+        );
+        assert_eq!(
+            store.owner.disk_read_count() - reads_after_tx,
+            1,
+            "empty .rollup-transactions cleanup must keep untouched aged files cached"
+        );
+    }
+
+    #[test]
+    fn apply_recommendation_graph_transaction_rejects_duplicate_on_disk_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+        let rec = recommendation("rec-dup-1", "session-1");
+        store.put(&rec).unwrap();
+        fs::write(
+            dir.path().join("recommendations/duplicate-copy.json"),
+            serde_json::to_vec_pretty(&rec).unwrap(),
+        )
+        .unwrap();
+
+        let err = store
+            .apply_recommendation_graph_transaction(&BTreeMap::new(), &[rec])
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::GraphInvariant(_)),
+            "expected GraphInvariant for duplicate on-disk IDs, got {err:?}"
+        );
     }
 }
 

@@ -308,6 +308,15 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
 }
 
 const USAGE_LIMIT_EVIDENCE_ROW_MAX_CHARS: usize = 200;
+pub(crate) const OPENCODE_FREE_MESSAGES_LIMIT: &str = "you've used today's free messages.";
+
+pub(crate) fn is_opencode_free_message_pattern(pattern: &str) -> bool {
+    pattern.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT)
+}
+
+pub(crate) fn opencode_free_message_reset_hint(row: &str) -> Option<String> {
+    banner_match(row, OPENCODE_FREE_MESSAGES_LIMIT).and_then(|(_, hint)| hint)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsageLimitMatch {
@@ -347,7 +356,8 @@ fn bounded_evidence_row(segment: &str) -> String {
     }
 }
 
-/// Normalize a retained line once, preserving first-row matching and hint order.
+/// Normalize a retained line once, preferring broad cap evidence while
+/// preserving the first match within each scope and the reset-hint order.
 pub(crate) fn capacity_line_evidence(
     patterns: &[String],
     text: &str,
@@ -356,17 +366,30 @@ pub(crate) fn capacity_line_evidence(
         return (None, None);
     }
     let plain = strip_ansi_for_usage_limit(text);
-    let matched = plain.split(['\r', '\n']).find_map(|segment| {
-        patterns.iter().find_map(|pattern| {
-            bounded_limit_match(segment, &pattern.to_ascii_lowercase()).then(|| UsageLimitMatch {
-                pattern: pattern.clone(),
-                matched_row: bounded_evidence_row(segment),
-            })
-        })
-    });
+    let mut matched = None;
+    'rows: for segment in plain.split(['\r', '\n']) {
+        for pattern in patterns {
+            if bounded_limit_match(segment, &pattern.to_ascii_lowercase()) {
+                let candidate = UsageLimitMatch {
+                    pattern: pattern.clone(),
+                    matched_row: bounded_evidence_row(segment),
+                };
+                if !is_opencode_free_message_pattern(pattern) {
+                    matched = Some(candidate);
+                    break 'rows;
+                }
+                if matched.is_none() {
+                    matched = Some(candidate);
+                }
+            }
+        }
+    }
     let hint = plain.split(['\r', '\n']).find_map(|segment| {
         patterns
             .iter()
+            // Keep the free-message hint with its selected match, never as a
+            // generic hint that a different row could share with the harness.
+            .filter(|p| !p.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT))
             .find_map(|p| colocated_banner_hint(segment, &p.to_ascii_lowercase()))
     });
     (matched, hint)
@@ -798,6 +821,31 @@ fn validated_reset_hint(suffix_plain: &str, suffix_lower: &str) -> Option<String
     Some(hint)
 }
 
+/// The free-message row may stand alone or include the observed reset clause.
+/// An invalid clock still proves exhaustion, but unrelated trailing prose does not.
+fn opencode_free_message_suffix(suffix: &str) -> Option<Option<String>> {
+    const RESET_CLAUSE: &str = "they reset at";
+    let suffix = suffix.trim_matches(is_banner_chrome_char);
+    if suffix.is_empty() {
+        return Some(None);
+    }
+    let sentence = suffix.strip_suffix('.').unwrap_or(suffix);
+    let (phrase, time) = sentence.split_at_checked(RESET_CLAUSE.len())?;
+    if !phrase.eq_ignore_ascii_case(RESET_CLAUSE) {
+        return None;
+    }
+    if time.is_empty() {
+        return Some(None);
+    }
+    let time = time.strip_prefix(' ')?.trim();
+    if time.split_whitespace().count() > 1 {
+        return None;
+    }
+    let hint = (time.len() == 5 && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok())
+        .then(|| sentence.to_owned());
+    Some(hint)
+}
+
 /// Locates the first banner-shaped occurrence of `pattern_lower` in `plain`
 /// (one display row or raw segment), returning its end and an optional
 /// validated reset hint.
@@ -824,6 +872,9 @@ fn banner_match(plain: &str, pattern_lower: &str) -> Option<(usize, Option<Strin
         }
         let end = start + matched.len();
         let suffix_plain = &plain[end..];
+        if pattern_lower == OPENCODE_FREE_MESSAGES_LIMIT {
+            return opencode_free_message_suffix(suffix_plain).map(|hint| (end, hint));
+        }
         let suffix_lower = suffix_plain.to_ascii_lowercase();
         let suffix_lower = suffix_lower.as_str();
         if suffix_lower.chars().all(is_banner_chrome_char) {

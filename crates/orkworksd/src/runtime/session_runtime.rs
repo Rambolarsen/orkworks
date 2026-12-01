@@ -624,6 +624,7 @@ impl Drop for PendingPtyWrite {
 pub(crate) struct AttachmentClaim {
     pub(crate) runtime_identity: RuntimeIdentity,
     pub(crate) generation: u64,
+    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     pub(crate) replay_from: u64,
     pub(crate) replay_to: u64,
     pub(crate) replay_chunks: Vec<(u64, Vec<u8>)>,
@@ -836,6 +837,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     diagnostic_cleanup: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) terminal_status_active: bool,
+    pub(crate) terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     pub(crate) terminal_status_profile: Option<super::terminal_status::Profile>,
     pub(crate) terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
@@ -846,6 +848,8 @@ pub(crate) struct SessionRuntime {
     // approved requests. The owner retains both through accepted bookkeeping.
     pub(crate) input_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) input_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    pub(crate) input_owner_diagnostics: Arc<InputOwnerDiagnostics>,
     pub(crate) output_tx: broadcast::Sender<RuntimeEvent>,
     pub(crate) replay: ReplayBuffer,
     pub(crate) attachment_generation: u64,
@@ -885,6 +889,143 @@ pub(crate) struct SessionRuntime {
     pub(crate) auto_archive_scheduled_at: Option<DateTime<Utc>>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum InputOwnerStage {
+    Idle = 0,
+    InputGateAcquired = 1,
+    PreparationEntered = 2,
+    PreparationExited = 3,
+    WriterAckReceived = 4,
+    BookkeepingEntered = 5,
+    BookkeepingExited = 6,
+    InputGateReleased = 7,
+}
+
+#[cfg(test)]
+impl InputOwnerStage {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::InputGateAcquired,
+            2 => Self::PreparationEntered,
+            3 => Self::PreparationExited,
+            4 => Self::WriterAckReceived,
+            5 => Self::BookkeepingEntered,
+            6 => Self::BookkeepingExited,
+            7 => Self::InputGateReleased,
+            _ => Self::Idle,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum InputGateHolder {
+    None = 0,
+    TerminalInputOwner = 1,
+}
+
+#[cfg(test)]
+impl InputGateHolder {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::TerminalInputOwner,
+            _ => Self::None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InputOwnerDiagnosticsSnapshot {
+    pub(crate) stage: InputOwnerStage,
+    pub(crate) holder: InputGateHolder,
+    pub(crate) writer_ack_received: bool,
+    pub(crate) bookkeeping_entered: bool,
+    pub(crate) bookkeeping_exited: bool,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct InputOwnerDiagnostics {
+    stage: std::sync::atomic::AtomicU8,
+    holder: std::sync::atomic::AtomicU8,
+    writer_ack_received: std::sync::atomic::AtomicBool,
+    bookkeeping_entered: std::sync::atomic::AtomicBool,
+    bookkeeping_exited: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl InputOwnerDiagnostics {
+    pub(crate) fn begin_owner(&self) {
+        self.writer_ack_received
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.bookkeeping_entered
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.bookkeeping_exited
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.holder.store(
+            InputGateHolder::TerminalInputOwner as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+        self.stage.store(
+            InputOwnerStage::InputGateAcquired as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    pub(crate) fn set_stage(&self, stage: InputOwnerStage) {
+        self.stage
+            .store(stage as u8, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn mark_writer_ack(&self) {
+        self.writer_ack_received
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::WriterAckReceived);
+    }
+
+    pub(crate) fn mark_bookkeeping_entered(&self) {
+        self.bookkeeping_entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::BookkeepingEntered);
+    }
+
+    pub(crate) fn mark_bookkeeping_exited(&self) {
+        self.bookkeeping_exited
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_stage(InputOwnerStage::BookkeepingExited);
+    }
+
+    pub(crate) fn release_owner(&self) {
+        self.holder.store(
+            InputGateHolder::None as u8,
+            std::sync::atomic::Ordering::Release,
+        );
+        self.set_stage(InputOwnerStage::InputGateReleased);
+    }
+
+    pub(crate) fn snapshot(&self) -> InputOwnerDiagnosticsSnapshot {
+        InputOwnerDiagnosticsSnapshot {
+            stage: InputOwnerStage::from_u8(self.stage.load(std::sync::atomic::Ordering::Acquire)),
+            holder: InputGateHolder::from_u8(
+                self.holder.load(std::sync::atomic::Ordering::Acquire),
+            ),
+            writer_ack_received: self
+                .writer_ack_received
+                .load(std::sync::atomic::Ordering::Acquire),
+            bookkeeping_entered: self
+                .bookkeeping_entered
+                .load(std::sync::atomic::Ordering::Acquire),
+            bookkeeping_exited: self
+                .bookkeeping_exited
+                .load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+}
+
 impl SessionRuntime {
     pub(crate) fn live(rows: u16, cols: u16) -> (Self, mpsc::Receiver<RuntimeCommand>) {
         let (control_tx, control_rx) = mpsc::channel(CONTROL_CHANNEL_CAPACITY);
@@ -907,6 +1048,7 @@ impl SessionRuntime {
                 managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
+                terminal_color_mode: None,
                 terminal_status_profile: None,
                 terminal_status_request: None,
                 #[cfg(test)]
@@ -921,6 +1063,8 @@ impl SessionRuntime {
                 control_tx,
                 input_gate: Arc::new(tokio::sync::Mutex::new(())),
                 input_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+                #[cfg(test)]
+                input_owner_diagnostics: Arc::new(InputOwnerDiagnostics::default()),
                 output_tx,
                 replay: ReplayBuffer::new(DEFAULT_REPLAY_CAPACITY),
                 attachment_generation: 0,
@@ -976,6 +1120,7 @@ impl SessionRuntime {
             managed_worktree_root: None,
             attention_owner: super::observed_status::AttentionOwner::default(),
             terminal_status_active: false,
+            terminal_color_mode: None,
             terminal_status_profile: None,
             terminal_status_request: None,
             #[cfg(test)]
@@ -990,6 +1135,7 @@ impl SessionRuntime {
             control_tx,
             input_gate: Arc::new(tokio::sync::Mutex::new(())),
             input_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            input_owner_diagnostics: Arc::new(InputOwnerDiagnostics::default()),
             output_tx,
             replay: ReplayBuffer::new(DEFAULT_REPLAY_CAPACITY),
             attachment_generation: 0,
@@ -1158,21 +1304,26 @@ impl SessionRuntime {
         now: tokio::time::Instant,
     ) -> Option<String> {
         self.pending_output_at = Some(timestamp);
+        // A scheduled flush owns the pending timestamp even if its deadline
+        // has passed while the blocking worker waits to run.
+        if self.output_flush_scheduled {
+            return None;
+        }
         let due = self
             .last_output_persisted_at
-            .map(|previous| now.duration_since(previous) >= OUTPUT_RECENCY_PERSIST_INTERVAL)
-            .unwrap_or(true);
-        due.then(|| {
-            self.last_output_persisted_at = Some(now);
-            self.pending_output_at
-                .take()
-                .expect("pending output timestamp set above")
-        })
+            .is_none_or(|previous| now.duration_since(previous) >= OUTPUT_RECENCY_PERSIST_INTERVAL);
+        if due {
+            self.flush_output_recency(now)
+        } else {
+            None
+        }
     }
 
-    fn flush_output_recency(&mut self) -> Option<String> {
+    fn flush_output_recency(&mut self, now: tokio::time::Instant) -> Option<String> {
         self.output_flush_scheduled = false;
-        self.pending_output_at.take()
+        let timestamp = self.pending_output_at.take()?;
+        self.last_output_persisted_at = Some(now);
+        Some(timestamp)
     }
 
     fn schedule_output_recency_flush(
@@ -1229,7 +1380,11 @@ fn persist_pending_output_recency(
         .unwrap()
         .get_mut(&target.id)
         .filter(|handle| handle.runtime.owns_output_recency(&target))
-        .and_then(|handle| handle.runtime.flush_output_recency());
+        .and_then(|handle| {
+            handle
+                .runtime
+                .flush_output_recency(tokio::time::Instant::now())
+        });
     if let Some(timestamp) = timestamp {
         crate::session_application::SessionApplication::new(state.clone())
             .persist_output_recency(target, timestamp);
@@ -1352,6 +1507,7 @@ pub(crate) fn claim_attachment(state: &Arc<AppState>, id: &str) -> Option<Attach
     Some(AttachmentClaim {
         runtime_identity: handle.runtime.identity(),
         generation,
+        terminal_color_mode: handle.runtime.terminal_color_mode,
         replay_from,
         replay_to,
         replay_chunks,
@@ -1836,6 +1992,7 @@ pub(crate) async fn handle_runtime_exit(
             return false;
         };
         handle.runtime.attached_generation = None;
+        handle.runtime.terminal_color_mode = None;
         handle.terminal_attached = false;
         // ADR 0065: no further rows can arrive once the runtime exits, so a
         // held full-width row must join the logical buffer view before the
@@ -2033,6 +2190,7 @@ impl NativeObserverControl {
             #[cfg(test)]
             let mut was_paused = false;
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! { biased;
                     _ = stop_rx.changed() => break,
@@ -2550,6 +2708,7 @@ struct RuntimeStartup {
     instruction_fixture: Option<Arc<super::worktree_instructions::testing::RuntimeFixture>>,
     worktree_instruction_request: Option<super::worktree_instructions::LaunchRequest>,
     managed_worktree_root: Option<String>,
+    terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
     terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
     #[cfg(test)]
     terminal_status_fixture: bool,
@@ -2589,6 +2748,7 @@ fn start_session_runtime_inner(
             instruction_fixture: handle.runtime.instruction_fixture.clone(),
             worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
             managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
+            terminal_color_mode: handle.runtime.terminal_color_mode,
             terminal_status_request: handle.runtime.terminal_status_request.clone(),
             #[cfg(test)]
             terminal_status_fixture: handle.runtime.terminal_status_fixture,
@@ -2641,6 +2801,7 @@ async fn run_session_runtime(
         instruction_fixture,
         worktree_instruction_request,
         managed_worktree_root,
+        terminal_color_mode,
         terminal_status_request,
         #[cfg(test)]
         terminal_status_fixture,
@@ -2775,7 +2936,9 @@ async fn run_session_runtime(
     #[cfg(not(windows))]
     cmd.cwd(&command.cwd);
     for (key, value) in std::env::vars() {
-        if should_forward_terminal_env(&key) {
+        let replacing_hint = terminal_color_mode.is_some()
+            && (key == "COLORFGBG" || cfg!(windows) && key.eq_ignore_ascii_case("COLORFGBG"));
+        if should_forward_terminal_env(&key) && !replacing_hint {
             cmd.env(&key, &value);
             if !key.to_ascii_uppercase().starts_with("ORKWORKS_") {
                 execution_env.push((key, value));
@@ -2787,6 +2950,11 @@ async fn run_session_runtime(
     for (key, value) in terminal_env_overrides() {
         cmd.env(&key, &value);
         execution_env.push((key, value));
+    }
+    if let Some(mode) = terminal_color_mode {
+        let hint = mode.colorfgbg();
+        cmd.env("COLORFGBG", hint);
+        execution_env.push(("COLORFGBG".into(), hint.into()));
     }
     if terminal_status_profile == Some(super::terminal_status::Profile::Antigravity) {
         for (key, value) in [
@@ -3196,6 +3364,7 @@ async fn run_session_runtime(
         let report_token_for_driver = report_token.clone();
         let mut codex_report_interval =
             tokio::time::interval(std::time::Duration::from_millis(100));
+        codex_report_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut writer = Some(writer);
         let mut pending_write: Option<PendingPtyWrite> = None;
         let mut pending_commands = VecDeque::from(pending_commands);
@@ -3366,10 +3535,20 @@ async fn run_session_runtime(
                             if initial_editor.as_ref().is_some_and(|initial| !initial.pending()) {
                                 let initial = initial_editor.take().expect("completed initial prompt");
                                 if !kill_requested && !*kill_rx.borrow() && child_exit.is_none() {
-                                    complete_initial_editor_prompt(
-                                        &driver_state, &driver_id, run_generation, initial,
-                                        tokio::time::Instant::now(), startup_grace_ends_at,
-                                    );
+                                    let state = driver_state.clone();
+                                    let id = driver_id.clone();
+                                    let now = tokio::time::Instant::now();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        complete_initial_editor_prompt(
+                                            &state,
+                                            &id,
+                                            run_generation,
+                                            initial,
+                                            now,
+                                            startup_grace_ends_at,
+                                        );
+                                    })
+                                    .await;
                                 }
                             }
                         }
@@ -3493,9 +3672,19 @@ async fn run_session_runtime(
                     match event {
                         DriverEvent::Output(data) => {
                             if let Some(reader) = &mut terminal_status_reader {
-                                for status in reader.feed(&data) {
-                                    crate::session_application::SessionApplication::new(driver_state.clone())
-                                        .apply_terminal_status(&driver_id, run_generation, status);
+                                let statuses: Vec<_> = reader.feed(&data).into_iter().collect();
+                                if !statuses.is_empty() {
+                                    let state = driver_state.clone();
+                                    let id = driver_id.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let app = crate::session_application::SessionApplication::new(
+                                            state,
+                                        );
+                                        for status in statuses {
+                                            app.apply_terminal_status(&id, run_generation, status);
+                                        }
+                                    })
+                                    .await;
                                 }
                             }
                             if let Some(initial) = &mut initial_editor {
@@ -3523,14 +3712,16 @@ async fn run_session_runtime(
                                         let output_persist_at = tokio::time::Instant::now();
                                         handle.info.last_output_at = Some(output_at.clone());
                                         driver_state.updates.output_changed();
-                                        output_recency_to_persist = handle
-                                            .runtime
-                                            .record_output_recency(output_at, output_persist_at);
-                                        output_flush_delay = handle
-                                            .runtime
-                                            .schedule_output_recency_flush(output_persist_at);
-                                        if output_recency_to_persist.is_some() || output_flush_delay.is_some() {
-                                            output_recency_target = handle.runtime.output_recency_target(&driver_id);
+                                        if handle.runtime.output_recency_reader.is_some() {
+                                            output_recency_to_persist = handle
+                                                .runtime
+                                                .record_output_recency(output_at, output_persist_at);
+                                            output_flush_delay = handle
+                                                .runtime
+                                                .schedule_output_recency_flush(output_persist_at);
+                                            if output_recency_to_persist.is_some() || output_flush_delay.is_some() {
+                                                output_recency_target = handle.runtime.output_recency_target(&driver_id);
+                                            }
                                         }
                                     }
                                     // ADR 0065: reassemble hard-wrapped rows
@@ -3605,21 +3796,27 @@ async fn run_session_runtime(
                                 .iter()
                                 .find_map(|line| plan_handoff::printed_plan_path(line.text()))
                             {
-                                crate::session_application::SessionApplication::new(
-                                    driver_state.clone(),
-                                )
-                                .persist_printed_plan_fallback(&driver_id, &plan_path);
+                                let state = driver_state.clone();
+                                let id = driver_id.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::session_application::SessionApplication::new(state)
+                                        .persist_printed_plan_fallback(&id, &plan_path);
+                                })
+                                .await;
                             }
 
                             if promoted_working {
-                                crate::session_application::SessionApplication::new(
-                                    driver_state.clone(),
-                                )
-                                .persist_process_transition(
-                                    &driver_id,
-                                    Some(run_generation),
-                                    ProcessTransition::CommittedWorking,
-                                );
+                                let state = driver_state.clone();
+                                let id = driver_id.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::session_application::SessionApplication::new(state)
+                                        .persist_process_transition(
+                                            &id,
+                                            Some(run_generation),
+                                            ProcessTransition::CommittedWorking,
+                                        );
+                                })
+                                .await;
                             }
 
                             if !raw_persist_lines.is_empty() {
@@ -5277,7 +5474,66 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             runtime.schedule_output_recency_flush(start + std::time::Duration::from_secs(1)),
             Some(std::time::Duration::from_secs(4))
         );
-        assert_eq!(runtime.flush_output_recency(), Some(second));
+        assert_eq!(
+            runtime.flush_output_recency(start + OUTPUT_RECENCY_PERSIST_INTERVAL),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn output_recency_timer_owns_the_write_when_output_arrives_at_the_deadline() {
+        use std::time::Duration;
+
+        let mut runtime = SessionRuntime::detached_test();
+        let start = tokio::time::Instant::now();
+        runtime
+            .record_output_recency("first".into(), start)
+            .unwrap();
+        let next = start + Duration::from_secs(1);
+        assert_eq!(runtime.record_output_recency("next".into(), next), None);
+        assert_eq!(
+            runtime.schedule_output_recency_flush(next),
+            Some(Duration::from_secs(4))
+        );
+
+        let deadline = start + OUTPUT_RECENCY_PERSIST_INTERVAL;
+        assert_eq!(
+            runtime.record_output_recency("newest".into(), deadline),
+            None
+        );
+        assert_eq!(
+            runtime.flush_output_recency(deadline).as_deref(),
+            Some("newest")
+        );
+    }
+
+    #[test]
+    fn output_recency_timer_starts_a_new_persistence_interval() {
+        use std::time::Duration;
+
+        let mut runtime = SessionRuntime::detached_test();
+        let start = tokio::time::Instant::now();
+        runtime
+            .record_output_recency("first".into(), start)
+            .unwrap();
+        let next = start + Duration::from_secs(1);
+        assert_eq!(runtime.record_output_recency("next".into(), next), None);
+        assert!(runtime.schedule_output_recency_flush(next).is_some());
+        let flushed_at = start + OUTPUT_RECENCY_PERSIST_INTERVAL + Duration::from_secs(2);
+        assert_eq!(
+            runtime.flush_output_recency(flushed_at).as_deref(),
+            Some("next")
+        );
+
+        let following = flushed_at + Duration::from_millis(250);
+        assert_eq!(
+            runtime.record_output_recency("following".into(), following),
+            None
+        );
+        assert_eq!(
+            runtime.schedule_output_recency_flush(following),
+            Some(OUTPUT_RECENCY_PERSIST_INTERVAL - Duration::from_millis(250))
+        );
     }
 
     #[test]

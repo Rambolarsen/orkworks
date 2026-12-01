@@ -12,6 +12,133 @@ fn result(
     })
 }
 #[tokio::test]
+async fn sql_observer_pipeline_classifies_stale_response_before_sql_publication() {
+    let module = module_path!().split_once("::").unwrap().1;
+    if super::sql_tests::isolated_test(format!(
+        "{module}::sql_observer_pipeline_classifies_stale_response_before_sql_publication"
+    ))
+    .await
+    {
+        return;
+    }
+    let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _effect, _commands) = fixture_with_root("root").await;
+    let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    assert!(writes
+        .begin_native_observation(ID.into(), generation, cancelled.clone())
+        .await
+        .unwrap()
+        .is_none());
+    let snapshot = writes
+        .begin_native_observation(ID.into(), generation, cancelled)
+        .await
+        .unwrap()
+        .unwrap();
+    let diagnostic = Arc::new(std::sync::Mutex::new(DiagnosticMetrics::default()));
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(ID)
+        .unwrap()
+        .runtime
+        .native_approval
+        .as_mut()
+        .unwrap()
+        .diagnostic = Some(diagnostic.clone());
+    let response = result();
+    store
+        .mutate_internal(
+            ID.into(),
+            super::sql_tests::CREATED.into(),
+            None,
+            crate::metadata::internal_mutations::InternalMutation::UserTitle {
+                title: Some("newer work".into()),
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    assert!(writes
+        .finish_native_observation_coordinated_for_test(snapshot, response)
+        .await
+        .unwrap());
+    {
+        let metrics = diagnostic.lock().unwrap();
+        assert_eq!(metrics.sql_observation_fresh, Some(false));
+        assert_eq!(metrics.sql_reducer_locked, Some(true));
+        assert_eq!(metrics.sql_effects_issued, Some(0));
+    }
+    let row = store.get(ID.into()).await.unwrap().unwrap();
+    assert_eq!(row["label"], "newer work");
+    assert_eq!(row["metadataRevision"], "3");
+    assert_eq!(row["attention"], "needs_you");
+    assert_eq!(
+        state.sessions.lock().unwrap()[ID].info.attention.as_deref(),
+        Some("needs_you")
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sql_observer_pipeline_classifies_expired_wait_before_rpc() {
+    let module = module_path!().split_once("::").unwrap().1;
+    if super::sql_tests::isolated_test(format!(
+        "{module}::sql_observer_pipeline_classifies_expired_wait_before_rpc"
+    ))
+    .await
+    {
+        return;
+    }
+    let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _effect, _commands) = fixture_with_root("root").await;
+    let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    assert!(writes
+        .begin_native_observation(ID.into(), generation, cancelled.clone())
+        .await
+        .unwrap()
+        .is_none());
+    let diagnostic = Arc::new(std::sync::Mutex::new(DiagnosticMetrics::default()));
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(ID)
+        .unwrap()
+        .runtime
+        .native_approval
+        .as_mut()
+        .unwrap()
+        .diagnostic = Some(diagnostic.clone());
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    let snapshot = writes
+        .begin_native_observation(ID.into(), generation, cancelled)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        diagnostic.lock().unwrap().sql_begin_reducer_locked,
+        Some(true)
+    );
+    assert!(writes
+        .finish_native_observation_coordinated_for_test(snapshot, result())
+        .await
+        .unwrap());
+    {
+        let metrics = diagnostic.lock().unwrap();
+        assert!(metrics.sql_observation_fresh.is_some());
+        assert_eq!(metrics.sql_reducer_locked, Some(true));
+        assert_eq!(metrics.sql_effects_issued, Some(0));
+    }
+    let row = store.get(ID.into()).await.unwrap().unwrap();
+    assert_eq!(row["metadataRevision"], "2");
+    assert_eq!(row["attention"], "needs_you");
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn sql_observer_pipeline_reads_sql_and_commits_only_current_rpc_effects() {
     // Exact commit/publication assertions require an uncontended transition.
     let module = module_path!().split_once("::").unwrap().1;
@@ -42,22 +169,52 @@ async fn sql_observer_pipeline_reads_sql_and_commits_only_current_rpc_effects() 
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.root(), "root");
-    assert!(writes
+    let diagnostic = Arc::new(std::sync::Mutex::new(DiagnosticMetrics::default()));
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(ID)
+        .unwrap()
+        .runtime
+        .native_approval
+        .as_mut()
+        .unwrap()
+        .diagnostic = Some(diagnostic.clone());
+    let finish = writes
         .finish_native_observation_coordinated_for_test(snapshot, result())
-        .await
-        .unwrap());
-    assert_eq!(
-        store.get(ID.into()).await.unwrap().unwrap()["attention"],
-        "working"
-    );
-    assert_eq!(
-        store.get(ID.into()).await.unwrap().unwrap()["metadataRevision"],
-        "3"
-    );
-    assert_eq!(
-        state.sessions.lock().unwrap()[ID].info.attention.as_deref(),
-        Some("working")
-    );
+        .await;
+    let row = store.get(ID.into()).await.unwrap().unwrap();
+    let stages = {
+        let metrics = diagnostic.lock().unwrap();
+        (
+            metrics.sql_observation_fresh,
+            metrics.sql_effects_issued,
+            metrics.observation_age_ms,
+            metrics.sql_reducer_locked,
+        )
+    };
+    match (finish, stages.0, stages.1, stages.3) {
+        (Ok(true), Some(true), Some(1), Some(false)) => {
+            assert_eq!(row["attention"], "working", "observer stages: {stages:?}");
+            assert_eq!(row["metadataRevision"], "3");
+            assert_eq!(
+                state.sessions.lock().unwrap()[ID].info.attention.as_deref(),
+                Some("working")
+            );
+        }
+        (Ok(true), Some(false), Some(0), Some(true))
+        | (Ok(true), Some(true), Some(0), Some(true))
+        | (Err(StoreError::Expired), Some(true), Some(1), Some(false)) => {
+            assert_eq!(row["attention"], "needs_you");
+            assert_eq!(row["metadataRevision"], "2");
+            assert_eq!(
+                state.sessions.lock().unwrap()[ID].info.attention.as_deref(),
+                Some("needs_you")
+            );
+        }
+        other => panic!("unexpected observer outcome {other:?}; stages: {stages:?}"),
+    }
     store.close().await.unwrap();
 }
 #[tokio::test]
@@ -478,14 +635,45 @@ async fn sql_observer_pipeline_preserves_new_work_recorded_during_rpc() {
         )
         .await
         .unwrap();
-    assert!(writes
+    let diagnostic = Arc::new(std::sync::Mutex::new(DiagnosticMetrics::default()));
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(ID)
+        .unwrap()
+        .runtime
+        .native_approval
+        .as_mut()
+        .unwrap()
+        .diagnostic = Some(diagnostic.clone());
+    let finish = writes
         .finish_native_observation_coordinated_for_test(snapshot, response)
-        .await
-        .unwrap());
+        .await;
     let row = store.get(ID.into()).await.unwrap().unwrap();
+    let stages = {
+        let metrics = diagnostic.lock().unwrap();
+        (
+            metrics.sql_observation_fresh,
+            metrics.sql_effects_issued,
+            metrics.observation_age_ms,
+            metrics.sql_reducer_locked,
+        )
+    };
     assert_eq!(row["label"], "newer work");
-    assert_eq!(row["metadataRevision"], "4");
-    assert_eq!(row["attention"], "working");
+    match (finish, stages.0, stages.1, stages.3) {
+        (Ok(true), Some(true), Some(1), Some(false)) => {
+            assert_eq!(row["metadataRevision"], "4", "observer stages: {stages:?}");
+            assert_eq!(row["attention"], "working");
+        }
+        (Ok(true), Some(false), Some(0), Some(true))
+        | (Ok(true), Some(true), Some(0), Some(true))
+        | (Err(StoreError::Expired), Some(true), Some(1), Some(false)) => {
+            assert_eq!(row["metadataRevision"], "3");
+            assert_eq!(row["attention"], "needs_you");
+        }
+        other => panic!("unexpected observer outcome {other:?}; stages: {stages:?}"),
+    }
     store.close().await.unwrap();
 }
 

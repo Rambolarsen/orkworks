@@ -327,6 +327,44 @@ suggestion grounded in that work or the live issue board. Board-based suggestion
 follow the current priority and scope rules above; the suggestion is a handoff
 for a separate task, not authorization to begin it in the same session.
 
+### When a mergeable pull request is blocked
+
+GitHub can report `mergeable: MERGEABLE` and `mergeStateStatus: BLOCKED`
+together. The first field describes whether the branches can merge without
+conflicts. The second means a merge requirement is still outstanding.
+
+Set `repo` to `OWNER/REPO` and `pr` to the PR number, then inspect the
+current head, draft and review state alongside the required checks:
+
+```bash
+gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision
+gh pr checks "$pr" --repo "$repo" --required
+```
+
+`REVIEW_REQUIRED` records an outstanding review requirement even if CI has
+cleared. If the required-check query is empty, use the
+[missing-check procedure](#when-github-cli-reports-no-required-checks) below.
+When those reads do not explain the block, inspect the PR's merge box and the
+base branch's protection or rulesets through an authorized path. Recheck the
+head SHA before recording the result. If the gate is still unclear, report it
+as unresolved with the head SHA and observed states.
+
+### When GitHub CLI reports no required checks
+
+If `gh pr checks --required` reports no required checks, the required-check
+result is unverified. Record the current PR head SHA and base branch, then
+inspect the full check inventory for that head:
+
+```bash
+gh pr checks "$pr" --repo "$repo" --json name,bucket,state,workflow,link
+```
+
+Compare the inventory with the required contexts configured for the base
+branch. If a required check is absent, recheck on the normal monitoring
+cadence and record any missing context as unresolved. Repeat the inventory
+if the PR head changes. Apply the normal merge gate once every configured
+required check has an acceptable result for the current head.
+
 ### When an Actions log download is blocked
 
 GitHub can redirect Actions log downloads to a storage host. A sandbox denial

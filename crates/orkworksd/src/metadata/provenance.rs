@@ -23,7 +23,45 @@ pub struct MetadataProvenance {
     pub summary_observed_at: Option<String>,
 }
 
+/// Read interpretation of one current-summary snapshot.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CurrentSummary<'a> {
+    Absent,
+    DisplayOnly(&'a str),
+    Eligible(&'a str),
+}
+
+impl<'a> CurrentSummary<'a> {
+    pub(crate) fn display_text(self) -> Option<&'a str> {
+        match self {
+            Self::Absent => None,
+            Self::DisplayOnly(text) | Self::Eligible(text) => Some(text),
+        }
+    }
+}
+
 impl MetadataProvenance {
+    pub(crate) fn current_summary<'a>(&self, text: Option<&'a str>) -> CurrentSummary<'a> {
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            return CurrentSummary::Absent;
+        };
+        if matches!(self.summary_source.as_deref(), Some("agent" | "peon"))
+            && self
+                .summary_confidence
+                .is_some_and(|confidence| (0.0..=1.0).contains(&confidence))
+            && self
+                .summary_observed_at
+                .as_deref()
+                .is_some_and(|observed_at| {
+                    chrono::DateTime::parse_from_rfc3339(observed_at).is_ok()
+                })
+        {
+            CurrentSummary::Eligible(text)
+        } else {
+            CurrentSummary::DisplayOnly(text)
+        }
+    }
+
     /// Populate legacy authority in memory. `None` age is deliberately kept
     /// unknown so Peon cannot infer that a protected source is stale.
     pub(crate) fn hydrate_legacy(
@@ -71,5 +109,104 @@ impl MetadataProvenance {
             .with_timezone(&chrono::Utc);
         let elapsed = chrono::Utc::now().signed_duration_since(then);
         u64::try_from(elapsed.num_seconds()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OBSERVED_AT: &str = "2026-10-31T10:00:00+01:00";
+
+    #[test]
+    fn current_summary_classifies_only_dedicated_provenance() {
+        let valid_time = Some(OBSERVED_AT);
+        let cases = [
+            (
+                "agent lower bound",
+                Some("agent"),
+                Some(0.0),
+                valid_time,
+                true,
+            ),
+            (
+                "peon upper bound",
+                Some("peon"),
+                Some(1.0),
+                valid_time,
+                true,
+            ),
+            ("missing source", None, Some(0.8), valid_time, false),
+            (
+                "codex alias",
+                Some("codex_hook"),
+                Some(0.8),
+                valid_time,
+                false,
+            ),
+            (
+                "legacy alias",
+                Some("agent_hook"),
+                Some(0.8),
+                valid_time,
+                false,
+            ),
+            ("other source", Some("user"), Some(0.8), valid_time, false),
+            ("missing confidence", Some("agent"), None, valid_time, false),
+            ("below range", Some("agent"), Some(-0.1), valid_time, false),
+            ("above range", Some("agent"), Some(1.1), valid_time, false),
+            ("NaN", Some("agent"), Some(f64::NAN), valid_time, false),
+            (
+                "infinity",
+                Some("agent"),
+                Some(f64::INFINITY),
+                valid_time,
+                false,
+            ),
+            ("missing time", Some("agent"), Some(0.8), None, false),
+            (
+                "invalid time",
+                Some("agent"),
+                Some(0.8),
+                Some("yesterday"),
+                false,
+            ),
+        ];
+        let text = "  Current task  ";
+        for (label, source, confidence, observed_at, eligible) in cases {
+            let provenance = MetadataProvenance {
+                attention_source: Some("agent".into()),
+                attention_confidence: Some(1.0),
+                attention_updated_at: Some(OBSERVED_AT.into()),
+                work_metadata_updated_at: Some(OBSERVED_AT.into()),
+                summary_source: source.map(str::to_owned),
+                summary_confidence: confidence,
+                summary_observed_at: observed_at.map(str::to_owned),
+                ..Default::default()
+            };
+            let expected = if eligible {
+                CurrentSummary::Eligible(text)
+            } else {
+                CurrentSummary::DisplayOnly(text)
+            };
+            let summary = provenance.current_summary(Some(text));
+            assert_eq!(summary, expected, "{label}");
+            assert_eq!(summary.display_text(), Some(text), "{label}");
+        }
+    }
+
+    #[test]
+    fn current_summary_treats_missing_or_blank_text_as_absent() {
+        let provenance = MetadataProvenance {
+            summary_source: Some("peon".into()),
+            summary_confidence: Some(1.0),
+            summary_observed_at: Some(OBSERVED_AT.into()),
+            ..Default::default()
+        };
+        for text in [None, Some(""), Some(" \t\n")] {
+            let summary = provenance.current_summary(text);
+            assert_eq!(summary, CurrentSummary::Absent);
+            assert_eq!(summary.display_text(), None);
+        }
     }
 }

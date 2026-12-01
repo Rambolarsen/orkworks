@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
 import { acceleratorFromKeyboardEvent } from "../hotkeyCapture";
-import type { AppSettings, DebugSettings, HotkeySettings, RetentionSettings } from "../appSettingsTypes";
+import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedTheme, RetentionSettings } from "../appSettingsTypes";
+import { getCurrentResolvedAppearance, normalizeAppearanceSettings, previewAppearance, resolveAppearance, subscribeAppearance } from "../theme";
 import { normalizeProviderSettings, type ProviderDefinition, type ProviderId, type ProviderSettings, type PeonSelection, type PeonAppliedState, type PeonProviderVerificationResponse } from "../providerTypes";
 import type { ProviderRuntimeResponse } from "../api";
 import { duplicateHarness, stripDerivedHarnessFields, type HarnessConfigEntry, type HarnessEditorMode, type HarnessListResponse, type HarnessMutationResponse } from "../api";
@@ -25,6 +26,7 @@ import Toggle, { ToggleStatusText } from "./Toggle";
 import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
+import AppearanceSettingsSection from "./AppearanceSettingsSection";
 import type { UpdateStatus } from "../orkworksWindow";
 
 type HotkeyAction = keyof HotkeySettings;
@@ -33,12 +35,13 @@ type ToolSaveRequest =
   | { kind: "modal"; ids: string[]; key?: undefined }
   | { kind: "tool"; ids: string[]; harnessId: string; key: IntegrationKey };
 
-export type SettingsSection = "tools" | "providers" | "recommendations" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
+export type SettingsSection = "tools" | "providers" | "recommendations" | "appearance" | "hotkeys" | "retention" | "notifications" | "updates" | "debug";
 
 const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
   { key: "tools", label: "Coding tools" },
   { key: "providers", label: "Model providers" },
   { key: "recommendations", label: "Recommendations" },
+  { key: "appearance", label: "Appearance" },
   { key: "hotkeys", label: "Hotkeys" },
   { key: "retention", label: "Session retention" },
   { key: "notifications", label: "Notifications" },
@@ -75,6 +78,7 @@ const hotkeyRows: Array<{ action: HotkeyAction; label: string; optional?: boolea
   { action: "toggleTerminalPanel", label: "Terminal Panel" },
   { action: "toggleRecommendationsPanel", label: "Recommendations Panel" },
   { action: "resetLayout", label: "Reset Layout", optional: true },
+  { action: "jumpToSession", label: "Jump to Session", optional: true },
 ];
 
 const retentionDayRows: Array<{ field: "autoArchiveAfterDays" | "deleteArchivedAfterDays"; label: string; hint: string }> = [
@@ -128,6 +132,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   const [savedHotkeys, setSavedHotkeys] = useState<HotkeySettings>(initialSettings.hotkeys);
   const hotkeyDraftRevision = useRef(0);
   const sectionSaves = useRef({
+    appearance: createSectionSaveScope(),
     hotkeys: createSectionSaveScope(),
     retention: createSectionSaveScope(),
     debug: createSectionSaveScope(),
@@ -149,6 +154,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   const [retentionSaveStatus, setRetentionSaveStatus] = useState<string | null>(null);
   const [debugSettings, setDebugSettings] = useState<DebugSettings>(initialSettings.debug);
   const [debugSaveStatus, setDebugSaveStatus] = useState<string | null>(null);
+  const [appearance, setAppearance] = useState(getCurrentResolvedAppearance);
+  const [appearanceSaveStatus, setAppearanceSaveStatus] = useState<string | null>(null);
+  useEffect(() => {
+    const unsubscribe = subscribeAppearance(setAppearance);
+    setAppearance(getCurrentResolvedAppearance());
+    return unsubscribe;
+  }, []);
   const [savingNotifications, setSavingNotifications] = useState(false);
   const [notificationSaveError, setNotificationSaveError] = useState(false);
   const [providerDraft, setProviderDraft] = useState<ProviderSettings>(initialSettings.providers);
@@ -470,6 +482,57 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       setNotificationSaveError(true);
     } finally {
       setSavingNotifications(false);
+    }
+  }
+
+  async function saveAppearanceSettings(next: AppearanceSettings) {
+    const request = sectionSaves.current.appearance.begin();
+    // In Electron, nativeTheme.themeSource overrides matchMedia, so when switching
+    // to "system" keep the current resolved theme optimistically until main responds.
+    const optimisticTheme: ResolvedTheme = next.mode === "light"
+      ? "light"
+      : next.mode === "dark"
+        ? "dark"
+        : getCurrentResolvedAppearance().resolvedTheme;
+    setAppearanceSaveStatus(null);
+    const finishPreview = previewAppearance({ ...next, resolvedTheme: optimisticTheme });
+    try {
+      const saveFn = window.orkworks.saveAppearance;
+      if (!saveFn) {
+        const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+        const localResolved = resolveAppearance(next, osPrefersDark);
+        finishPreview(localResolved);
+        request.commit(() => mergeSavedSettings({ appearance: clone(next) }));
+        if (request.isCurrent()) {
+          setAppearanceSaveStatus("Saved");
+        }
+        return;
+      }
+      const result = await saveFn(next);
+      if (!result || !result.ok) throw new Error("save rejected");
+      const persisted = normalizeAppearanceSettings(result.settings.appearance ?? next);
+      request.commit(() => mergeSavedSettings({ appearance: clone(persisted) }));
+      const resolved = result.resolved ?? { ...persisted, resolvedTheme: optimisticTheme };
+      finishPreview(resolved);
+      if (!request.isCurrent()) return;
+      setAppearanceSaveStatus("Saved");
+    } catch {
+      const authoritative = window.orkworks.getInitialAppearance?.();
+      const osPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+      const fallback = authoritative
+        ? normalizeAppearanceSettings(authoritative)
+        : normalizeAppearanceSettings(savedSettingsRef.current.appearance);
+      const resolvedFallback = authoritative
+        ? { ...fallback, resolvedTheme: authoritative.resolvedTheme }
+        : resolveAppearance(fallback, osPrefersDark);
+      // Roll back global app/terminal appearance even if the modal was closed
+      // while the save was in flight, unless superseded by a newer appearance save.
+      finishPreview(resolvedFallback);
+      if (!request.isCurrent()) return;
+      if (authoritative) {
+        request.commit(() => mergeSavedSettings({ appearance: clone(fallback) }));
+      }
+      setAppearanceSaveStatus("Appearance settings could not be saved.");
     }
   }
 
@@ -1035,6 +1098,15 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
             {activeSection === "recommendations" && <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />}
 
+            {activeSection === "appearance" && (
+              <AppearanceSettingsSection
+                appearance={normalizeAppearanceSettings(appearance)}
+                resolvedTheme={appearance.resolvedTheme}
+                saveStatus={appearanceSaveStatus}
+                onChange={(next) => { void saveAppearanceSettings(next); }}
+              />
+            )}
+
             {activeSection === "notifications" && (
               <div className="settings-section">
                 <h3>Notifications</h3>
@@ -1093,8 +1165,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
                 <div className="provider-list">
                   <div className="provider-card">
-                    <div className="provider-label">Peon provider</div>
-                    <select className="provider-model-select" value={peonSelection.provider} onChange={(event) => {
+                    <label className="provider-label" htmlFor="peon-provider">Peon provider</label>
+                    <select id="peon-provider" className="provider-model-select" value={peonSelection.provider} onChange={(event) => {
                       const provider = event.target.value as ProviderId;
                       const next = { provider, model: "", reasoningEffort: null, ...(provider === "ollama" ? { ollamaBaseUrl: providerDraft.ollamaBaseUrl } : {}) };
                       setPeonSelection(next);
@@ -1118,16 +1190,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                     }} placeholder="http://127.0.0.1:11434" />}
                     <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />Verifying provider…<span aria-hidden="true">{peonBusyElapsedSeconds > 0 ? ` ${peonBusyElapsedSeconds}s elapsed` : ""}{peonBusyElapsedSeconds >= 15 ? " — can take up to a minute" : ""}</span></> : peonVerification?.ok ? "Provider verified." : peonError ?? "Choose a provider to verify it."}</div>
                     <Button variant="secondary" size="sm" disabled={peonBusy} onClick={() => scheduleVerifyPeonSelection(peonSelection, true)}>Refresh models</Button>
-                    <div className="provider-label">Peon model</div>
-                    <select className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); setPeonLocallyApplied(false); }}>
+                    <label className="provider-label" htmlFor="peon-model">Peon model</label>
+                    <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); setPeonLocallyApplied(false); }}>
                       <option value="">Select a verified model</option>
                       {peonModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
                     </select>
                     {(() => {
                       const selectedModel = peonModelOptions.find((model) => model.id === peonSelection.model);
                       return selectedModel && selectedModel.reasoningEfforts.length > 0 ? <>
-                        <div className="provider-label">Reasoning effort</div>
-                        <select className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); setPeonLocallyApplied(false); }}>
+                        <label className="provider-label" htmlFor="peon-reasoning-effort">Reasoning effort</label>
+                        <select id="peon-reasoning-effort" className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); setPeonLocallyApplied(false); }}>
                           {selectedModel.reasoningEfforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id}{effort.description ? ` — ${effort.description}` : ""}</option>)}
                         </select>
                       </> : null;

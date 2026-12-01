@@ -41,6 +41,7 @@ docs/validation/root-preparation-effects.json text eol=lf
 /docs/validation/assignment-accounting-witnesses.json text eol=lf
 /docs/validation/hierarchy-empty-output-profile.json text eol=lf
 /docs/validation/hierarchy-claim-proof-vectors.json text eol=lf
+/docs/validation/hierarchy-compact-claim-vectors.json text eol=lf
 
 # Preserve independently generated coherent review-history golden bytes.
 /docs/validation/coherent-review-history.json text eol=lf
@@ -82,6 +83,11 @@ docs/validation/root-preparation-effects.json text eol=lf
 # Preserve the separate offline report-ledger creation oracle on Windows.
 /docs/validation/report-ledger-initialization.json text eol=lf
 
+# Preserve byte-exact independent child fixture output.
+/docs/validation/child-source-vectors.json text eol=lf
+/docs/validation/child-control-vectors.json text eol=lf
+/docs/validation/child-membership-vectors.json text eol=lf
+
 # Preserve the independent research capture/scope oracle on Windows.
 /docs/validation/research-capture-scope-components.json text eol=lf
 
@@ -114,6 +120,17 @@ docs/validation/root-preparation-effects.json text eol=lf
 
 # Preserve independent offline post-rejection report oracle bytes.
 /docs/validation/research-post-report-components.json text eol=lf
+/docs/validation/research-stage-report-components.json text eol=lf
+
+# Preserve byte-exact independent research lifecycle fixture output.
+/docs/validation/research-authorization-components.json text eol=lf
+/docs/validation/research-clarification-components.json text eol=lf
+/docs/validation/research-execution-components.json text eol=lf
+/docs/validation/research-review-components.json text eol=lf
+/docs/validation/research-terminal-components.json text eol=lf
+
+# Preserve independent offline execution-launch-chain oracle bytes.
+/docs/validation/research-execution-launch-components.json text eol=lf
 
 # Preserve the approved Windows metadata attempt's frozen input bytes.
 /crates/orkworksd/Cargo.toml text eol=lf

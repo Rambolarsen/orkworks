@@ -1,4 +1,4 @@
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::HashSet;
 
 const MAX_DEPTH: usize = 32;
@@ -18,7 +18,13 @@ pub(super) fn parse<T: DeserializeOwned>(bytes: &[u8], max_bytes: usize) -> Resu
     if scanner.index != source.len() {
         return Err("strict JSON has trailing data".into());
     }
-    serde_json::from_slice(bytes).map_err(|error| format!("invalid typed JSON: {error}"))
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = T::deserialize(&mut deserializer)
+        .map_err(|error| format!("invalid typed JSON: {error}"))?;
+    deserializer
+        .end()
+        .map_err(|error| format!("invalid typed JSON: {error}"))?;
+    Ok(value)
 }
 
 struct Scanner<'a> {
@@ -98,8 +104,14 @@ impl Scanner<'_> {
         while let Some(byte) = self.byte() {
             if byte == b'"' {
                 self.index += 1;
-                return serde_json::from_str(&self.source[start..self.index])
-                    .map_err(|_| self.error("invalid JSON string"));
+                let mut deserializer =
+                    serde_json::Deserializer::from_str(&self.source[start..self.index]);
+                let value = String::deserialize(&mut deserializer)
+                    .map_err(|_| self.error("invalid JSON string"))?;
+                deserializer
+                    .end()
+                    .map_err(|_| self.error("invalid JSON string"))?;
+                return Ok(value);
             }
             if byte < 0x20 {
                 return Err(self.error("unescaped control character in string"));

@@ -23,17 +23,32 @@ export function WorkspaceHistoryList({
   onError,
 }: WorkspaceHistoryListProps) {
   const [snapshot, setSnapshot] = useState<WorkspaceHistorySnapshot | null>(null);
+  const [readPhase, setReadPhase] = useState<"loading" | "retrying" | "failed" | "ready">("loading");
+  const retryHistory = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const openOtherFolder = useRef<HTMLButtonElement>(null);
   const focusAfterChange = useRef<{ invoker: HTMLButtonElement; pinPath?: string } | null>(null);
 
   useEffect(() => {
+    if (readPhase !== "loading" && readPhase !== "retrying") return;
     let cancelled = false;
     window.orkworks.getWorkspaceHistory()
-      .then((next) => { if (!cancelled) setSnapshot(next); })
-      .catch(() => { if (!cancelled) onError("Couldn't load workspace history."); });
+      .then((next) => {
+        if (cancelled) return;
+        const invoker = retryHistory.current;
+        if (invoker && document.activeElement === invoker) {
+          focusAfterChange.current = { invoker };
+        }
+        setSnapshot(next);
+        setReadPhase("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReadPhase("failed");
+        onError("Couldn't load workspace history.");
+      });
     return () => { cancelled = true; };
-  }, [onError]);
+  }, [onError, readPhase]);
 
   const updateHistory = (
     operation: Promise<WorkspaceHistorySnapshot>,
@@ -57,9 +72,18 @@ export function WorkspaceHistoryList({
     (pin ?? openOtherFolder.current)?.focus();
   }, [snapshot]);
 
-  if (!snapshot) return null;
+  const pinned = snapshot?.pinned ?? [];
+  const recent = snapshot?.recent ?? [];
+  const diagnostic = snapshot?.diagnostic;
+  const labelCounts = new Map<string, number>();
+  for (const path of [...pinned, ...recent]) {
+    const label = workspaceLabel(path);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
 
   const renderRow = (path: string, pinned: boolean) => {
+    const label = workspaceLabel(path);
+    const isDuplicate = (labelCounts.get(label) ?? 0) > 1;
     const isCurrent = path === currentWorkspacePath;
     return (
       <li key={path} className="workspace-history-row">
@@ -70,10 +94,11 @@ export function WorkspaceHistoryList({
           disabled={isCurrent || isSwitching}
           onClick={() => onOpenPath(path)}
         >
-          {workspaceLabel(path)}
+          {label}
           {isCurrent && (
             <span className="workspace-history-current-badge">{VOCAB.workspaceHistoryCurrent}</span>
           )}
+          {isDuplicate && <span className="workspace-history-row-path">{path}</span>}
         </button>
         <button
           type="button"
@@ -103,27 +128,40 @@ export function WorkspaceHistoryList({
     );
   };
 
-  const isEmpty = snapshot.pinned.length === 0 && snapshot.recent.length === 0;
+  const isEmpty = snapshot !== null && pinned.length === 0 && recent.length === 0;
 
   return (
     <div ref={list} className="workspace-history-list">
-      {snapshot.diagnostic && (
-        <p role="alert" className="workspace-history-diagnostic">{snapshot.diagnostic.message}</p>
+      {diagnostic && (
+        <p role="alert" className="workspace-history-diagnostic">{diagnostic.message}</p>
       )}
-      {snapshot.pinned.length > 0 && (
+      {pinned.length > 0 && (
         <>
           <p className="workspace-history-section-label">{VOCAB.workspaceHistoryPinnedSection}</p>
-          <ul className="workspace-history-rows">{snapshot.pinned.map((path) => renderRow(path, true))}</ul>
+          <ul className="workspace-history-rows">{pinned.map((path) => renderRow(path, true))}</ul>
         </>
       )}
-      {snapshot.recent.length > 0 && (
+      {recent.length > 0 && (
         <>
           <p className="workspace-history-section-label">{VOCAB.workspaceHistoryRecentSection}</p>
-          <ul className="workspace-history-rows">{snapshot.recent.map((path) => renderRow(path, false))}</ul>
+          <ul className="workspace-history-rows">{recent.map((path) => renderRow(path, false))}</ul>
         </>
       )}
-      {isEmpty && !snapshot.diagnostic && (
+      {isEmpty && !diagnostic && (
         <p className="workspace-history-empty">{VOCAB.workspaceHistoryEmpty}</p>
+      )}
+      {(readPhase === "failed" || readPhase === "retrying") && (
+        <button
+          type="button"
+          ref={retryHistory}
+          className="workspace-history-retry ui-button ui-button--sm ui-button--secondary"
+          aria-disabled={isSwitching || readPhase === "retrying"}
+          onClick={() => {
+            if (!isSwitching && readPhase === "failed") setReadPhase("retrying");
+          }}
+        >
+          {readPhase === "retrying" ? VOCAB.workspaceHistoryRetrying : VOCAB.workspaceHistoryRetry}
+        </button>
       )}
       <button
         type="button"

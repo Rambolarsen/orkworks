@@ -7,6 +7,30 @@ export interface RetentionSettings {
   deleteArchivedAfterDays: number;
 }
 
+export type AppearanceMode = "system" | "light" | "dark";
+
+export type AppearancePaletteId =
+  | "phosphor"
+  | "primer"
+  | "tokyo-night"
+  | "nord"
+  | "gruvbox"
+  | "catppuccin"
+  | "dracula"
+  | "high-contrast";
+
+export type ResolvedTheme = "dark" | "light";
+
+export interface AppearanceSettings {
+  mode: AppearanceMode;
+  palette: AppearancePaletteId;
+  terminalFollowsLightMode: boolean;
+}
+
+export interface ResolvedAppearance extends AppearanceSettings {
+  resolvedTheme: ResolvedTheme;
+}
+
 export interface DebugSettings {
   showSessionIds: boolean;
   rendererHealthLogMs: number;
@@ -19,6 +43,7 @@ export interface HotkeySettings {
   toggleTerminalPanel: string;
   toggleRecommendationsPanel: string;
   resetLayout: string | null;
+  jumpToSession: string | null;
 }
 
 export interface AppSettings {
@@ -26,6 +51,7 @@ export interface AppSettings {
   version: 1;
   apmExecutablePath?: string | null;
   desktopSessionNotifications?: boolean;
+  appearance: AppearanceSettings;
   hotkeys: HotkeySettings;
   defaultHotkeys: HotkeySettings;
   retention: RetentionSettings;

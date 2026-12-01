@@ -13,8 +13,10 @@ pub(crate) mod audit;
 mod child_sources;
 #[cfg(test)]
 mod child_sources_tests;
+pub(crate) mod codex_capture_leaves;
 #[cfg(target_os = "macos")]
 pub(crate) mod codex_capture_owner;
+pub(crate) mod codex_capture_producer;
 pub(crate) mod completion;
 #[cfg(test)]
 pub(crate) mod completion_tests;
@@ -602,7 +604,7 @@ pub(crate) fn evaluate_workflow_improvements(
             }
             _ => now.to_string(),
         };
-        proposals.push(Recommendation {
+        let mut candidate = Recommendation {
             assessment: None,
             id,
             workspace_id: workspace_id.to_string(),
@@ -674,7 +676,14 @@ pub(crate) fn evaluate_workflow_improvements(
             rolled_up_by: active_rollup_member
                 .and_then(|recommendation| recommendation.rolled_up_by.clone()),
             proposed_change: None,
-        });
+        };
+        if let Some(existing_prior) = prior.filter(|item| item.id == candidate.id) {
+            candidate.updated_at = existing_prior.updated_at.clone();
+            if &candidate != existing_prior {
+                candidate.updated_at = now.to_string();
+            }
+        }
+        proposals.push(candidate);
     }
     proposals.sort_by(|left, right| left.dedupe_key.cmp(&right.dedupe_key));
     proposals
@@ -2768,5 +2777,35 @@ mod tests {
             card.evidence.len()
         );
         assert!(card.reason[0].contains("retained qualifying observations (capped) across"));
+    }
+
+    #[test]
+    fn evaluate_workflow_improvements_preserves_updated_at_when_proposal_is_unchanged() {
+        let observations = vec![
+            observation("obs-1", 1, "session-1", 0.9, Impact::Medium),
+            observation("obs-2", 2, "session-2", 0.9, Impact::Medium),
+        ];
+        let t1 = "2026-08-20T12:05:00Z";
+        let t2 = "2026-08-20T12:10:00Z";
+        let t3 = "2026-08-20T12:15:00Z";
+
+        let first = evaluate_workflow_improvements(&observations, &[], "workspace-1", t1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].updated_at, t1);
+
+        let unchanged = evaluate_workflow_improvements(&observations, &first, "workspace-1", t2);
+        assert_eq!(unchanged.len(), 1);
+        assert_eq!(
+            unchanged[0], first[0],
+            "re-evaluating unchanged evidence must preserve updated_at and avoid no-op rewrites"
+        );
+
+        let mut expanded = observations;
+        expanded.push(observation("obs-3", 3, "session-3", 0.9, Impact::Medium));
+        let changed = evaluate_workflow_improvements(&expanded, &first, "workspace-1", t3);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].id, first[0].id);
+        assert_eq!(changed[0].updated_at, t3);
+        assert_eq!(changed[0].evidence.len(), 3);
     }
 }

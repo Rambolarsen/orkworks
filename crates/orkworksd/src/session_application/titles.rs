@@ -230,7 +230,7 @@ mod tests {
             Some("Auth repair".into()),
         )
         .unwrap();
-        assert!(app.reset_session_topic("manual-title"));
+        assert!(app.reset_session_topic("manual-title", None));
         let selected = app
             .session_title("manual-title", &workspace, TitleAction::Read, None)
             .unwrap();

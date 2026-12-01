@@ -67,6 +67,35 @@ test("status polling failures are visible even while waiting for admission", () 
   assert.match(markup, /Analysis status unavailable/);
 });
 
+test("a local request takes precedence over errors and a queued run", () => {
+  const queued: TaskmasterRunStatus = {
+    ...previous,
+    activeAttempt: {
+      id: 2, state: "queued", queuedAt: new Date().toISOString(), startedAt: null,
+      trigger: "background", provider: "codex", model: "gpt-queued",
+    },
+    latestManualRequest: {
+      id: 3, requestedAt: "2026-10-17T11:00:00Z", completedAt: "2026-10-17T11:00:01Z",
+      disposition: "cached", reason: "unchanged_inputs",
+    },
+  };
+
+  const requesting = render(queued, { requesting: true, pending: true, error: "Sidecar disconnected" });
+  assert.match(requesting, /Requesting Brain analysis/);
+  assert.match(requesting, /indicator--busy/);
+  assert.doesNotMatch(requesting, /Sidecar disconnected|Queued for|gpt-queued|Previous analysis reused/);
+
+  const unavailable = render(queued, { error: "Sidecar disconnected" });
+  assert.match(unavailable, /Analysis status unavailable/);
+  assert.doesNotMatch(unavailable, /indicator--busy|Queued for|gpt-queued/);
+
+  const active = render(queued);
+  assert.match(active, /Brain analysis queued/);
+  assert.match(active, /Queued for \d/);
+  assert.match(active, /gpt-queued · Background analysis/);
+  assert.doesNotMatch(active, /Previous analysis reused/);
+});
+
 test("failed and interrupted runs show their failure, without presenting an empty success", () => {
   for (const state of ["failed", "interrupted"] as const) {
     const markup = render({ ...previous, latestOutcome: { ...previous.latestOutcome!, state, errorSummary: "Provider disconnected", proposalCounts: { created: 0, suppressed: 0 } } });

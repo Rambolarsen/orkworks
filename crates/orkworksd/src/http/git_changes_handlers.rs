@@ -83,9 +83,22 @@ async fn request(
             }
         })();
         // Workspace adoption replaces the store Arc: even A→B→A invalidates prior requests.
-        if !Arc::ptr_eq(&store,&state.git_context_cache.lock().unwrap().changes)||subject(&state,&id).ok()!=Some((root.clone(),source)){return failure(StatusCode::CONFLICT,"Inspection source changed; refresh.")}
+        if !source_still_current(&state, &store, || {
+            subject(&state, &id).ok() == Some((root.clone(), source))
+        }) {
+            return failure(StatusCode::CONFLICT, "Inspection source changed; refresh.");
+        }
         match result{Ok(value)=>Json(value).into_response(),Err(e)=>failure(StatusCode::UNPROCESSABLE_ENTITY,e)}
     }).await.unwrap_or_else(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"Inspection failed; retry."))
+}
+
+fn source_still_current(
+    state: &AppState,
+    store: &Arc<std::sync::Mutex<git_changes::CaptureStore>>,
+    check_subject: impl FnOnce() -> bool,
+) -> bool {
+    let same_store = Arc::ptr_eq(store, &state.git_context_cache.lock().unwrap().changes);
+    same_store && check_subject()
 }
 pub(crate) async fn get_bases(
     State(state): State<Arc<AppState>>,
@@ -376,6 +389,19 @@ mod tests {
                 .unwrap()
                 .status(),
             reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[test]
+    fn source_still_current_releases_git_context_cache_before_checking_subject() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(tmp.path());
+        let store = Arc::clone(&state.git_context_cache.lock().unwrap().changes);
+        assert!(
+            source_still_current(&state, &store, || {
+                state.git_context_cache.try_lock().is_ok()
+            }),
+            "git_context_cache lock must be released before checking session subject (which locks workspace)"
         );
     }
 }

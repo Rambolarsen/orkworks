@@ -22,6 +22,7 @@ use crate::plan_handoff::{
     resolve_printed_plan_path_with_home,
 };
 use crate::runtime::observed_status::apply_live_attention_fields;
+use crate::runtime::peon_runtime::{AttemptContextView, PeonOutputCaptureIdentity};
 use crate::session_types::{MemoryState, SessionInfo};
 use crate::session_view::{connectivity_for_status, terminal_outcome_for_status};
 use crate::taskmaster::completion::CompletionMutationRequest;
@@ -335,6 +336,7 @@ pub(crate) enum WorktreeMode {
 
 #[derive(Default)]
 pub(crate) struct CreateSessionCommand {
+    pub(crate) terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
     pub(crate) initial_images: Vec<crate::image_context::ImageInput>,
     pub(crate) expected_workspace_path: Option<String>,
     pub(crate) harness_id: Option<String>,
@@ -561,7 +563,9 @@ fn refresh_rollup_parent_projection(
 // stale snapshot.
 static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod attention_override;
 pub(crate) mod sql_writes;
+pub(crate) use attention_override::{AttentionOverrideAction, ManualAttention};
 mod titles;
 pub(crate) use titles::TitleAction;
 
@@ -1699,23 +1703,26 @@ impl SessionApplication {
             timestamp,
             None,
         )
+        .expect("the test observation has no attempt to supersede")
     }
 
+    /// Returns None when the output attempt or capture has been superseded.
     pub(crate) fn persist_peon_observation(
         &self,
-        context: &crate::runtime::peon_runtime::AttemptContextView,
+        context: &AttemptContextView,
+        capture: &PeonOutputCaptureIdentity,
         inference: Option<&peon::PeonInference>,
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         self.persist_peon_observation_inner(
             context.session_id(),
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            Some(context),
+            Some((context, capture)),
         )
     }
 
@@ -1726,16 +1733,16 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let result = self.persist_peon_observation_inner_locked(
             session_id,
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            attempt,
-        );
+            output_attempt,
+        )?;
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1747,7 +1754,7 @@ impl SessionApplication {
         if authority.reset_commit_pending(session_id) && !clear_pending {
             self.commit_prompt_identity_reset(session_id);
         }
-        result
+        Some(result)
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1757,38 +1764,38 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let label_epochs = self.state.peon.label_epochs.read().unwrap();
         let captured_label_epoch = label_epochs.get(session_id).copied().unwrap_or(0);
         let workspace_guard = self.state.workspace.lock().unwrap();
+        // The workspace lock is acquired before the sessions lock to match
+        // the rest of the application layer. Validate the attempt and capture
+        // while holding both locks so neither runtime replacement nor accepted
+        // input can move the boundary before the durable inference write.
+        let mut sessions_guard = self.state.sessions.lock().unwrap();
+        if output_attempt.is_some_and(|(context, capture)| {
+            !sessions_guard.get(session_id).is_some_and(|handle| {
+                context.is_current_with_session(handle)
+                    && capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &context.attempt().runtime_identity,
+                    )
+            })
+        }) {
+            return None;
+        }
+
         let Some(workspace) = workspace_guard.as_ref() else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path: None,
-            };
+            });
         };
         let workspace_path = Some(workspace.path.clone());
-
-        // The workspace lock is acquired before the sessions lock to match
-        // the rest of the application layer. Keep the validation guard while
-        // persisting so a replacement cannot pass the check and then receive
-        // the old runtime's durable inference.
-        let mut sessions_guard = self.state.sessions.lock().unwrap();
-        if attempt.is_some_and(|context| {
-            !sessions_guard
-                .get(session_id)
-                .is_some_and(|handle| context.is_current_with_session(handle))
-        }) {
-            return PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path: None,
-            };
-        }
 
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
@@ -1805,12 +1812,12 @@ impl SessionApplication {
                         | metadata::AttentionMergeResult::Ignored
                 )
             {
-                return PeonInferencePersistenceResult {
+                return Some(PeonInferencePersistenceResult {
                     inference_persisted: false,
                     permanent_hold: false,
                     label_update: None,
                     workspace_path,
-                };
+                });
             }
             handle.runtime.prompt_tuple_clear_pending = false;
         }
@@ -1878,12 +1885,12 @@ impl SessionApplication {
         }
 
         let Some(inference) = inference else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path,
-            };
+            });
         };
 
         // The merge enforces the source-priority ladder itself (issue #400);
@@ -1909,7 +1916,7 @@ impl SessionApplication {
                 attention_policy,
             );
 
-        match merge_result {
+        Some(match merge_result {
             Ok((metadata::PeonMergeOutcome::Applied, attention_written)) => {
                 if let (Some(handle), Some(stored)) = (
                     sessions_guard.get_mut(session_id),
@@ -1951,7 +1958,7 @@ impl SessionApplication {
                     workspace_path,
                 }
             }
-        }
+        })
     }
 
     fn hook_attention_policy(
@@ -2296,34 +2303,59 @@ impl SessionApplication {
         id: &str,
         label_line: &str,
         label_worthy: bool,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
     ) -> bool {
         let mut seeded_label = false;
+        let mut summary_cleared = false;
         let workspace_guard = self.state.workspace.lock().unwrap();
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
         if let Some(workspace) = workspace_guard.as_ref() {
-            let saved = workspace
-                .metadata
-                .mutate_session(id, WriteScope::NONE, |metadata| {
-                    if label_worthy
-                        && (is_placeholder_label(&metadata.label, id)
-                            || metadata.label_from_initial_prompt)
-                        && metadata.label_source.accepts_peon()
-                    {
-                        metadata.label = label_line.to_string();
-                        metadata.label_source = metadata::LabelSource::TerminalInput;
-                        metadata.label_from_initial_prompt = false;
-                        metadata.label_context_refined = false;
-                        seeded_label = true;
+            let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
+                summary_cleared = workspace
+                    .metadata
+                    .clear_summary_at_position(metadata, expected_summary);
+                if label_worthy
+                    && (is_placeholder_label(&metadata.label, id)
+                        || metadata.label_from_initial_prompt)
+                    && metadata.label_source.accepts_peon()
+                {
+                    metadata.label = label_line.to_string();
+                    metadata.label_source = metadata::LabelSource::TerminalInput;
+                    metadata.label_from_initial_prompt = false;
+                    metadata.label_context_refined = false;
+                    seeded_label = true;
+                }
+                metadata.last_user_input = Some(label_line.to_string());
+                Ok(Some(WriteScope {
+                    summary: summary_cleared,
+                    ..WriteScope::NONE
+                }))
+            });
+            let Ok(Some(saved)) = saved else {
+                return false;
+            };
+            if seeded_label || summary_cleared {
+                if let Some(handle) = summary_sessions
+                    .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+                    .get_mut(id)
+                {
+                    if seeded_label {
+                        handle.info.label = saved.metadata.label.clone();
                     }
-                    metadata.last_user_input = Some(label_line.to_string());
-                    Ok(())
-                });
-            if saved.is_err() {
-                seeded_label = false;
-            }
-        }
-        if seeded_label {
-            if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-                handle.info.label = label_line.to_string();
+                    if summary_cleared {
+                        crate::runtime::observed_status::mirror_current_summary(
+                            &mut handle.info,
+                            &saved.metadata,
+                        );
+                    }
+                }
             }
         }
         seeded_label
@@ -2731,7 +2763,11 @@ impl SessionApplication {
     /// a harness-declared reset command. The label epoch write guard spans the
     /// epoch bump, queued-work clearing, and both label projections so an
     /// older refinement cannot restore the previous conversation's label.
-    pub(crate) fn reset_session_topic(&self, id: &str) -> bool {
+    pub(crate) fn reset_session_topic(
+        &self,
+        id: &str,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
+    ) -> bool {
         let mut placeholder = crate::session_types::placeholder_label(id);
         let harness_identity = self
             .state
@@ -2764,29 +2800,50 @@ impl SessionApplication {
         self.state.peon.label_hint.write().unwrap().remove(id);
         self.state.peon.label_pending.write().unwrap().remove(id);
 
-        {
-            let ws_guard = self.state.workspace.lock().unwrap();
-            if let Some(ref ws) = *ws_guard {
-                if let Err(error) = ws.metadata.mutate_session(id, WriteScope::NONE, |meta| {
-                    if meta.label_source == metadata::LabelSource::User {
-                        placeholder = meta.label.clone();
-                        return Ok(());
-                    }
+        let ws_guard = self.state.workspace.lock().unwrap();
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
+        let mut cleared_summary = None;
+        if let Some(ref ws) = *ws_guard {
+            let mut summary_cleared = false;
+            match ws.metadata.mutate_session_decided(id, |meta| {
+                summary_cleared = ws
+                    .metadata
+                    .clear_summary_at_position(meta, expected_summary);
+                if meta.label_source == metadata::LabelSource::User {
+                    placeholder = meta.label.clone();
+                } else {
                     meta.label = placeholder.clone();
                     meta.label_source = metadata::LabelSource::Placeholder;
                     meta.label_from_initial_prompt = false;
                     meta.label_context_refined = false;
-                    Ok(())
-                }) {
-                    if !matches!(error, SessionTransactionError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound)
-                    {
-                        return false;
-                    }
                 }
+                Ok(Some(WriteScope {
+                    summary: summary_cleared,
+                    ..WriteScope::NONE
+                }))
+            }) {
+                Ok(Some(saved)) if summary_cleared => cleared_summary = Some(saved.metadata),
+                Err(SessionTransactionError::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+                Ok(_) => {}
             }
         }
-        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
+        if let Some(handle) = summary_sessions
+            .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+            .get_mut(id)
+        {
             handle.info.label = placeholder;
+            if let Some(saved) = cleared_summary {
+                crate::runtime::observed_status::mirror_current_summary(&mut handle.info, &saved);
+            }
         }
 
         true
@@ -3936,10 +3993,12 @@ impl SessionApplication {
                     }
                 }
             }
-            let git_context = git::detect(&path);
-            // Preserve the former HTTP admission fence through ordinary recovery.
+            // Preserve the former HTTP admission fence through ordinary recovery,
+            // then drop projection admission and retired workspace leases before
+            // the bounded git scan subprocess runs.
             drop(projection);
             drop(retired);
+            let git_context = git::detect(&path);
             Ok(WorkspaceSnapshot {
                 canonical_path: path.display().to_string(),
                 repo_root: git_context.repo_root,
@@ -3975,8 +4034,15 @@ impl SessionApplication {
         &self,
         id: &str,
         requested_strategy: Option<harness::ResumeStrategy>,
+        terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
     ) -> Result<SessionInfo, SessionError> {
-        resume_session_workflow(self.state.clone(), id, requested_strategy).await
+        resume_session_workflow(
+            self.state.clone(),
+            id,
+            requested_strategy,
+            terminal_color_mode,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -6807,6 +6873,7 @@ async fn resume_session_workflow(
     state: Arc<AppState>,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
+    terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = id.to_string();
     let now = iso_now();
@@ -7057,6 +7124,11 @@ async fn resume_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
     runtime.managed_worktree_root = managed_worktree_root.clone();
+    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
+        terminal_color_mode,
+        Some(meta.harness.as_str()),
+        &command,
+    );
     if let (Some(native_id), Some(harness)) = (
         resume_native_session_id.as_ref(),
         registry.get(&meta.harness),
@@ -7134,10 +7206,12 @@ async fn resume_session_workflow(
                     stored_meta.ending_observed_status_snapshot = None;
                     stored_meta.final_observed_status_snapshot = None;
                     stored_meta.observed_status = None;
-                    // Agent attention from the previous Antigravity run cannot
+                    // Agent attention from the previous Antigravity run and any
+                    // manual live status override from the previous run cannot
                     // own the empty status of the replacement runtime.
-                    if stored_meta.harness == "antigravity"
-                        && stored_meta.attention_source() == "agent"
+                    if (stored_meta.harness == "antigravity"
+                        && stored_meta.attention_source() == "agent")
+                        || stored_meta.attention_source() == "user"
                     {
                         stored_meta.needs_user_input = None;
                         stored_meta.detected_question = None;
@@ -7948,6 +8022,11 @@ async fn create_session_workflow(
     runtime.managed_worktree_root = provisioned_worktree
         .as_ref()
         .map(|provisioned| provisioned.record.root.clone());
+    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
+        req.terminal_color_mode,
+        info.harness_id.as_deref(),
+        &resolved_launch.command,
+    );
     if let Some(harness) = session_harness {
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
@@ -11821,7 +11900,7 @@ mod tests {
             .unwrap(),
             metadata::HarnessSessionMergeResult::Accepted
         );
-        assert!(app.reset_session_topic(id));
+        assert!(app.reset_session_topic(id, None));
 
         let stored_id = state
             .workspace
@@ -12892,7 +12971,7 @@ mod tests {
         let application = SessionApplication::new(state);
 
         assert!(matches!(
-            application.resume_session("missing", None).await,
+            application.resume_session("missing", None, None).await,
             Err(SessionError::Conflict)
         ));
     }
@@ -12930,7 +13009,7 @@ mod tests {
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex has no saved local session for this ID"
@@ -13030,7 +13109,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         match &result {
             Err(SessionError::BadRequest(
@@ -13107,7 +13186,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex session has no captured native ID"
@@ -13173,7 +13252,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         state.sessions.lock().unwrap().insert(id.into(), handle);
 
         let result = SessionApplication::new(state)
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         assert!(matches!(
@@ -13229,7 +13308,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         drop(ws);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         let error = result.unwrap_err();
@@ -13549,7 +13628,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let app = SessionApplication::new(state.clone());
-        app.resume_session(id, Some(harness::ResumeStrategy::Exact))
+        app.resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await
             .unwrap();
         let generation = {
@@ -16150,7 +16229,8 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             !SessionApplication::new(state.clone()).record_user_input_topic(
                 id,
                 "A new topic",
-                true
+                true,
+                None
             )
         );
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16547,7 +16627,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .write_session(&meta);
             crate::codex_session_store::block_native_label_refresh(&id, "previous-native");
 
-            assert!(SessionApplication::new(state).reset_session_topic(&id));
+            assert!(SessionApplication::new(state).reset_session_topic(&id, None));
             assert_eq!(
                 crate::codex_session_store::native_label_refresh_is_blocked(&id, "previous-native"),
                 keeps_previous,
@@ -16604,7 +16684,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         );
         state.peon.label_pending.write().unwrap().insert(id.into());
 
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(id, None));
 
         let placeholder = crate::session_types::placeholder_label(id);
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16654,7 +16734,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write()
             .unwrap()
             .insert(metadata_only_id.into(), 2);
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id, None));
         assert_eq!(
             state
                 .workspace
@@ -16685,7 +16765,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .unwrap()
             .insert(live_only_id.into(), 7);
         crate::codex_session_store::block_native_label_refresh(live_only_id, "retained-native");
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id, None));
         assert!(crate::codex_session_store::native_label_refresh_is_blocked(
             live_only_id,
             "retained-native",
@@ -17227,8 +17307,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&metadata);
 
-        let queued =
-            SessionApplication::new(state.clone()).record_user_input_topic(id, "follow up", false);
+        let queued = SessionApplication::new(state.clone()).record_user_input_topic(
+            id,
+            "follow up",
+            false,
+            None,
+        );
 
         assert!(!queued);
         let stored = state
@@ -17277,6 +17361,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "add retry logic",
                 true,
+                None
             )
         );
         assert_eq!(
@@ -17288,6 +17373,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "replace topic",
                 true,
+                None
             )
         );
         let stored = state
@@ -17312,6 +17398,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             "missing-input-topic",
             "describe work",
             true,
+            None
         ));
     }
 
@@ -17364,6 +17451,77 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert_eq!(
             proposals[0].source_session_ids,
             vec!["workflow-refresh-session"]
+        );
+    }
+
+    #[test]
+    fn refresh_workflow_recommendations_is_a_noop_when_proposals_are_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().unwrap();
+            for (key, evidence) in [("first", "first failure"), ("second", "second failure")] {
+                workspace
+                    .workflow_observations
+                    .record_observation(
+                        "workflow-noop-session",
+                        crate::workflow_observations::ObservationOrigin::Peon,
+                        key,
+                        crate::workflow_observations::ObservationCandidate {
+                            kind: crate::workflow_observations::ObservationKind::Obstacle,
+                            description: "The setup blocks progress".into(),
+                            evidence: evidence.into(),
+                            problem_area: None,
+                            reported_impact: crate::workflow_observations::Impact::Medium,
+                            confidence: Some(0.8),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        let application = SessionApplication::new(state.clone());
+        application.refresh_workflow_recommendations();
+
+        let (initial, rec_path, aged_mtime) = {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().unwrap();
+            let proposals = workspace.recommendation_store.list().unwrap();
+            assert_eq!(proposals.len(), 1);
+            let rec_dir = workspace.metadata.root_path().join("recommendations");
+            let rec_path = std::fs::read_dir(&rec_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                .expect("recommendation json file");
+            let aged_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(15);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&rec_path)
+                .unwrap()
+                .set_modified(aged_mtime)
+                .unwrap();
+            let recorded_mtime = std::fs::metadata(&rec_path).unwrap().modified().unwrap();
+            (proposals[0].clone(), rec_path, recorded_mtime)
+        };
+
+        application.refresh_workflow_recommendations();
+
+        let workspace = state.workspace.lock().unwrap();
+        let after = workspace
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .list()
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].updated_at, initial.updated_at);
+        let after_mtime = std::fs::metadata(&rec_path).unwrap().modified().unwrap();
+        assert_eq!(
+            after_mtime, aged_mtime,
+            "unchanged recommendation refresh must not rewrite the recommendation file"
         );
     }
 
@@ -22765,7 +22923,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -22825,7 +22983,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .unwrap();
         }
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -22865,7 +23023,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             ws.metadata.organization.reserve(id).unwrap()
         };
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         drop(reservation);
         assert!(matches!(
@@ -22913,7 +23071,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             let state = state.clone();
             async move {
                 SessionApplication::new(state)
-                    .resume_session(id, Some(harness::ResumeStrategy::Exact))
+                    .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
                     .await
             }
         });
@@ -22997,21 +23155,21 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         let app = SessionApplication::new(state.clone());
         assert!(matches!(
-            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::ConflictWithMessage(
                 crate::resume_diagnostics::REASON_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, None).await,
+            app.resume_session(codex_id, None, None).await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
@@ -23051,7 +23209,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo))
+            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo), None)
             .await;
         assert!(matches!(
             result,

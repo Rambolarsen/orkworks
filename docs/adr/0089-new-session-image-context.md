@@ -68,6 +68,9 @@ receipt to remove only an empty matching directory. This preserves retryability
 without an existing-session format migration. The initial Windows x64 route
 pins native Codex 0.172.0 through launch and requires fixed local NTFS.
 
+The [Windows Codex upgrade compatibility proposal](../superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
+is pending review. The accepted Windows decision above remains in force.
+
 ## Amendment for Windows Antigravity CLI delivery (2026-11-29)
 
 The owner authorized new-session image context for Antigravity CLI (`agy.exe`)
@@ -79,6 +82,6 @@ Antigravity CLI has no `--image` flag, OrkWorks delivers explicit local image
 paths inside `--prompt-interactive=<prompt>` (disabling queued PTY prompt
 submission) while keeping session labels and Peon hints bound to the clean user
 prompt. Admission requires a pinned native `.exe` whose bounded `--version`
-probe reports a stable version `>= 1.5.20` and whose successful `--help` probe
+probe reports exactly `1.5.20` and whose successful `--help` probe
 advertises `--prompt-interactive`, gated on real Windows x64 launch
 qualification before activation.

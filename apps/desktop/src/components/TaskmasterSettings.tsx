@@ -32,7 +32,10 @@ export default function TaskmasterSettings({ currentWorkspacePath }: { currentWo
     setRunStatus(null);
     setRunStatusError(null);
     if (!currentWorkspacePath) return () => { disposed = true; };
+    let inFlight = false;
     const refreshStatus = () => {
+      if (inFlight) return;
+      inFlight = true;
       const request = ++requestGeneration;
       void getAdviceRunStatus(currentWorkspacePath).then((value) => {
         if (disposed || request !== requestGeneration) return;
@@ -42,6 +45,8 @@ export default function TaskmasterSettings({ currentWorkspacePath }: { currentWo
         setRunStatusError(null);
       }).catch((reason: unknown) => {
         if (!disposed && request === requestGeneration) { runStatusWorkspace.current = null; setRunStatus(null); setRunStatusError(String(reason)); }
+      }).finally(() => {
+        inFlight = false;
       });
     };
     refreshStatus();

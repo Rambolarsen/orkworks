@@ -16,12 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod cold_decode;
+
 const GIT_CONTEXT_TTL: Duration = Duration::from_secs(5);
 const MAX_GIT_CONTEXT_ENTRIES: usize = 512;
 const RACY_STAT_WINDOW: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 thread_local! {
+    static COLD_BENCH_INITIAL_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     static REMEMBERED_SESSION_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -105,6 +108,7 @@ pub(crate) struct SessionDirectoryState {
     established: bool,
     analysis: Arc<std::sync::Mutex<CapacityAnalysisCache>>,
     cached_sessions: HashMap<String, CachedSessionFile>,
+    cold_preparation: Arc<std::sync::Mutex<()>>,
 }
 
 impl SessionDirectoryState {
@@ -131,10 +135,11 @@ impl SessionDirectoryState {
     fn read(
         &mut self,
         store: &metadata::MetadataStore,
+        prepared: Option<&mut cold_decode::PreparedHistory>,
     ) -> io::Result<Vec<metadata::SessionMetadata>> {
         let directory = store.sessions_dir();
         self.observe(&directory)?;
-        let sessions = read_remembered_sessions(store, &mut self.cached_sessions)?;
+        let sessions = read_remembered_sessions(store, &mut self.cached_sessions, prepared)?;
         self.observe(&directory)?;
         Ok(sessions)
     }
@@ -356,6 +361,13 @@ pub(crate) struct LocationInputs {
 }
 
 impl LocationInputs {
+    fn cwd_probe_pid(&self) -> Option<u32> {
+        if self.binding.is_some() || self.reported_cwd.is_some() {
+            return None;
+        }
+        self.pid
+    }
+
     pub(crate) fn bind_recovery(&self, snapshot: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -612,6 +624,8 @@ struct InspectedWorktree {
 /// pre-discovery Git or binding validation during the final pass.
 #[derive(Default)]
 struct DocumentLocations {
+    // None means a standalone check, while Some(empty) is a completed batch.
+    process_cwds: Option<HashMap<u32, String>>,
     roots: HashMap<PathBuf, Option<InspectedWorktree>>,
     bindings: HashMap<(String, String), Option<PathBuf>>,
     branches: HashMap<PathBuf, Option<crate::branch_documents::Identity>>,
@@ -619,6 +633,18 @@ struct DocumentLocations {
 }
 
 impl DocumentLocations {
+    fn for_projection(captured: &HashMap<String, Option<LocationInputs>>) -> Self {
+        let pids: Vec<_> = captured
+            .values()
+            .flatten()
+            .filter_map(LocationInputs::cwd_probe_pid)
+            .collect();
+        Self {
+            process_cwds: Some(crate::procfs::live_cwds(&pids)),
+            ..Self::default()
+        }
+    }
+
     fn inspect_cwd(&mut self, cwd: &Path) -> Option<InspectedWorktree> {
         if let Some(cached) = self.roots.get(cwd) {
             return cached.clone();
@@ -715,13 +741,12 @@ impl DocumentLocations {
         if let Some(binding) = &inputs.binding {
             return self.binding_root(binding);
         }
-        let process_cwd = if inputs.reported_cwd.is_none() {
-            inputs
-                .pid
-                .and_then(|pid| crate::procfs::live_cwds(&[pid]).remove(&pid))
-        } else {
-            None
-        };
+        let process_cwd = inputs
+            .cwd_probe_pid()
+            .and_then(|pid| match &self.process_cwds {
+                Some(probed) => probed.get(&pid).cloned(),
+                None => crate::procfs::live_cwds(&[pid]).remove(&pid),
+            });
         let cwd = inputs
             .reported_cwd
             .as_ref()
@@ -868,13 +893,14 @@ impl SessionProjection {
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
     ) -> io::Result<ProjectionSnapshot> {
-        self.snapshot_with_plan_resolver_mode(resolve, true)
+        self.snapshot_with_plan_resolver_mode(resolve, true, None)
     }
 
     fn snapshot_with_plan_resolver_mode(
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
         resolve_codex_saved: bool,
+        cold_history: Option<&mut cold_decode::PreparedHistory>,
     ) -> io::Result<ProjectionSnapshot> {
         let registry = self
             .state
@@ -918,7 +944,7 @@ impl SessionProjection {
                     .session_directory_state
                     .lock()
                     .map_err(|_| io::Error::other("session directory state lock poisoned"))?
-                    .read(store)
+                    .read(store, cold_history)
             })
             .transpose()?
             .unwrap_or_default();
@@ -1189,6 +1215,33 @@ impl SessionProjection {
         ) -> HashMap<String, PreparedCapacity>,
         enrich: bool,
     ) -> Result<StreamProjection, ProjectionError> {
+        self.prepare_projection_using(analyze, enrich, cfg!(unix), || {}, |_| {})
+    }
+
+    #[cfg(all(test, unix))]
+    fn prepare_projection_with_cold_hook(
+        &self,
+        analyze: impl FnOnce(
+            &mut CapacityAnalysisCache,
+            Vec<CapacityInput>,
+        ) -> HashMap<String, PreparedCapacity>,
+        enrich: bool,
+        observe: impl FnOnce(usize),
+    ) -> Result<StreamProjection, ProjectionError> {
+        self.prepare_projection_using(analyze, enrich, true, || {}, observe)
+    }
+
+    fn prepare_projection_using(
+        &self,
+        analyze: impl FnOnce(
+            &mut CapacityAnalysisCache,
+            Vec<CapacityInput>,
+        ) -> HashMap<String, PreparedCapacity>,
+        enrich: bool,
+        prepare_cold: bool,
+        before_scan: impl FnOnce(),
+        observe: impl FnOnce(usize),
+    ) -> Result<StreamProjection, ProjectionError> {
         let analysis = self
             .state
             .session_directory_state
@@ -1207,8 +1260,28 @@ impl SessionProjection {
         };
         let prepared = analyze(&mut cache, inputs);
         drop(cache);
+        let cold_slot = prepare_cold.then(|| {
+            self.state
+                .session_directory_state
+                .lock()
+                .unwrap()
+                .cold_preparation
+                .clone()
+        });
+        let cold_claim = cold_slot.as_ref().and_then(|slot| slot.try_lock().ok());
+        let mut cold_history = cold_claim
+            .as_ref()
+            .map(|_| cold_decode::prepare(&self.state, workspace.as_ref(), before_scan));
+        observe(
+            cold_history
+                .as_ref()
+                .map_or(0, cold_decode::PreparedHistory::len),
+        );
+
         let _fence = self.state.projection_lock.lock().unwrap();
-        {
+        #[cfg(test)]
+        let initial_hold = std::time::Instant::now();
+        let prepared_is_current = {
             let current = self.state.workspace.lock().unwrap();
             let matches = match (&workspace, current.as_ref()) {
                 (None, None) => true,
@@ -1220,7 +1293,12 @@ impl SessionProjection {
                     "workspace changed during capacity analysis",
                 ));
             }
-        }
+            current.as_ref().is_some_and(|current| {
+                cold_history
+                    .as_ref()
+                    .is_some_and(|history| history.matches(current))
+            })
+        };
         // Capture metadata only under the input fence. Even legacy plan
         // availability can inspect Git and belongs outside that fence.
         let ProjectionSnapshot {
@@ -1228,8 +1306,11 @@ impl SessionProjection {
             live_ids,
             plans,
             codex_resume_states,
-        } =
-            self.snapshot_with_plan_resolver_mode(&mut |_, _| Err("not inspected".into()), false)?;
+        } = self.snapshot_with_plan_resolver_mode(
+            &mut |_, _| Err("not inspected".into()),
+            false,
+            cold_history.as_mut().filter(|_| prepared_is_current),
+        )?;
         let mut infos = self.project_capacity(infos, &prepared)?;
         self.project_organization(&mut infos);
         let documents = self
@@ -1251,8 +1332,12 @@ impl SessionProjection {
                 )
             })
             .collect();
+        #[cfg(test)]
+        COLD_BENCH_INITIAL_HOLD.with(|time| time.set(initial_hold.elapsed()));
+        drop(_fence);
+        drop(cold_history);
+        drop(cold_claim);
         if !enrich {
-            drop(_fence);
             self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
             project_live_peon_diagnostics_batch(&self.state, &mut infos);
             return Ok(StreamProjection {
@@ -1261,7 +1346,6 @@ impl SessionProjection {
                 plans,
             });
         }
-        drop(_fence);
         let mut plan_resolver = PlanAvailabilityResolver::default();
         for info in &mut infos {
             info.has_openable_plan =
@@ -1274,7 +1358,7 @@ impl SessionProjection {
                         })
                     });
         }
-        let mut locations = DocumentLocations::default();
+        let mut locations = DocumentLocations::for_projection(&captured);
         let contexts: HashMap<_, _> = captured
             .iter()
             .map(|(id, inputs)| {
@@ -1288,7 +1372,7 @@ impl SessionProjection {
             self.enrich_workspace_with_documents(infos, documents, Some(&captured), &mut locations);
         // Reinspect the captured inputs with fresh Git/process caches, then
         // compare those inputs under the fence. No repository I/O runs there.
-        let mut current_locations = DocumentLocations::default();
+        let mut current_locations = DocumentLocations::for_projection(&captured);
         let context_matches = captured.iter().all(|(id, inputs)| {
             inputs
                 .as_ref()
@@ -1737,12 +1821,8 @@ impl SessionProjection {
             })
             .collect();
 
-        // Per-session scoped-recheck decisions from `CapacityState::observe`,
-        // kept for the write-back stage: the *latch* write-back uses the
-        // harness-aggregated `at_usage_limit` computed below (a shared
-        // provider limit shows as capped across every session of that
-        // harness), but the recheck-window `origin_update`/`clear_latch`
-        // decision is always this session's own.
+        // Keep own-session evidence separate from the harness-wide projection.
+        let mut session_only_caps = HashSet::new();
         let mut observations: HashMap<String, crate::capacity_state::CapacityObservation> =
             HashMap::new();
         let mut pending_transitions: Vec<(String, bool)> = Vec::new();
@@ -1769,6 +1849,7 @@ impl SessionProjection {
                 } else {
                     resolved_harness.map(|_| crate::capacity_state::CapacityObservation {
                         at_usage_limit: capacity.at_usage_limit_latched,
+                        session_only_latch: capacity.session_only_latch,
                         reset_hint: merged.usage_limit_reset_hint.clone(),
                         latch_match: None,
                         origin_update: None,
@@ -1784,7 +1865,16 @@ impl SessionProjection {
                     && merged.lifecycle == "alive"
                     && merged.attention.as_deref() == Some("capped");
                 let detected_reset_hint = observation.as_ref().and_then(|o| o.reset_hint.clone());
-                if !preserve_debug_hint || detected_reset_hint.is_some() {
+                let session_only = observation.as_ref().is_some_and(|o| o.session_only_latch);
+                if session_only {
+                    session_only_caps.insert(id.clone());
+                }
+                let retain_own_hint = capacity.session_only_latch
+                    && session_only
+                    && observation
+                        .as_ref()
+                        .is_some_and(|o| o.origin_update.is_none());
+                if detected_reset_hint.is_some() || !(preserve_debug_hint || retain_own_hint) {
                     merged.usage_limit_reset_hint = detected_reset_hint;
                 }
                 merged.capacity_check_pending = capacity.rendered_check_pending();
@@ -1853,6 +1943,9 @@ impl SessionProjection {
         let mut harness_reset_hint: HashMap<String, String> = HashMap::new();
         let mut provider_checking: HashSet<String> = HashSet::new();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -1868,7 +1961,9 @@ impl SessionProjection {
             }
         }
         for info in &mut infos {
-            if info.memory_state != crate::session_types::MemoryState::Live {
+            if info.memory_state != crate::session_types::MemoryState::Live
+                || session_only_caps.contains(&info.id)
+            {
                 continue;
             }
             if let Some(hid) = &info.harness_id {
@@ -1914,6 +2009,7 @@ impl SessionProjection {
                         .map(|observation| observation.at_usage_limit)
                         .or_else(|| own_capped.get(&info.id).copied().flatten())
                         .unwrap_or(false),
+                    session_only_latch: session_only_caps.contains(&info.id),
                     reset_hint: None,
                     latch_match: None,
                     origin_update: scoped_observation.and_then(|o| o.origin_update),
@@ -1983,6 +2079,9 @@ impl SessionProjection {
         harness_reset_hint.clear();
         provider_checking.clear();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -2026,6 +2125,7 @@ impl SessionProjection {
 fn read_remembered_sessions(
     store: &metadata::MetadataStore,
     cache: &mut HashMap<String, CachedSessionFile>,
+    mut prepared: Option<&mut cold_decode::PreparedHistory>,
 ) -> io::Result<Vec<metadata::SessionMetadata>> {
     let entries = match std::fs::read_dir(store.sessions_dir()) {
         Ok(entries) => entries,
@@ -2070,7 +2170,11 @@ fn read_remembered_sessions(
         }
         #[cfg(test)]
         REMEMBERED_SESSION_DISK_READS.with(|count| count.set(count.get() + 1));
-        let record = store.try_read_revisioned_session(id)?.ok_or_else(|| {
+        let current = match prepared.as_deref_mut().and_then(|history| history.take(id)) {
+            Some(record) => store.try_read_revisioned_session_with_prepared(id, record),
+            None => store.try_read_revisioned_session(id),
+        };
+        let record = current?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "listed session record disappeared")
         })?;
         if let (Some(before), Ok(after)) = (stat_before, std::fs::symlink_metadata(&path)) {
@@ -2282,6 +2386,341 @@ mod tests {
             },
         );
         (dir, state, receiver)
+    }
+
+    #[cfg(unix)]
+    fn cold_record(state: &AppState, root: &std::path::Path) -> std::path::PathBuf {
+        use std::time::{Duration, SystemTime};
+
+        let mut workspace = state.workspace.lock().unwrap();
+        let ws = workspace.as_mut().unwrap();
+        ws.lease = Some(Arc::new(
+            crate::workspace_runtime::WorkspaceLease::acquire(&ws.metadata.root_path()).unwrap(),
+        ));
+        let meta = test_session_metadata(
+            "cold-record",
+            "Before",
+            root.to_str().unwrap(),
+            "ended",
+            "2026-11-30T10:00:00Z",
+            "2026-11-30T10:00:00Z",
+        );
+        ws.metadata.write_session(&meta);
+        let path = ws.metadata.sessions_dir().join("cold-record.json");
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)),
+            )
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_uses_current_bytes_after_same_length_and_mtime_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let snapshot = SessionProjection::new(state)
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    let before = std::fs::read_to_string(&path).unwrap();
+                    let after = before.replacen("\"Before\"", "\"Latest\"", 1);
+                    assert_ne!(before, after);
+                    assert_eq!(before.len(), after.len());
+                    std::fs::write(&path, after).unwrap();
+                    std::fs::File::open(&path)
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        assert_eq!(snapshot.infos[0].label, "Latest");
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_uses_exact_match_and_skips_warm_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_record(&state, dir.path());
+        let projection = SessionProjection::new(state);
+        let first = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 1),
+            )
+            .unwrap();
+        let warm = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 0),
+            )
+            .unwrap();
+        assert_eq!(super::cold_decode::testing::take_reuses(), 1);
+        assert_eq!(warm.infos[0].label, first.infos[0].label);
+        assert_eq!(warm.infos[0].provenance, first.infos[0].provenance);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_does_not_credit_a_reopened_reader_with_the_same_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_record(&state, dir.path());
+        let projection = SessionProjection::new(state.clone());
+        let snapshot = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    let mut workspace = state.workspace.lock().unwrap();
+                    let ws = workspace.as_mut().unwrap();
+                    let reader = ws.metadata.session_reader();
+                    ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                    assert!(!Arc::ptr_eq(&reader, &ws.metadata.session_reader()));
+                },
+            )
+            .unwrap();
+        assert_eq!(snapshot.infos[0].label, "Before");
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_preserves_deletion_and_strict_read_error() {
+        for corrupt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(dir.path());
+            let path = cold_record(&state, dir.path());
+            let result = SessionProjection::new(state).prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    if corrupt {
+                        std::fs::write(&path, b"{").unwrap();
+                    } else {
+                        std::fs::remove_file(&path).unwrap();
+                    }
+                },
+            );
+            if corrupt {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap().infos.is_empty());
+            }
+            assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_leaves_new_live_runtime_authoritative() {
+        let (dir, state, _commands) = input_fixture();
+        cold_record(&state, dir.path());
+        let identity = state.sessions.lock().unwrap()["lag-test"]
+            .runtime
+            .identity();
+        let result = SessionProjection::new(state.clone())
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    {
+                        let mut sessions = state.sessions.lock().unwrap();
+                        let mut handle = sessions.remove("lag-test").unwrap();
+                        handle.info.id = "cold-record".into();
+                        sessions.insert("cold-record".into(), handle);
+                    }
+                    let workspace = state.workspace.lock().unwrap();
+                    let store = &workspace.as_ref().unwrap().metadata;
+                    let mut current = store
+                        .try_read_revisioned_session("cold-record")
+                        .unwrap()
+                        .unwrap()
+                        .metadata;
+                    current.status = "running".into();
+                    current.lifecycle_phase = "active".into();
+                    current.lifecycle = "alive".into();
+                    current.connectivity = "live".into();
+                    current.terminal_outcome = None;
+                    store.write_session(&current);
+                },
+            )
+            .unwrap();
+        assert_eq!(result.infos.len(), 1);
+        assert_eq!(result.infos[0].memory_state, MemoryState::Live);
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+        assert_eq!(
+            result.locations["cold-record"]
+                .as_ref()
+                .unwrap()
+                .runtime
+                .as_ref(),
+            Some(&identity)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_hydrates_exact_bytes_with_authoritative_mtime() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        let new_modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let result = SessionProjection::new(state)
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    std::fs::File::open(&path)
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(new_modified))
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        assert_eq!(super::cold_decode::testing::take_reuses(), 1);
+        assert_eq!(
+            result.infos[0].provenance.work_metadata_updated_at,
+            Some(chrono::DateTime::<chrono::Utc>::from(new_modified).to_rfc3339())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_skips_unleased_store_and_preserves_established_directory_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+        let projection = SessionProjection::new(state);
+        let result = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 0),
+            )
+            .unwrap();
+        assert_eq!(result.infos[0].label, "Before");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(projection.stream_projection(false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_preparation_busy_fallback_preserves_input_and_new_workspace_refresh() {
+        let (dir, state, mut commands) = input_fixture();
+        cold_record(&state, dir.path());
+        let old_lease = {
+            let workspace = state.workspace.lock().unwrap();
+            Arc::downgrade(workspace.as_ref().unwrap().lease.as_ref().unwrap())
+        };
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, paused) = std::sync::mpsc::channel();
+        let old_state = state.clone();
+        let original = tokio::task::spawn_blocking(move || {
+            SessionProjection::new(old_state).prepare_projection_using(
+                |_, _| Default::default(),
+                false,
+                true,
+                || {
+                    entered.send(()).unwrap();
+                    let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
+                },
+                |prepared| assert_eq!(prepared, 1),
+            )
+        });
+        let limit = std::time::Duration::from_secs(4);
+        tokio::time::timeout(limit, ready).await.unwrap().unwrap();
+
+        let input_state = state.clone();
+        let input = tokio::spawn(async move {
+            crate::runtime::terminal_runtime::submit_approved_input(
+                &input_state,
+                "lag-test",
+                "x".into(),
+            )
+            .await
+        });
+        let crate::runtime::session_runtime::RuntimeCommand::Input {
+            data,
+            accepted: Some(ack),
+            ..
+        } = tokio::time::timeout(limit, commands.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("accepted input command")
+        };
+        assert_eq!(data, "x");
+        ack.send(Ok(())).unwrap();
+        assert!(tokio::time::timeout(limit, input)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+
+        assert!(state.sessions.lock().unwrap()["lag-test"]
+            .capacity
+            .control_revision()
+            .is_some_and(|revision| revision > 0));
+        {
+            let _fence = state.projection_lock.lock().unwrap();
+            crate::test_support::swap_workspace(&state, dir.path());
+        }
+        assert!(
+            old_lease.upgrade().is_none(),
+            "optional read must release its lease"
+        );
+        let path = cold_record(&state, dir.path());
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let after = before.replacen("\"Before\"", "\"Latest\"", 1);
+        assert_ne!(before, after);
+        std::fs::write(&path, after).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(stamp))
+            .unwrap();
+        let new_state = state.clone();
+        let fallback = tokio::task::spawn_blocking(move || {
+            SessionProjection::new(new_state).prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 0),
+            )
+        });
+        let current = tokio::time::timeout(limit, fallback)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(current
+            .infos
+            .iter()
+            .any(|info| info.id == "cold-record" && info.label == "Latest"));
+        release.send(()).unwrap();
+        assert!(matches!(
+            original.await.unwrap(),
+            Err(super::ProjectionError::WorkspaceChanged(_))
+        ));
     }
 
     #[tokio::test]
@@ -2695,6 +3134,203 @@ mod tests {
                 "hook_clear={hook_clear}"
             );
         }
+    }
+
+    #[test]
+    fn opencode_free_message_cap_stays_local_through_projection_and_recheck() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.model_provider_id = Some("opencode-go".into());
+        peer.attention = Some("working".into());
+        let banner = "You've used today's free messages. They reset at 21:00.";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let projection = SessionProjection::new(state.clone());
+        let assert_local = || {
+            let infos = projection.list().unwrap();
+            let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+            let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+            assert_eq!(source.at_usage_limit, Some(true));
+            assert_eq!(source.attention.as_deref(), Some("capped"));
+            assert_eq!(source.usage_limit_inherited, None);
+            assert_eq!(
+                source.usage_limit_reset_hint.as_deref(),
+                Some("They reset at 21:00")
+            );
+            assert_eq!(peer.at_usage_limit, Some(false));
+            assert_eq!(peer.attention.as_deref(), Some("working"));
+            assert_eq!(peer.usage_limit_inherited, None);
+            assert_eq!(peer.usage_limit_reset_hint, None);
+            let providers = state.providers.get_providers_response();
+            let opencode = providers
+                .providers
+                .iter()
+                .find(|provider| provider.id == "opencode")
+                .unwrap();
+            assert_ne!(opencode.effective_state, "capped");
+            assert_eq!(opencode.runtime.reset_hint, None);
+        };
+        assert_local();
+        // Losing the retained PTY row does not turn the existing latch into a harness cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer = crate::peon::RingBuffer::new(200);
+        }
+        assert_local();
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push("ordinary new output".into());
+            source.capacity.record_output(1, 19);
+        }
+        let recovered = projection.list().unwrap();
+        let source = recovered.iter().find(|info| info.id == "lag-test").unwrap();
+        assert_eq!(source.at_usage_limit, Some(false));
+        assert_eq!(source.usage_limit_reset_hint, None);
+
+        let go_banner = "OpenCode Go weekly usage limit reached";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+        }
+        assert_local();
+        // An ordinary scan must not widen the existing cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        assert_local();
+
+        // A new turn provides independent, current harness-wide evidence.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        let infos = projection.list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.usage_limit_reset_hint, None);
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
+    fn fresh_mixed_opencode_caps_still_project_go_to_peers_and_provider() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.attention = Some("working".into());
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            let go = "│ OpenCode Go weekly usage limit reached";
+            let free = "│ You've used today's free messages. They reset at 21:00.";
+            source.output_buffer.push(go.into());
+            source.output_buffer.push(free.into());
+            source
+                .capacity
+                .record_output(2, (go.len() + free.len()) as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let infos = SessionProjection::new(state.clone()).list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.at_usage_limit, Some(true));
+        assert_eq!(
+            source.usage_limit_evidence.as_ref().unwrap().pattern,
+            "OpenCode Go weekly usage limit reached"
+        );
+        assert!(
+            !state.sessions.lock().unwrap()["lag-test"]
+                .capacity
+                .session_only_latch
+        );
+        assert_eq!(peer.at_usage_limit, Some(true));
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
     }
 
     #[test]
@@ -3445,6 +4081,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let mode = std::env::var("ORKWORKS_COLD_BENCH").ok();
+        #[cfg(unix)]
+        if mode.is_some() {
+            let mut workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_mut().unwrap();
+            workspace.lease = Some(Arc::new(
+                crate::workspace_runtime::WorkspaceLease::acquire(&workspace.metadata.root_path())
+                    .unwrap(),
+            ));
+        }
         {
             let workspace = state.workspace.lock().unwrap();
             let metadata = &workspace.as_ref().unwrap().metadata;
@@ -3463,36 +4109,76 @@ mod tests {
                         .unwrap(),
                 );
                 metadata.write_session(&meta);
+                if mode.is_some() {
+                    std::fs::File::open(metadata.sessions_dir().join(format!("{}.json", meta.id)))
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(
+                            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                        ))
+                        .unwrap();
+                }
             }
         }
-        let done = Arc::new(AtomicBool::new(false));
-        let observe_state = state.clone();
-        let observe_done = done.clone();
-        let observer = std::thread::spawn(move || {
-            let mut maximum = std::time::Duration::ZERO;
-            let mut count = 0_u64;
-            while !observe_done.load(Ordering::Acquire) {
-                let start = std::time::Instant::now();
-                let guard = observe_state.projection_lock.lock().unwrap();
-                maximum = maximum.max(start.elapsed());
-                drop(guard);
-                count += 1;
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            (count, maximum)
-        });
         for pass in 0..3 {
+            let done = Arc::new(AtomicBool::new(false));
+            let observe_state = state.clone();
+            let observe_done = done.clone();
+            let (ready, started) = std::sync::mpsc::sync_channel(0);
+            let observer = std::thread::spawn(move || {
+                let mut maximum = std::time::Duration::ZERO;
+                let mut count = 0_u64;
+                ready.send(()).unwrap();
+                while !observe_done.load(Ordering::Acquire) {
+                    let start = std::time::Instant::now();
+                    let guard = observe_state.projection_lock.lock().unwrap();
+                    maximum = maximum.max(start.elapsed());
+                    drop(guard);
+                    count += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                (count, maximum)
+            });
+            started.recv().unwrap();
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
             let start = std::time::Instant::now();
-            let rows = SessionProjection::new(state.clone()).list().unwrap();
-            assert_eq!(rows.len(), 800);
-            eprintln!(
-                "800-row bound-worktree refresh pass {pass}: {:?}",
-                start.elapsed()
-            );
+            let projection = SessionProjection::new(state.clone());
+            let mut candidates = 0;
+            let outcome = if let Some(mode) = mode.as_deref() {
+                projection
+                    .prepare_projection_using(
+                        |cache, inputs| cache.analyze(inputs),
+                        mode.starts_with("full"),
+                        mode.ends_with("prepared"),
+                        || {},
+                        |n| candidates = n,
+                    )
+                    .map(|projection| projection.infos)
+            } else {
+                projection.list()
+            };
+            let elapsed = start.elapsed();
+            done.store(true, Ordering::Release);
+            let (count, maximum) = observer.join().unwrap();
+            assert_eq!(outcome.unwrap().len(), 800);
+            if let Some(mode) = mode.as_deref() {
+                #[cfg(unix)]
+                {
+                    let hold = super::COLD_BENCH_INITIAL_HOLD.with(|time| time.get());
+                    let reuses = super::cold_decode::testing::take_reuses();
+                    let authoritative_reads =
+                        super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get());
+                    let fallback_decodes = authoritative_reads - reuses;
+                    let (extra_reads, raw_bytes, retained_bytes) =
+                        super::cold_decode::testing::take_reads();
+                    assert!(count > 0);
+                    eprintln!("COLD_DECODE_BENCH mode={mode} pass={pass} candidates={candidates} reuses={reuses} extra_reads={extra_reads} raw_bytes={raw_bytes} retained_bytes={retained_bytes} authoritative_reads={authoritative_reads} fallback_decodes={fallback_decodes} initial_hold_us={} total_us={} observer_count={count} observer_wait_us={}", hold.as_micros(), elapsed.as_micros(), maximum.as_micros());
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+            }
+            eprintln!("800-row bound-worktree refresh pass {pass}: {elapsed:?}");
+            eprintln!("input-fence observer pass {pass}: {count} acquisitions, maximum observed wait {maximum:?}");
         }
-        done.store(true, Ordering::Release);
-        let (count, maximum) = observer.join().unwrap();
-        eprintln!("input-fence observer: {count} acquisitions, maximum observed wait {maximum:?}");
     }
 
     #[test]
@@ -3529,6 +4215,48 @@ mod tests {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(5),
             "manual real-history projection must complete within five seconds"
+        );
+    }
+
+    #[test]
+    fn enriched_projection_batches_cwd_probes_per_validation_pass() {
+        use crate::procfs::CWD_PROBE_COUNTS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _repo = warning_repo(dir.path());
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut pids = state.session_pids.lock().unwrap();
+            for index in 0..8 {
+                let id = format!("process-cwd-{index}");
+                let mut metadata = test_session_metadata(
+                    &id,
+                    &id,
+                    cwd,
+                    "ended",
+                    "2026-11-19T10:00:00Z",
+                    "2026-11-19T10:00:00Z",
+                );
+                metadata.cwd = cwd.to_owned();
+                store.write_session(&metadata);
+                // Unavailable PIDs exercise the probe and the launch-directory fallback.
+                pids.insert(id, u32::MAX - index);
+            }
+        }
+
+        CWD_PROBE_COUNTS.with(|counts| counts.set((0, 0)));
+        let projection = SessionProjection::new(state)
+            .stream_projection(true)
+            .unwrap();
+        assert_eq!(projection.infos.len(), 8);
+        assert!(projection.infos.iter().all(|session| session.cwd == cwd));
+        assert_eq!(
+            CWD_PROBE_COUNTS.with(|counts| counts.replace((0, 0))),
+            (3, 1),
+            "initial, enrichment and final lookups use distinct batches; document publication rechecks its session"
         );
     }
 

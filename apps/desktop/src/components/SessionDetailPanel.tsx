@@ -9,6 +9,7 @@ import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import type { HarnessConfig } from "../harnessTypes";
 import { nativeVoicePresentation } from "../nativeVoicePresentation";
 import { sessionCodingTool, sessionProviderContext } from "../sessionProviderContext";
+import { startAbortablePolling, type AbortablePoller } from "../sessionPolling";
 import { sessionAttentionStatus } from "../sessionSort";
 import {
   attentionAccessibleLabel,
@@ -34,6 +35,7 @@ import SourceBadge from "./SourceBadge";
 import StatusIndicator from "./StatusIndicator";
 import ResumeChooser from "./ResumeChooser";
 import SessionTitleEditor from "./SessionTitleEditor";
+import SessionAttentionOverrideControl from "./SessionAttentionOverrideControl";
 import BranchDocumentSteps from "./BranchDocumentSteps";
 import type { PlanDocumentKind } from "../api";
 
@@ -65,8 +67,11 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
   const [reviewingSessionId, setReviewingSessionId] = useState<string | null>(null);
-  const [summaryLog, setSummaryLog] = useState<SummaryLogEntry[]>([]);
-  const [summaryLogSessionId, setSummaryLogSessionId] = useState<string | null>(null);
+  const [{ entries: summaryLog, status: summaryLogStatus, sessionId: summaryLogSessionId }, setSummaryLog] = useState<{
+    entries: SummaryLogEntry[];
+    status: "loading" | "ready" | "unavailable";
+    sessionId: string | null;
+  }>({ entries: [], status: "loading", sessionId: null });
   const [workflowObservations, setWorkflowObservations] = useState<WorkflowObservationEntry[]>([]);
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
@@ -101,50 +106,89 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   // switch never paints the previous session's task history under the new
   // one's header while the fetch below is still in flight.
   if (active && active.id !== summaryLogSessionId) {
-    setSummaryLogSessionId(active.id);
-    setSummaryLog([]);
+    setSummaryLog({ entries: [], status: "loading", sessionId: active.id });
   }
   if (active && active.id !== workflowObservationsSessionId) {
     setWorkflowObservationsSessionId(active.id);
     setWorkflowObservations([]);
   }
 
+  const summaryLogPollerRef = useRef<AbortablePoller | null>(null);
+  const workflowObservationsPollerRef = useRef<AbortablePoller | null>(null);
+  const lastTriggeredActivityRef = useRef<{ id: string; lastActivityAt?: string } | null>(null);
+
   useEffect(() => {
     if (!active) return;
     let current = true;
-    const loadSummaryLog = () => {
-      void window.orkworks.getBackendUrl()
-        .then((baseUrl) => getSummaryLog(baseUrl, active.id))
-        .then((entries) => { if (current) setSummaryLog(entries); })
-        .catch(() => { if (current) setSummaryLog([]); });
-    };
-    loadSummaryLog();
-    const summaryLogTimer = window.setInterval(loadSummaryLog, 5000);
+    const sessionId = active.id;
+    const poller = startAbortablePolling(async (signal) => {
+      const markUnavailable = () => {
+        if (!current) return;
+        setSummaryLog(previous => previous.sessionId === sessionId
+          ? { ...previous, status: "unavailable" }
+          : previous);
+      };
+      // Stopping the poller after cleanup also aborts, but current is already false.
+      signal.addEventListener("abort", markUnavailable, { once: true });
+      try {
+        const baseUrl = await window.orkworks.getBackendUrl();
+        if (!current || signal.aborted) return;
+        const entries = await getSummaryLog(baseUrl, sessionId, { signal });
+        if (current && !signal.aborted) {
+          setSummaryLog(previous => previous.sessionId === sessionId
+            ? { entries, status: "ready", sessionId }
+            : previous);
+        }
+      } catch {
+        if (!signal.aborted) markUnavailable();
+      } finally {
+        signal.removeEventListener("abort", markUnavailable);
+      }
+    }, 5_000, 10_000);
+    summaryLogPollerRef.current = poller;
     return () => {
       current = false;
-      window.clearInterval(summaryLogTimer);
+      poller.stop();
+      if (summaryLogPollerRef.current === poller) summaryLogPollerRef.current = null;
     };
-    // lastActivityAt advances for every summary-checkpoint source (Peon
-    // inference and agent-hook attention reports alike), unlike
-    // peonLastInference, which only advances for Peon's own inferences.
-  }, [active?.id, active?.lastActivityAt]);
+  }, [active?.id]);
 
   useEffect(() => {
     if (!active || !showDebugMetadata) return;
     let current = true;
-    const loadWorkflowObservations = () => {
-      void window.orkworks.getBackendUrl()
-        .then((baseUrl) => getSessionWorkflowObservations(baseUrl, active.id))
-        .then((observations) => { if (current) setWorkflowObservations(observations); })
-        .catch(() => { if (current) setWorkflowObservations([]); });
-    };
-    loadWorkflowObservations();
-    const workflowObservationsTimer = window.setInterval(loadWorkflowObservations, 5000);
+    const sessionId = active.id;
+    const poller = startAbortablePolling(async (signal) => {
+      try {
+        const baseUrl = await window.orkworks.getBackendUrl();
+        if (!current || signal.aborted) return;
+        const observations = await getSessionWorkflowObservations(baseUrl, sessionId, { signal });
+        if (current && !signal.aborted) setWorkflowObservations(observations);
+      } catch {
+        if (current && !signal.aborted) setWorkflowObservations([]);
+      }
+    }, 5_000, 10_000);
+    workflowObservationsPollerRef.current = poller;
     return () => {
       current = false;
-      window.clearInterval(workflowObservationsTimer);
+      poller.stop();
+      if (workflowObservationsPollerRef.current === poller) workflowObservationsPollerRef.current = null;
     };
-  }, [active?.id, active?.lastActivityAt, showDebugMetadata]);
+  }, [active?.id, showDebugMetadata]);
+
+  useEffect(() => {
+    if (!active) {
+      lastTriggeredActivityRef.current = null;
+      return;
+    }
+    const previous = lastTriggeredActivityRef.current;
+    lastTriggeredActivityRef.current = { id: active.id, lastActivityAt: active.lastActivityAt };
+    // The mount effects above already start an immediate fetch for the active session;
+    // only coalesce subsequent lastActivityAt advances onto the single-flight pollers.
+    if (previous?.id === active.id && previous.lastActivityAt !== active.lastActivityAt) {
+      summaryLogPollerRef.current?.trigger();
+      workflowObservationsPollerRef.current?.trigger();
+    }
+  }, [active?.id, active?.lastActivityAt]);
 
   if (!active) {
     return <EmptyState message="Select an agent session to see details." />;
@@ -152,8 +196,13 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
 
   const attn = sessionAttentionStatus(active);
   const tone = attentionTone(attn);
-  const sourceTag = active.attentionSource ?? active.metadataSource;
-  const sourceConfidence = active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence;
+  const suppressUserCappedSource = attn === "capped" && active.attentionSource === "user";
+  const sourceTag = suppressUserCappedSource
+    ? undefined
+    : (active.attentionSource ?? active.metadataSource);
+  const sourceConfidence = suppressUserCappedSource
+    ? undefined
+    : (active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence);
   const providerContext = sessionProviderContext(active);
   const voice = nativeVoicePresentation(sessionCodingTool(active), harnesses);
   const folder = active.cwd.split("/").pop() || active.cwd;
@@ -486,7 +535,18 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
               )}
           </div>
         )}
-        {workspaceIdentity && <SessionTitleEditor key={active.id} sessionId={active.id} title={active.label} workspaceIdentity={workspaceIdentity} onUpdated={onTitleUpdated} />}
+        {workspaceIdentity && isSessionAlive(active) && (
+          <SessionAttentionOverrideControl
+            key={`status-override:${active.id}`}
+            sessionId={active.id}
+            workspaceIdentity={workspaceIdentity}
+            attention={active.attention}
+            observedStatus={active.observedStatus}
+            attentionSource={active.attentionSource}
+            onUpdated={onTitleUpdated}
+          />
+        )}
+        {workspaceIdentity && <SessionTitleEditor key={`title:${active.id}`} sessionId={active.id} title={active.label} workspaceIdentity={workspaceIdentity} onUpdated={onTitleUpdated} />}
         <div className="detail-facts-grid">
           <DetailField className="detail-fact" label="Directory" valueTitle={active.cwd}>
             {folder}
@@ -678,7 +738,15 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       {showingActivity && (
         <div className="detail-task-history">
           <h3 className="detail-task-history-title">Activity</h3>
-          {summaryLog.length === 0 && <p className="detail-muted">No activity checkpoints available.</p>}
+          {summaryLogStatus === "loading" && <p className="detail-muted">Loading activity checkpoints…</p>}
+          {summaryLogStatus === "ready" && summaryLog.length === 0 && (
+            <p className="detail-muted">No activity checkpoints available.</p>
+          )}
+          {summaryLogStatus === "unavailable" && (
+            <p className="detail-muted" role="status">
+              {summaryLog.length > 0 ? "Could not refresh activity checkpoints." : "Could not load activity checkpoints."}
+            </p>
+          )}
           <ul className="detail-task-history-list">
             {summaryLog.map((entry, i) => (
               <li key={i} className="detail-task-history-item">

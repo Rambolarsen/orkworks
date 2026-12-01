@@ -35,11 +35,28 @@ pub fn run_scan_worker() -> bool {
 }
 
 fn emit_scan(cwd: &Path) {
+    #[cfg(test)]
+    let trace_start = std::env::var_os("ORKWORKS_GIT_SCAN_TRACE").map(|_| {
+        let start = std::time::Instant::now();
+        eprintln!(
+            "FIFO worker: emit_scan entered; pid={}; cwd={}",
+            std::process::id(),
+            cwd.display()
+        );
+        start
+    });
     // The prefix also separates the result from the Rust test harness's output.
     println!(
         "\n{SCAN_PREFIX}{}",
         serde_json::to_string(&detect_in_process(cwd)).unwrap()
     );
+    #[cfg(test)]
+    if let Some(start) = trace_start {
+        eprintln!(
+            "FIFO worker: emit_scan completed after {:?}",
+            start.elapsed()
+        );
+    }
 }
 
 /// A process deadline can terminate a blocked libgit2 read; a thread timeout cannot.
@@ -68,12 +85,32 @@ fn scan(cwd: &Path) -> Result<GitContext, &'static str> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    #[cfg(test)]
+    let trace_scan = std::env::var_os("ORKWORKS_GIT_SCAN_TRACE").is_some();
+    #[cfg(test)]
+    let spawn_start = Instant::now();
+    #[cfg(test)]
+    let worker_stderr = if trace_scan {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    };
+    #[cfg(not(test))]
+    let worker_stderr = Stdio::null();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(worker_stderr)
         .spawn()
         .map_err(|_| "could not start scanner.")?;
+    #[cfg(test)]
+    if trace_scan {
+        eprintln!(
+            "FIFO scan: worker spawned pid={} in {:?}",
+            child.id(),
+            spawn_start.elapsed()
+        );
+    }
     // Always terminate and reap our own worker on timeout, I/O failure or unwinding.
     struct Worker(std::process::Child);
     impl Drop for Worker {
@@ -87,12 +124,26 @@ fn scan(cwd: &Path) -> Result<GitContext, &'static str> {
     let start = Instant::now();
     loop {
         if let Some(status) = worker.0.try_wait().map_err(|_| "scanner failed.")? {
+            #[cfg(test)]
+            if trace_scan {
+                eprintln!(
+                    "FIFO scan: worker outcome=exited({status}) after {:?}",
+                    start.elapsed()
+                );
+            }
             if !status.success() {
                 return Err("scanner failed.");
             }
             break;
         }
         if start.elapsed() >= SCAN_TIMEOUT {
+            #[cfg(test)]
+            if trace_scan {
+                eprintln!(
+                    "FIFO scan: worker outcome=timed_out(5s production SCAN_TIMEOUT) after {:?}",
+                    start.elapsed()
+                );
+            }
             return Err("scan timed out; retry later.");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -269,6 +320,9 @@ mod tests {
                 "FIFO parent: setup finished after {:?}",
                 setup_start.elapsed()
             );
+            let log_dir = tempfile::tempdir().unwrap();
+            let child_stderr_path = log_dir.path().join("fifo-child.stderr");
+            let child_stderr = std::fs::File::create(&child_stderr_path).unwrap();
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -276,24 +330,52 @@ mod tests {
                     "--nocapture",
                 ])
                 .env(CHILD, control)
+                .env("ORKWORKS_GIT_SCAN_TRACE", "1")
                 .current_dir(dir.path())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::from(child_stderr))
                 .spawn()
                 .unwrap();
             let start = std::time::Instant::now();
             let deadline = start + std::time::Duration::from_secs(7);
             loop {
                 if let Some(status) = child.try_wait().unwrap() {
-                    assert!(status.success(), "control: {control}");
+                    let diagnostics =
+                        std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
+                    assert!(
+                        status.success(),
+                        "{control}: FIFO child exited with {status} after {:?}; child/worker diagnostics:\n{}",
+                        start.elapsed(),
+                        diagnostics.trim()
+                    );
+                    assert!(
+                        diagnostics.contains("FIFO worker: emit_scan entered"),
+                        "{control}: missing worker startup diagnostic:\n{}",
+                        diagnostics.trim()
+                    );
+                    assert!(
+                        diagnostics.contains(
+                            "FIFO scan: worker outcome=timed_out(5s production SCAN_TIMEOUT)"
+                        ),
+                        "{control}: missing 5s production SCAN_TIMEOUT diagnostic:\n{}",
+                        diagnostics.trim()
+                    );
+                    assert!(
+                        diagnostics.contains("FIFO scan: worker outcome=exited("),
+                        "{control}: missing recovery worker exit diagnostic:\n{}",
+                        diagnostics.trim()
+                    );
                     break;
                 }
                 if std::time::Instant::now() > deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let diagnostics =
+                        std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
                     panic!(
-                        "{control}: FIFO fixture parent deadline exceeded after {:?}; see child stage diagnostics",
-                        start.elapsed()
+                        "{control}: 7s FIFO fixture parent watchdog exceeded after {:?} (distinct from 5s production SCAN_TIMEOUT); child/worker diagnostics:\n{}",
+                        start.elapsed(),
+                        diagnostics.trim()
                     );
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));

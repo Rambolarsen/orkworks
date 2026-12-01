@@ -1,3 +1,5 @@
+import type { ResolvedTheme } from "./appSettingsTypes.ts";
+
 /**
  * DEC private-mode-off sequences for the mouse-tracking variants a terminal
  * program can enable (X10 1000, button-event 1002, any-event 1003, UTF-8 1005,
@@ -10,7 +12,7 @@ export const MOUSE_TRACKING_RESET_SEQUENCE =
   "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l";
 
 export type TerminalControlMessage =
-  | { type: "replay-start"; cursor: number }
+  | { type: "replay-start"; cursor: number; terminalColorMode?: ResolvedTheme }
   | { type: "replay-end"; cursor: number }
   | { type: "terminal-output-gap"; fromCursor: number; toCursor: number; checkpoint: number[] }
   | { type: "ended"; status: string }
@@ -24,7 +26,13 @@ export function parseTerminalControlMessage(
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
     switch (value.type) {
-      case "replay-start":
+      case "replay-start": {
+        if (typeof value.cursor !== "number") return null;
+        const { terminalColorMode } = value;
+        return terminalColorMode === "light" || terminalColorMode === "dark"
+          ? { type: value.type, cursor: value.cursor, terminalColorMode }
+          : { type: value.type, cursor: value.cursor };
+      }
       case "replay-end":
         if (typeof value.cursor === "number") {
           return { type: value.type, cursor: value.cursor };

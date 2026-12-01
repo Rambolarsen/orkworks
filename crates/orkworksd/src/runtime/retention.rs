@@ -270,7 +270,11 @@ pub(crate) async fn retention_cleanup_task(state: Arc<AppState>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
         retention_cleanup_once(&state, chrono::Utc::now()).await;
-        observation_spam_cleanup_once(state.clone(), chrono::Utc::now());
+        let obs_state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            observation_spam_cleanup_once(obs_state, chrono::Utc::now());
+        })
+        .await;
     }
 }
 
@@ -402,18 +406,18 @@ async fn retention_cleanup_once_with_close_wait(
     }
 
     // Stage 1A (Closed -> Archived) and Stage 1B (Active idle warning / candidate selection).
-    let (closed_worktree_candidates, active_close_candidates) = {
+    let stage1_state = Arc::clone(state);
+    let stage1_now_iso = now_iso.clone();
+    let stage1 = tokio::task::spawn_blocking(move || {
+        let state = &stage1_state;
+        let now_iso = stage1_now_iso;
+        let mut changed = false;
         let _projection = state.projection_lock.lock().unwrap();
         #[cfg(all(windows, target_arch = "x86_64"))]
         let _namespace;
         let ws_guard = state.workspace.lock().unwrap();
         let Some(ws) = ws_guard.as_ref() else {
-            drop(ws_guard);
-            drop(_projection);
-            if changed {
-                state.updates.sessions_changed();
-            }
-            return;
+            return None;
         };
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
@@ -424,12 +428,7 @@ async fn retention_cleanup_once_with_close_wait(
                 Ok(namespace) => namespace,
                 Err(error) => {
                     tracing::warn!(%error, "Retention metadata scan deferred");
-                    drop(ws_guard);
-                    drop(_projection);
-                    if changed {
-                        state.updates.sessions_changed();
-                    }
-                    return;
+                    return None;
                 }
             };
         }
@@ -596,8 +595,23 @@ async fn retention_cleanup_once_with_close_wait(
             }
         }
 
-        (closed_worktree_candidates, close_candidates)
+        Some((closed_worktree_candidates, close_candidates, changed))
+    })
+    .await;
+    let Some((closed_worktree_candidates, active_close_candidates, stage1_changed)) = (match stage1
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(%error, "retention: stage 1 blocking task failed");
+            None
+        }
+    }) else {
+        if changed {
+            state.updates.sessions_changed();
+        }
+        return;
     };
+    changed |= stage1_changed;
 
     // Execute Stage 1A managed-worktree archival off locks.
     for candidate in closed_worktree_candidates {
@@ -634,114 +648,151 @@ async fn retention_cleanup_once_with_close_wait(
             ));
             let delete_threshold =
                 chrono::Duration::days(i64::from(stage2_config.delete_archived_after_days));
-            let _projection = state.projection_lock.lock().unwrap();
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            let _namespace;
-            let ws_guard = state.workspace.lock().unwrap();
-            if let Some(ws) = ws_guard.as_ref() {
+            let stage2_state = Arc::clone(state);
+            let stage2_result = tokio::task::spawn_blocking(move || {
+                let state = &stage2_state;
+                let mut all_deleted: Vec<String> = Vec::new();
+                let mut stage2_delete_attempted = false;
+                let mut stage2_delete_error = false;
+                let mut changed = false;
+                let _projection = state.projection_lock.lock().unwrap();
                 #[cfg(all(windows, target_arch = "x86_64"))]
-                {
-                    _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
-                        &ws.metadata.root_path(),
-                        ws.lease.as_deref(),
-                    ) {
-                        Ok(namespace) => namespace,
-                        Err(error) => {
-                            tracing::warn!(%error, "Retention deletion scan deferred");
-                            drop(ws_guard);
-                            drop(_projection);
-                            drop(stage2_config);
-                            if let Some(token) = stage2_token.take() {
-                                token.abort_before_effect();
+                let _namespace;
+                let ws_guard = state.workspace.lock().unwrap();
+                if let Some(ws) = ws_guard.as_ref() {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    {
+                        _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
+                            &ws.metadata.root_path(),
+                            ws.lease.as_deref(),
+                        ) {
+                            Ok(namespace) => namespace,
+                            Err(error) => {
+                                tracing::warn!(%error, "Retention deletion scan deferred");
+                                return None;
                             }
-                            if changed {
-                                state.updates.sessions_changed();
-                            }
-                            return;
+                        };
+                    }
+                    let all_sessions = ws.metadata.read_all_sessions();
+                    let mut sessions = state.sessions.lock().unwrap();
+                    for meta in &all_sessions {
+                        if ws.metadata.organization.pending(&meta.id) {
+                            continue;
                         }
-                    };
-                }
-                let all_sessions = ws.metadata.read_all_sessions();
-                let mut sessions = state.sessions.lock().unwrap();
-                for meta in &all_sessions {
-                    if ws.metadata.organization.pending(&meta.id) {
-                        continue;
-                    }
-                    let Some((_, details)) = closed_session_matches(
-                        state,
-                        ws,
-                        &meta.id,
-                        sessions.get(&meta.id),
-                        &meta.created_at,
-                        crate::session_archive::SessionState::Archived,
-                    ) else {
-                        continue;
-                    };
-                    if details.protects_from_auto_delete() {
-                        continue;
-                    }
-                    let Some(archived_at) =
-                        details.archived_at.as_deref().and_then(parse_utc_rfc3339)
-                    else {
-                        continue;
-                    };
-                    if now.signed_duration_since(archived_at) < delete_threshold {
-                        continue;
-                    }
+                        let Some((_, details)) = closed_session_matches(
+                            state,
+                            ws,
+                            &meta.id,
+                            sessions.get(&meta.id),
+                            &meta.created_at,
+                            crate::session_archive::SessionState::Archived,
+                        ) else {
+                            continue;
+                        };
+                        if details.protects_from_auto_delete() {
+                            continue;
+                        }
+                        let Some(archived_at) =
+                            details.archived_at.as_deref().and_then(parse_utc_rfc3339)
+                        else {
+                            continue;
+                        };
+                        if now.signed_duration_since(archived_at) < delete_threshold {
+                            continue;
+                        }
 
-                    let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
-                        continue;
-                    };
-                    let Some((fresh_meta, fresh_details)) = closed_session_matches(
-                        state,
-                        ws,
-                        &meta.id,
-                        sessions.get(&meta.id),
-                        &meta.created_at,
-                        crate::session_archive::SessionState::Archived,
-                    ) else {
-                        continue;
-                    };
-                    if fresh_details.protects_from_auto_delete() {
-                        continue;
-                    }
-                    let Some(fresh_archived_at) = fresh_details
-                        .archived_at
-                        .as_deref()
-                        .and_then(parse_utc_rfc3339)
-                    else {
-                        continue;
-                    };
-                    if now.signed_duration_since(fresh_archived_at) < delete_threshold {
-                        continue;
-                    }
+                        let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
+                            continue;
+                        };
+                        let Some((fresh_meta, fresh_details)) = closed_session_matches(
+                            state,
+                            ws,
+                            &meta.id,
+                            sessions.get(&meta.id),
+                            &meta.created_at,
+                            crate::session_archive::SessionState::Archived,
+                        ) else {
+                            continue;
+                        };
+                        if fresh_details.protects_from_auto_delete() {
+                            continue;
+                        }
+                        let Some(fresh_archived_at) = fresh_details
+                            .archived_at
+                            .as_deref()
+                            .and_then(parse_utc_rfc3339)
+                        else {
+                            continue;
+                        };
+                        if now.signed_duration_since(fresh_archived_at) < delete_threshold {
+                            continue;
+                        }
 
-                    tracing::info!(
-                        session_id = %fresh_meta.id,
-                        "retention: deleting expired archived session"
-                    );
-                    stage2_delete_attempted = true;
-                    if let Err(error) = delete_session_evidence(ws, &fresh_meta.id, |session_id| {
-                        ws.recommendation_store
-                            .delete_referencing_session(session_id)
-                            .map_err(|error| error.to_string())
-                    }) {
-                        stage2_delete_error = true;
-                        tracing::error!(
+                        tracing::info!(
                             session_id = %fresh_meta.id,
-                            %error,
-                            "retention: failed to delete expired archived session"
+                            "retention: deleting expired archived session"
                         );
-                        if error.record_removed {
-                            sessions.remove(&fresh_meta.id);
-                            all_deleted.push(fresh_meta.id);
-                            changed = true;
+                        stage2_delete_attempted = true;
+                        if let Err(error) =
+                            delete_session_evidence(ws, &fresh_meta.id, |session_id| {
+                                ws.recommendation_store
+                                    .delete_referencing_session(session_id)
+                                    .map_err(|error| error.to_string())
+                            })
+                        {
+                            stage2_delete_error = true;
+                            tracing::error!(
+                                session_id = %fresh_meta.id,
+                                %error,
+                                "retention: failed to delete expired archived session"
+                            );
+                            if error.record_removed {
+                                sessions.remove(&fresh_meta.id);
+                                all_deleted.push(fresh_meta.id);
+                                changed = true;
+                            }
+                            continue;
                         }
-                        continue;
+                        sessions.remove(&fresh_meta.id);
+                        all_deleted.push(fresh_meta.id);
+                        changed = true;
                     }
-                    sessions.remove(&fresh_meta.id);
-                    all_deleted.push(fresh_meta.id);
-                    changed = true;
+                }
+                Some((
+                    all_deleted,
+                    stage2_delete_attempted,
+                    stage2_delete_error,
+                    changed,
+                ))
+            })
+            .await;
+            match stage2_result {
+                Ok(Some((deleted, attempted, had_error, stage2_changed))) => {
+                    all_deleted = deleted;
+                    stage2_delete_attempted = attempted;
+                    stage2_delete_error = had_error;
+                    changed |= stage2_changed;
+                }
+                Ok(None) => {
+                    drop(stage2_config);
+                    if let Some(token) = stage2_token.take() {
+                        token.abort_before_effect();
+                    }
+                    if changed {
+                        state.updates.sessions_changed();
+                    }
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "retention: stage 2 blocking task failed");
+                    drop(stage2_config);
+                    // Leave `stage2_token` unresolved so dropping it latches
+                    // `DroppedBeforeCompletion` fail-closed (a panic/cancel may
+                    // have occurred after deleting evidence on disk).
+                    if changed {
+                        state.updates.sessions_changed();
+                    }
+                    return;
                 }
             }
         }

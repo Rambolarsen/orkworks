@@ -8,6 +8,10 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Claude saved review evidence](claude-saved-review-evidence.md) — Synthetic Windows x64 saved-session scope, completion and subagent attribution checks for #2505.
+
+- [Repository identity platform qualification](repository-identity-platforms.md) — Handle-backed canonical path, directory-object identity, durable publication, retained advisory locking, and `git2` layout evidence for ADR 0080 and #810 Task 1.
+
 - [Initial evaluation publication trace in the fresh pair](initial-evaluation-publication-trace.md) — Exact core key and proof map, with the original accepted result as the first unsupported join.
 
 - [Fresh-pair evidence inventory for evaluation publication](evaluation-publication-profile-inventory.md) — Source-only mapping of the accepted pair to #1176 evidence requirements and open qualification gaps.
@@ -177,12 +181,15 @@ Capability research, validation results, and evidence fixtures.
 - [Offline reserved research membership and report invalidation](research-prospective-components.md) — Independent finite A/B roles, immutable report-input invalidation and exact original rejection/retry comparisons.
 
 - [Offline reports after revision rejection](research-post-report-components.md) — Independent original disposition/report/input/summary alternatives and exact retry/denial checks; no publisher or history qualification.
+- [Offline research reports across stage cancellation](research-stage-report-components.md) — First and corrected reports before and after explicit continuation.
 
 - [Offline research review-task components](research-review-components.md) — Accepted declared-reviewer-task source examples: two-task plan, digest-free delivery entry, snapshot/outcome/request/receipt joins, stale-review replacement and typed summary citation; supplied reviewer and authority facts stay unqualified.
 
 - [Offline research clarification components](research-clarification-components.md) — Accepted material-clarification source examples: assessment manifest/request/pending binding, user-origin answer admission and copied-decision outcome, fresh-assessment retention and gate-respecting states; supplied authority facts stay unqualified.
 
 - [Offline research execution-proposal components](research-execution-components.md) — Accepted execution-proposal source examples: exact summary binding, publication/approval/rejection records with label-assertion grants; supplied authority and qualification facts stay unqualified.
+
+- [Offline research execution-launch-chain components](research-execution-launch-components.md) — Accepted execution-launch-chain source examples: positive `executing` approval, execution reservation/assignment codecs (`63 → 65`), proof-owned `research-execution-source-attach` dispatch, zero-collection checks, interruption precedence, and ordinary end/resume; supplied authority and native facts stay unqualified.
 
 - [Offline research terminal-completion components](research-terminal-components.md) — Accepted execution final-completion source examples: typed trigger reuse, absorbing terminal transition, collection retirement and label-assertion grants; supplied authority and launch-chain facts stay unqualified.
 
@@ -203,3 +210,5 @@ Capability research, validation results, and evidence fixtures.
 - [MSVC reader source audit](msvc-reader-source-audit.md) — Frozen operation counts and the within-root observation gap; no new execution allowance.
 
 - [Root reader diagnostics verification](root-reader-diagnostics.md) — Owned v3 checkpoint and custody evidence; live entry disabled and no renewed allowance.
+
+- [Offline Copilot plan-review comparison](copilot-plan-review-offline.md) — Pinned SDK client and synthetic CLI replay evidence for exact artifact delivery, result attribution, and cancellation.

@@ -172,7 +172,7 @@ test("SessionDetailPanel fetches and renders the summary-log checkpoint history"
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
   assert.match(source, /import\s*\{[^}]*\bgetSummaryLog\b[^}]*\}\s*from\s*"\.\.\/api"/);
-  assert.match(source, /getSummaryLog\(baseUrl, active\.id\)/);
+  assert.match(source, /getSummaryLog\(baseUrl, sessionId, \{ signal \}\)/);
   assert.match(source, /detail-task-history/);
   assert.match(source, /summaryLog\.map/);
 });
@@ -181,7 +181,7 @@ test("SessionDetailPanel fetches and renders raw workflow observations behind th
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
   assert.match(source, /import\s*\{[^}]*\bgetSessionWorkflowObservations\b[^}]*\}\s*from\s*"\.\.\/api"/);
-  assert.match(source, /getSessionWorkflowObservations\(baseUrl, active\.id\)/);
+  assert.match(source, /getSessionWorkflowObservations\(baseUrl, sessionId, \{ signal \}\)/);
   assert.match(source, /detail-workflow-observations/);
   assert.match(source, /workflowObservations\.map/);
   assert.match(source, /showDebugMetadata\s*&&\s*\(/);
@@ -208,10 +208,11 @@ test("SessionDetailPanel refetches task history on lastActivityAt, not just peon
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
   // Regression: agent-hook-driven summary checkpoints advance lastActivityAt
-  // but not peonLastInference, so the fetch effect must depend on the
-  // former (which advances for every checkpoint source) to pick those up.
-  const fetchEffectStart = source.indexOf("getSummaryLog(baseUrl, active.id)");
-  const depsSlice = source.slice(fetchEffectStart, fetchEffectStart + 700);
+  // but not peonLastInference, so the coalesced refresh trigger must depend on
+  // the former (which advances for every checkpoint source) to pick those up.
+  const triggerStart = source.indexOf("summaryLogPollerRef.current?.trigger()");
+  assert.notEqual(triggerStart, -1, "expected lastActivityAt trigger for summaryLogPollerRef");
+  const depsSlice = source.slice(triggerStart, triggerStart + 300);
   assert.match(depsSlice, /\[active\?\.id, active\?\.lastActivityAt\]/);
 });
 

@@ -54,6 +54,8 @@ pub(crate) struct CompleteRequest {
 }
 
 const MAX_COMPLETION_SUMMARY_CHARS: usize = 2_000;
+pub(crate) const MAX_COMPLETE_BODY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_COMPLETION_PACKET_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,10 +169,7 @@ fn store_error(error: StoreError) -> Response {
         .into_response()
 }
 
-// Reject an unsupported record before rate accounting, recovery or mutation.
-// The application repeats the view guard on the record selected under its lock.
-fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<View, Response> {
-    let view = View::parse(headers)?;
+fn verify_record_view(view: View, state: &Arc<AppState>, id: &str) -> Result<(), Response> {
     let workspace = state
         .workspace
         .lock()
@@ -185,7 +184,7 @@ fn record_view(headers: &HeaderMap, state: &Arc<AppState>, id: &str) -> Result<V
     {
         view.require_record(&item)?;
     }
-    Ok(view)
+    Ok(())
 }
 
 pub(crate) async fn report_completion_packet(
@@ -200,22 +199,44 @@ pub(crate) async fn report_completion_packet(
     let Some(session_id) = workflow_report_session_for_token(token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
+    let check_state = state.clone();
+    let check_id = id.clone();
+    match tokio::task::spawn_blocking(move || verify_record_view(view, &check_state, &check_id))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let Ok(packet) =
-        serde_json::from_slice::<crate::taskmaster::completion::CompletionPacket>(&body)
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let packet = match super::parse_bounded_json::<crate::taskmaster::completion::CompletionPacket>(
+        &body,
+        MAX_COMPLETION_PACKET_BODY_BYTES,
+    ) {
+        Ok(packet) => packet,
+        Err(super::BoundedJsonError::TooLarge) => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(super::BoundedJsonError::InvalidJson) => {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
-    match view
-        .application(state)
-        .report_completion_packet(&id, &session_id, packet)
+    let result = match tokio::task::spawn_blocking(move || {
+        view.application(state)
+            .report_completion_packet(&id, &session_id, packet)
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationPacketError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -403,10 +424,15 @@ pub(crate) async fn assess_workflow(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    let response =
-        crate::taskmaster::assessment::schedule(state, runtime.root_path().to_path_buf());
-    view.json(response)
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::assessment::schedule(state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(response) => view.json(response),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[derive(Serialize)]
@@ -423,7 +449,15 @@ pub(crate) async fn run_recommendation_audit(
         Ok(view) => view,
         Err(response) => return response,
     };
-    match SessionApplication::new(state).run_recommendation_audit() {
+    let result = match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).run_recommendation_audit()
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(recommendation) => view.json(AuditResponse { recommendation }),
         Err(error) => store_error(error),
     }
@@ -437,8 +471,15 @@ pub(crate) async fn list_recommendations(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let (recommendations, diagnostics) = match SessionApplication::new(state).list_recommendations()
+    let result = match tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).list_recommendations()
+    })
+    .await
     {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let (recommendations, diagnostics) = match result {
         Ok(result) => result,
         Err(RecommendationQueryError::Conflict) => return StatusCode::CONFLICT.into_response(),
         Err(RecommendationQueryError::Store(error)) => return store_error(error),
@@ -454,11 +495,23 @@ pub(crate) async fn get_recommendation(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
-    match view.application(state).get_recommendation(&id) {
+    let result = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &state, &id) {
+            return Err(response);
+        }
+        Ok(view.application(state).get_recommendation(&id))
+    })
+    .await
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.json(recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationQueryError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -472,7 +525,7 @@ pub(crate) async fn dismiss_recommendation(
     headers: HeaderMap,
     body: Option<Json<DismissRequest>>,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
@@ -482,7 +535,19 @@ pub(crate) async fn dismiss_recommendation(
     {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    match view.application(state).dismiss_recommendation(&id) {
+    let result = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &state, &id) {
+            return Err(response);
+        }
+        Ok(view.application(state).dismiss_recommendation(&id))
+    })
+    .await
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationDismissError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -503,7 +568,7 @@ pub(crate) async fn accept_recommendation(
     headers: HeaderMap,
     Json(request): Json<AcceptRequest>,
 ) -> Response {
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
@@ -514,16 +579,37 @@ pub(crate) async fn accept_recommendation(
     {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    let recommendation = match view.application(state.clone()).get_recommendation(&id) {
-        Ok(Some(recommendation)) => recommendation,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(RecommendationQueryError::Conflict) => return StatusCode::CONFLICT.into_response(),
-        Err(RecommendationQueryError::Store(error)) => return store_error(error),
+    let query_state = state.clone();
+    let query_id = id.clone();
+    let recommendation = match tokio::task::spawn_blocking(move || {
+        if let Err(response) = verify_record_view(view, &query_state, &query_id) {
+            return Err(response);
+        }
+        Ok(view.application(query_state).get_recommendation(&query_id))
+    })
+    .await
+    {
+        Ok(Ok(Ok(Some(recommendation)))) => recommendation,
+        Ok(Ok(Ok(None))) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Ok(Err(RecommendationQueryError::Conflict))) => {
+            return StatusCode::CONFLICT.into_response();
+        }
+        Ok(Ok(Err(RecommendationQueryError::Store(error)))) => return store_error(error),
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let application = view.application(state);
     match recommendation.recommendation_type {
         RecommendationType::Cleanup if request.session_id.is_none() => {
-            match application.accept_cleanup_recommendation(&id) {
+            let result = match tokio::task::spawn_blocking(move || {
+                application.accept_cleanup_recommendation(&id)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            match result {
                 Ok(Some((card, skipped))) => view.json(CleanupAcceptResponse {
                     recommendation: card,
                     skipped,
@@ -568,19 +654,35 @@ pub(crate) async fn complete_recommendation(
     let Some(session_id) = workflow_report_session_for_token(token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let view = match record_view(&headers, &state, &id) {
+    let view = match View::parse(&headers) {
         Ok(view) => view,
         Err(response) => return response,
     };
+    let check_state = state.clone();
+    let check_id = id.clone();
+    match tokio::task::spawn_blocking(move || verify_record_view(view, &check_state, &check_id))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(response)) => return response,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let (summary, packet_mutation) = if body.is_empty() {
         (None, None)
     } else {
-        let Ok(request) = serde_json::from_slice::<CompleteRequest>(&body) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
+        let request =
+            match super::parse_bounded_json::<CompleteRequest>(&body, MAX_COMPLETE_BODY_BYTES) {
+                Ok(request) => request,
+                Err(super::BoundedJsonError::TooLarge) => {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+                Err(super::BoundedJsonError::InvalidJson) => {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+            };
         (request.summary, request.packet_mutation)
     };
     if packet_mutation
@@ -596,12 +698,20 @@ pub(crate) async fn complete_recommendation(
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
 
-    match view.application(state).complete_recommendation_with_packet(
-        &id,
-        &session_id,
-        summary,
-        packet_mutation,
-    ) {
+    let result = match tokio::task::spawn_blocking(move || {
+        view.application(state).complete_recommendation_with_packet(
+            &id,
+            &session_id,
+            summary,
+            packet_mutation,
+        )
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    match result {
         Ok(Some(recommendation)) => view.mutation(&recommendation),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationCompleteError::Conflict) => StatusCode::CONFLICT.into_response(),
@@ -1922,5 +2032,37 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn completion_packet_and_complete_handlers_reject_oversized_bodies() {
+        const SESSION_ID: &str = "oversized-completion-session";
+        const TOKEN: &str = "oversized-completion-token";
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        set_workflow_report_token(SESSION_ID, TOKEN.into());
+
+        let oversized_complete = format!(r#"{{"summary":"{}"}}"#, "x".repeat(16 * 1024 + 1));
+        let complete_response = complete_recommendation(
+            State(state.clone()),
+            Path("missing".into()),
+            authorization(TOKEN),
+            Bytes::from(oversized_complete),
+        )
+        .await;
+
+        let oversized_packet = " ".repeat(1024 * 1024 + 1);
+        let packet_response = report_completion_packet(
+            State(state),
+            Path("missing".into()),
+            authorization(TOKEN),
+            Bytes::from(oversized_packet),
+        )
+        .await;
+        clear_workflow_report_token(SESSION_ID);
+
+        assert_eq!(complete_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(packet_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

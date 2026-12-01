@@ -4,6 +4,7 @@ export interface TerminalRegistry<T> {
   remove(id: string): T | undefined;
   prune(keep: ReadonlySet<string>): T[];
   liveIds(): readonly string[];
+  values(): IterableIterator<T>;
   readonly size: number;
 }
 
@@ -34,6 +35,9 @@ export function createTerminalRegistry<T>(): TerminalRegistry<T> {
     },
     liveIds() {
       return [...handles.keys()];
+    },
+    values() {
+      return handles.values();
     },
     get size() {
       return handles.size;

@@ -31,6 +31,7 @@ if (process.versions.electron) {
         await evaluate(`Array.from(document.querySelectorAll('[role=menuitem]')).find(b=>b.textContent.startsWith(${javascriptLiteral(prefix)})).click()`);
         await wait('!document.querySelector("[role=menu]")');
       };
+      const menuLabels = () => evaluate('Array.from(document.querySelectorAll("[role=menuitem]"), item => item.textContent)');
       const scenario = process.env.ORKWORKS_ARCHIVE_CASE;
       if (scenario) {
         if (scenario === 'menu-tab') {
@@ -201,8 +202,17 @@ if (process.versions.electron) {
       await more('closed');
       assert.equal(await evaluate('fixture.selections.length'),0,'More does not select or acknowledge');
       assert.equal(await evaluate('document.activeElement.textContent'),'Archive');
-      await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true}))');
-      assert.equal(await evaluate('document.activeElement.textContent'),'Delete…');
+      assert.deepEqual(await menuLabels(), ['Archive', 'Favorite', 'Delete…']);
+      for (const [key, label] of [
+        ['ArrowUp', 'Delete…'],
+        ['ArrowDown', 'Archive'],
+        ['ArrowDown', 'Favorite'],
+        ['Home', 'Archive'],
+        ['End', 'Delete…'],
+      ]) {
+        await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${javascriptLiteral(key)},bubbles:true}))`);
+        assert.equal(await evaluate('document.activeElement.textContent'), label, `${key} focuses ${label}`);
+      }
       await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
       await wait('document.activeElement.classList.contains("session-row-more")');
       await evaluate('fixture.pauseAction=true');
@@ -217,12 +227,15 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.activeElement.id'), 'sessions-list', 'Archive returns focus after its invoker disappears');
       await filter('archived'); await wait('document.querySelector("[data-session-id=closed]")');
       assert.equal(await evaluate('fixture.selected'),'live','filter preserves selected history');
-      await more('closed'); await action('Restore');
+      await more('closed');
+      assert.deepEqual(await menuLabels(), ['Restore to Closed', 'Favorite', 'Delete…']);
+      await action('Restore');
       await wait('fixture.calls.length===2');
       await filter('active'); await wait('document.querySelector("[data-session-id=live]")');
       await evaluate('document.querySelector("[data-session-id=live]").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:450,clientY:670}))');
       await wait('document.querySelector("[role=menu]")');
       assert.equal(await evaluate('fixture.selections.length'),0,'right-click targets without selection');
+      assert.deepEqual(await menuLabels(), ['Close', 'Archive (close first)', 'Favorite', 'Delete… (close first)']);
       assert.equal(await evaluate('document.querySelector("[role=menu]").getBoundingClientRect().right<=window.innerWidth'),true,'menu clamps at narrow width');
       await action('Delete');
       assert.equal(await evaluate('fixture.calls.length'),2,'cancelled confirmation does not close');

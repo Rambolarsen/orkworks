@@ -186,8 +186,7 @@ mod tests {
     fn help_fixture(script: &str, args: &[&str]) -> (tempfile::TempDir, CommandSpec) {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("codex-help-fixture");
-        std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
-        crate::test_support::make_test_executable(&executable);
+        crate::test_support::write_test_executable(&executable, &format!("#!/bin/sh\n{script}\n"));
         let command = CommandSpec {
             program: executable.display().to_string(),
             args: args.iter().map(|arg| (*arg).into()).collect(),

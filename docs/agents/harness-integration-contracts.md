@@ -199,6 +199,18 @@ and installed macOS arm64 source establish this narrow contract, not installed
 end-to-end qualification. The plugin adapter does not expose the general
 client's pending-form API. See the [recovery contract](../superpowers/specs/2026-09-26-opencode-prompt-attention-design.md#native-pending-form-recovery-2045).
 
+### Terminal launch color hints
+
+[ADR 0127](../adr/0127-runtime-terminal-launch-color.md) defines an optional
+launch hint for a verified reader. A runtime that accepts it gets
+`COLORFGBG=0;15` for light or `15;0` for dark, and its first replay marker
+carries the same mode. Production qualification is empty. A Shell fixture
+exercises the transport. Production eligibility requires exact executable,
+version, platform, launcher, theme compatibility and live readability evidence.
+Other launches retain the inherited environment and the manual terminal
+appearance setting. The [color detection design](../superpowers/specs/2026-11-30-terminal-color-detection-design.md)
+records the qualification gates.
+
 ### Codex terminal status
 
 The sidecar reads live OSC 7501 frames for Codex sessions (ADR 0093). Once a
@@ -219,6 +231,36 @@ clear a wait. Input waits for the next UI status rather than guessing a clear.
 No hook reinstall, configuration, native observer or API-only marker is needed.
 See the [approved design](../superpowers/specs/2026-10-25-codex-automatic-approval-signal-design.md)
 for the live evidence and accepted missed/spoofed-frame limitations.
+
+#### Codex attention outcome and verification
+
+**Outcome B for current Codex attention.** The input is structured runtime
+output from the displayed Codex UI. The original decision matrix places
+structured-output parsing in the harness integration. ADR 0093 accepts the
+bounded, live sidecar reader for this specific signal. A blocked frame is
+best-effort display evidence and can be missed or spoofed.
+[Shared decision matrix](../superpowers/specs/2026-07-03-multi-harness-attention-adapters-design.md#harness-decision-matrix)
+· [ADR 0093](../adr/0093-codex-terminal-program-status.md)
+
+The legacy `PermissionRequest` hook signals an approval request before it is
+decided. Automatic review can resolve it without showing a prompt.
+[Codex hooks reference](https://learn.chatgpt.com/docs/hooks#permissionrequest)
+
+The table records existing sidecar fixtures from commit
+`843415ce573bf344182489e00bdf24ec67b850ab`. The accepted design also records
+an earlier human-run trial on Codex 0.164.0 for macOS arm64.
+[Native trial evidence](../superpowers/specs/2026-10-25-codex-automatic-approval-signal-design.md#evidence-and-limits)
+
+| Criterion | Evidence |
+| --- | --- |
+| Prompt and resolution | The terminal trace projects permission and question waits as Needs You with live reasons. It follows subsequent Working, Done and Clear frames. The simulated automatic trace goes from Working to Done without a wait. The legacy hook fixture checks the transition from `waiting_for_input` to `idle` on Stop. [Terminal trace](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L13842) · [Legacy fixture](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/http/session_handlers.rs#L6045) |
+| Metadata priority | Terminal status preserves explicit user and agent attention in both live and persisted metadata. A recognized frame supersedes legacy hook attention for that runtime. Peon can still update summaries. [Explicit-source fixture](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L13899) · [Peon fixture](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L14244) |
+| Staleness | The shared age rule protects ordinary agent-tier attention at 15 seconds and allows Peon to overwrite it at 16. The matching-hook policy preserves a 60-second-old wait while the hook owns the same tuple. An observation older than accepted terminal input leaves persisted status, live attention and the pending input buffer intact. [Source-priority test](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/metadata.rs#L5867) · [Matching-hook policy test](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/metadata.rs#L5987) · [Attention route fixture](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/http/session_handlers.rs#L5789) |
+| Ended sessions and late delivery | The late-hook fixture ignores a delayed permission report after terminal status activates, including after Clear. Terminal status rejects a dead runtime and a mismatched generation. Legacy hook merges require alive persisted metadata and a live session handle. The no-handle fixture confirms that a late report leaves saved status intact even when the saved lifecycle still says alive. [Late hook](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L14005) · [Dead runtime](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L14208) · [Generation check](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L13842) · [No-handle fixture](https://github.com/Rambolarsen/orkworks/blob/843415ce573bf344182489e00bdf24ec67b850ab/crates/orkworksd/src/session_application.rs#L14602) |
+
+The legacy automatic-review gap and queued-question coverage remain tracked in
+[#690](https://github.com/Rambolarsen/orkworks/issues/690) and
+[#632](https://github.com/Rambolarsen/orkworks/issues/632).
 
 ### Antigravity terminal status
 
@@ -655,9 +697,8 @@ widening permissions or prompting for approval, returned `red green blue orange`
 in order for the two-image prompt, described the red circle and green square in
 a single turn for the image-only prompt, and failed before launch with
 `ImageAttachmentUnavailable` and no spawned PID when an attachment was
-exclusively locked. Stable native `agy.exe` releases 1.5.20 and newer are
-admitted on Windows x64 when the pinned executable's bounded `--version` probe
-returns a strict `major.minor.patch` token and `--help` advertises
+exclusively locked. Windows x64 admits pinned native `agy.exe` when the bounded
+`--version` probe reports exactly `1.5.20` and `--help` advertises
 `--prompt-interactive`. OrkWorks passes explicit local image paths inside
 `--prompt-interactive=<prompt>`, disables queued PTY prompt submission, and
 keeps session labels and Peon hints bound to the clean user prompt. This is

@@ -21,15 +21,21 @@ automatically; no session starts until you choose **Start session**. **Cancel** 
 to the previous view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
 
-In current source builds, Git workspaces with at least one commit also show a
-**Current workspace** / **New worktree** toggle in the composer. It always
-defaults to **Current workspace** (never remembered across opens) and is hidden
-for non-Git or bare workspaces (unborn repositories explain that an initial
-commit is needed first). Choosing **New worktree** reveals a local **Base
-branch** selector (pre-selected to the repository's default branch such as
-`origin/HEAD`, `origin/main`, or `main`, falling back to the current branch;
-OrkWorks never runs `git fetch` or switches branches in your primary
-checkout). Starting the session creates an isolated Git worktree under
+In current source builds, Git workspaces with at least one commit show a
+**Location** picker in the introductory sentence. It starts at
+**the current workspace** every time you open the composer. Choose
+**a new worktree** to reveal the **Base branch** picker after “from” in the same
+sentence. The picker starts at the repository’s default branch when available,
+falling back to the current branch. OrkWorks uses locally available refs and
+leaves your primary checkout on its current branch. Non-Git and bare
+workspaces omit the location picker. Repositories with no commits show a hint
+to create the first commit. If the branch lookup fails, the composer explains
+why the picker is unavailable. Choose **Retry branch lookup** to reload the
+branches without clearing your draft. You can still start in the current
+workspace while the retry runs.
+
+With **a new worktree** selected, starting the session creates an isolated Git
+worktree under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
 `orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
 worktree, and reconciles gitignored workspace hook files when safe (degrading
@@ -50,7 +56,7 @@ settings or installation, then press **Start session** to retry.
 Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require a workspace metadata
 directory on fixed local NTFS and either native Codex 0.172.0 or native
-Antigravity CLI (`agy.exe`) 1.5.20 or later. The installed CLI must pass its
+Antigravity CLI (`agy.exe`) 1.5.20. The installed CLI must pass its
 startup capability check on either platform.
 Paste a screenshot, drop image files
 into the composer, or choose **Attach images**. Review the thumbnails and use
@@ -113,6 +119,41 @@ Select a session to return to its terminal. Switching away does not stop its
 process: other sessions keep running while the backend remains alive. Recent
 terminal history is replayed when you return. Closing the application is
 different; live processes do not survive a backend restart.
+
+## Select, copy, and paste in the terminal
+
+In current source builds:
+
+- **Mouse-tracked TUIs:** hold **Shift** and drag on Windows or Linux (or hold
+  **Option** and drag on macOS) to select terminal text even when a CLI enables
+  mouse tracking. Holding **Shift** and dragging with no existing selection also
+  starts a fresh selection on Windows and Linux when mouse tracking is off.
+- **Keyboard copy and paste:** on Windows and Linux, **Ctrl+Shift+C** copies
+  selected text without interrupting the session, **Ctrl+C** copies and clears
+  active selection or sends `SIGINT` when nothing is selected, and
+  **Ctrl+Shift+V** pastes into a live interactive terminal. On macOS, **Cmd+C**
+  copies selection and **Ctrl+C** always sends `SIGINT`.
+- **Context menu:** right-click inside a terminal to **Copy**, **Paste** (live
+  interactive terminals only), or **Select All** without forwarding spurious
+  mouse bytes to mouse-tracked TUIs.
+
+Older published installers may not include these terminal copy and context-menu
+improvements yet.
+
+## Jump between sessions
+
+In current source builds, choose **Jump to Session** in the Sessions header or
+**View** menu to search the sessions in the current **State** filter. A new
+installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
+change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
+if another saved action already uses it. Search by title, branch, or worktree
+folder name. You can combine words from different fields. Each word must
+match the same session. Results show the available branch and worktree names.
+While the picker is open, focus stays inside it. Tab moves between the search
+field and **Close**. Arrow keys move the highlight, Enter
+opens the highlighted session, and Escape returns to where you were. Opening a Closed session shows
+its saved terminal history without resuming it. Older published installers may
+not include this picker.
 
 ## Name a session
 
@@ -285,6 +326,13 @@ to the live terminal focuses it without sending any input or answering the
 prompt. Published installers may not include this overview or wait-reason
 display yet.
 
+In current source builds, you can also override a live session's status from
+**Details → Session info → Status override** (choosing **Working**, **Idle**,
+**Needs you**, **Blocked**, or **Failed**). Your manual status takes priority
+over automatic Peon and coding-tool status updates until you choose **Restore
+automatic** (or **Automatic (observed)**) or the session ends. Published
+installers may not include manual status overrides yet.
+
 ## Get alerted when a session needs you
 
 In current source builds, a new **Needs You** wait shows an **Open session**
@@ -401,9 +449,10 @@ printed reset time has passed. Expanding **Session info** on the detecting
 session also shows **Capped evidence** (the bounded terminal row, matched
 pattern, scan source, and output timestamp); this clears when the latch clears
 and is omitted on inherited peer displays. Sessions
-sharing one coding tool show a limit detected in any one of them as Capped with
-an "inherited" mark; the mark clears when the detecting session recovers. A
-resumed session whose limit status is not yet known shows a muted **Checking
+sharing one coding tool show a tool-wide limit as Capped with an "inherited"
+mark that clears when the detecting session recovers. In current source builds,
+an OpenCode free-message limit marks only the session that saw the banner.
+Its reset text appears in that session's Details when available. A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or
 omit these marks.

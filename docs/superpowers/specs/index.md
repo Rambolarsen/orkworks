@@ -1,10 +1,18 @@
 # Design history
 
+- [First research report cutoff qualification](2026-11-30-first-research-report-cutoff-design.md) — Proposed evidence for joining current child authority and original ordinary-session lineage to one durable first acceptance.
+
 - [Antigravity native terminal attention](2026-11-24-antigravity-native-attention-design.md) — Proposed native input-wait evidence, qualification gates and hook coexistence.
 
 Dated design records; these do not establish current product behavior.
 
 ## Documents
+
+- [Claude review evidence producer qualification](2026-12-01-claude-review-evidence-producers-design.md) — Proposed source owners and qualification checks for #2550.
+
+- [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
+
+- [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
 
 - [Opt-in worktree launch for new agent sessions](2026-11-28-new-session-worktree-design.md) — Owner-approved opt-in worktree provisioning, hook reconciliation, agent handoff, and safe archive-time cleanup design; runtime implementation pending.
 
@@ -362,7 +370,7 @@ Dated design records; these do not establish current product behavior.
 
 - [Research reports after revision rejection](2026-11-16-research-post-rejection-report-design.md) — Proposed original-disposition role joins, retained B-derived input updates and completed-plan summary invalidation without task rewrites.
 
-- [Research reporting across stage cancellation and continuation](2026-11-16-research-stage-report-design.md) — Proposed original-cancellation collecting roles, retained report input and exact current-context Main continuation under unchanged authority.
+- [Research reporting across stage cancellation and continuation](2026-11-16-research-stage-report-design.md) — Original-cancellation collecting roles, retained report input and exact current-context Main continuation, accepted for offline witnesses.
 
 - [Review handoff preview](2026-11-18-review-handoff-preview-design.md) — Proposed read-only reviewer, work context, artifact and instruction preview before existing approval.
 
@@ -403,3 +411,13 @@ Dated design records; these do not establish current product behavior.
 - [Synthetic reader progress and buffer reuse](2026-11-27-reader-diagnostic-contract-design.md) — Proposed bounded diagnostic framing, timeout retention and paired buffer evidence on owned fixtures only; implementation acceptance required, no qualification allowance.
 
 - [Within-root reader diagnostic proposal](2026-11-28-within-root-reader-diagnostics-design.md) — Sparse MSVC checkpoints in an isolated wire domain; no renewed execution allowance.
+
+- [Research execution launch chain and preparation ownership](2026-11-29-research-execution-launch-chain-design.md) — Proposed execution-child launch chain from approved execution plan and volatile PlanExecutionGrant to running execution child, with execution reservation/assignment codecs, proof-owned ordinary attachment dispatch, and Format 7 catalog alignment; scoped choices pending.
+
+- [OpenCode hookless turn observation](2026-11-30-opencode-hookless-turn-observation-design.md) — Proposed read-only turn observation and pinned stock-launch feasibility result for #884.
+
+- [Current summary consistency and Activity history preservation](2026-11-30-current-summary-and-activity-history-design.md) — Proposed compatibility migration for #313, preserving the event history and recommendation links.
+
+- [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Accepted narrow Windows x64 identity, alias, lock and durability profile for #2376; native qualification remains required.
+
+- [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.

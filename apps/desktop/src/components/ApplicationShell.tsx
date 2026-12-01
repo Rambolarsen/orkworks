@@ -31,6 +31,8 @@ import {
 } from "../reviewRoundTrip";
 import { ReviewRoundTripContext, type ReviewRoundTripBridge } from "./ReviewPanel";
 import SessionListPanel from "./SessionListPanel";
+import SessionJumpPicker from "./SessionJumpPicker";
+import { orderedSessionsForList, rememberJumpSelection, type SessionListFilter } from "../sessionJump";
 import SessionAppMenu from "./SessionAppMenu";
 import ResumeChooser from "./ResumeChooser";
 import GitChangesPanel from "./GitChangesPanel";
@@ -163,6 +165,7 @@ export interface ShellPreferencesProps {
 }
 
 interface Props {
+  inert?: boolean;
   workspace: ShellWorkspaceProps;
   sessions: ShellSessionsProps;
   navigation: ShellNavigationProps;
@@ -184,6 +187,10 @@ export default function ApplicationShell(props: Props) {
   const navigationMenuRef = useRef<HTMLDetailsElement>(null);
   const navigationPopoverRef = useRef<HTMLDivElement>(null);
   const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
+  const [sessionFilter, setSessionFilter] = useState<SessionListFilter>("all");
+  const [jumpScope, setJumpScope] = useState<{ generation: number; workspaceKey: string } | null>(null);
+  const jumpInvokerRef = useRef<HTMLElement | null>(null);
+  const jumpRecentByWorkspace = useRef(new Map<string, string[]>());
   const invokerRef = useRef<HTMLElement | null>(null);
   const invokerSelectorRef = useRef<string | null>(null);
   const reviewInvoker = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
@@ -211,6 +218,36 @@ export default function ApplicationShell(props: Props) {
       ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
       : prev);
   }, []);
+  const visibleJumpSessions = orderedSessionsForList(sessions.items, sessionFilter);
+  const jumpWorkspaceKey = workspace.info?.workspaceIdentity || workspace.info?.path || "";
+  useEffect(() => {
+    if (!jumpWorkspaceKey || !sessions.activeId || !sessions.items.some(session => session.id === sessions.activeId)) return;
+    jumpRecentByWorkspace.current.set(jumpWorkspaceKey,
+      rememberJumpSelection(jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [], sessions.activeId, sessions.items));
+  }, [jumpWorkspaceKey, sessions.activeId, workspaceGeneration]);
+  const openJump = () => {
+    if (document.querySelector('dialog:modal, [role="dialog"][aria-modal="true"]')) return;
+    const focused = document.activeElement;
+    jumpInvokerRef.current = focused instanceof HTMLElement && focused !== document.body
+      ? focused : rootRef.current?.querySelector<HTMLElement>('[data-shell-command="jump-to-session"]') ?? rootRef.current;
+    setJumpScope({ generation: workspaceGeneration, workspaceKey: jumpWorkspaceKey });
+  };
+  const closeJump = (restoreFocus: boolean) => {
+    setJumpScope(null);
+    if (restoreFocus) queueMicrotask(() => {
+      const invoker = jumpInvokerRef.current;
+      if (invoker?.isConnected) invoker.focus();
+      else rootRef.current?.querySelector<HTMLElement>('[data-shell-command="jump-to-session"]')?.focus();
+    });
+  };
+  const pickJump = (id: string) => {
+    const current = orderedSessionsForList(sessions.items, sessionFilter);
+    if (!current.some(session => session.id === id) || isSwitchingWorkspace
+      || jumpScope?.generation !== workspaceGeneration || jumpScope.workspaceKey !== jumpWorkspaceKey) return;
+    closeJump(false);
+    selectSession(id);
+    commandRef.current("terminal");
+  };
   const selectSession = useCallback((id: string) => {
     creationReturn.current = null;
     endRoundTrip();
@@ -319,6 +356,8 @@ export default function ApplicationShell(props: Props) {
       : "terminal");
   };
   const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true) => {
+    if (command === "jump-to-session") { openJump(); return; }
+    if (jumpScope) setJumpScope(null);
     const intent = beginNavigation();
     if (command === "next-action") {
       endRoundTrip();
@@ -448,6 +487,8 @@ export default function ApplicationShell(props: Props) {
   }, [controller, navigation.onRegisterCommand]);
 
   useEffect(() => {
+    setJumpScope(null);
+    setSessionFilter("all");
     setSessionsPage(false);
     creationReturn.current = null;
     invokerRef.current = null;
@@ -694,7 +735,7 @@ export default function ApplicationShell(props: Props) {
     <button type="button" data-shell-settings onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" />Settings</button>
     {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`}><span aria-hidden="true" />{backendStatus}</span>}
   </>;
-  return <div ref={rootRef} className="shell-layout" data-mode={layout.mode} data-density={preferences.value.density}
+  return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
     onKeyDown={event => {
       if (event.defaultPrevented || event.key !== "Escape") return;
       const target = event.target as Element;
@@ -736,11 +777,12 @@ export default function ApplicationShell(props: Props) {
         }}>
         <div className="shell-sidebar-top">{workspaceNavigation}</div>
         <header className="shell-region-header shell-sessions-header"><h2 data-shell-sessions-heading tabIndex={-1}>Sessions</h2>
+          <button type="button" data-shell-command="jump-to-session" onClick={openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
         <SessionListPanel workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
           unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
-          onSelectSession={selectSession}
+          onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter}
           resumingSessionIds={sessions.resumingIds}
           actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
           onSessionAction={sessions.onAction} onResumeSession={sessions.onRowResume ?? sessions.onResume}
@@ -862,5 +904,9 @@ export default function ApplicationShell(props: Props) {
           {utilityHeader(false)}{renderUtility()}
         </aside></div>}
     </div>
+    {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
+      && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
+      sessions={visibleJumpSessions} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
+      harnesses={sessions.harnesses} onPick={pickJump} onClose={() => closeJump(true)} />}
   </div>;
 }

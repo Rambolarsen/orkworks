@@ -570,10 +570,12 @@ pub(crate) fn with_recommendations_using_runtime<T, E>(
                 }) else {
                     return;
                 };
-                let fingerprint = super::assessment::capture_workspace_input(
+                let fingerprint = super::assessment::rebuild_workspace_input_with_repository(
                     workspace,
                     &snapshot.evaluation,
                     derived_id.as_deref(),
+                    &snapshot.repository,
+                    snapshot.saved_manifest.as_ref(),
                 )
                 .ok()
                 .map(|input| input.fingerprint);
@@ -700,7 +702,15 @@ pub(crate) fn status_for(
         let Some(workspace) = workspace.as_ref().filter(|workspace| workspace.path == snapshot.workspace_path && workspace.workflow_observations.instance_id() == snapshot.workspace_instance) else { return; };
         let current_record = super::assessment_store::AssessmentStore::new(&workspace.metadata.root_path()).load::<AssessmentRecord>().ok().flatten();
         if current_record.as_ref() != Some(&record) { return; }
-        let Ok(current) = super::assessment::capture_workspace_input(workspace, &snapshot.evaluation, report.recommendation_id.as_deref()) else { return; };
+        let Ok(current) = super::assessment::rebuild_workspace_input_with_repository(
+            workspace,
+            &snapshot.evaluation,
+            report.recommendation_id.as_deref(),
+            &snapshot.repository,
+            snapshot.saved_manifest.as_ref(),
+        ) else {
+            return;
+        };
         if report.workspace_path != workspace.path.to_string_lossy() || current.fingerprint != report.input_fingerprint { return; }
         projected = Some(serde_json::json!({
             "state":"succeeded","errorSummary":null,"reused":record.reused,

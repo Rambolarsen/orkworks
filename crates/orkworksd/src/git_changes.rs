@@ -81,6 +81,67 @@ pub struct Capture {
     pub patches: HashMap<String, String>,
     #[serde(skip)]
     pub created: Option<Instant>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) diagnostics: CaptureDiagnostics,
+}
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureStage {
+    Open,
+    ResolveHead,
+    SelectBaseline,
+    EnumerateCommits,
+    TreeFiles,
+    ScratchInit,
+    MirrorControls,
+    CaptureSets,
+    CompareBranch,
+    InspectUncommitted,
+    RenderChanges,
+    VerifyRefs,
+}
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BudgetReason {
+    TreeWalkCandidateLimit,
+    TreeWalkTimeBudget,
+    CompareTimeBudget,
+    CompareReadError,
+    CompareConflict,
+    CompareFileLimit,
+    CompareInputBytesLimit,
+    WalkCandidateLimit,
+    WalkTimeBudget,
+    WalkNonUtf8Path,
+    PatchDisplayBudget,
+    PatchEncodingOrLineLength,
+    RenderFileLimit,
+    RenderTimeBudget,
+    FsWalkBudget,
+}
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CaptureDiagnostics {
+    pub(crate) stages: Vec<(CaptureStage, Duration)>,
+    pub(crate) partial_reasons: Vec<BudgetReason>,
+    pub(crate) failure_stage: Option<CaptureStage>,
+    pub(crate) failure_reason: Option<BudgetReason>,
+}
+#[cfg(test)]
+impl CaptureDiagnostics {
+    fn record_stage(&mut self, stage: CaptureStage, elapsed: Duration) {
+        self.stages.push((stage, elapsed));
+    }
+    fn record_partial(&mut self, reason: BudgetReason) {
+        if !self.partial_reasons.contains(&reason) {
+            self.partial_reasons.push(reason);
+        }
+    }
+    fn record_failure(&mut self, stage: CaptureStage, reason: Option<BudgetReason>) {
+        self.failure_stage = Some(stage);
+        self.failure_reason = reason;
+    }
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -159,13 +220,26 @@ fn tree_files(
     repo: &Repository,
     tree: Option<&git2::Tree<'_>>,
     start: Instant,
+    #[cfg(test)] diagnostics: &mut CaptureDiagnostics,
 ) -> Result<TreeFiles, String> {
     let mut out = BTreeMap::new();
     if let Some(tree) = tree {
         let mut failure = None;
-        tree.walk(git2::TreeWalkMode::PreOrder, |prefix, e| {
-            if out.len() >= CANDIDATES || start.elapsed() > Duration::from_secs(5) {
+        #[cfg(test)]
+        let mut budget_reason = None;
+        let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, e| {
+            let over_count = out.len() >= CANDIDATES;
+            let over_time = start.elapsed() > Duration::from_secs(5);
+            if over_count || over_time {
                 failure = Some("Repository exceeds inspection traversal budget.");
+                #[cfg(test)]
+                {
+                    budget_reason = Some(if over_count {
+                        BudgetReason::TreeWalkCandidateLimit
+                    } else {
+                        BudgetReason::TreeWalkTimeBudget
+                    });
+                }
                 return git2::TreeWalkResult::Abort;
             }
             let Some(name) = e.name() else {
@@ -181,8 +255,12 @@ fn tree_files(
                 out.insert(p, (e.id(), e.filemode()));
             }
             git2::TreeWalkResult::Ok
-        })
-        .map_err(|e| failure.unwrap_or(e.message()).to_owned())?;
+        });
+        if let Err(e) = walk_result {
+            #[cfg(test)]
+            diagnostics.record_failure(CaptureStage::TreeFiles, budget_reason);
+            return Err(failure.unwrap_or(e.message()).to_owned());
+        }
     }
     let _ = repo;
     Ok(out)
@@ -486,6 +564,10 @@ struct Staging<'a> {
     partial: bool,
     notices: Vec<(String, String)>,
     visited: HashSet<String>,
+    #[cfg(test)]
+    partial_reasons: Vec<BudgetReason>,
+    #[cfg(test)]
+    failure_reason: Option<BudgetReason>,
 }
 
 impl Staging<'_> {
@@ -498,7 +580,17 @@ impl Staging<'_> {
             partial: false,
             notices: Vec::new(),
             visited: HashSet::new(),
+            #[cfg(test)]
+            partial_reasons: Vec::new(),
+            #[cfg(test)]
+            failure_reason: None,
         })
+    }
+    #[cfg(test)]
+    fn record_partial(&mut self, reason: BudgetReason) {
+        if !self.partial_reasons.contains(&reason) {
+            self.partial_reasons.push(reason);
+        }
     }
 
     /// Old/new content pair for a path with the uncommitted mode adjustment,
@@ -534,6 +626,10 @@ impl Staging<'_> {
     ) -> Result<(), String> {
         let sets = self.sets;
         if sets.start.elapsed() > Duration::from_secs(5) {
+            #[cfg(test)]
+            {
+                self.failure_reason = Some(BudgetReason::CompareTimeBudget);
+            }
             return Err("Capture budget exceeded; comparison unavailable.".into());
         }
         self.visited.insert(path.to_owned());
@@ -541,12 +637,16 @@ impl Staging<'_> {
             Ok(p) => p,
             Err(n) => {
                 self.partial = true;
+                #[cfg(test)]
+                self.record_partial(BudgetReason::CompareReadError);
                 self.notices.push((path.to_owned(), n));
                 return Ok(());
             }
         };
         if sets.conflicts.contains(path) {
             self.partial = true;
+            #[cfg(test)]
+            self.record_partial(BudgetReason::CompareConflict);
             self.notices
                 .push((path.into(), "Conflict; patch unavailable.".into()));
             return Ok(());
@@ -554,13 +654,19 @@ impl Staging<'_> {
         if old == new {
             return Ok(());
         }
-        if self.before.len() + self.after.len() >= 1000
-            || self.total
-                + old.as_ref().map_or(0, |x| x.0.len())
-                + new.as_ref().map_or(0, |x| x.0.len())
-                > TOTAL_LIMIT
-        {
+        let over_files = self.before.len() + self.after.len() >= 1000;
+        let over_bytes = self.total
+            + old.as_ref().map_or(0, |x| x.0.len())
+            + new.as_ref().map_or(0, |x| x.0.len())
+            > TOTAL_LIMIT;
+        if over_files || over_bytes {
             self.partial = true;
+            #[cfg(test)]
+            self.record_partial(if over_files {
+                BudgetReason::CompareFileLimit
+            } else {
+                BudgetReason::CompareInputBytesLimit
+            });
             return Ok(());
         }
         for (content, index) in [(old, &mut self.before), (new, &mut self.after)] {
@@ -585,6 +691,10 @@ fn compare_branch(
     let paths: HashSet<_> = sets.old.keys().chain(target.keys()).cloned().collect();
     for p in paths {
         if sets.start.elapsed() > Duration::from_secs(5) {
+            #[cfg(test)]
+            {
+                staging.failure_reason = Some(BudgetReason::CompareTimeBudget);
+            }
             return Err("Capture budget exceeded; comparison unavailable.".into());
         }
         if sets.old.get(&p) == target.get(&p) {
@@ -604,6 +714,8 @@ fn compare_branch(
 struct WalkCells {
     count: std::cell::Cell<usize>,
     exceeded: std::cell::Cell<bool>,
+    #[cfg(test)]
+    exceeded_reason: std::cell::Cell<Option<BudgetReason>>,
     failure: std::cell::RefCell<Option<String>>,
 }
 
@@ -612,6 +724,8 @@ impl WalkCells {
         Self {
             count: std::cell::Cell::new(0usize),
             exceeded: std::cell::Cell::new(false),
+            #[cfg(test)]
+            exceeded_reason: std::cell::Cell::new(None),
             failure: std::cell::RefCell::new(None),
         }
     }
@@ -619,10 +733,20 @@ impl WalkCells {
     /// Advance the candidate budget and mark it exceeded past its limits.
     fn over(&self, start: Instant) -> bool {
         self.count.set(self.count.get() + 1);
-        if self.count.get() <= CANDIDATES && start.elapsed() <= Duration::from_secs(5) {
+        let over_count = self.count.get() > CANDIDATES;
+        let over_time = start.elapsed() > Duration::from_secs(5);
+        if !over_count && !over_time {
             return false;
         }
         self.exceeded.set(true);
+        #[cfg(test)]
+        if self.exceeded_reason.get().is_none() {
+            self.exceeded_reason.set(Some(if over_count {
+                BudgetReason::WalkCandidateLimit
+            } else {
+                BudgetReason::WalkTimeBudget
+            }));
+        }
         true
     }
 }
@@ -640,6 +764,12 @@ fn visit_worktree_entry(
     }
     let Some(p) = entry.path.to_str() else {
         cells.exceeded.set(true);
+        #[cfg(test)]
+        if cells.exceeded_reason.get().is_none() {
+            cells
+                .exceeded_reason
+                .set(Some(BudgetReason::WalkNonUtf8Path));
+        }
         return true;
     };
     if sets.gitlinks.contains(p) {
@@ -678,6 +808,12 @@ fn descend_worktree(
     }
     let Some(p) = path.to_str() else {
         cells.exceeded.set(true);
+        #[cfg(test)]
+        if cells.exceeded_reason.get().is_none() {
+            cells
+                .exceeded_reason
+                .set(Some(BudgetReason::WalkNonUtf8Path));
+        }
         return false;
     };
     if is_dir && sets.gitlinks.contains(p) {
@@ -812,20 +948,31 @@ fn inspect_uncommitted(
 ) -> Result<(), String> {
     let mut seen_modules: HashSet<String> = HashSet::new();
     let cells = WalkCells::new();
-    crate::git_changes_fs::walk(
+    if let Err(e) = crate::git_changes_fs::walk(
         sets.worktree,
         |entry| visit_worktree_entry(sets, staging, &cells, &mut seen_modules, entry),
         |path, is_dir| descend_worktree(sets, &cells, temp, path, is_dir),
         |path, mode| expect_worktree_mode(sets, path, mode),
         |prefix, attrs, ignore| prepare_worktree_controls(temp, prefix, attrs, ignore),
     )
-    .map_err(err)?;
+    .map_err(err)
+    {
+        #[cfg(test)]
+        if e.contains("budget exceeded") {
+            staging.failure_reason = Some(BudgetReason::FsWalkBudget);
+        }
+        return Err(e);
+    }
     if let Some(e) = cells.failure.into_inner() {
         return Err(e);
     }
     compare_submodule_states(sets, staging, &seen_modules)?;
     if cells.exceeded.get() {
         staging.partial = true;
+        #[cfg(test)]
+        if let Some(reason) = cells.exceeded_reason.get() {
+            staging.record_partial(reason);
+        }
         return Ok(());
     }
     compare_remaining_staged(sets, staging)?;
@@ -900,7 +1047,7 @@ fn side_patch_bytes(
 /// or the display notice that empties them.
 fn delta_patch_content(
     staging: &mut Staging<'_>,
-    mut file_patches: Vec<Option<git2::Patch<'_>>>,
+    file_patches: Vec<Option<git2::Patch<'_>>>,
     delta: &git2::DiffDelta,
     path: &str,
     output: &mut usize,
@@ -921,6 +1068,12 @@ fn delta_patch_content(
                     text.push_str(&chunk);
                 }
                 Err(n) => {
+                    #[cfg(test)]
+                    staging.record_partial(if n.contains("display budget") {
+                        BudgetReason::PatchDisplayBudget
+                    } else {
+                        BudgetReason::PatchEncodingOrLineLength
+                    });
                     notice = Some(n);
                     staging.partial = true;
                     break;
@@ -1068,8 +1221,16 @@ fn render_changes(
     let mut patches = HashMap::new();
     let mut output = 0;
     for (i, delta) in diff.deltas().enumerate() {
-        if files.len() >= 500 || start.elapsed() > Duration::from_secs(5) {
+        let over_files = files.len() >= 500;
+        let over_time = start.elapsed() > Duration::from_secs(5);
+        if over_files || over_time {
             staging.partial = true;
+            #[cfg(test)]
+            staging.record_partial(if over_files {
+                BudgetReason::RenderFileLimit
+            } else {
+                BudgetReason::RenderTimeBudget
+            });
             break;
         }
         render_delta(
@@ -1242,13 +1403,56 @@ pub fn capture(
     capture_commit(cwd, comparison, base_ref, None)
 }
 
+#[cfg(test)]
+fn capture_commit_with_start(
+    cwd: &Path,
+    comparison: Comparison,
+    base_ref: Option<&str>,
+    commit_oid: Option<&str>,
+    start: Instant,
+) -> (Result<Capture, String>, CaptureDiagnostics) {
+    let mut diagnostics = CaptureDiagnostics::default();
+    let result = capture_commit_inner(
+        cwd,
+        comparison,
+        base_ref,
+        commit_oid,
+        start,
+        &mut diagnostics,
+    );
+    (result, diagnostics)
+}
+
 pub fn capture_commit(
     cwd: &Path,
     comparison: Comparison,
     base_ref: Option<&str>,
     commit_oid: Option<&str>,
 ) -> Result<Capture, String> {
-    let start = Instant::now();
+    #[cfg(test)]
+    {
+        let mut diagnostics = CaptureDiagnostics::default();
+        capture_commit_inner(
+            cwd,
+            comparison,
+            base_ref,
+            commit_oid,
+            Instant::now(),
+            &mut diagnostics,
+        )
+    }
+    #[cfg(not(test))]
+    capture_commit_inner(cwd, comparison, base_ref, commit_oid, Instant::now())
+}
+
+fn capture_commit_inner(
+    cwd: &Path,
+    comparison: Comparison,
+    base_ref: Option<&str>,
+    commit_oid: Option<&str>,
+    start: Instant,
+    #[cfg(test)] diagnostics: &mut CaptureDiagnostics,
+) -> Result<Capture, String> {
     if let Some(raw) = commit_oid {
         if comparison != Comparison::Branch {
             return Err("Single-commit inspection requires Branch changes.".into());
@@ -1257,27 +1461,94 @@ pub fn capture_commit(
             return Err("Invalid commit ID.".into());
         }
     }
-    let repo = open(cwd)?;
-    let worktree = repo
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let repo = match open(cwd) {
+        Ok(repo) => repo,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::Open, None);
+            }
+            return Err(error);
+        }
+    };
+    let worktree = match repo
         .workdir()
-        .ok_or("No worktree.")?
-        .canonicalize()
-        .map_err(err)?;
-    let (head_id, head_tree) = resolve_head(&repo)?;
-    let (baseline, base_oid, baseline_id) = select_baseline(
+        .ok_or_else(|| "No worktree.".to_owned())
+        .and_then(|dir| dir.canonicalize().map_err(err))
+    {
+        Ok(worktree) => worktree,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::Open, None);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let (head_id, head_tree) = match resolve_head(&repo) {
+        Ok(head) => head,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::ResolveHead, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::ResolveHead, None);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::ResolveHead, stage_start.elapsed());
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let (baseline, base_oid, baseline_id) = match select_baseline(
         &repo,
         cwd,
         comparison,
         base_ref,
         head_id,
         head_tree.as_ref(),
-    )?;
+    ) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::SelectBaseline, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::SelectBaseline, None);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::SelectBaseline, stage_start.elapsed());
+    #[cfg(test)]
+    let stage_start = Instant::now();
     let (commits, commits_limited) = match (comparison, head_id, baseline_id) {
         (Comparison::Branch, Some(head), Some(merge_base)) => {
-            enumerate_branch_commits(&repo, head, merge_base, start)?
+            match enumerate_branch_commits(&repo, head, merge_base, start) {
+                Ok(enumerated) => enumerated,
+                Err(error) => {
+                    #[cfg(test)]
+                    {
+                        diagnostics
+                            .record_stage(CaptureStage::EnumerateCommits, stage_start.elapsed());
+                        diagnostics.record_failure(CaptureStage::EnumerateCommits, None);
+                    }
+                    return Err(error);
+                }
+            }
         }
         _ => (Vec::new(), false),
     };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::EnumerateCommits, stage_start.elapsed());
     let selected_commit = match commit_oid {
         Some(raw) => Some(
             commits
@@ -1290,43 +1561,171 @@ pub fn capture_commit(
         ),
         None => None,
     };
-    let (effective_baseline_id, old, target) = if let Some(ref chosen) = selected_commit {
-        let oid = Oid::from_str(&chosen.oid).map_err(err)?;
-        let commit = repo.find_commit(oid).map_err(err)?;
-        let parent_tree = if commit.parent_count() > 0 {
-            Some(commit.parent(0).and_then(|p| p.tree()).map_err(err)?)
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let tree_result = (|| -> Result<(Option<String>, TreeFiles, TreeFiles), String> {
+        if let Some(ref chosen) = selected_commit {
+            let oid = Oid::from_str(&chosen.oid).map_err(err)?;
+            let commit = repo.find_commit(oid).map_err(err)?;
+            let parent_tree = if commit.parent_count() > 0 {
+                Some(commit.parent(0).and_then(|p| p.tree()).map_err(err)?)
+            } else {
+                None
+            };
+            let target_tree = commit.tree().map_err(err)?;
+            let old = tree_files(
+                &repo,
+                parent_tree.as_ref(),
+                start,
+                #[cfg(test)]
+                diagnostics,
+            )?;
+            let target = tree_files(
+                &repo,
+                Some(&target_tree),
+                start,
+                #[cfg(test)]
+                diagnostics,
+            )?;
+            Ok((chosen.baseline_oid.clone(), old, target))
         } else {
-            None
-        };
-        let target_tree = commit.tree().map_err(err)?;
-        (
-            chosen.baseline_oid.clone(),
-            tree_files(&repo, parent_tree.as_ref(), start)?,
-            tree_files(&repo, Some(&target_tree), start)?,
-        )
-    } else {
-        (
-            baseline_id.map(|x| x.to_string()),
-            tree_files(&repo, baseline.as_ref(), start)?,
-            if comparison == Comparison::Branch {
-                tree_files(&repo, head_tree.as_ref(), start)?
+            let old = tree_files(
+                &repo,
+                baseline.as_ref(),
+                start,
+                #[cfg(test)]
+                diagnostics,
+            )?;
+            let target = if comparison == Comparison::Branch {
+                tree_files(
+                    &repo,
+                    head_tree.as_ref(),
+                    start,
+                    #[cfg(test)]
+                    diagnostics,
+                )?
             } else {
                 BTreeMap::new()
-            },
-        )
+            };
+            Ok((baseline_id.map(|x| x.to_string()), old, target))
+        }
+    })();
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::TreeFiles, stage_start.elapsed());
+    let (effective_baseline_id, old, target) = match tree_result {
+        Ok(trees) => trees,
+        Err(error) => {
+            #[cfg(test)]
+            if diagnostics.failure_stage.is_none() {
+                diagnostics.record_failure(CaptureStage::TreeFiles, None);
+            }
+            return Err(error);
+        }
     };
+    #[cfg(test)]
+    let stage_start = Instant::now();
     let temp = tempfile::tempdir().map_err(err)?;
-    let scratch = Repository::init(temp.path()).map_err(err)?;
-    mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().map_err(err)?)?;
-    let sets = CaptureSets::new(&repo, &scratch, &worktree, comparison, start, old)?;
-    let mut staging = Staging::new(&sets)?;
-    if comparison == Comparison::Branch {
-        compare_branch(&sets, &mut staging, &target)?;
-    } else {
-        inspect_uncommitted(&sets, &mut staging, &temp)?;
+    let scratch = match Repository::init(temp.path()).map_err(err) {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::ScratchInit, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::ScratchInit, None);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::ScratchInit, stage_start.elapsed());
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    if let Err(error) =
+        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().map_err(err)?)
+    {
+        #[cfg(test)]
+        {
+            diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
+            diagnostics.record_failure(CaptureStage::MirrorControls, None);
+        }
+        return Err(error);
     }
-    let (files, patches) = render_changes(&mut staging)?;
-    verify_refs_unchanged(&repo, head_id, base_ref, base_oid)?;
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let sets = match CaptureSets::new(&repo, &scratch, &worktree, comparison, start, old) {
+        Ok(sets) => sets,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::CaptureSets, None);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
+    let mut staging = Staging::new(&sets)?;
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    if comparison == Comparison::Branch {
+        if let Err(error) = compare_branch(&sets, &mut staging, &target) {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::CompareBranch, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::CompareBranch, staging.failure_reason);
+            }
+            return Err(error);
+        }
+        #[cfg(test)]
+        diagnostics.record_stage(CaptureStage::CompareBranch, stage_start.elapsed());
+    } else {
+        if let Err(error) = inspect_uncommitted(&sets, &mut staging, &temp) {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::InspectUncommitted, stage_start.elapsed());
+                diagnostics
+                    .record_failure(CaptureStage::InspectUncommitted, staging.failure_reason);
+            }
+            return Err(error);
+        }
+        #[cfg(test)]
+        diagnostics.record_stage(CaptureStage::InspectUncommitted, stage_start.elapsed());
+    }
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    let (files, patches) = match render_changes(&mut staging) {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            #[cfg(test)]
+            {
+                diagnostics.record_stage(CaptureStage::RenderChanges, stage_start.elapsed());
+                diagnostics.record_failure(CaptureStage::RenderChanges, staging.failure_reason);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    {
+        diagnostics.record_stage(CaptureStage::RenderChanges, stage_start.elapsed());
+        for reason in staging.partial_reasons {
+            diagnostics.record_partial(reason);
+        }
+    }
+    #[cfg(test)]
+    let stage_start = Instant::now();
+    if let Err(error) = verify_refs_unchanged(&repo, head_id, base_ref, base_oid) {
+        #[cfg(test)]
+        {
+            diagnostics.record_stage(CaptureStage::VerifyRefs, stage_start.elapsed());
+            diagnostics.record_failure(CaptureStage::VerifyRefs, None);
+        }
+        return Err(error);
+    }
+    #[cfg(test)]
+    diagnostics.record_stage(CaptureStage::VerifyRefs, stage_start.elapsed());
     Ok(Capture {
         snapshot_id: uuid::Uuid::new_v4().to_string(),
         session_id: String::new(),
@@ -1352,6 +1751,8 @@ pub fn capture_commit(
         files,
         patches,
         created: Some(Instant::now()),
+        #[cfg(test)]
+        diagnostics: diagnostics.clone(),
     })
 }
 
@@ -1406,17 +1807,24 @@ mod tests {
     }
     fn complete_uncommitted_capture(dir: &Path, phase: &str) -> Capture {
         let start = Instant::now();
-        let capture = capture(dir, Comparison::Uncommitted, None).unwrap_or_else(|error| {
+        let (result, diagnostics) =
+            capture_commit_with_start(dir, Comparison::Uncommitted, None, None, start);
+        let capture = result.unwrap_or_else(|error| {
             panic!(
-                "{phase}: capture error after {:?}: {error}",
-                start.elapsed()
+                "{phase}: capture error after {:?}; failure_stage={:?}; failure_reason={:?}; stages={:?}; err={error}",
+                start.elapsed(),
+                diagnostics.failure_stage,
+                diagnostics.failure_reason,
+                diagnostics.stages
             )
         });
         assert!(
             !capture.partial,
-            "{phase}: partial capture after {:?}; files={}, notice={:?}",
+            "{phase}: partial capture after {:?}; files={}; partial_reasons={:?}; stages={:?}; notice={:?}",
             start.elapsed(),
             capture.files.len(),
+            capture.diagnostics.partial_reasons,
+            capture.diagnostics.stages,
             capture.notice
         );
         capture
@@ -2260,5 +2668,149 @@ mod tests {
             Some(&commit1_oid),
         )
         .is_err());
+    }
+
+    #[test]
+    fn aged_budget_classifies_tree_walk_and_worktree_walk_stages_distinctly() {
+        let d = init();
+        std::fs::write(d.path().join("a.txt"), "changed\n").unwrap();
+        let aged = Instant::now()
+            .checked_sub(Duration::from_secs(6))
+            .expect("system monotonic clock must exceed 6 seconds");
+
+        // Pre-aged start fails inside tree_files with typed TreeWalkTimeBudget,
+        // reproducing the sparse-index traversal-budget error signature.
+        let (tree_result, tree_diag) =
+            capture_commit_with_start(d.path(), Comparison::Uncommitted, None, None, aged);
+        assert_eq!(
+            tree_result.err().as_deref(),
+            Some("Repository exceeds inspection traversal budget.")
+        );
+        assert_eq!(tree_diag.failure_stage, Some(CaptureStage::TreeFiles));
+        assert_eq!(
+            tree_diag.failure_reason,
+            Some(BudgetReason::TreeWalkTimeBudget)
+        );
+        assert!(tree_diag
+            .stages
+            .iter()
+            .any(|(stage, _)| *stage == CaptureStage::Open));
+        assert!(tree_diag
+            .stages
+            .iter()
+            .any(|(stage, _)| *stage == CaptureStage::TreeFiles));
+
+        // When tree_files succeeds on time and the 5-second budget expires before
+        // worktree traversal visits entries, inspect_uncommitted returns a partial
+        // capture with zero files and typed WalkTimeBudget — reproducing the zero-file
+        // symptom recorded across the other three Git-change fixtures.
+        let repo = open(d.path()).unwrap();
+        let worktree = repo.workdir().unwrap().canonicalize().unwrap();
+        let (_, head_tree) = resolve_head(&repo).unwrap();
+        let mut walk_diag = CaptureDiagnostics::default();
+        let old = tree_files(&repo, head_tree.as_ref(), Instant::now(), &mut walk_diag).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let scratch = Repository::init(temp.path()).unwrap();
+        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().unwrap()).unwrap();
+        let sets = CaptureSets::new(
+            &repo,
+            &scratch,
+            &worktree,
+            Comparison::Uncommitted,
+            aged,
+            old,
+        )
+        .unwrap();
+        let mut staging = Staging::new(&sets).unwrap();
+        inspect_uncommitted(&sets, &mut staging, &temp).unwrap();
+        let (files, _) = render_changes(&mut staging).unwrap();
+        assert!(staging.partial);
+        assert!(files.is_empty());
+        assert_eq!(staging.partial_reasons, vec![BudgetReason::WalkTimeBudget]);
+    }
+
+    #[test]
+    fn render_and_budget_limits_record_typed_partial_reasons() {
+        let d = init();
+        std::fs::write(d.path().join("a.txt"), "changed\n").unwrap();
+        let repo = open(d.path()).unwrap();
+        let worktree = repo.workdir().unwrap().canonicalize().unwrap();
+        let (_, head_tree) = resolve_head(&repo).unwrap();
+        let mut diag = CaptureDiagnostics::default();
+        let old = tree_files(&repo, head_tree.as_ref(), Instant::now(), &mut diag).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let scratch = Repository::init(temp.path()).unwrap();
+        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().unwrap()).unwrap();
+        let mut sets = CaptureSets::new(
+            &repo,
+            &scratch,
+            &worktree,
+            Comparison::Uncommitted,
+            Instant::now(),
+            old,
+        )
+        .unwrap();
+        let mut staging = Staging::new(&sets).unwrap();
+        inspect_uncommitted(&sets, &mut staging, &temp).unwrap();
+        assert!(!staging.partial);
+        // Age only the render stage to verify RenderTimeBudget classification.
+        let aged = Instant::now()
+            .checked_sub(Duration::from_secs(6))
+            .expect("system monotonic clock must exceed 6 seconds");
+        let Staging {
+            before,
+            after,
+            total,
+            visited,
+            ..
+        } = staging;
+        sets.start = aged;
+        let mut render_staging = Staging {
+            sets: &sets,
+            before,
+            after,
+            total,
+            partial: false,
+            notices: Vec::new(),
+            visited,
+            partial_reasons: Vec::new(),
+            failure_reason: None,
+        };
+        let (files, _) = render_changes(&mut render_staging).unwrap();
+        assert!(render_staging.partial);
+        assert!(files.is_empty());
+        assert_eq!(
+            render_staging.partial_reasons,
+            vec![BudgetReason::RenderTimeBudget]
+        );
+
+        // Input-byte budget and patch-display budget carry distinct typed reasons.
+        let d_bin = init();
+        for i in 0..6 {
+            std::fs::write(d_bin.path().join(format!("{i}.bin")), vec![0; 900_000]).unwrap();
+        }
+        git(d_bin.path(), &["add", "."]);
+        git(d_bin.path(), &["commit", "-qm", "binary baseline"]);
+        for i in 0..6 {
+            std::fs::remove_file(d_bin.path().join(format!("{i}.bin"))).unwrap();
+        }
+        let bin_cap = capture(d_bin.path(), Comparison::Uncommitted, None).unwrap();
+        assert!(bin_cap.partial);
+        assert!(bin_cap
+            .diagnostics
+            .partial_reasons
+            .contains(&BudgetReason::CompareInputBytesLimit));
+
+        let d_patch = init();
+        git(d_patch.path(), &["config", "core.symlinks", "false"]);
+        stage_file_mode(d_patch.path(), "100644", "old\n".repeat(28_000).as_bytes());
+        git(d_patch.path(), &["commit", "-qm", "large text baseline"]);
+        stage_file_mode(d_patch.path(), "120000", "new\n".repeat(28_000).as_bytes());
+        let patch_cap = capture(d_patch.path(), Comparison::Uncommitted, None).unwrap();
+        assert!(patch_cap.partial);
+        assert!(patch_cap
+            .diagnostics
+            .partial_reasons
+            .contains(&BudgetReason::PatchDisplayBudget));
     }
 }

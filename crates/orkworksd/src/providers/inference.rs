@@ -69,7 +69,13 @@ pub(super) fn prepare_with_response_shape(
     effort: Option<&str>,
     prompt: String,
     shape: Option<super::native_inference::NativeResponseShape>,
+    #[cfg(test)] use_fixture_preferences: bool,
 ) -> Result<PreparedInference, ProviderOperationError> {
+    #[cfg(test)]
+    if use_fixture_preferences {
+        // Fakes still use the native command builder, with no host login preferences.
+        return prepare_with_preferences_and_shape(definition, model, effort, prompt, &[], shape);
+    }
     apply_response_shape(prepare(definition, model, effort, prompt)?, shape)
 }
 
@@ -750,6 +756,7 @@ mod tests {
                 selection["reasoningEffort"].as_str(),
                 prompt,
                 Some(shape),
+                false,
             )
             .unwrap();
             invocation.check_version(&ProcessRunner, "codex").unwrap();

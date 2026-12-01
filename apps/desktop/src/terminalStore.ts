@@ -2,13 +2,17 @@ import { openBackendSocket } from "./backendAccess.ts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { attachWebglAddon } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
-import { orkworksTerminalOptions } from "./terminalTheme";
+import { getTerminalTheme, orkworksTerminalOptions } from "./terminalTheme";
+import { getCurrentResolvedAppearance, getCurrentTerminalTheme, subscribeAppearance } from "./theme";
+import type { ResolvedTheme } from "./appSettingsTypes.ts";
 import { markTerminalScrollback } from "./terminalScrollbar";
 import { getTerminalOutput } from "./api";
 import { writeTerminalReplay, recordedReplaySize } from "./terminalReplay";
 import { terminalLinkHandler } from "./terminalLinks";
+import { installTerminalKeyHandler, installTerminalMouseGuards } from "./terminalClipboard";
 import {
   parseTerminalControlMessage,
   shouldReplayTerminalOutputOnClose,
@@ -27,6 +31,7 @@ export interface TerminalHandle {
   fitAddon: FitAddon;
   wrapper: HTMLDivElement;
   terminalHost: HTMLDivElement;
+  terminalColorMode?: ResolvedTheme;
   ended: boolean;
   /** Set once the server reports the terminal transport itself can't be attached (distinct from `ended`, which means the session's process is gone). Keeps later effects from re-enabling stdin on a handle whose socket is already dead. */
   unavailable: boolean;
@@ -34,9 +39,37 @@ export interface TerminalHandle {
   pendingInput: string;
   pendingInputOverflowed: boolean;
   resizeObserver: ResizeObserver;
+  disposeMouseGuards: () => void;
 }
 
 const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<TerminalHandle>();
+
+subscribeAppearance((appearance, nextTheme) => {
+  for (const handle of terminals.values()) {
+    if (!handle.disposed) {
+      handle.terminal.options.theme = handle.terminalColorMode
+        ? getTerminalTheme(appearance.palette, handle.terminalColorMode, true)
+        : nextTheme;
+      if (handle.terminalColorMode) syncTerminalSurface(handle);
+    }
+  }
+});
+
+export function syncTerminalSurface(handle: TerminalHandle): void {
+  const surface = handle.wrapper.parentElement?.style;
+  if (!surface || handle.wrapper.style.visibility !== "visible") return;
+  const theme = handle.terminalColorMode ? handle.terminal.options.theme : undefined;
+  if (theme?.background) {
+    surface.setProperty("--live-term-bg", theme.background.replace(/^(#[0-9a-f]{6})[0-9a-f]{2}$/i, "$1"));
+  } else {
+    surface.removeProperty("--live-term-bg");
+  }
+  if (theme?.blue) {
+    surface.setProperty("--live-term-blue", theme.blue);
+  } else {
+    surface.removeProperty("--live-term-blue");
+  }
+}
 
 function sendResize(ws: WebSocket, term: Terminal): void {
   if (ws.readyState !== WebSocket.OPEN) return;
@@ -65,6 +98,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
 
   const term = new Terminal({
     ...orkworksTerminalOptions,
+    theme: getCurrentTerminalTheme(),
     cursorBlink: true,
     allowProposedApi: true,
     scrollback: 2000,
@@ -81,20 +115,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
 
-  try {
-    const webglAddon = new WebglAddon();
-    term.loadAddon(webglAddon);
-  } catch {
-    // WebGL unavailable, canvas renderer fallback
-  }
-
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown") return true;
-    const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.shiftKey && event.key.length === 1) return false;
-    if (mod && event.key === "n" && !event.shiftKey && !event.altKey) return false;
-    return true;
-  });
+  attachWebglAddon(term, () => new WebglAddon());
 
   const wrapper = document.createElement("div");
   wrapper.dataset.sessionId = id;
@@ -106,6 +127,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const terminalHost = document.createElement("div");
   terminalHost.className = "live-terminal-host";
   wrapper.append(outputStatus, terminalHost);
+  const disposeMouseGuards = installTerminalMouseGuards(terminalHost, term);
 
   const wsUrl = baseUrl.replace("http", "ws") + `/sessions/${id}/terminal`;
   const ws = openBackendSocket(wsUrl);
@@ -138,10 +160,16 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     pendingInput: "",
     pendingInputOverflowed: false,
     resizeObserver,
+    disposeMouseGuards,
   };
   terminals.set(id, handle);
 
+  installTerminalKeyHandler(term, {
+    canPaste: () => !handle.disposed && !handle.ended && !handle.unavailable && !term.options.disableStdin,
+  });
+
   let receivedData = false;
+  let receivedReplayStart = false;
 
   ws.onopen = () => {
     if (terminalHost.isConnected && terminalHost.clientWidth > 0 && terminalHost.clientHeight > 0) {
@@ -174,7 +202,15 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     const message = parseTerminalControlMessage(e.data);
     switch (message?.type) {
       case "replay-start":
+        if (!receivedReplayStart && !receivedData && !handle.ended && !handle.unavailable && message.terminalColorMode) {
+          handle.terminalColorMode = message.terminalColorMode;
+          term.options.theme = getTerminalTheme(getCurrentResolvedAppearance().palette, message.terminalColorMode, true);
+          syncTerminalSurface(handle);
+        }
+        receivedReplayStart = true;
+        break;
       case "replay-end":
+        receivedReplayStart = true;
         break;
       case "terminal-output-gap":
         receivedData = true;
@@ -290,7 +326,12 @@ export function disposeTerminal(id: string): void {
 }
 
 function teardownHandle(handle: TerminalHandle): void {
+  if (handle.terminalColorMode && handle.wrapper.style.visibility === "visible") {
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-bg");
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-blue");
+  }
   handle.resizeObserver.disconnect();
+  handle.disposeMouseGuards();
   try {
     handle.ws.close();
   } catch {

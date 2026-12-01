@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex, RwLock as StdRwLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{mpsc, Arc, Barrier, Mutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -1250,7 +1250,8 @@ async fn surface6_probe_generation_and_multithreaded_lock_order_stress_zero_dead
     // continuous nonblocking capture-owner snapshot/verify observers.
     let start_barrier = Arc::new(Barrier::new(8));
     let done = Arc::new(AtomicBool::new(false));
-    let snapshots_taken = Arc::new(AtomicUsize::new(0));
+    let (first_write_started, first_writer_active) = mpsc::channel();
+    let (first_probe_finished, first_probe_done) = mpsc::channel();
     let iterations = 40usize;
     let deadline = Instant::now() + Duration::from_secs(15);
 
@@ -1264,6 +1265,14 @@ async fn surface6_probe_generation_and_multithreaded_lock_order_stress_zero_dead
                 let token = state
                     .capture_owner
                     .begin_mutation(MutationKind::HarnessStore);
+                if i == 0 {
+                    // Keep this mutation in flight for the first observer probe.
+                    // The channel wait holds no store or projection lock.
+                    first_write_started.send(()).unwrap();
+                    first_probe_done
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .expect("observer should probe the active writer");
+                }
                 let ok = {
                     let _projection = state.projection_lock.lock().unwrap();
                     let rev = state.harness_store.snapshot().unwrap().document_revision;
@@ -1391,16 +1400,32 @@ async fn surface6_probe_generation_and_multithreaded_lock_order_stress_zero_dead
         let state = state.clone();
         let barrier = start_barrier.clone();
         let done = done.clone();
-        let count = snapshots_taken.clone();
         std::thread::spawn(move || {
             barrier.wait();
-            while !done.load(Ordering::Relaxed) {
+            first_writer_active
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("writer should enter its first mutation");
+            let first_probe = state.capture_owner.snapshot_if_available();
+            first_probe_finished.send(()).unwrap();
+            assert_eq!(first_probe, Err(CaptureUnavailable::WriterInFlight));
+
+            while !done.load(Ordering::Acquire) {
                 if let Ok(snap) = state.capture_owner.snapshot_if_available() {
                     let _ = state.capture_owner.verify_publication(&snap, &env);
-                    count.fetch_add(1, Ordering::Relaxed);
                 }
                 std::thread::yield_now();
             }
+
+            // Contentious snapshots may all be refused. Observe recovery
+            // after the writer joins make the final quiet window deterministic.
+            let snapshot = state
+                .capture_owner
+                .snapshot_if_available()
+                .expect("observer should capture after the writers finish");
+            state
+                .capture_owner
+                .verify_publication(&snapshot, &env)
+                .expect("the recovered snapshot should verify");
         })
     };
 
@@ -1417,5 +1442,4 @@ async fn surface6_probe_generation_and_multithreaded_lock_order_stress_zero_dead
     assert_eq!(state.capture_owner.in_flight_writers(), 0);
     assert_eq!(state.capture_owner.uncertainty_reason(), None);
     assert!(state.capture_owner.current_epoch() > snap0.epoch + (iterations as u64));
-    assert!(snapshots_taken.load(Ordering::Relaxed) > 0);
 }

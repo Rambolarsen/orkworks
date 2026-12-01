@@ -320,3 +320,86 @@ codec, no component packet, no migration, probe budget, adapter or activation
 follows; the pair-resource-assurance owner decision remains separate. Gate 2
 remains **Investigate**. #1689/#1089/#610 stay open; #740 stays closed
 research.
+
+## Execution launch chain proposal — 2026-11-29
+
+The [written execution launch chain proposal](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md)
+bridges the accepted execution proposal/approval contract and volatile
+`PlanExecutionGrant` to the running execution child consumed by the accepted
+execution terminal-completion contract. It proposes adding `executing` as a
+positive `ResearchRunControlV1.state` writer on exact execution approval,
+two dedicated execution-launch source codecs
+(`ResearchExecutionReservationSourceV1` in `research_execution_reservations`
+and `ResearchExecutionAssignmentSourceV1` as
+`research-execution-assignment-source`, moving the conditional catalog 63 → 65
+inside the pre-implementation Format 7 union registry while reusing
+`research_allocations` and `research_attachments` byte-unchanged), a closed
+`authority.kind` extension inside `research_preparation_authorizations` with
+internal `commandKind = "research-execution-source-attach"` keeping ordinary
+schema-2 `orkworksHierarchyPreparation` byte-identical, explicit zero
+collection/expectation ownership for execution tasks, and distinct durable
+reservation/allocation/attachment/spawn phases preserving run-wide derived
+capacity and conservative interruption fencing.
+
+Its five choices remain proposed for scoped written acceptance; no component
+packet, executable command tag registry, execution recovery revision, direct
+skip-research path, #741 execution role/profile qualification, physical/native/
+authority qualification, migration or activation follows. Earlier technical
+audit statements and validation artifact bytes remain unchanged. Gate 2 remains
+**Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
+
+## Execution launch chain acceptance — 2026-11-29
+
+Scoped owner acceptance of the merged execution launch chain proposal
+([#2340](https://github.com/Rambolarsen/orkworks/pull/2340), merge commit
+`1c3ed78850ea`) recorded canonically in the
+[acceptance appendix](../superpowers/specs/2026-11-29-research-execution-launch-chain-design.md#scoped-owner-acceptance--2026-11-29):
+the owner accepted all five choices on 2026-11-29 — positive `executing` run
+state on exact execution approval, the two dedicated execution source codecs
+(`research_execution_reservations` and `research-execution-assignment-source`,
+conditional catalog `63 → 65`), the closed `authority.kind` extension inside
+`research_preparation_authorizations` with internal
+`commandKind = "research-execution-source-attach"` keeping ordinary schema-2
+`orkworksHierarchyPreparation` byte-identical, the execution-launch invariants
+and explicit zero-collection rule, and pre-implementation Format 7 registry,
+discovery, initializer, and command/proof alignment — **for written
+execution-launch-chain work only**.
+
+The scope boundary stays explicit: a bounded offline execution-launch component
+packet may follow in a separate session under supplied/unqualified labels, but
+no executable command tag registry, execution recovery revision, direct-task
+skip path, #741 execution profile qualification, physical/native/authority
+qualification, migration, adapter, or activation follows. Gate 2 remains
+**Investigate**. #1689/#1089/#610 stay open; #740 stays closed research.
+
+## Stage-cancelled reporting offline witnesses
+
+The owner approved the [three scoped choices](../superpowers/specs/2026-11-16-research-stage-report-design.md#scoped-acceptance-for-offline-components).
+The [offline witnesses](research-stage-report-components.md) cover first reports
+and corrections before and after the exact Main continuation. The negative
+cases check stale capture, immutable original outcomes and preserved collection
+ownership. Gate 2 remains **Investigate** and both #1689 and #1089 stay open.
+
+## Execution launch chain offline packet — 2026-11-29
+
+The [offline execution-launch-chain packet](research-execution-launch-components.md)
+exercises the five accepted choices from
+[#2340](https://github.com/Rambolarsen/orkworks/pull/2340) /
+[#2344](https://github.com/Rambolarsen/orkworks/pull/2344) via an independent
+Python generator, retained UTF-8/LF JSON oracle, data-only JavaScript checker,
+and 139 regression tests wired into `docs:check`. It covers positive `executing`
+approval and same-plan reapproval, `ResearchExecutionReservationSourceV1` and
+`ResearchExecutionAssignmentSourceV1` (`63 → 65`), byte-unchanged reuse of
+`research_allocations`/`research_attachments`/controls, proof-owned
+`research-execution-source-attach` dispatch with byte-identical ordinary
+schema-2 `orkworksHierarchyPreparation`, explicit zero-collection checks,
+idempotent reservation retry, capacity denial with a live completed research
+child, stale `researchBinding` and cross-plan worktree denials, interruption
+terminal/pause precedence, and ordinary child end/resume.
+
+Auth, transport, volatile `PlanExecutionGrant` and result-reporting credentials,
+#741 execution role/profile qualification, native worktree allocation, PTY
+spawn, paired H/G cutoffs, complete memberships, and ledgers stay explicitly
+supplied and unqualified. All prior validation artifact bytes and earlier audit
+statements remain unchanged. Gate 2 remains **Investigate**. #1689/#1089/#610
+stay open; #740 stays closed research.

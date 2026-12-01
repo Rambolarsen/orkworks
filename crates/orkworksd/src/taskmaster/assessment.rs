@@ -39,6 +39,7 @@ pub(crate) struct AssessmentRecommendationSummary {
 pub(crate) struct AssessmentSnapshot {
     pub readiness_focus: Option<super::readiness_focus::ReadinessFocus>,
     pub repository: super::assessment_context::RepositoryContext,
+    pub saved_manifest: Option<super::assessment_context::InputManifest>,
     pub evaluation: super::runtime::EvaluationSnapshot,
     pub fingerprint: String,
     pub workspace_path: PathBuf,
@@ -79,6 +80,57 @@ pub(crate) fn capture_workspace_input(
         evaluation,
         exclude_derived_recommendation_id,
         CapturePurpose::CurrentAssessment,
+    )
+}
+
+pub(crate) fn rebuild_workspace_input_with_repository(
+    workspace: &crate::WorkspaceState,
+    evaluation: &super::runtime::EvaluationSnapshot,
+    exclude_derived_recommendation_id: Option<&str>,
+    repository: &super::assessment_context::RepositoryContext,
+    saved_manifest: Option<&super::assessment_context::InputManifest>,
+) -> Result<WorkspaceInput, String> {
+    let observations = workspace
+        .workflow_observations
+        .workspace_observations()
+        .map_err(|_| "Workflow observations are unavailable".to_string())?;
+    let mut recommendations = workspace
+        .recommendation_store
+        .list()
+        .map_err(|_| "Workflow recommendations are unavailable".to_string())?;
+    if let Some(id) = exclude_derived_recommendation_id {
+        recommendations.retain(|recommendation| recommendation.id != id);
+    }
+    let saved = super::assessment_store::AssessmentStore::new(&workspace.metadata.root_path())
+        .load::<super::assessment_report::AssessmentRecord>()?;
+    if saved.as_ref().and_then(|r| r.input_manifest.as_ref()) != saved_manifest {
+        return capture_workspace_input(workspace, evaluation, exclude_derived_recommendation_id);
+    }
+    let readiness_focus = saved
+        .as_ref()
+        .and_then(|r| {
+            r.readiness_reference
+                .as_ref()
+                .map(|reference| (r, reference))
+        })
+        .map(|(record, reference)| {
+            if record.state == super::assessment_report::AssessmentState::Succeeded {
+                Ok(super::readiness_focus::ReadinessFocus {
+                    reference: reference.clone(),
+                    context: serde_json::Value::Null,
+                })
+            } else {
+                super::readiness_focus::ReadinessFocus::capture(workspace, evaluation, reference)
+            }
+        })
+        .transpose()?;
+    build_workspace_input(
+        &workspace.path,
+        evaluation,
+        observations,
+        recommendations,
+        repository.clone(),
+        readiness_focus,
     )
 }
 
@@ -285,33 +337,19 @@ fn capture_current_snapshot_for(
                 "The selected Taskmaster provider changed".to_string()
             }
         })?;
-    let (input, current_instance) = {
-        let workspace = state
-            .workspace
-            .lock()
-            .map_err(|_| "Workspace state is unavailable")?;
-        let current = workspace.as_ref().ok_or("No workspace is selected")?;
-        if !workspace_identity_matches(
-            &current.path,
-            current.workflow_observations.instance_id(),
-            &workspace_path,
-            workspace_instance,
-        ) {
-            return Err("The selected workspace changed".into());
-        }
-        (
-            capture_workspace_input_for(
-                current,
-                &evaluation,
-                exclude_derived_recommendation_id,
-                purpose,
-            )?,
-            current.workflow_observations.instance_id(),
-        )
-    };
+    let (input, saved_manifest, current_instance) = capture_workspace_snapshot_with_collector(
+        state,
+        &workspace_path,
+        workspace_instance,
+        &evaluation,
+        exclude_derived_recommendation_id,
+        purpose,
+        super::assessment_context::RepositoryContext::collect,
+    )?;
     Ok(AssessmentSnapshot {
         readiness_focus: input.readiness_focus,
         repository: input.repository,
+        saved_manifest,
         evaluation,
         fingerprint: input.fingerprint,
         workspace_path,
@@ -322,6 +360,107 @@ fn capture_current_snapshot_for(
         prompt_snapshot: input.prompt_snapshot,
         prompt: input.prompt,
     })
+}
+
+fn capture_workspace_snapshot_with_collector(
+    state: &Arc<crate::AppState>,
+    workspace_path: &Path,
+    workspace_instance: u64,
+    evaluation: &super::runtime::EvaluationSnapshot,
+    exclude_derived_recommendation_id: Option<&str>,
+    purpose: CapturePurpose,
+    collect_repository: impl FnOnce(
+        &Path,
+        super::runtime::ContextLevel,
+        &[String],
+        &str,
+    ) -> Result<super::assessment_context::RepositoryContext, String>,
+) -> Result<
+    (
+        WorkspaceInput,
+        Option<super::assessment_context::InputManifest>,
+        u64,
+    ),
+    String,
+> {
+    let (current_path, current_instance, observations, recommendations, saved, readiness_focus) = {
+        let workspace = state
+            .workspace
+            .lock()
+            .map_err(|_| "Workspace state is unavailable")?;
+        let current = workspace.as_ref().ok_or("No workspace is selected")?;
+        if !workspace_identity_matches(
+            &current.path,
+            current.workflow_observations.instance_id(),
+            workspace_path,
+            workspace_instance,
+        ) {
+            return Err("The selected workspace changed".into());
+        }
+        let current_instance = current.workflow_observations.instance_id();
+        let observations = current
+            .workflow_observations
+            .workspace_observations()
+            .map_err(|_| "Workflow observations are unavailable".to_string())?;
+        let mut recommendations = current
+            .recommendation_store
+            .list()
+            .map_err(|_| "Workflow recommendations are unavailable".to_string())?;
+        if let Some(id) = exclude_derived_recommendation_id {
+            recommendations.retain(|recommendation| recommendation.id != id);
+        }
+        let saved = super::assessment_store::AssessmentStore::new(&current.metadata.root_path())
+            .load::<super::assessment_report::AssessmentRecord>()?
+            .filter(|record| {
+                purpose == CapturePurpose::CurrentAssessment || record.format_version == 2
+            });
+        let readiness_focus = saved
+            .as_ref()
+            .and_then(|r| {
+                r.readiness_reference
+                    .as_ref()
+                    .map(|reference| (r, reference))
+            })
+            .map(|(record, reference)| {
+                if record.state == super::assessment_report::AssessmentState::Succeeded {
+                    Ok(super::readiness_focus::ReadinessFocus {
+                        reference: reference.clone(),
+                        context: serde_json::Value::Null,
+                    })
+                } else {
+                    super::readiness_focus::ReadinessFocus::capture(current, evaluation, reference)
+                }
+            })
+            .transpose()?;
+        (
+            current.path.clone(),
+            current_instance,
+            observations,
+            recommendations,
+            saved,
+            readiness_focus,
+        )
+    };
+    let observed_at = chrono::Utc::now().to_rfc3339();
+    let mut repository = collect_repository(
+        &current_path,
+        evaluation.settings.context_level,
+        &evaluation.settings.excluded_paths,
+        &observed_at,
+    )?;
+    if let Some(manifest) = saved.as_ref().and_then(|r| r.input_manifest.as_ref()) {
+        repository = repository.clone().restore(manifest).unwrap_or(repository);
+    }
+    let saved_manifest = saved.and_then(|r| r.input_manifest);
+    let input = build_workspace_input(
+        &current_path,
+        evaluation,
+        observations,
+        recommendations,
+        repository,
+        readiness_focus,
+    )?;
+    Ok((input, saved_manifest, current_instance))
 }
 
 fn build_assessment_prompt(
@@ -2552,4 +2691,65 @@ pub(crate) fn run_fresh_under_lease(
         recommendation: None,
         message: None,
     })
+}
+
+#[cfg(test)]
+mod lock_release_tests {
+    use super::*;
+
+    #[test]
+    fn capture_workspace_snapshot_releases_workspace_lock_before_repo_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "# Test repo\n").unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let (workspace_path, workspace_instance) = {
+            let ws = state.workspace.lock().unwrap();
+            let ws = ws.as_ref().unwrap();
+            (ws.path.clone(), ws.workflow_observations.instance_id())
+        };
+        let settings = super::super::runtime::TaskmasterSettings {
+            enabled: true,
+            selection: Some(super::super::runtime::TaskmasterSelection {
+                provider: "codex".into(),
+                model: "gpt-5.4".into(),
+                reasoning_effort: None,
+                ollama_base_url: None,
+            }),
+            context_level: super::super::runtime::ContextLevel::WorkflowContext,
+            excluded_paths: Vec::new(),
+            ..super::super::runtime::TaskmasterSettings::default()
+        };
+        let evaluation = super::super::runtime::EvaluationSnapshot {
+            readiness_rubric: None,
+            settings,
+            knowledge: None,
+            knowledge_identity: None,
+            generation: 1,
+            custom_inference: None,
+            native_revision: None,
+        };
+        let mut saw_unlocked = false;
+        let _ = capture_workspace_snapshot_with_collector(
+            &state,
+            &workspace_path,
+            workspace_instance,
+            &evaluation,
+            None,
+            CapturePurpose::CurrentAssessment,
+            |path, level, excluded, observed_at| {
+                saw_unlocked = state.workspace.try_lock().is_ok();
+                super::super::assessment_context::RepositoryContext::collect(
+                    path,
+                    level,
+                    excluded,
+                    observed_at,
+                )
+            },
+        )
+        .unwrap();
+        assert!(
+            saw_unlocked,
+            "workspace lock must be released before RepositoryContext::collect walks repository files"
+        );
+    }
 }

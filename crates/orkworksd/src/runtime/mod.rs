@@ -13,6 +13,11 @@ pub(crate) mod peon_runtime;
 pub(crate) mod prompt_authority;
 pub(crate) mod retention;
 pub(crate) mod session_runtime;
+pub(crate) mod terminal_color;
+// Keep the recognition slice test-only until renderer negotiation and reply
+// provenance are available together.
+#[cfg(test)]
+mod terminal_color_queries;
 pub(crate) mod terminal_http;
 mod terminal_replay_modes;
 pub(crate) mod terminal_runtime;

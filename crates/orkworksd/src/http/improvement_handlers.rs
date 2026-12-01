@@ -1,5 +1,6 @@
 //! Electron-authorized, selected-workspace improvement transport.
 use super::advice_protocol::View;
+use super::{parse_bounded_json, BoundedJsonError};
 use axum::{
     body::Bytes,
     extract::State,
@@ -8,6 +9,8 @@ use axum::{
 };
 use serde::Deserialize;
 use std::sync::Arc;
+
+pub(crate) const MAX_IMPROVEMENT_BODY_BYTES: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -30,11 +33,15 @@ pub(crate) async fn status(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    view.json(crate::taskmaster::improvement::runtime::status(
-        &state,
-        runtime.root_path().to_path_buf(),
-    ))
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::improvement::runtime::status(&state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 pub(crate) async fn start(
@@ -52,14 +59,18 @@ pub(crate) async fn start(
         Ok(view) => view,
         Err(response) => return response,
     };
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
     if let Err(response) = view.require_v3() {
         return response;
     }
-    view.json(crate::taskmaster::improvement::runtime::schedule(
-        state,
-        runtime.root_path().to_path_buf(),
-    ))
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        crate::taskmaster::improvement::runtime::schedule(state, runtime.root_path().to_path_buf())
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 pub(crate) async fn cancel(
@@ -70,9 +81,10 @@ pub(crate) async fn cancel(
     if let Err(status) = authorize(&headers) {
         return status.into_response();
     }
-    let request: CancelRequest = match serde_json::from_slice(&body) {
+    let request: CancelRequest = match parse_bounded_json(&body, MAX_IMPROVEMENT_BODY_BYTES) {
         Ok(request) => request,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(BoundedJsonError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(BoundedJsonError::InvalidJson) => return StatusCode::BAD_REQUEST.into_response(),
     };
     if request.run_id.is_empty()
         || request.run_id.len() > 128
@@ -90,10 +102,15 @@ pub(crate) async fn cancel(
     if let Err(response) = view.require_v3() {
         return response;
     }
-    view.json(crate::taskmaster::improvement::runtime::cancel(
-        &state,
-        &request.run_id,
-    ))
+    let run_id = request.run_id;
+    match tokio::task::spawn_blocking(move || {
+        crate::taskmaster::improvement::runtime::cancel(&state, &run_id)
+    })
+    .await
+    {
+        Ok(result) => view.json(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[cfg(test)]

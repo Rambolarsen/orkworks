@@ -19,6 +19,10 @@ test("old sidecars cannot silently discard images", async () => {
   await assert.rejects(() => submitImageSession(1234,"secret",normalizeImageCreation(request()),undefined,fetchImpl), /image context/i);
   assert.equal(posted, false);
 });
+test("image launch preserves only a closed terminal color mode", () => {
+  assert.equal(normalizeImageCreation({ ...request(), terminalColorMode: "light" }).terminalColorMode, "light");
+  assert.equal(normalizeImageCreation({ ...request(), terminalColorMode: "auto" }).terminalColorMode, undefined);
+});
 test("main negotiates support then sends only bounded creation data with authentication", async () => {
   const calls: Array<{url:string; init?:RequestInit}> = [];
   const fetchImpl = async (url:string, init?:RequestInit) => {

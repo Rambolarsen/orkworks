@@ -126,3 +126,19 @@ for (const capturing of [false, true]) {
     assert.deepEqual(commands, []);
   });
 }
+
+
+test("Jump to Session uses its saved shortcut and suppresses commands during capture", () => {
+  const commands: unknown[] = [];
+  const build = (capturing: boolean) => buildMenuTemplate({ appName: "OrkWorks", platform: "darwin",
+    settings: { ...DEFAULT_SETTINGS, hotkeys: { ...DEFAULT_SETTINGS.hotkeys, jumpToSession: "CmdOrCtrl+Alt+P" } },
+    openExternal: () => {}, isHotkeyCaptureActive: () => capturing, sendCommand: command => commands.push(command) });
+  const item = findMenuItem(build(false), "jump-to-session");
+  assert.equal(item?.accelerator, "CmdOrCtrl+Alt+P");
+  item?.click?.({} as never, {} as never, {} as never);
+  assert.deepEqual(commands, [{ action: "jump-to-session" }]);
+  const captured = findMenuItem(build(true), "jump-to-session");
+  assert.equal(captured?.accelerator, undefined);
+  captured?.click?.({} as never, {} as never, {} as never);
+  assert.equal(commands.length, 1);
+});

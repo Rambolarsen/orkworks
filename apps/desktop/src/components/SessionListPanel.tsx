@@ -7,6 +7,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
+import { filterSessionsForList, type SessionListFilter } from "../sessionJump";
 import {
   VOCAB,
   attentionAccessibleLabel,
@@ -44,6 +45,8 @@ interface SessionListPanelProps {
   acknowledgedIds: ReadonlySet<string>;
   harnesses: HarnessConfig[];
   onSelectSession: (id: string) => void;
+  filter?: SessionListFilter;
+  onFilterChange?: (filter: SessionListFilter) => void;
   actionsEnabled?: boolean;
   onSessionAction?: (id: string, action: SessionAction, token: string) => Promise<void>;
   resumingSessionIds?: ReadonlySet<string>;
@@ -250,6 +253,8 @@ function SessionListPanel({
   acknowledgedIds,
   harnesses,
   onSelectSession,
+  filter: controlledFilter,
+  onFilterChange,
   actionsEnabled = true,
   onSessionAction,
   onResumeSession,
@@ -257,7 +262,8 @@ function SessionListPanel({
   onActivateSession,
   onOpenWorkspace,
 }: SessionListPanelProps) {
-  const [filter, setFilter] = useState<"all" | "active" | "closed" | "archived" | "favorites">("all");
+  const [localFilter, setLocalFilter] = useState<SessionListFilter>("all");
+  const filter = controlledFilter ?? localFilter;
   const filterRef = useRef<HTMLSelectElement>(null);
   const actionInvoker = useRef<HTMLElement | null>(null);
   const menuRef = useRef<SessionMenuAnchor | null>(null);
@@ -266,7 +272,7 @@ function SessionListPanel({
   const [pending, setPending] = useState<ReadonlyMap<string, SessionAction>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const workspaceIdentity = workspace?.workspaceIdentity ?? workspace?.path;
-  useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
+  useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setLocalFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   useLayoutEffect(() => {
@@ -298,11 +304,7 @@ function SessionListPanel({
     return nextRefresh;
   }, [sessions]));
 
-  const filtered = useMemo(() => sessions.filter(session => {
-    if (filter === "favorites") return session.favorited === true;
-    const state = session.sessionState === undefined ? (session.lifecycle === "dead" ? "closed" : "active") : session.sessionState;
-    return filter === "all" ? state !== "archived" : state === filter;
-  }), [sessions, filter]);
+  const filtered = useMemo(() => filterSessionsForList(sessions, filter), [sessions, filter]);
   const grouped = useMemo(() => groupSessionList(filtered, now), [filtered, now]);
   const dismissMenu = useCallback(() => {
     const current = menuRef.current;
@@ -401,7 +403,7 @@ function SessionListPanel({
   return (
     <div className="panel-content">
       <label className="session-state-filter">State
-        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { setFilter(event.target.value as typeof filter); menuRef.current = null; setMenu(null); }}>
+        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { (onFilterChange ?? setLocalFilter)(event.target.value as SessionListFilter); menuRef.current = null; setMenu(null); }}>
           <option value="all">All unarchived</option><option value="active">Active</option><option value="closed">Closed</option><option value="archived">Archived</option><option value="favorites">Favorites</option>
         </select>
       </label>

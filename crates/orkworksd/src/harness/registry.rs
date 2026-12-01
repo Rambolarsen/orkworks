@@ -342,6 +342,23 @@ impl ResolvedHarnessRegistry {
         self
     }
 
+    /// Returns `true` iff this resolved registry has zero diagnostics and
+    /// matches `stock` across every harness definition, origin, compatibility
+    /// profile, effective capability set, and alias mapping.
+    #[allow(dead_code)]
+    pub(crate) fn matches_exact_stock(&self, stock: &Self) -> bool {
+        self.diagnostics.is_empty()
+            && stock.diagnostics.is_empty()
+            && self.aliases == stock.aliases
+            && self.ordered.len() == stock.ordered.len()
+            && self.ordered.iter().zip(&stock.ordered).all(|(a, b)| {
+                a.definition == b.definition
+                    && a.origin == b.origin
+                    && a.compatibility == b.compatibility
+                    && a.effective_capabilities == b.effective_capabilities
+            })
+    }
+
     /// Groups the active, resolvable harnesses by the code-owned integration
     /// adapter and target. Missing IDs are intentionally ignored here: the
     /// workspace application normalizes them before active selections are
@@ -1272,6 +1289,47 @@ mod tests {
         assert!(copilot
             .effective_capabilities
             .contains(&CapabilityName::Voice));
+    }
+
+    #[test]
+    fn opencode_free_message_banner_requires_a_status_row_and_preserves_the_literal_hint() {
+        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+        let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+        let patterns = registry.get("opencode").unwrap().capacity_patterns();
+        for (row, expected_hint) in [
+            (
+                "│ You've used today's free messages. They reset at 21:00.",
+                Some("They reset at 21:00"),
+            ),
+            ("You've used today's free messages.", None),
+            (
+                "You've used today's free messages. They reset at 25:99.",
+                None,
+            ),
+            (
+                "You've used today's free messages. They reset at 21.00.",
+                None,
+            ),
+            ("You've used today's free messages. They reset at ?.", None),
+        ] {
+            let lines = vec![row.to_string()];
+            assert!(crate::peon::detect_usage_limit(patterns, &lines), "{row}");
+            assert!(crate::peon::detect_usage_limit_raw(patterns, row), "{row}");
+            assert_eq!(
+                crate::peon::detect_usage_limit_hint_raw(patterns, row).as_deref(),
+                expected_hint,
+                "{row}"
+            );
+        }
+        for row in [
+            r#""You've used today's free messages. They reset at 21:00.""#,
+            "The CLI said You've used today's free messages.",
+            "You've used today's free messages. This is a parser fixture.",
+            "You've used today's free messages. They reset at 21:00. That was yesterday.",
+            "HTTP 429. Reset at 21:00.",
+        ] {
+            assert!(!crate::peon::detect_usage_limit_raw(patterns, row), "{row}");
+        }
     }
 
     #[test]

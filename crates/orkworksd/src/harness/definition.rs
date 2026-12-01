@@ -1039,7 +1039,10 @@ where
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     StrictJson::deserialize(&mut deserializer).map_err(strict_json_error)?;
     deserializer.end().map_err(strict_json_error)?;
-    serde_json::from_slice(bytes).map_err(strict_json_error)
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = T::deserialize(&mut deserializer).map_err(strict_json_error)?;
+    deserializer.end().map_err(strict_json_error)?;
+    Ok(value)
 }
 
 struct StrictJson;
