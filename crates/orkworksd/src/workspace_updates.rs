@@ -89,6 +89,22 @@ impl UpdateHub {
     }
 }
 
+/// A narrower effect is opt-in for handlers that can account for their writes.
+#[derive(Clone, Copy)]
+pub(crate) enum MutationImpact {
+    Unchanged,
+    Status,
+    Recommendations,
+}
+
+impl MutationImpact {
+    pub(crate) fn annotate(self, response: impl IntoResponse) -> Response {
+        let mut response = response.into_response();
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
 pub(crate) async fn invalidate_mutations(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -100,7 +116,7 @@ pub(crate) async fn invalidate_mutations(
     );
     let workspace = request.uri().path() == "/workspace";
     let response = next.run(request).await;
-    // Failed mutations can have completed partial work too; reconcile, never infer success.
+    // Unclassified responses may include partially applied mutations.
     if mutation {
         if workspace && response.status().is_success() {
             state
@@ -108,7 +124,15 @@ pub(crate) async fn invalidate_mutations(
                 .revisions
                 .send_modify(|r| r.workspace = r.workspace.wrapping_add(1));
         }
-        state.updates.all_changed();
+        match response.extensions().get::<MutationImpact>() {
+            Some(MutationImpact::Unchanged) => {}
+            Some(MutationImpact::Status) => {
+                state.updates.status_changed();
+                state.updates.recommendations_changed();
+            }
+            Some(MutationImpact::Recommendations) => state.updates.recommendations_changed(),
+            None => state.updates.all_changed(),
+        }
     }
     response
 }
@@ -501,6 +525,84 @@ mod tests {
             }),
             address,
         )
+    }
+
+    #[tokio::test]
+    async fn authenticated_routes_scope_stream_invalidation() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(directory.path());
+        seed_sessions(&state, directory.path(), 2);
+        let app = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("fixture-renderer".into()),
+        );
+        let attention = "/sessions/session-0/attention";
+        let cases = [
+            (
+                attention,
+                "{",
+                StatusCode::BAD_REQUEST,
+                (false, false, false),
+            ),
+            (
+                attention,
+                r#"{"status":"idle"}"#,
+                StatusCode::OK,
+                (true, false, true),
+            ),
+            (
+                attention,
+                r#"{"status":"idle"}"#,
+                StatusCode::OK,
+                (true, false, true),
+            ),
+            (
+                "/workspace/active-session",
+                r#"{"sessionId":"session-0"}"#,
+                StatusCode::OK,
+                (false, false, true),
+            ),
+            (
+                attention,
+                r#"{"status":"idle","cwd":"/tmp/a-new-location"}"#,
+                StatusCode::OK,
+                (true, true, true),
+            ),
+            (
+                attention,
+                r#"{"status":"idle","planPath":null}"#,
+                StatusCode::OK,
+                (true, true, true),
+            ),
+        ];
+        let mut results = Vec::new();
+        for (route, payload, status, expected) in cases {
+            let before = *state.updates.revisions.borrow();
+            let request = Request::post(route)
+                .header("content-type", "application/json")
+                .header("x-orkworks-renderer-token", "fixture-renderer")
+                .body(Body::from(payload))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{route} {payload}");
+            let after = *state.updates.revisions.borrow();
+            results.push((
+                route,
+                payload,
+                (
+                    after.sessions != before.sessions,
+                    after.enrichment != before.enrichment,
+                    after.recommendations != before.recommendations,
+                ),
+                expected,
+            ));
+        }
+        for (route, payload, actual, expected) in results {
+            assert_eq!(actual, expected, "{route} {payload}");
+        }
     }
 
     #[test]
