@@ -50,6 +50,19 @@ patch if the public API remains unchanged. Record its exact package version,
 patch bytes, upgrade check and rollback before editing product code. If neither
 path can preserve setters and human input, stop this slice at investigation.
 
+The first dependency patch targets `@xterm/xterm@6.0.0` and adds an opt-in
+`suppressForegroundBackgroundReports` option at the report event in the
+terminal source, both shipped bundles, and the typings. The
+[`@xterm__xterm@6.0.0.patch`](../../../apps/desktop/patches/@xterm__xterm@6.0.0.patch)
+has SHA-256 `37f97c942138dfbe2ebc25d485a64a84005222921dc34ded4790470c168c5577`.
+The desktop installer lock pins the same hash. The option defaults to false.
+The desktop application will enable it when managed reply negotiation lands.
+Before upgrading xterm, rerun `terminalColorReports.test.mjs` against both
+installed bundles and verify that the patch still targets only OSC 10/11
+reports. To roll back this dependency-only change, restore the prior xterm
+patch and installer lock together. The prior patch includes the existing
+alternate-buffer wheel fix.
+
 ## Delivery units and checks
 
 1. **Prove renderer suppression.** In the desktop terminal fixture, exercise
