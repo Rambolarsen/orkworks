@@ -13,21 +13,20 @@ export default function SessionAttentionOverrideControl({
   observedStatus,
   attentionSource,
   onUpdated,
-}: {
+}: Readonly<{
   sessionId: string;
   workspaceIdentity: string;
   attention?: string;
   observedStatus?: string;
   attentionSource?: string;
   onUpdated?: () => void;
-}) {
-  const savedManualValue =
-    attentionSource === "user"
-      ? (isManualAttention(attention)
-          ? attention
-          : manualAttentionFromObservedStatus(observedStatus))
-      : null;
-  const derivedValue = savedManualValue ?? "automatic";
+}>) {
+  const userOverride = attentionSource === "user";
+  let derivedValue = "automatic";
+  if (userOverride) {
+    const manual = isManualAttention(attention) ? attention : manualAttentionFromObservedStatus(observedStatus);
+    derivedValue = manual ?? "automatic";
+  }
   const isCapped = attention === "capped";
   const [selected, setSelected] = useState<string>(derivedValue);
   const [pending, setPending] = useState(false);
@@ -49,21 +48,19 @@ export default function SessionAttentionOverrideControl({
   const invoke = window.orkworks?.sessionAttentionOverride;
   if (typeof invoke !== "function") return null;
 
-  const isManual = selected !== "automatic" || attentionSource === "user";
+  const isManual = selected !== "automatic" || userOverride;
 
   async function applySelection(nextValue: string) {
     if (busy.current || !invoke) return;
-    if (nextValue === selected && !(nextValue === "automatic" && attentionSource === "user")) {
-      return;
+    const automatic = nextValue === "automatic";
+    const restoringOverride = automatic && userOverride;
+    if (nextValue === selected && !restoringOverride) return;
+    if (!automatic && !isManualAttention(nextValue)) {
+      throw new Error("Invalid status override.");
     }
-    const request: SessionAttentionOverrideRequest =
-      nextValue === "automatic"
-        ? { sessionId, workspaceIdentity, action: "automatic" }
-        : isManualAttention(nextValue)
-          ? { sessionId, workspaceIdentity, action: "set", attention: nextValue }
-          : (() => {
-              throw new Error("Invalid status override.");
-            })();
+    const request: SessionAttentionOverrideRequest = automatic
+      ? { sessionId, workspaceIdentity, action: "automatic" }
+      : { sessionId, workspaceIdentity, action: "set", attention: nextValue };
     const previous = selected;
     busy.current = true;
     setPending(true);
@@ -72,11 +69,8 @@ export default function SessionAttentionOverrideControl({
     try {
       const result = await invoke(request);
       if (!mounted.current) return;
-      const synced =
-        !result.automatic && result.attention && isManualAttention(result.attention)
-          ? result.attention
-          : "automatic";
-      setSelected(synced);
+      const confirmedAttention = result.attention ?? undefined;
+      setSelected(!result.automatic && isManualAttention(confirmedAttention) ? confirmedAttention : "automatic");
       onUpdated?.();
     } catch (err) {
       if (mounted.current) {
