@@ -154,3 +154,84 @@ Before enabling a harness in either delivery:
   transport behavior. It does not qualify a coding harness.
 - Update the harness integration contract with each qualified combination
   and the corresponding evidence before enabling it.
+
+### First candidate for live qualification
+
+Codex CLI 0.172.0 on macOS arm64 is the first candidate for an owner-run
+trial. The installed Homebrew package manifest identifies version `0.172.0`
+and target `aarch64-apple-darwin`. The arm64 executable at
+`/opt/homebrew/Caskroom/codex/0.172.0/bin/codex` has SHA-256
+`f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6`.
+The inventory host runs macOS `27.2.1` build `26B131`. Recheck the executable
+path, binary hash, CLI-reported version and OS build in the trial environment.
+The upstream source is commit `3d86e43b075adeba2193ec5c22ac92f55afd82e6`.
+[Codex CLI 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+
+In the pinned Unix TUI source, initialization enables raw mode before it
+runs the startup probe. The probe groups OSC 10 and OSC 11 with other
+terminal queries under a shared 250 ms budget, and its color result requires
+both replies. The palette cache records the startup result, including a
+missing pair. This identifies the behavior to measure in a live process.
+[Startup order](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/tui.rs#L468-L530)
+[Raw mode](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/tui.rs#L242-L260)
+[Probe and parser](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/terminal_probe.rs)
+[Palette cache](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/terminal_palette.rs#L162-L194)
+
+Use the default Codex syntax theme for the signal comparison. In source, the
+queried background selects the default syntax theme and the diff fills, and
+contributes to the submitted prompt style. A valid `tui.theme` overrides
+syntax highlighting. Use `catppuccin-mocha` as the fixed-theme control, and
+judge the submitted prompt separately from syntax highlighting in that run.
+[Syntax theme selection](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/render/highlight.rs#L151-L228)
+[Diff fills](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/diff_render.rs#L1034-L1046)
+[Submitted prompt style](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/style.rs#L94-L117)
+
+Start with an operator-owned trial in a controlled Unix PTY. Use a disposable
+Codex configuration, a scratch Git repository with one changed line, and a
+synthetic transcript with a submitted prompt and a fenced code block. Seed
+the transcript with a local fixture response and reuse the same content in
+each run. Keep terminal dimensions, the OrkWorks terminal environment and
+responses to other terminal queries constant. Confirm that the capture
+distinguishes the displayed palette, the `COLORFGBG` value passed to the
+process, and OSC reply bytes before running the comparison.
+
+| Comparison | `COLORFGBG` | OSC 10/11 pair | Displayed palette |
+| --- | --- | --- | --- |
+| No-signal fallback | Unset | Withhold both | Phosphor Dark |
+| Hint only | `0;15` and `15;0` | Withhold both | Keep Phosphor Dark for both runs |
+| Replies only | Unset | Light and Dark pairs in separate runs | Match the reply pair |
+| Conflicting signals | `15;0` with Light replies, then `0;15` with Dark replies | Return both | Match the reply pair |
+| Partial light response | Unset | Return OSC 11 only | Phosphor Light |
+| Fixed syntax theme | Unset | Light and Dark pairs in separate runs | Match the reply pair |
+
+Compare the emitted colors of the same text spans to distinguish the signals.
+For example, if the OSC pair determines the default syntax theme, the
+conflicting runs should select the same syntax colors as their corresponding
+replies-only runs, regardless of the launch hint. Check readability on the
+actual rendered foreground and background of the composer, submitted prompt,
+diff additions and removals, and fenced code. Also inspect the existing manual
+Light opt-in with no color replies. Preserve any unreadable output as a failed
+case even when the detected theme matches the source expectation.
+
+Exercise each comparison on a fresh startup and with `codex resume` on the
+synthetic conversation in a new CLI process. Record query and reply bytes,
+termios flags at dispatch, elapsed time from the first query to each write,
+and evidence that the process consumed the pair. Verify an ordinary
+keystroke after the probe. Any uncertain input ownership, echoed reply,
+unreadable surface, or silent fallback in a matching reply case leaves that
+configuration unqualified.
+
+If the controlled PTY trial passes, use a separately reviewed test-only
+OrkWorks build to repeat the matching Light and Dark cases on startup and
+resume. Verify the observed probe window against the driver timing and check
+zero additional replies when the renderer reattaches to the same live PTY.
+Record the OrkWorks source revision, exact launcher and arguments, palette,
+and the corresponding captures. The existing production build leaves Codex
+on the legacy path.
+
+**Trial status:** The executable inventory and source review are complete.
+Live signal, readability and reattachment results are pending. Production
+qualification remains empty. Use the [Shell fixture evidence](../plans/2026-11-30-managed-terminal-color-replies.md#fixture-verification)
+for the transport baseline and record the live results in the
+[harness integration contract](../../agents/harness-integration-contracts.md#managed-terminal-color-replies)
+before considering activation.
