@@ -3389,6 +3389,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 3px 32px 3px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
   background: var(--accent-subtle); color: var(--text-primary); font: inherit; font-weight: 500; line-height: 1.5; cursor: pointer;
 }
+.new-session-base-phrase { display: inline-flex; align-items: baseline; vertical-align: baseline; }
+.new-session-base-branch { text-overflow: ellipsis; }
 .new-session-composer .new-session-select:hover:not(:disabled) { border-color: var(--accent-strong); }
 .new-session-composer .new-session-select:disabled { cursor: default; color: var(--text-secondary); }
 .new-session-composer .new-session-custom-model { flex: none; padding-right: 10px; min-width: 12ch; cursor: text; }

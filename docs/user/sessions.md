@@ -26,7 +26,8 @@ In current source builds, Git workspaces with at least one commit show a
 **the current workspace** every time you open the composer. Choose
 **a new worktree** to reveal the **Base branch** picker after “from” in the same
 sentence. The picker starts at the repository’s default branch when available,
-falling back to the current branch. OrkWorks uses locally available refs and
+falling back to the current branch. Hover over **Base branch** to reveal the full
+name when the selection is shortened to fit. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
 workspaces omit the location picker. Repositories with no commits show a hint
 to create the first commit. If the branch lookup fails, the composer explains
