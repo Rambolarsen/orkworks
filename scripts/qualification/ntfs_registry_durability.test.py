@@ -86,6 +86,82 @@ def guarded_reader():
         yield
 
 
+class MarkerTests(unittest.TestCase):
+    volume = "1234567890abcdef"
+    nonce = "test-run"
+    case = "replacement"
+
+    def identity(self, suffix):
+        return {"volume": self.volume, "fileId": f"{suffix:032x}"}
+
+    def setUp(self):
+        parent = self.identity(2)
+        self.marker = {
+            "case": self.case, "phase": "before-move", "nonce": self.nonce,
+            "parent": parent, "directories": [self.identity(1), parent],
+            "lock": self.identity(3),
+            "prior": {**self.identity(4), "sha256": fixture.OLD_DIGEST},
+            "stage": {**self.identity(5), "sha256": fixture.NEW_DIGEST},
+        }
+
+    def decode(self, marker=None, *, line=None, previous=None):
+        if line is None:
+            line = json.dumps(self.marker if marker is None else marker).encode("ascii") + b"\n"
+        return fixture.read_marker(line, volume=self.volume, case=self.case,
+                                   nonce=self.nonce, previous=previous)
+
+    def test_accepts_both_phases_with_the_same_witnesses(self):
+        first = self.decode()
+        after = {**self.marker, "phase": "after-move"}
+        self.assertEqual(first, self.marker)
+        self.assertEqual(self.decode(after, previous=first), after)
+
+    def test_rejects_malformed_or_ambiguous_frames(self):
+        encoded = json.dumps(self.marker).encode("ascii")
+        for line in (
+            encoded,
+            encoded + b"\n\n",
+            encoded + b" " * 16384 + b"\n",
+            b"\xff\n",
+            b"[]\n",
+            b"{\n",
+            b"[" * 2000 + b"]" * 2000 + b"\n",
+            b'{"nonce":"different",' + encoded[1:] + b"\n",
+            encoded.replace(b'"volume":', b'"volume":"other","volume":', 1) + b"\n",
+        ):
+            with self.subTest(length=len(line)), self.assertRaises(ValueError):
+                self.decode(line=line)
+
+    def test_rejects_mismatched_run_or_identity(self):
+        for mutation in (
+            {"case": "first-use"},
+            {"nonce": "other"},
+            {"extra": True},
+            {"parent": self.identity(6)},
+            {"directories": [self.marker["parent"]] * 2},
+            {"directories": [self.identity(1), None]},
+            {"lock": {**self.identity(3), "volume": "0000000000000001"}},
+            {"lock": self.identity(0)},
+            {"lock": {**self.identity(3), "fileId": 3}},
+            {"stage": {**self.marker["stage"], "sha256": fixture.OLD_DIGEST}},
+            {"stage": {**self.marker["stage"], "fileId": self.marker["prior"]["fileId"]}},
+            {"prior": None},
+        ):
+            with self.subTest(fields=tuple(mutation)), self.assertRaises(ValueError):
+                self.decode({**self.marker, **mutation})
+
+    def test_rejects_out_of_order_repeated_or_changed_markers(self):
+        after = {**self.marker, "phase": "after-move"}
+        for marker, previous in (
+            (after, None),
+            (self.marker, self.marker),
+            (after, after),
+            ({**after, "lock": self.identity(6)}, self.marker),
+        ):
+            with self.subTest(phase=marker["phase"]), self.assertRaises(ValueError):
+                self.decode(marker, previous=previous)
+
+
 class AclShapeTests(unittest.TestCase):
     def test_only_the_exact_owner_only_shape_is_admitted(self):
         sid = bytes.fromhex("010100000000000512000000")
@@ -143,23 +219,19 @@ class PublicationTests(unittest.TestCase):
             sys.executable, "-B", __file__, "--worker", *base_arguments(scratch), case, nonce,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            limit=fixture.MAX_MARKER_BYTES,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         try:
-            first_marker = None
+            marker = None
             phases = ("before-move", "after-move") if cut == "after-move" else ("before-move",)
             for phase in phases:
                 line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
-                self.assertTrue(line.endswith(b"\n"), "writer did not emit a complete marker")
-                marker = json.loads(line)
-                self.assertEqual((marker["case"], marker["phase"], marker["nonce"]),
-                                 (case, phase, nonce))
-                if first_marker is None:
-                    first_marker = marker
-                else:
-                    self.assertEqual(marker, {**first_marker, "phase": phase})
+                marker = fixture.read_marker(line, volume=scratch.volume, case=case,
+                                             nonce=nonce, previous=marker)
+                self.assertEqual(marker["phase"], phase)
                 with self.assertRaises(OSError) as locked:
-                    fixture.read_recovery(scratch)
+                    fixture.read_recovery(scratch, marker)
                 self.assertEqual(locked.exception.winerror, 33)  # ERROR_LOCK_VIOLATION
                 if phase != cut:
                     proc.stdin.write(f"continue {nonce}\n".encode("ascii"))
@@ -175,6 +247,22 @@ class PublicationTests(unittest.TestCase):
                     proc.kill()
                 await asyncio.wait_for(proc.communicate(), timeout=10)
         return marker
+
+    def test_run_refuses_a_false_lock_witness_before_releasing_the_writer(self):
+        with scratch_directory() as scratch:
+            parent = create_registry_directory(scratch)
+            read_marker = fixture.read_marker
+
+            def substitute_lock(line, **expectations):
+                marker = json.loads(line)
+                marker["lock"]["fileId"] = "ff" * 16
+                line = json.dumps(marker).encode("ascii") + b"\n"
+                return read_marker(line, **expectations)
+
+            with (patch.object(fixture, "read_marker", side_effect=substitute_lock),
+                  self.assertRaisesRegex(ValueError, "recovery lock identity changed")):
+                asyncio.run(self.receive_and_cut(scratch, "initial", "after-move"))
+            self.assertFalse((parent / "registry.json").exists())
 
     def test_writer_error_has_a_distinct_exit_status(self):
         with scratch_directory() as scratch:

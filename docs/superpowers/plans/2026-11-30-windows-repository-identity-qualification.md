@@ -106,11 +106,15 @@ python -B scripts/qualification/ntfs_registry_durability.test.py
 ```
 
 The tests use a fresh temporary directory and nonce per case. The local parent
-receives each marker through a pipe and checks its nonce, phase, and ordering.
-It confirms that the paused writer still holds the registry lock. For an
-after-move case, the parent releases the first marker and checks that both
-markers describe the same directory and file identities. At the selected marker the parent
-terminates its own child writer and waits for exit before reading recovery.
+validates each newline-delimited marker received through a pipe. It checks
+the 16 KiB frame bound, exact fields, run nonce and case, phase order,
+witnessed volume, full directory and file IDs, and pinned document digests.
+It reopens the recorded directories and verifies that the recorded lock is
+still held before releasing the first marker or selecting the interruption
+point. Both phases must report the same witnesses. At the selected marker
+the parent terminates its own child writer and waits for exit before
+reading recovery. This exercises the local pipe. Guest event delivery and
+disk binding still need native observations.
 These controls assume a stable scratch root and a single writer. The reader
 acquires the existing lock with read access and reports identities and
 SHA-256 digests for two exact synthetic v1 documents. A fresh-process control
