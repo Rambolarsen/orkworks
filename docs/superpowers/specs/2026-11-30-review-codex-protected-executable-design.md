@@ -767,3 +767,50 @@ Keep the 256 MiB executable bound.
 This would qualify the exact artifact and bounded probes at the accepted
 size limit. Functional isolation, selected-model capability, SessionStart,
 and the Stage 3 capture and status joins still need their own evidence.
+
+## Stock candidates within the executable limit
+
+The comparison used the official Apple Silicon standalone release archives.
+The size screen reads the executable member's tar header. The 0.165.0 Cargo and
+0.166.0 Bazel archives were also downloaded in full, checked against their
+published archive digests and streamed for executable inspection. The
+temporary downloads were removed.
+
+| Release and build | Executable bytes | Margin against the 256 MiB limit |
+| --- | ---: | ---: |
+| [0.160.0 Cargo](https://github.com/openai/codex/releases/expanded_assets/rust-v0.160.0) | 241,555,024 | 26,880,432 bytes under |
+| [0.165.0 Cargo](https://github.com/openai/codex/releases/expanded_assets/rust-v0.165.0) | 261,834,624 | 6,600,832 bytes under |
+| [0.166.0 Cargo](https://github.com/openai/codex/releases/expanded_assets/rust-v0.166.0) | 268,972,064 | 536,608 bytes over |
+| [0.166.0 Bazel](https://github.com/openai/codex/releases/expanded_assets/rust-v0.166.0) | 260,205,984 | 8,229,472 bytes under |
+| [0.172.0 Cargo](https://github.com/openai/codex/releases/expanded_assets/rust-v0.172.0) | 304,630,320 | 36,194,864 bytes over |
+
+The intervening standard archives for releases 0.167.0 through 0.171.0
+also exceeded the limit. The 0.166.0 build workflow
+[identifies the Bazel assets as opt-in](https://github.com/openai/codex/blob/rust-v0.166.0/.github/workflows/rust-release.yml#L70-L74).
+The 0.165.0 Cargo build is the newest in-limit standard archive examined.
+It uses the same artifact type as 0.160.0, which has more size headroom and
+the existing fixture proposal. The 0.166.0 Bazel build is a newer opt-in
+alternative. The owner selects the exact artifact for qualification.
+
+| Pinned evidence | 0.165.0 Cargo | 0.166.0 Bazel |
+| --- | --- | --- |
+| GitHub asset ID | `682722085` | `689702487` |
+| Archive bytes | 102,366,249 | 105,212,282 |
+| Archive SHA-256 | `78ea9c178d2dc8fde71d6494df3b9eab902fd6d6de0a84e65234220d93bb6144` | `7d2a65f57ec0e1187027815e85d9ab97855a94ab6f9b9fe0efd46e37301ea3a0` |
+| Executable SHA-256 | `a45099154d7fb4a5ed8a56f40966a95deb938e508bab23e6985035c709e9a85a` | `f880dcbd259ee977260c9ef9cd502fc3dd07b7b6948d78340c1203f7977cb0a2` |
+
+Both archives contained one thin arm64 `MH_EXECUTE` executable. Static
+inspection found `/usr/lib/dyld`, 14 direct system dependencies, no rpath
+entries and the embedded team field `2DC432GLL2`. Their dependency lists
+differ. The
+[pinned 0.165.0 CLI source](https://github.com/openai/codex/blob/360319d8dee62d87e2d59fc0c21805d79519cfed/codex-rs/tui/src/cli.rs#L79-L81)
+declares `--no-daemon`. These static observations leave signature,
+standalone notarization and the actual probe output pending.
+
+After independent selection of the exact artifact, prepare a pinned native
+fixture for separate run approval. Use the accepted 256 MiB bound, protected
+layout, signature and standalone notarization checks, and the private home
+outside the system temporary directory from the earlier stock probe.
+The existing deadlines, stream limits, exact `--version` and `--help`
+checks, and cleanup criteria govern the run. The five native Stage 3
+capture/status passes remain a separate verification step.
