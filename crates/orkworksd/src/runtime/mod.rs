@@ -18,6 +18,8 @@ pub(crate) mod terminal_color;
 // provenance are available together.
 #[cfg(test)]
 mod terminal_color_queries;
+#[cfg(all(test, unix))]
+mod terminal_color_write;
 pub(crate) mod terminal_http;
 mod terminal_replay_modes;
 pub(crate) mod terminal_runtime;

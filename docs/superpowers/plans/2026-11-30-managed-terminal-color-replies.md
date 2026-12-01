@@ -112,6 +112,14 @@ alternate-buffer wheel fix.
    ambiguous write, or perform input bookkeeping, label or attention effects.
    Tests cover input/resize ordering, writer backpressure, stop, stale runtime,
    and a child that changes line discipline before dispatch.
+   The native write proof sets nonblocking mode once on an isolated Unix PTY.
+   Master descriptor clones share their status flags, so the runtime must
+   prepare the master before starting I/O and keep its reader and human
+   writer compatible with nonblocking operation. At dispatch the proof checks
+   for a nonblocking master, observes raw input without echo, and checks
+   eligibility again. It writes a code-owned 25-byte sequence in one call.
+   A short write, interruption, or full queue offers no retry. The proof is
+   built only in tests until those checks are wired into the live driver.
 5. **Verify the Shell path end to end.** In an isolated native Shell fixture,
    query before first attachment and while attached under both modes. Confirm
    exact fixed-format bytes, one reply per fresh query, none from replay after
@@ -124,12 +132,13 @@ alternate-buffer wheel fix.
 
 ## Plan review
 
-**Disposition: Ready for negotiation.** The native Electron fixture proves
+**Disposition: Verify native write before driver integration.** The native Electron fixture proves
 per-report suppression in the pinned renderer. A macOS PTY experiment read
 the child line discipline from the master and distinguished canonical echo
-from immediate raw input. That evidence supports inspection. The bounded
-write and the child changing discipline before dispatch still require their
-own verification before end-to-end replies.
+from immediate raw input. The native write fixture exercises the one-attempt
+operation, mode changes, and saturation. Driver serialization and the
+end-to-end Shell query fixture still need verification before replies are
+delivered by the runtime.
 
 | Risk dimension | Rating and reason |
 | --- | --- |
