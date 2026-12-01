@@ -1835,11 +1835,31 @@ if (process.versions.electron) {
         assert.equal(await textVisibleInDiff('targetHunk1050'), true, 'targetHunk1050 stays visible after resizing between visits');
 
         // 4a. Replace the plan while in Changes -> returning to Review shows fresh plan from top + visible reset reason.
-        await evaluate('fixture.currentImplementation = "# Replaced Plan\\n\\nFresh replacement requirement at top."; fixture.sessionList[0] = { ...fixture.sessionList[0], planDocuments: { ...fixture.sessionList[0].planDocuments, steps: fixture.sessionList[0].planDocuments.steps.map(step => step.kind === "implementation" ? { ...step, selectionId: "b".repeat(64) } : step) } }');
+        const replacementSelectionId = "b".repeat(64);
+        const replacementSessionLabel = "Replacement plan fixture";
+        await evaluate(`(() => {
+          const session = fixture.sessionList[0];
+          fixture.currentImplementation = ${javascriptLiteral("# Replaced Plan\n\nFresh replacement requirement at top.")};
+          fixture.sessionList[0] = {
+            ...session,
+            label: ${javascriptLiteral(replacementSessionLabel)},
+            planDocuments: {
+              ...session.planDocuments,
+              steps: session.planDocuments.steps.map(step => step.kind === "implementation"
+                ? { ...step, selectionId: ${javascriptLiteral(replacementSelectionId)} }
+                : step)
+            }
+          };
+        })()`);
+        // The title confirms that the renderer has applied the replacement session snapshot.
+        await waitFor(`document.querySelector(".shell-context h1")?.textContent === ${javascriptLiteral(replacementSessionLabel)}`);
+        const readsBeforeReplacement = await evaluate('fixture.documentSelectionIds.length');
         await evaluate('document.querySelector(".shell-toolbar [data-shell-command=review]").click()');
-        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Fresh replacement requirement")');
+        await waitFor(`document.querySelector(".review-plan-content")?.textContent.includes("Fresh replacement requirement")
+          && /Document changed/i.test(document.querySelector(".review-change-notice[role=status]")?.textContent || "")`);
+        assert.equal(await evaluate(`fixture.documentSelectionIds[${readsBeforeReplacement}]`), replacementSelectionId,
+          'replacement Review requests the current selection');
         assert.equal(await evaluate('document.querySelector(".review-plan-content").scrollTop'), 0, 'replaced document starts at top');
-        assert.match(await evaluate('document.querySelector(".review-change-notice")?.textContent || ""'), /Document changed/i);
 
         // 4b. Modify uncommitted patch without moving HEAD -> returning to Changes keeps file selected at first hunk + visible reset reason.
         await evaluate('document.querySelector(".shell-toolbar [data-shell-command=changes]").click()');
