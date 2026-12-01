@@ -19,7 +19,7 @@ and [MVP shell scope](../../specs/orkworks-mvp.md#electron-desktop-shell).
 
 ## Remaining release evidence
 
-This summary maps the evidence recorded through November 30 to the manual
+This summary maps the evidence recorded through December 1 to the manual
 release checklist in [#836](https://github.com/Rambolarsen/orkworks/issues/836).
 Each observation applies to its recorded build, platform and input method.
 
@@ -29,7 +29,7 @@ Each observation applies to its recorded build, platform and input method.
 | Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. At measured 200%, a right-edge drag narrowed a live Shell window and preserved its terminal connection. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) · [Live Shell edge resize](#december-1-windows-live-shell-edge-resize-at-200) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
 | Linux native chrome | The short Actions regression ran in a rendered fixture on Ubuntu x64 under WSL2. [Actions regression](https://github.com/Rambolarsen/orkworks/pull/2542) | Verify native Linux window controls, dragging and resizing at narrow width and measured 200%. |
 | Screen reader | The walkthroughs recorded accessible labels, pressed state, separator values and focus. The October VoiceOver attempt could not capture spoken output. [VoiceOver attempt](#october-22-continuation) · [Windows accessibility samples](#november-30-windows-shell-checks-at-measured-zoom) | Record reader and version, spoken navigation and selection, region headings, separator orientation and bounds, utility returns and focus announcements. |
-| Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
+| Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [macOS wide and compact traversal](#december-1-macos-keyboard-traversal-in-wide-and-compact-layouts) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
 | Reduced motion | macOS system Reduce Motion stopped the live Working spinner and preserved sampled Actions navigation. The Windows renderer also responded to an emulated preference. [Live macOS sample](#october-22-continuation) · [macOS Actions](#november-30-actions-walkthrough-with-macos-reduce-motion) · [Windows renderer sample](#november-30-windows-shell-checks-at-measured-zoom) | Exercise the Windows system preference and remaining live attention transitions and status cues. |
 | Native zoom and narrow layout | macOS Zoom retained the same live Shell at measured 200% in compact mode. Windows View → Actual Size crossed to the wide layout and retained output from the simulated terminal connection. [macOS live Shell](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) · [Windows breakpoint transition](#november-30-windows-shell-checks-at-measured-zoom) | Verify a native narrow-to-wide transition with a live terminal, reachable controls and one central surface. Check retained output after hiding and returning. |
 | Defect follow-up | The Windows Alt-menu correction was retested at 200%. Rendered fixtures also reproduced and verified the short Actions outline correction. [Alt-menu retest](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Actions retest](https://github.com/Rambolarsen/orkworks/pull/2542) | Repeat affected walkthroughs on the release candidate after confirmed fixes. The focused Open in Escape report still needs physical-keyboard evidence. [#1961](https://github.com/Rambolarsen/orkworks/issues/1961) |
@@ -667,4 +667,41 @@ earlier post-resize output. The disposable Shell and sidecar then exited.
 
 This sample covers native edge resizing with injected pointer input and a
 live Shell. Human pointer operation remains open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## December 1 macOS keyboard traversal in wide and compact layouts
+
+Tested the desktop and sidecar from
+[4a6b0da9](https://github.com/Rambolarsen/orkworks/commit/4a6b0da9d2526c1d6dc17a3d6dd57e82653e20a4)
+on macOS 27.2.1 (26B131), arm64, with Electron 45.4.1. Native automation
+sent keystrokes and inspected accessibility focus and screenshots. The
+isolated development profile used a disposable Git workspace and one live
+Shell. Developer tools were closed. The window started in the wide layout.
+The native View menu's Zoom In command moved it to the compact layout.
+
+- **Wide.** Command–Shift–S focused the Sessions list. Tab moved through
+  Settings, the Sessions width splitter, and the session header controls
+  to Details. The Details button showed a visible outline. Return opened
+  the inspector and focused its heading while Sessions and Terminal
+  remained visible. Tab reached Pin inspector, Close inspector, Favorite,
+  Changes, Activity, Design & plan, and Session info, then continued into
+  workspace navigation. In a repeat from the Details heading, Escape
+  closed the inspector and returned focus to the Details button.
+- **Compact.** Command–Shift–S opened Sessions in the central area and
+  focused its list. Tab moved through Settings, workspace navigation,
+  Back to Terminal, and the session-state filter before returning to the
+  list. Return opened the same Shell and focused Terminal input.
+  Command–Shift–D from Terminal opened Details in the central area and
+  focused the Details heading. Tab reached the selected Details control
+  and then Back to Terminal, which showed a visible outline. Escape from
+  that button closed Details and restored focus to Terminal input.
+- **Live terminal input.** Command–Shift–T focused Terminal in both
+  layouts. Escape, Left Arrow, and Tab kept focus there. A raw-mode
+  process in the Shell recorded `1b 1b 5b 44 09 77` in wide layout
+  and `1b 1b 5b 44 09 63` in compact layout. These are Escape, Left
+  Arrow, Tab, and a printable marker (`w` or `c`). The capture stayed
+  active during the Sessions and Details checks and recorded no
+  additional bytes from their navigation or dismissal.
+
+The physical-keyboard and spoken VoiceOver walkthroughs remain open under
 [#836](https://github.com/Rambolarsen/orkworks/issues/836).
