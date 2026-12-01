@@ -1447,11 +1447,23 @@ fn partial_persist_flush_end(buffer: &[u8]) -> usize {
     }
 }
 
-fn drain_persist_records(buffer: &mut Vec<u8>) -> Vec<crate::metadata::TerminalOutputRecord> {
+// The retained suffix has already been searched for newlines by the previous
+// call. Scan just the appended bytes and keep the prefix for record framing.
+fn drain_persist_records(
+    buffer: &mut Vec<u8>,
+    data: &[u8],
+) -> Vec<crate::metadata::TerminalOutputRecord> {
+    let prefix_len = buffer.len();
+    buffer.extend_from_slice(data);
     let mut records = Vec::new();
+    let mut consumed = 0;
 
-    while let Some(nl) = buffer.iter().position(|&byte| byte == b'\n') {
-        let line: Vec<u8> = buffer.drain(..=nl).collect();
+    for (offset, &byte) in buffer[prefix_len..].iter().enumerate() {
+        if byte != b'\n' {
+            continue;
+        }
+        let newline = prefix_len + offset;
+        let line = &buffer[consumed..=newline];
         let (end, delimiter) = if line.ends_with(b"\r\n") {
             (line.len() - 2, "\r\n")
         } else {
@@ -1461,17 +1473,21 @@ fn drain_persist_records(buffer: &mut Vec<u8>) -> Vec<crate::metadata::TerminalO
             String::from_utf8_lossy(&line[..end]).into_owned(),
             delimiter,
         ));
+        consumed = newline + 1;
     }
 
-    while buffer.len() > MAX_PARTIAL_PERSIST_BYTES {
-        let flush_end = partial_persist_flush_end(buffer);
+    while buffer.len() - consumed > MAX_PARTIAL_PERSIST_BYTES {
+        let flush_end = consumed + partial_persist_flush_end(&buffer[consumed..]);
         records.push(crate::metadata::TerminalOutputRecord::raw(
-            String::from_utf8_lossy(&buffer[..flush_end]).into_owned(),
+            String::from_utf8_lossy(&buffer[consumed..flush_end]).into_owned(),
             "",
         ));
-        buffer.drain(..flush_end);
+        consumed = flush_end;
     }
 
+    if consumed != 0 {
+        buffer.drain(..consumed);
+    }
     records
 }
 
@@ -3828,10 +3844,9 @@ async fn run_session_runtime(
                             if let Some(initial) = &mut initial_editor {
                                 initial.observe_output(&data, tokio::time::Instant::now());
                             }
-                            persist_buffer.extend_from_slice(&data);
                             let text = decode_output_chunk(&mut pending_utf8, &data);
                             let stripped = peon::strip_ansi(&text);
-                            let raw_persist_lines = drain_persist_records(&mut persist_buffer);
+                            let raw_persist_lines = drain_persist_records(&mut persist_buffer, &data);
                             let output_at = output_recency_timestamp(
                                 &data,
                                 crate::workspace_runtime::iso_now(),
@@ -9854,10 +9869,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn persist_records_keep_newline_delimited_output_unchanged() {
-        let mut buffer = b"one\r\ntwo\nthree".to_vec();
+        let mut buffer = Vec::new();
+        let data = b"one\r\ntwo\nthree";
 
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, data),
             vec![
                 crate::metadata::TerminalOutputRecord::raw("one", "\r\n"),
                 crate::metadata::TerminalOutputRecord::raw("two", "\n"),
@@ -9868,8 +9884,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn peon_observes_capped_newline_free_redraws_before_exit() {
-        let mut buffer = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES * 2 + 5];
-        let records = drain_persist_records(&mut buffer);
+        let mut buffer = Vec::new();
+        let data = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES * 2 + 5];
+        let records = drain_persist_records(&mut buffer, &data);
         let mut pending = Some("wrapped-prefix".to_string());
         let output = reassemble_peon_records(&mut pending, &records, 134);
 
@@ -9888,8 +9905,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn peon_records_preserve_newline_wrap_chaining() {
-        let mut buffer = b"abcdefghij\nklm\nnext\n".to_vec();
-        let records = drain_persist_records(&mut buffer);
+        let mut buffer = Vec::new();
+        let data = b"abcdefghij\nklm\nnext\n";
+        let records = drain_persist_records(&mut buffer, data);
         let mut pending = None;
         assert_eq!(
             reassemble_peon_records(&mut pending, &records, 10),
@@ -9900,10 +9918,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn persist_records_flush_a_newline_free_suffix_at_each_byte_cap() {
-        let mut buffer = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES * 2 + 5];
+        let mut buffer = Vec::new();
+        let data = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES * 2 + 5];
 
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, &data),
             vec![
                 crate::metadata::TerminalOutputRecord::raw(
                     "x".repeat(MAX_PARTIAL_PERSIST_BYTES),
@@ -9920,11 +9939,12 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn persist_records_keep_complete_lines_before_flushing_a_capped_suffix() {
-        let mut buffer = b"first\n".to_vec();
-        buffer.extend(vec![b'x'; MAX_PARTIAL_PERSIST_BYTES]);
+        let mut buffer = Vec::new();
+        let mut data = b"first\n".to_vec();
+        data.extend(vec![b'x'; MAX_PARTIAL_PERSIST_BYTES]);
 
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, &data),
             vec!["first".to_string()],
         );
         assert_eq!(buffer, vec![b'x'; MAX_PARTIAL_PERSIST_BYTES]);
@@ -9932,14 +9952,14 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn persist_records_keep_an_exact_cap_partial_until_its_newline_arrives() {
-        let mut buffer = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES];
+        let mut buffer = Vec::new();
+        let data = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES];
 
-        assert!(drain_persist_records(&mut buffer).is_empty());
+        assert!(drain_persist_records(&mut buffer, &data).is_empty());
         assert_eq!(buffer, vec![b'x'; MAX_PARTIAL_PERSIST_BYTES]);
 
-        buffer.push(b'\n');
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, b"\n"),
             vec!["x".repeat(MAX_PARTIAL_PERSIST_BYTES)],
         );
         assert!(buffer.is_empty());
@@ -9947,48 +9967,54 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[test]
     fn persist_records_keep_crlf_split_across_chunks_intact() {
-        let mut buffer = b"first\r".to_vec();
+        let mut buffer = Vec::new();
+        let data = b"first\r";
 
-        assert!(drain_persist_records(&mut buffer).is_empty());
-        buffer.extend_from_slice(b"\nsecond\n");
+        assert!(drain_persist_records(&mut buffer, data).is_empty());
         assert_eq!(
-            drain_persist_records(&mut buffer),
-            vec!["first".to_string(), "second".to_string()],
+            drain_persist_records(&mut buffer, b"\nsecond\n"),
+            vec![
+                crate::metadata::TerminalOutputRecord::raw("first", "\r\n"),
+                crate::metadata::TerminalOutputRecord::raw("second", "\n"),
+            ],
         );
         assert!(buffer.is_empty());
     }
 
     #[test]
     fn persist_records_keep_a_split_utf8_character_for_the_next_chunk() {
-        let mut buffer = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES - 1];
-        buffer.extend_from_slice(&[0xE2, 0x82]);
+        let mut buffer = Vec::new();
+        let mut data = vec![b'x'; MAX_PARTIAL_PERSIST_BYTES - 1];
+        data.extend_from_slice(&[0xE2, 0x82]);
 
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, &data),
             vec!["x".repeat(MAX_PARTIAL_PERSIST_BYTES - 1)],
         );
         assert_eq!(buffer, vec![0xE2, 0x82]);
 
-        buffer.push(0xAC);
-        assert!(drain_persist_records(&mut buffer).is_empty());
+        assert!(drain_persist_records(&mut buffer, &[0xAC]).is_empty());
         assert_eq!(String::from_utf8(buffer).unwrap(), "€");
     }
 
     #[test]
     fn persist_records_keep_a_split_utf8_character_after_invalid_bytes() {
-        let mut buffer = vec![0xFF];
-        buffer.extend(vec![b'x'; MAX_PARTIAL_PERSIST_BYTES - 3]);
-        buffer.extend_from_slice(&[0xE2, 0x82]);
+        let mut buffer = Vec::new();
+        let mut data = vec![0xFF];
+        data.extend(vec![b'x'; MAX_PARTIAL_PERSIST_BYTES - 3]);
+        data.extend_from_slice(&[0xE2, 0x82]);
 
-        assert_eq!(drain_persist_records(&mut buffer), Vec::<String>::new(),);
+        assert_eq!(
+            drain_persist_records(&mut buffer, &data),
+            Vec::<String>::new(),
+        );
         let mut expected = vec![0xFF];
         expected.extend(vec![b'x'; MAX_PARTIAL_PERSIST_BYTES - 3]);
         expected.extend_from_slice(&[0xE2, 0x82]);
         assert_eq!(buffer, expected);
 
-        buffer.push(0xAC);
         assert_eq!(
-            drain_persist_records(&mut buffer),
+            drain_persist_records(&mut buffer, &[0xAC]),
             vec![format!(
                 "\u{fffd}{}",
                 "x".repeat(MAX_PARTIAL_PERSIST_BYTES - 3)
