@@ -53,7 +53,9 @@ catalog selection remains visible and keeps its exact model ID. Hover over
 Current source builds recheck the chosen coding tool when you press **Start
 session**. If the check fails or the tool cannot be found, the composer explains
 the problem and keeps your tool, model, prompt and attachments. Check the tool
-settings or installation, then press **Start session** to retry.
+settings or installation, then press **Start session** to retry. If a failed
+launch leaves focus on the page, the composer returns it to the prompt or
+Start button you launched from.
 
 Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require native Codex 0.172.0

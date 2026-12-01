@@ -74,9 +74,29 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-base-ref", "refs/heads/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
-      // 2) Failed launch keeps draft prompt and shows error alert.
-      await evaluate('fixture.fail = true; document.querySelector(".new-session-confirm").click()');
-      await wait('document.querySelector("[role=alert]")?.textContent.includes("worktree creation failed")');
+      // 2) Failed launch keeps the draft and returns focus unless the user moved it.
+      const startButton = 'document.querySelector(".new-session-confirm")';
+      const prompt = 'document.querySelector("#nsd-prompt")';
+      const cancelButton = 'document.querySelector(".new-session-cancel")';
+      const clickStart = `${startButton}.focus(); ${startButton}.click()`;
+      const enterFromPrompt = `${prompt}.focus(); ${prompt}.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", bubbles: true, cancelable: true,
+      }))`;
+      await evaluate('fixture.fail = true; fixture.deferStart = true');
+      for (const [launch, expectedFocus] of [
+        [clickStart, startButton],
+        [enterFromPrompt, prompt],
+        [enterFromPrompt, cancelButton],
+      ]) {
+        await evaluate('fixture.finishStart = null; ' + launch);
+        await wait('typeof fixture.finishStart === "function" && ' + startButton + '.disabled');
+        await wait('document.activeElement === document.body');
+        if (expectedFocus === cancelButton) await evaluate(cancelButton + '.focus()');
+        await evaluate('fixture.finishStart()');
+        await wait('document.querySelector("[role=alert]")?.textContent.includes("worktree creation failed") && !' + startButton + '.disabled');
+        assert.equal(await evaluate(expectedFocus + ' === document.activeElement'), true, `failed launch focus: ${expectedFocus}`);
+      }
+      await evaluate('fixture.deferStart = false');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate bug in isolated worktree");
       assert.equal(await evaluate('document.querySelector("#nsd-location").value'), "new");
 
@@ -147,7 +167,7 @@ if (process.versions.electron) {
       await wait(retryBranches);
       await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
       await wait('typeof fixture.finishBranchResponse === "function"');
-      await evaluate('fixture.deferStart = true; document.querySelector(".new-session-confirm").click()');
+      await evaluate('fixture.finishStart = null; fixture.deferStart = true; document.querySelector(".new-session-confirm").click()');
       await wait('typeof fixture.finishStart === "function"');
       await evaluate('fixture.finishBranchResponse(200)');
       await wait(location + '?.disabled');
@@ -269,8 +289,8 @@ if (process.versions.electron) {
                     providerRuntime={null}
                     onCancel={() => {}}
                     onConfirm={async (opts) => {
-                      if (fixture.fail) throw new Error('worktree creation failed');
                       if (fixture.deferStart) await new Promise((resolve) => { fixture.finishStart = resolve; });
+                      if (fixture.fail) throw new Error('worktree creation failed');
                       fixture.submitted.push(opts);
                     }}
                   />
