@@ -1577,7 +1577,7 @@ if (process.versions.electron) {
         const sockets=await evaluate('fixture.socketCount');
         await click('details');
         await waitFor('document.querySelector("[data-review-changes]")');
-        await evaluate('fixture.deferChanges=true;fixture.deferBases=true;fixture.captureCount=0;document.querySelector("[data-review-changes]").click()');
+        await evaluate('fixture.deferChanges=true;fixture.deferBases=true;fixture.captureCount=0;fixture.changePatch="@@ -8,2 +12,3 @@\\n keep\\n-old\\n+working edit\\n+extra";document.querySelector("[data-review-changes]").click()');
         await waitFor('!!fixture.finishChanges && !!fixture.finishBases');
         await evaluate('fixture.deferBases=false;fixture.finishBases()');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -1588,9 +1588,21 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=inspector]")'),false);
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions]")'),true);
         assert.equal(await evaluate('document.querySelector(".git-changes-details").open'),false,'technical details start collapsed');
+        const diffMarkers = selector => evaluate(`Array.from(document.querySelectorAll("${selector}"), row => [
+          Array.from(row.querySelectorAll(".git-diff-number"), number => number.textContent),
+          row.querySelector(".git-diff-sign[aria-hidden=true]")?.textContent ?? null,
+          row.querySelector(".sr-only")?.textContent ?? null,
+        ])`);
+        assert.deepEqual(await diffMarkers('.git-diff--unified .git-diff-line'),[
+          [['8','12'],' ',''], [['9',''],'−','Removed: '], [['','13'],'+','Added: '], [['','14'],'+','Added: '],
+        ]);
         await evaluate('document.querySelector("[data-diff-mode=split]").click()');
         await waitFor('document.querySelector(".git-diff--split")');
-        await evaluate('document.querySelector("[data-diff-mode=unified]").click()');
+        assert.deepEqual(await diffMarkers('.git-diff--split .git-diff-cell'),[
+          [['8'],' ',''], [['12'],' ',''], [['9'],'−','Removed: '], [['13'],'+','Added: '],
+          [[''],null,null], [['14'],'+','Added: '],
+        ]);
+        await evaluate('fixture.changePatch=null;document.querySelector("[data-diff-mode=unified]").click()');
         await evaluate('document.querySelector(".git-changes-filter input").focus()');
         await win.webContents.insertText('missing');
         await waitFor('document.querySelector(".git-changes-file-list").textContent.includes("No files match")');
