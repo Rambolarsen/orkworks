@@ -170,3 +170,19 @@ fixture. Production qualification stays empty.
 The negotiation review covers both version directions, retained-runtime
 refusal before attachment, and the bound palette. The remaining units trace
 to ADR 0128's writer, color-certainty and replay gates.
+
+## Fixture verification
+
+The test-only Unix Shell driver sends fresh fixed-format replies under the
+negotiated palette. The follow-up fixtures verify eviction and recovery,
+legacy renderer ownership, observed child exit with the PTY held open,
+and exact legacy client bytes delivered over the authenticated WebSocket.
+[Live driver](https://github.com/Rambolarsen/orkworks/pull/2615)
+[Replay recovery](https://github.com/Rambolarsen/orkworks/pull/2622)
+[Legacy Electron replies](https://github.com/Rambolarsen/orkworks/pull/2643)
+[Observed Shell exit](https://github.com/Rambolarsen/orkworks/pull/2664)
+[Legacy WebSocket replies](https://github.com/Rambolarsen/orkworks/pull/2671)
+
+The [first live qualification candidate](../specs/2026-11-30-terminal-color-detection-design.md#first-candidate-for-live-qualification)
+defines the evidence required for an exact Codex CLI build. The Shell fixtures
+establish the transport baseline. Production qualification remains empty.
