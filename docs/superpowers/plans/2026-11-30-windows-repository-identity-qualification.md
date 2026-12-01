@@ -149,13 +149,29 @@ job-owned images and the retained process are in scope. State changes 2
 for creating and formatting disposable scratch disks. Reversibility 1
 because the job and its images can be discarded. Uncertainty 4 because
 live lock-bound serial delivery and disk custody remain unverified.
-**Disposition:** Ready for owner review of the proposed KVM and COM1
-preflight design. Before dispatch, obtain owner authorization for the
-exact workflow revision, pinned inputs, scratch image ownership and stop
-conditions. An unexpected runner image or other input drift leaves the
-trial unarmed. Record it before any further decision. A failed preflight
+**Disposition:** On 2026-12-01 the owner replied "keep going" to the
+approval question for building this orderly KVM and COM1 preflight
+runner. That decision covers implementation and offline checks.
+Before dispatch, obtain owner authorization for the exact main commit,
+hosted runner image version, QEMU, OVMF, swtpm and xorriso versions, and
+the one-job budget. The manual workflow also verifies the pinned Windows
+ISO and Python archive and checks free space and KVM access before guest
+provisioning. The successful AppX job used KVM inside a container and
+measured free space after removing runner tools. Direct runner-user KVM
+access and the 40 GiB free-space requirement need confirmation for the
+selected image. An unexpected runner image or other input drift leaves
+the trial unarmed. Record it before any further decision. A failed preflight
 supplies no durability receipt. Keep the Windows result at
 `identity_unsupported` while the durability gate remains open.
+
+The Windows installer uses Microsoft's no-prompt EFI image embedded in
+the pinned ISO. The runner verifies both hashes and changes only the
+four-byte EFI boot catalog sector pointer on the disposable copy. The
+installer's first guest reset ends that instance. Provisioning continues
+from the same OS disk without the installation ISO. The runner disables
+hibernation and requires a guest-originated QEMU shutdown for each
+preflight result. Offline verification leaves the hosted setup, KVM and
+COM1 behavior for the separately authorized run.
 
 ### Writer, recovery reader, and cases
 
