@@ -1,0 +1,41 @@
+name: Claude offline preflight
+
+"on":
+  push:
+    branches: [claude-offline-fixture-2570]
+    paths:
+      - .github/workflows/claude-offline-preflight.yml
+      - docs/validation/fixtures/claude-native-plan-review/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows-fixtures:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          architecture: x64
+      - name: Exercise only synthetic loopback and receipt checks
+        shell: pwsh
+        run: |
+          if ((node -p process.arch) -ne 'x64') { throw 'Windows x64 Node required' }
+          node --test docs/validation/fixtures/claude-native-plan-review/preflight.test.mjs
+          exit $LASTEXITCODE
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify ownership and independent settlement of harmless Windows targets
+        shell: pwsh
+        run: |
+          $listed = cargo test --locked --manifest-path crates/process-ownership-fixture/Cargo.toml --test windows_job -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!($listed -match ': test$')) { throw 'No Windows Job Object tests discovered' }
+          cargo test --locked --manifest-path crates/process-ownership-fixture/Cargo.toml --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/process-ownership-fixture/Cargo.toml --test windows_job
+          exit $LASTEXITCODE
