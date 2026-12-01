@@ -130,6 +130,17 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const pendingHarness = !detectionComplete && draft.harnessId
     ? harnesses.find((harness) => harness.id === draft.harnessId && !harness.retired && !selectable.some((entry) => entry.id === harness.id))
     : undefined;
+  const toolOptions = selectable.map(({ id, name }) => {
+    const provider = providerRuntime?.providers.find((entry) => entry.id === id);
+    return { id, label: harnessLabel(name, provider?.effectiveState, provider?.runtime.resetHint), disabled: false };
+  });
+  if (pendingHarness) {
+    toolOptions.unshift({ id: pendingHarness.id, label: `${pendingHarness.name} (checking availability…)`, disabled: true });
+  }
+  if (toolOptions.length === 0) {
+    toolOptions.push({ id: "", label: "Default shell", disabled: false });
+  }
+  const selectedTool = toolOptions.find((option) => option.id === draft.harnessId) ?? toolOptions[0];
 
   useEffect(() => {
     let cancelled = false;
@@ -388,30 +399,19 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
       <div className="new-session-composer-card">
         <header className="new-session-header">
           <p className="new-session-introduction">
-            <span className="new-session-phrase">Hi, I’m <span className="new-session-choice">
+            <span className="new-session-phrase new-session-joined-phrase">{"Hi,\u00a0I’m\u00a0"}<span className="new-session-choice">
               <select
                 id="nsd-harness"
-                className="new-session-select"
+                className="new-session-select new-session-select--truncate"
                 aria-label="Coding tool"
+                title={selectedTool.label}
                 value={draft.harnessId}
                 onChange={(e) => handleHarnessChange(e.target.value)}
                 disabled={confirmBusy || (selectable.length === 0 && !pendingHarness)}
               >
-                {selectable.length === 0 && !pendingHarness ? (
-                  <option value="">Default shell</option>
-                ) : (
-                  <>
-                  {pendingHarness && (
-                    <option value={pendingHarness.id} disabled>
-                      {pendingHarness.name} (checking availability…)
-                    </option>
-                  )}
-                  {selectable.map((h) => {
-                    const provider = providerRuntime?.providers.find((p) => p.id === h.id);
-                    return <option key={h.id} value={h.id}>{harnessLabel(h.name, provider?.effectiveState, provider?.runtime.resetHint)}</option>;
-                  })}
-                  </>
-                )}
+                {toolOptions.map(({ id, label, disabled }) => (
+                  <option key={id} value={id} disabled={disabled}>{label}</option>
+                ))}
               </select>
               <ChevronDown size={16} aria-hidden="true" />
             </span>,</span>{" "}

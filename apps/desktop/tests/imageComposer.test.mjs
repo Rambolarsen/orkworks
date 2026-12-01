@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const longModelId = "claude-opus-5-5-preview-with-an-extended-context-window-and-fine-tuned-reasoning";
+const resetHint = "resets Friday, December 4 at 8:00 AM Central European Time";
 
 if (process.versions.electron) {
   const {app, BrowserWindow} = await import('electron');
@@ -80,6 +81,26 @@ if (process.versions.electron) {
       // Claude starts with family aliases; advanced choices never change the model just by expanding.
       await evaluate('fixture.choose("#nsd-harness","claude-code")');
       await wait('!document.querySelector("#nsd-model").disabled');
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = "320px"');
+      const toolDisplay = await evaluate(`(() => {
+        const select = document.querySelector("#nsd-harness");
+        const bounds = select.getBoundingClientRect();
+        const phrase = select.closest(".new-session-phrase");
+        const sentence = select.closest(".new-session-introduction").getBoundingClientRect();
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          overflow: getComputedStyle(select).textOverflow,
+          label: select.title,
+          selectedOption: select.selectedOptions[0].textContent,
+          wholePhrase: phrase.textContent.startsWith("Hi,\u00a0I’m") && phrase.textContent.endsWith(",")
+            && phrase.getBoundingClientRect().height <= bounds.height + 2,
+        };
+      })()`);
+      const fullToolLabel = `Claude Code (capped · ${resetHint})`;
+      assert.deepEqual(toolDisplay, {
+        fits: true, overflow: "ellipsis", label: fullToolLabel, selectedOption: fullToolLabel, wholePhrase: true,
+      });
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       assert.deepEqual(await evaluate('Array.from(document.querySelector("#nsd-model").options, option=>option.textContent)'),
         ['my default model','fable','best','opus','sonnet','haiku','More options…','Custom model…']);
       await evaluate('fixture.choose("#nsd-model","opus")');
@@ -117,6 +138,7 @@ if (process.versions.electron) {
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
       await evaluate('fixture.choose("#nsd-harness","codex")');
       await wait('document.querySelector("#nsd-model").options.length===4');
+      assert.equal(await evaluate('document.querySelector("#nsd-harness").title'),'Codex');
       // A failed fresh preflight must explain the rejection without replacing
       // the selected coding tool or losing the editable launch draft.
       await evaluate('fixture.choose("#nsd-model","codex-fast");fixture.paste(fixture.file("preflight.png"),"keep this launch draft")');
@@ -277,7 +299,10 @@ if (process.versions.electron) {
         fixture.paste=(file,text)=>{const data=new DataTransfer();data.items.add(file);if(text)data.setData('text/plain',text);const prompt=document.querySelector('#nsd-prompt');prompt.focus();const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});prompt.dispatchEvent(event);return event.defaultPrevented};
         fixture.picker=files=>{const data=new DataTransfer();files.forEach(file=>data.items.add(file));const input=document.querySelector('input[type=file]');input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}))};
         fixture.delayedDrop=()=>{const file=fixture.file('late.png');const read=file.arrayBuffer.bind(file);file.arrayBuffer=()=>new Promise(resolve=>{fixture.finishRead=async()=>resolve(await read())});fixture.drop([file])};
-        function App(){const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={null} onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
+        const providerRuntime={appliedRevision:1,providers:[
+          {id:'claude-code',effectiveState:'capped',runtime:{resetHint:${JSON.stringify(resetHint)}}},
+        ]};
+        function App(){const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={providerRuntime} onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
         createRoot(root).render(<App/>);
       `},bundle:true,write:false,outdir:directory,format:'iife',platform:'browser',define:{'process.env.NODE_ENV':'"development"'}});
       // Exercise the shipped CSP: an attachment row alone does not prove its thumbnail loaded.
