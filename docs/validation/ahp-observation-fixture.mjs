@@ -99,14 +99,17 @@ export function createObserver({ hostId, workspaceRoot }) {
         send("listSessions", { channel: ROOT, limit: 50, cursor: result.nextCursor });
         return;
       }
+      // Root notifications have no replay cursor or ordering proof relative to a page.
+      if (notifications.length) {
+        freshness = "unavailable"; pending.clear(); notifications = []; return;
+      }
       catalogue = pending; pending = new Map();
-      for (const item of notifications) apply(item);
-      notifications = [];
       freshness = "current";
       reconcileAlerts();
     },
     notification(receivedGeneration, item) {
       if (receivedGeneration !== generation || freshness === "unavailable") return;
+      if (item?.params?.channel !== ROOT || !["root/sessionAdded", "root/sessionRemoved", "root/sessionSummaryChanged"].includes(item.method)) return;
       if (freshness === "refreshing") { notifications.push(item); return; }
       apply(item);
       reconcileAlerts();

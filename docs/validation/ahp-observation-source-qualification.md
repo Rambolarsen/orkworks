@@ -23,13 +23,14 @@ The [AHP root channel](https://microsoft.github.io/agent-host-protocol/reference
 
 ## Synthetic fixture result
 
-Run `node --test docs/validation/ahp-observation-fixture.test.mjs`. Five tests passed on the Windows x64 preparation host. The fixture and its assertions live in [the observer model](ahp-observation-fixture.mjs) and [tests](ahp-observation-fixture.test.mjs). The model never opens a WebSocket, obtains a token, launches a host, writes session metadata, or reads chat/terminal content.
+Run `node --test docs/validation/ahp-observation-fixture.test.mjs`. Six tests passed on the Windows x64 preparation host. The fixture and its assertions live in [the observer model](ahp-observation-fixture.mjs) and [tests](ahp-observation-fixture.test.mjs). The model never opens a WebSocket, obtains a token, launches a host, writes session metadata, or reads chat/terminal content.
 
 | Case | Synthetic result |
 | --- | --- |
 | Correlation | A host identity plus session URI is the key. One canonical local working directory equal to the selected disposable root is required. Different roots, matching titles, absent or multiple directories, remote `file:` hosts, and non-file URIs do not project. The same URI on another host remains a different key. |
 | Attention | Status `8` projects to working; status `24` projects to generic Needs You. A malformed input-needed-only bit does not project. No reason is inferred from the activity text. |
-| Reconnect | Disconnect removes live attention. A full repaginated catalogue plus notifications received during refresh establishes the next projection. A wait resolved or removed during the gap stays clear; a continuing wait does not alert again, while a later observed working-to-wait transition does. Stale generation responses cannot restore old attention. |
+| Reconnect | Disconnect removes live attention. A complete catalogue with no overlapping session notification can restore it. Any relevant notification during pagination leaves the result unavailable because source ordering against a page is unproven; a later clean catalogue shows a resolved or removed wait as clear. A continuing wait does not alert again, while a later observed working-to-wait transition does. Stale generation responses cannot restore old attention. |
+| Page/notification race | A buffered `sessionAdded` reporting Needs You cannot overwrite a newer fetched working summary or emit an alert. The fixture keeps this ambiguous overlap unavailable and requires another complete read. |
 | Incomplete read | A repeated cursor or an expired incomplete page sequence leaves the projection unavailable. Unsupported protocol versions remain unavailable. |
 
 The fixture's outbound trace for the two-page case is limited to these exact method and parameter shapes. Request IDs are synthetic; the connection token is deliberately absent:
