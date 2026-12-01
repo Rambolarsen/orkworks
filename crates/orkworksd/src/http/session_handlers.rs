@@ -10391,18 +10391,44 @@ mod tests {
                         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                     }
                 } else {
+                    let input = if managed { "query\r" } else { "done\r" };
                     socket
-                        .send(Message::Text(r#"{"type":"input","data":"done\r"}"#.into()))
+                        .send(Message::Text(
+                            serde_json::json!({ "type": "input", "data": input })
+                                .to_string()
+                                .into(),
+                        ))
                         .await
                         .unwrap();
+                    let mut reply_output = Vec::new();
                     loop {
-                        if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
-                            if serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"]
-                                == "ended"
-                            {
-                                break;
+                        match socket.next().await.unwrap().unwrap() {
+                            Message::Binary(bytes) => reply_output.extend(bytes),
+                            Message::Text(text) => {
+                                if serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"]
+                                    == "ended"
+                                {
+                                    break;
+                                }
                             }
+                            message => panic!("unexpected terminal frame: {message:?}"),
                         }
+                    }
+                    if managed {
+                        let expected = if replay_mode == Some("light") {
+                            "1b5d31313b7267623a663766372f663866382f663966391b5c"
+                        } else {
+                            "1b5d31313b7267623a313131312f313331332f313931391b5c"
+                        };
+                        let output = String::from_utf8_lossy(&reply_output);
+                        let compact: String = output
+                            .chars()
+                            .filter(|ch| !ch.is_ascii_whitespace())
+                            .collect();
+                        assert!(
+                            compact.contains(&format!("background={expected}")),
+                            "{output:?}"
+                        );
                     }
                     if next_mode.is_some() {
                         loop {

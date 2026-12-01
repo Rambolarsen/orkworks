@@ -1,7 +1,55 @@
 use super::terminal_color::TerminalColorBinding;
-use super::terminal_color_queries::ColorQuery;
-use std::io;
+use super::terminal_color_queries::{ColorQueries, ColorQuery};
+use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MAX_PENDING_REPLIES: usize = 4;
+const REPLY_LIFETIME: Duration = Duration::from_millis(250);
+const REPLY_WINDOW: Duration = Duration::from_secs(1);
+const MAX_REPLIES_PER_WINDOW: usize = 16;
+
+#[derive(Default)]
+pub(super) struct ColorReplyQueue {
+    scanner: ColorQueries,
+    pending: VecDeque<(Instant, ColorQuery)>,
+    window: Option<(Instant, usize)>,
+}
+
+impl ColorReplyQueue {
+    pub(super) fn observe(&mut self, bytes: &[u8], read_at: Instant, now: Instant) {
+        let deadline = read_at + REPLY_LIFETIME;
+        self.pending.retain(|(expires, _)| *expires > now);
+        let window = self.window.get_or_insert((now, 0));
+        if now.duration_since(window.0) >= REPLY_WINDOW {
+            *window = (now, 0);
+        }
+        let pending = &mut self.pending;
+        self.scanner.advance(bytes, |query| {
+            if deadline > now
+                && pending.len() < MAX_PENDING_REPLIES
+                && window.1 < MAX_REPLIES_PER_WINDOW
+            {
+                pending.push_back((deadline, query));
+                window.1 += 1;
+            }
+        });
+        if !self.scanner.colors_known() {
+            self.pending.clear();
+        }
+    }
+
+    pub(super) fn take(&mut self, now: Instant) -> Option<(Instant, ColorQuery)> {
+        while let Some((deadline, query)) = self.pending.pop_front() {
+            if deadline > now {
+                return Some((deadline, query));
+            }
+        }
+        None
+    }
+}
 
 pub(super) struct FixedColorReply([u8; 25]);
 
@@ -27,7 +75,7 @@ impl FixedColorReply {
 /// Preparation changes the shared open file description for this PTY only.
 /// Its owner must keep all reader and ordinary writer I/O compatible with
 /// nonblocking operation for the lifetime of the runtime.
-pub(super) struct NonblockingPty(OwnedFd);
+pub(super) struct NonblockingPty(Arc<OwnedFd>);
 
 impl NonblockingPty {
     pub(super) fn prepare(master: BorrowedFd<'_>) -> io::Result<Self> {
@@ -37,7 +85,14 @@ impl NonblockingPty {
         if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(fd))
+        Ok(Self(Arc::new(fd)))
+    }
+
+    pub(super) fn wrap_human_writer(&self, writer: Box<dyn Write + Send>) -> Box<dyn Write + Send> {
+        Box::new(ManagedHumanWriter {
+            writer,
+            master: self.0.clone(),
+        })
     }
 
     /// Make one bounded attempt. Full acceptance by the OS does not prove
@@ -59,6 +114,45 @@ impl NonblockingPty {
             unsafe { libc::write(self.0.as_raw_fd(), reply.0.as_ptr().cast(), reply.0.len()) };
         written == reply.0.len() as isize
     }
+}
+
+struct ManagedHumanWriter {
+    writer: Box<dyn Write + Send>,
+    master: Arc<OwnedFd>,
+}
+
+impl Write for ManagedHumanWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.writer.write(bytes) {
+            // EAGAIN wrote nothing. Return the same retry signal as EINTR
+            // after a short poll so the outer human writer checks stop again.
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && wait_for_human_write(&self.master) =>
+            {
+                Err(io::ErrorKind::Interrupted.into())
+            }
+            result => result,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+fn wait_for_human_write(fd: &OwnedFd) -> bool {
+    let mut descriptor = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: the borrowed owned descriptor and the pollfd both outlive this call.
+    let ready = unsafe { libc::poll(&mut descriptor, 1, 25) };
+    if ready < 0 {
+        return io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+    }
+    descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0
 }
 
 fn status_flags(fd: BorrowedFd<'_>) -> io::Result<libc::c_int> {
@@ -104,6 +198,40 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const REPLY: &[u8; 25] = b"\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\";
+
+    #[test]
+    fn terminal_color_queue_bounds_age_size_and_rate() {
+        let mut queue = ColorReplyQueue::default();
+        let now = Instant::now();
+        let query = b"\x1b]11;?\x07";
+        for _ in 0..16 {
+            queue.observe(query, now, now);
+        }
+        assert_eq!(queue.pending.len(), MAX_PENDING_REPLIES);
+        assert!(queue.take(now + REPLY_LIFETIME).is_none());
+        for _ in MAX_PENDING_REPLIES..MAX_REPLIES_PER_WINDOW {
+            queue.observe(query, now, now);
+            assert!(queue.take(now).is_some());
+        }
+        queue.observe(query, now, now);
+        assert!(queue.take(now).is_none());
+        let later = now + REPLY_WINDOW;
+        queue.observe(query, now, later);
+        assert!(queue.take(later).is_none());
+        queue.observe(query, later, later);
+        assert!(queue.take(later).is_some());
+    }
+
+    #[test]
+    fn terminal_color_queue_clears_older_queries_on_color_uncertainty() {
+        let now = Instant::now();
+        let mut queue = ColorReplyQueue::default();
+        queue.observe(b"\x1b]11;?\x07", now, now);
+        queue.observe(b"\x1b]10;#123456\x07", now, now);
+        assert!(queue.take(now).is_none());
+        queue.observe(b"\x1b]10;?\x07", now, now);
+        assert!(queue.take(now).is_none());
+    }
 
     fn pty() -> (File, File) {
         let mut master = -1;

@@ -123,7 +123,17 @@ pub(crate) struct TerminalColorBinding {
 #[cfg(all(test, unix))]
 pub(crate) const SHELL_FIXTURE_ID: &str = "terminal-color-shell-fixture";
 #[cfg(all(test, unix))]
-pub(crate) const SHELL_FIXTURE_SCRIPT: &str = r#"if hint=$(/usr/bin/printenv COLORFGBG); then :; else hint='<unset>'; fi; printf 'launch-color=%s\n' "$hint"; read -r line"#;
+pub(crate) const SHELL_FIXTURE_SCRIPT: &str = r#"
+if hint=$(/usr/bin/printenv COLORFGBG); then :; else hint='<unset>'; fi
+printf 'launch-color=%s\n' "$hint"
+read -r line
+if [ "$line" = query ]; then
+    stty raw -echo min 0 time 30 || exit 1
+    printf '\033]11;?\007'
+    printf 'background='
+    dd bs=1 count=25 2>/dev/null | od -An -v -tx1
+fi
+"#;
 
 pub(crate) fn resolve_launch(
     requested: Option<TerminalColorRequest>,
