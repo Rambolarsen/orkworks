@@ -16,8 +16,12 @@ try {
   const workspace = join(root, "original");
   const other = join(root, "other");
   const linked = join(root, "linked");
+  const collisionSource = join(root, "collision-a");
+  const collisionSelected = join(root, "collision_a");
   await mkdir(workspace);
   await mkdir(other);
+  await mkdir(collisionSource);
+  await mkdir(collisionSelected);
   const git = (...args) => execFileSync("git", ["-C", workspace, ...args], { stdio: "pipe" });
   git("init", "-q");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -28,6 +32,7 @@ try {
   const outsider = "83f86559-ade7-4e52-aae0-fe34560f9fcc";
   const linkedId = "83f86559-ade7-4e52-aae0-fe34560f9fcd";
   const missingId = "83f86559-ade7-4e52-aae0-fe34560f9fce";
+  const collisionId = "83f86559-ade7-4e52-aae0-fe34560f9fcf";
   const makeRow = (cwd, sessionId, type, content, predecessor, extra = {}) => ({
     type, cwd, sessionId, uuid: randomUUID(), parentUuid: predecessor?.uuid ?? null,
     timestamp: "2026-11-30T00:00:00.000Z", version: "2.1.332",
@@ -92,6 +97,11 @@ try {
   await saveSession(workspace, parent, requested);
   await saveSession(other, outsider, [agent("a0201", "toolu_other")]);
   await saveSession(linked, linkedId, [agent("a0301", "toolu_linked")]);
+  // The SDK's project directory key substitutes '-' for both separators here.
+  // Save only under the source directory and explicitly select the other one.
+  assert.notEqual(await realpath(collisionSource), await realpath(collisionSelected));
+  assert.equal(project(collisionSource), project(collisionSelected));
+  await saveSession(collisionSource, collisionId, [agent("a0401", "toolu_collision")]);
 
   const info = messages => messages.map(({type, parent_tool_use_id, session_id, interruptedByShutdown}) =>
     ({type, parent_tool_use_id, session_id, ...(interruptedByShutdown ? {interruptedByShutdown} : {})}));
@@ -116,6 +126,11 @@ try {
       ids: await listSubagents(linkedId, {dir:workspace}),
       child: (await getSubagentMessages(linkedId, "a0301", {dir:workspace})).length,
     },
+    collidingProject: {
+      parent: (await getSessionMessages(collisionId, {dir:collisionSelected})).length,
+      ids: await listSubagents(collisionId, {dir:collisionSelected}),
+      child: (await getSubagentMessages(collisionId, "a0401", {dir:collisionSelected})).length,
+    },
     otherViaSelected: {
       parent: (await getSessionMessages(outsider, {dir:workspace})).length,
       ids: await listSubagents(outsider, {dir:workspace}),
@@ -130,6 +145,7 @@ try {
     reportExcerpt: savedExcerpts.find(block => block.type === "text")?.text,
   };
   assert.deepEqual(report.otherViaSelected, { parent: 0, ids: [], child: 0 });
+  assert.deepEqual(report.collidingProject, { parent: 3, ids: ["a0401"], child: 2 });
   assert.deepEqual(report.linkedViaSelected, { parent: 3, ids: ["a0301"], child: 2 });
   assert.equal(report.missing, 0);
   assert.deepEqual(report.missingParent, { parent: 0, ids: [], child: 0 });
