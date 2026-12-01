@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Windows loopback trial for structured Claude review](2026-12-01-claude-structured-review-windows-trial.md) — Proposed artifact pins, isolation controls and six-case trial budget for #2570.
+
 - [Claude review trial preflight](2026-12-01-claude-review-trial-preflight.md) — Source-only disposition and entry checks for #2550.
 
 - [Managed terminal color replies for a Shell fixture](2026-11-30-managed-terminal-color-replies.md) — Scoped OSC 10/11 implementation handoff with renderer and PTY investigation gates.
