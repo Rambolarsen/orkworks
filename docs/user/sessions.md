@@ -452,7 +452,8 @@ published installers may have earlier behavior.
 When a coding tool hits its provider's usage limit, its session row shows
 **Capped**, and the detail panel adds any reset hint the tool printed. In current
 source builds, the **New session** coding-tool selector also shows that hint
-beside capped tools, or **reset time unknown** when no hint is available. These
+beside capped tools, or **reset time unknown** when no hint is available. Hover
+over **Coding tool** to see the full label when it is shortened to fit. These
 are reported hints, not a guarantee that capacity has recovered. The
 badge is framed by when the limit was detected — **Capped · detected \<time\>
 ago** — so an old latch is never presented as a current fact, even after the
