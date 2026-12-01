@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+const longModelId = "claude-opus-5-5-preview-with-an-extended-context-window-and-fine-tuned-reasoning";
+
 if (process.versions.electron) {
   const {app, BrowserWindow} = await import('electron');
   app.disableHardwareAcceleration();
@@ -67,17 +69,33 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-model",Array.from(document.querySelector("#nsd-model").options).find(option=>option.textContent==="More options…").value)');
       await wait('Array.from(document.querySelector("#nsd-model").options).some(option=>option.value==="opus[1m]")');
       assert.equal(await evaluate('document.querySelector("#nsd-model").value'),'opus','expanding is presentation-only');
-      await evaluate('fixture.choose("#nsd-model","claude-opus-5-5");document.querySelector(".new-session-confirm").click()');
+      await evaluate(`document.querySelector(".new-session-composer-card").style.maxWidth = "320px";
+        fixture.choose("#nsd-model", ${JSON.stringify(longModelId)});`);
+      const modelDisplay = await evaluate(`(() => {
+        const select = document.querySelector("#nsd-model");
+        const bounds = select.getBoundingClientRect();
+        const phrase = select.closest(".new-session-phrase");
+        const sentence = select.closest(".new-session-introduction").getBoundingClientRect();
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          overflow: getComputedStyle(select).textOverflow,
+          label: select.title,
+          wholePhrase: phrase.textContent.startsWith("using") && phrase.textContent.endsWith(".")
+            && phrase.getBoundingClientRect().height <= bounds.height + 2,
+        };
+      })()`);
+      assert.deepEqual(modelDisplay, {fits: true, overflow: "ellipsis", label: longModelId, wholePhrase: true});
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""; document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
-      assert.equal(await evaluate('fixture.submitted.pop().model'),'claude-opus-5-5');
+      assert.equal(await evaluate('fixture.submitted.pop().model'),longModelId);
       await evaluate('fixture.hide()');
       await wait('!document.querySelector(".new-session-composer")');
       await evaluate('fixture.show()');
-      await wait('document.querySelector("#nsd-model")?.value==="claude-opus-5-5"');
+      await wait(`document.querySelector("#nsd-model")?.value === ${JSON.stringify(longModelId)}`);
       assert.equal(await evaluate('Array.from(document.querySelector("#nsd-model").options).some(option=>option.value==="opusplan")'),false,'a saved version remains visible without expanding all modes');
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
-      assert.equal(await evaluate('fixture.submitted.pop().model'),'claude-opus-5-5','restored selection keeps the exact launch ID');
+      assert.equal(await evaluate('fixture.submitted.pop().model'),longModelId,'restored selection keeps the exact launch ID');
       await evaluate('fixture.choose("#nsd-model","__custom__")');
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
       await evaluate('fixture.choose("#nsd-harness","codex")');
@@ -187,7 +205,7 @@ if (process.versions.electron) {
         fixture.choose=(selector,value)=>{const select=document.querySelector(selector);select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))};
         window.addEventListener('error',event=>fixture.errors.push(event.message));
         const originalRevoke=URL.revokeObjectURL.bind(URL);URL.revokeObjectURL=url=>{fixture.revoked++;originalRevoke(url)};
-        window.orkworks={getBackendUrl:async()=>'http://fixture',getProviderModels:async id=>{if(id==='codex')return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:'Fast'},{id:'high',description:'Deep'}]}]};if(id==='claude-code')return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]','claude-opus-5-5']};if(id==='other'){if(fixture.failModels)throw new Error('offline');return new Promise(resolve=>fixture.finishOther=resolve)}return {models:[]}},getHarnessIntegrationStatus:async id=>{if(id==='other'&&!fixture.finishDetection)return new Promise(resolve=>fixture.finishDetection=resolve);if(fixture.detectionFailure==='throw')throw new Error('detection transport failed');if(fixture.detectionFailure==='error')return {ok:false,error:'detection unavailable'};return {ok:true,status:{toolDetected:fixture.detectionFailure!=='missing'}}}};
+        window.orkworks={getBackendUrl:async()=>'http://fixture',getProviderModels:async id=>{if(id==='codex')return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:'Fast'},{id:'high',description:'Deep'}]}]};if(id==='claude-code')return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]',${JSON.stringify(longModelId)}]};if(id==='other'){if(fixture.failModels)throw new Error('offline');return new Promise(resolve=>fixture.finishOther=resolve)}return {models:[]}},getHarnessIntegrationStatus:async id=>{if(id==='other'&&!fixture.finishDetection)return new Promise(resolve=>fixture.finishDetection=resolve);if(fixture.detectionFailure==='throw')throw new Error('detection transport failed');if(fixture.detectionFailure==='error')return {ok:false,error:'detection unavailable'};return {ok:true,status:{toolDetected:fixture.detectionFailure!=='missing'}}}};
         window.fetch=async()=>new Response(JSON.stringify({version:1,supportedHarnesses:['codex']}));
         fixture.file=name=>new File([Uint8Array.from(atob(fixture.png),char=>char.charCodeAt(0))],name,{type:'image/png'});
         fixture.drop=files=>{const data=new DataTransfer();files.forEach(file=>data.items.add(file));document.querySelector('.new-session-composer').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}))};
