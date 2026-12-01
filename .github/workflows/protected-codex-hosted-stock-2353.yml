@@ -1,0 +1,29 @@
+name: 'Protected Codex hosted stock 0.160.0 #2353'
+"on":
+  push:
+    branches: [codex-native-custody-plan]
+    paths:
+      - '.github/workflows/protected-codex-hosted-stock-2353.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.event.before == '1378637a461bd5bedb36fcc2b8ff6868fbf2811d' &&
+      github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 1378637a461bd5bedb36fcc2b8ff6868fbf2811d
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Qualify the protected stock Codex executable as Standard user
+        env:
+          LC_ALL: C
+        run: >-
+          /usr/bin/python3 -I -B
+          scripts/qualify-protected-codex-hosted-account-lifecycle.py
+          --commit 1378637a461bd5bedb36fcc2b8ff6868fbf2811d --stock
