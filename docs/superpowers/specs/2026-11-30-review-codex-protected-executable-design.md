@@ -552,6 +552,35 @@ criterion on the recorded runner. Protected executable qualification still
 requires a separately approved marker and mutation run with the Standard
 worker. The account-only allowance is spent and its workflow was retired.
 
+## Proposed hosted protected marker check
+
+A separate approval covers one first-attempt GitHub-hosted macOS 15 arm64
+job with an eight-minute cap and zero retries. The approved commit must
+contain the fixture source. The job first checks a new Standard account's
+real and effective credentials, sudo policy, and ability to create and
+remove worker-owned scratch. It requires the protected root and its
+fixture rename target to be absent before provisioning.
+
+The manager compiles one local marker that prints `marker-A` and the
+descriptor inspection helper. It uses the
+[pinned Standard worker and provisioner](https://github.com/Rambolarsen/orkworks/blob/805dd03957e36dd6f8cec6d421750e9a8a021b86/scripts/qualify-protected-codex-standard-account.py)
+with the
+[pinned descriptor checks](https://github.com/Rambolarsen/orkworks/blob/741f5dc9486a239721795352921d07b2947464ae/scripts/qualify-protected-codex-fixture.py).
+The worker must launch the exact protected marker once and confirm
+denials for opening the executable for writing, changing its mode,
+editing its ACL, renaming or deleting it, and replacing the version
+directory or managed root. The receipt records the validated APFS boot
+mount seen at `/Library` and the compiled marker's SHA-256. The manager
+requires every receipt and a successful worker exit before removing the
+marker and its fixture-owned directories. An unconfirmed marker worker exit or receipt leaves the
+installation, account, and scratch on the ephemeral runner.
+
+After confirmed installation cleanup, the manager verifies the account
+still matches the original identity, deletes it once, and exits. A fresh
+process must confirm the absence of the local Directory Services record,
+configured home, POSIX name, and original numeric UID. The marker and
+mutation checks are pending native evidence.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
