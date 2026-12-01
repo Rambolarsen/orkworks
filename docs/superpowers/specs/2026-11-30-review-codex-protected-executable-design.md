@@ -814,3 +814,31 @@ outside the system temporary directory from the earlier stock probe.
 The existing deadlines, stream limits, exact `--version` and `--help`
 checks, and cleanup criteria govern the run. The five native Stage 3
 capture/status passes remain a separate verification step.
+
+## Hosted in-limit stock probe result
+
+[Run 46660581934, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46660581934/job/142688721427)
+used the [pinned stock fixture](https://github.com/Rambolarsen/orkworks/blob/1378637a461bd5bedb36fcc2b8ff6868fbf2811d/scripts/qualify-protected-codex-hosted-stock.py)
+at trigger commit `ea9f80c3c7b83e85d29442607d01804c8535b442`. One macOS 15.8.2 (24H232)
+arm64 job with SDK 15.5 completed in 52 seconds. It verified the archive
+and executable digests of the selected Codex 0.160.0 Cargo asset
+`604061152`. The 241,555,024-byte executable met the 256 MiB limit and
+took 164 ms to hash on the protected APFS boot Data volume.
+
+The account policy denied sudo, and the Standard worker reported UID 502
+and GID 20 and passed its scratch control. The exact worker receipt
+confirmed the private home outside system temp, strict OpenAI Developer
+ID, standalone notarization, 15 platform library references, and
+protected identity rechecks. One `--version` produced the accepted
+`codex-cli 0.160.0` record. One subsequent `--help` returned the required
+`--no-daemon` advertisement under the existing deadline and stream caps.
+
+The manager confirmed installation cleanup before one identity-checked
+account deletion. A fresh process confirmed that the local record,
+configured home, POSIX name and UID were absent. The one-time workflow
+was retired.
+
+This evidence applies to the exact artifact and probe context in this
+run. Independent functional isolation, selected-model capability,
+SessionStart context, and the five consecutive native Stage 3
+capture/status passes remain open.

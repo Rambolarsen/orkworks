@@ -36,8 +36,11 @@ dormant probe and capture joins after the installation proof. The first native
 fixture exercised marker binaries and recorded filesystem denials without
 elevation. The [hosted Standard worker run](../specs/2026-11-30-review-codex-protected-executable-design.md#hosted-protected-marker-result)
 also confirmed the exact marker launch, seven mutation denials, and
-post-exit account removal. Stock Codex and the remaining Stage 4A joins
-are separate.
+post-exit account removal. The
+[hosted stock probe](../specs/2026-11-30-review-codex-protected-executable-design.md#hosted-in-limit-stock-probe-result)
+also confirmed the bounded version and help observations for the in-limit
+0.160.0 artifact under a Standard worker. Native Stage 4A capture and
+status joins remain open.
 
 Keep this operation private to the Rust sidecar and callable only by controlled
 qualification fixtures in this slice. Production routes, UI, startup, manual
