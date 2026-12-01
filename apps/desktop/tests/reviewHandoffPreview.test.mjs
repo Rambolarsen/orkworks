@@ -54,6 +54,7 @@ if (process.versions.electron) {
     await click('[data-delay-refresh]');
     await click('[data-handoff-refresh]');
     await click('[data-handoff-refresh]');
+    await wait('document.querySelector("[data-handoff-status]").innerText.startsWith("Refreshing preview. ")');
     await click('[data-complete-newest]');
     await wait('document.querySelector("[data-handoff-status]").innerText.includes("refreshed")');
     await click('[data-complete-oldest]');
