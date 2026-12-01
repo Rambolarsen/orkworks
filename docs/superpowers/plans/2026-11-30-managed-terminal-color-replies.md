@@ -126,6 +126,8 @@ alternate-buffer wheel fix.
    or the output reader clears the queue. Stop and child exit checks are
    point-in-time observations. The reply never enters the human
    write-completion path.
+   The Shell fixtures explicitly disable extended input processing with
+   `-iexten` and newline echo with `-echonl` when entering raw mode.
 5. **Verify the Shell path end to end.** In an isolated native Shell fixture,
    query before first attachment and while attached under both modes. Confirm
    exact fixed-format bytes, one reply per fresh query, none from replay after

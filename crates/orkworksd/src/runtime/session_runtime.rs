@@ -4220,7 +4220,7 @@ mod tests {
             handle.kill_tx = kill_tx.clone();
         }
         let script = r#"
-            stty raw -echo || exit 1
+            stty raw -echo -iexten -echonl || exit 1
             printf '\033]11;?\007'
             printf 'background='
             dd bs=1 count=25 2>/dev/null | od -An -v -tx1
@@ -4235,7 +4235,7 @@ mod tests {
             printf '\033]11;?\007\ncanonical-ready\n'
             IFS= read -r token
             printf 'canonical-input=%s\n' "$token"
-            stty raw -echo || exit 3
+            stty raw -echo -iexten -echonl || exit 3
             printf '\033]10;#112233\007\033]11;?\007'
             printf '\nafter-setter\n'
             token=$(dd bs=1 count=1 2>/dev/null)

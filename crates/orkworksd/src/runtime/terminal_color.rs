@@ -128,7 +128,7 @@ if hint=$(/usr/bin/printenv COLORFGBG); then :; else hint='<unset>'; fi
 printf 'launch-color=%s\n' "$hint"
 read -r line
 if [ "$line" = query ]; then
-    stty raw -echo min 0 time 5 || exit 1
+    stty raw -echo -iexten -echonl min 0 time 5 || exit 1
     # A dropped reply is allowed when a dispatch check is inconclusive.
     # Each attempt emits a fresh query after the previous 250 ms window.
     for attempt in 1 2 3 4; do
