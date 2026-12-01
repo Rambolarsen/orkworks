@@ -21,6 +21,9 @@ workspaces show the composer automatically. **Cancel** returns to the previous
 view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
 
+In current Windows source builds, Command Prompt and batch-based tools require
+a workspace on a local drive.
+
 In current source builds, Git workspaces with at least one commit show a
 **Location** picker in the introductory sentence. It starts at
 **the current workspace** every time you open the composer. Choose
