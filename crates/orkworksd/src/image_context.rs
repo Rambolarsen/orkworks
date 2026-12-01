@@ -292,6 +292,19 @@ pub(crate) async fn delivery_for_harness(
     delivery(id, command, metadata_root).await
 }
 
+async fn supported_image_harnesses<T>(
+    codex: impl std::future::Future<Output = Option<T>>,
+    antigravity: impl std::future::Future<Output = Option<T>>,
+) -> Vec<&'static str> {
+    let (codex, antigravity) = tokio::join!(async { codex.await.is_some() }, async {
+        antigravity.await.is_some()
+    },);
+    [("codex", codex), ("antigravity", antigravity)]
+        .into_iter()
+        .filter_map(|(id, supported)| supported.then_some(id))
+        .collect()
+}
+
 pub(crate) async fn capabilities(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::AppState>>,
 ) -> axum::Json<serde_json::Value> {
@@ -306,15 +319,11 @@ pub(crate) async fn capabilities(
         .unwrap()
         .as_ref()
         .map(|workspace| workspace.metadata.root_path());
-    let mut supported = Vec::new();
-    for id in ["codex", "antigravity"] {
-        if delivery_for_harness(registry.get(id), metadata_root.as_deref())
-            .await
-            .is_some()
-        {
-            supported.push(id);
-        }
-    }
+    let supported = supported_image_harnesses(
+        delivery_for_harness(registry.get("codex"), metadata_root.as_deref()),
+        delivery_for_harness(registry.get("antigravity"), metadata_root.as_deref()),
+    )
+    .await;
     axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
 }
 
@@ -496,6 +505,23 @@ mod tests {
         assert!(is_antigravity_executable(Path::new("AgY.EXE")));
         assert!(!is_antigravity_executable(Path::new("other.exe")));
         assert!(!is_antigravity_executable(Path::new("agy.cmd")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_capability_probes_fit_the_client_deadline() {
+        use std::time::Duration;
+
+        let probe = || async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            Some(())
+        };
+        let supported = tokio::time::timeout(
+            Duration::from_secs(10),
+            supported_image_harnesses(probe(), probe()),
+        )
+        .await
+        .expect("independent probes must finish before the client deadline");
+        assert_eq!(supported, ["codex", "antigravity"]);
     }
 
     #[test]
