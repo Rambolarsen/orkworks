@@ -25,6 +25,12 @@ function harnessLabel(name: string, state: string | undefined, resetHint: string
   return `${name} (${state})`;
 }
 
+function branchLabel(branch: WorkspaceGitBranchOption): string {
+  if (branch.kind === "detached_head") return `${branch.name} (detached)`;
+  if (branch.kind === "remote") return `${branch.name} (remote)`;
+  return branch.name;
+}
+
 const LS_HARNESS_KEY = "orkworks-new-session-harnessId";
 const LS_MODEL_KEY = "orkworks-new-session-model";
 const LS_MODEL_CUSTOM_KEY = "orkworks-new-session-model-custom";
@@ -81,6 +87,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const locationChoice = useRef<HTMLSelectElement>(null);
   const restoreBranchFocus = useRef(false);
   const [baseRef, setBaseRef] = useState("");
+  const baseBranch = branchCatalog?.refs.find((branch) => (branch.fullRef ?? branch.name) === baseRef);
   const [images, setImages] = useState<DraftImage[]>([]);
   const imagesRef = useRef<DraftImage[]>([]);
   const [imageBusy, setImageBusy] = useState(false);
@@ -453,32 +460,33 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                   </span>
                 </span>
                 {worktreeMode === "new" && (
-                  <span className="new-session-phrase">
-                    {" from "}<span className="new-session-choice">
-                      <select
-                        id="nsd-base-ref"
-                        className="new-session-select"
-                        aria-label="Base branch"
-                        value={baseRef}
-                        disabled={confirmBusy || branchCatalog.refs.length === 0}
-                        onChange={(event) => setBaseRef(event.target.value)}
-                      >
-                        {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
-                          <option key={`${branch.kind}:${branch.name}`} value={branch.fullRef ?? branch.name}>
-                            {branch.kind === "detached_head"
-                              ? `${branch.name} (detached)`
-                              : branch.kind === "remote"
-                                ? `${branch.name} (remote)`
-                                : branch.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown size={16} aria-hidden="true" />
+                  <>
+                    {" "}
+                    <span className="new-session-phrase new-session-base-phrase">
+                      {"from\u00a0"}<span className="new-session-choice">
+                        <select
+                          id="nsd-base-ref"
+                          className="new-session-select new-session-base-branch"
+                          aria-label="Base branch"
+                          title={baseBranch ? branchLabel(baseBranch) : undefined}
+                          value={baseRef}
+                          disabled={confirmBusy || branchCatalog.refs.length === 0}
+                          onChange={(event) => setBaseRef(event.target.value)}
+                        >
+                          {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
+                            <option key={`${branch.kind}:${branch.name}`} value={branch.fullRef ?? branch.name}>
+                              {branchLabel(branch)}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} aria-hidden="true" />
+                      </span>.
                     </span>
-                  </span>
+                  </>
                 )}
               </>
-            )}.
+            )}
+            {(!branchCatalog?.eligible || worktreeMode !== "new") && "."}
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>

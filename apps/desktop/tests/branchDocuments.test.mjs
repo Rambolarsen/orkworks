@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ import {build} from 'esbuild';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 const require=createRequire(import.meta.url);
-const result=await build({entryPoints:[new URL('../src/components/BranchDocumentSteps.tsx',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
+const result=await build({entryPoints:[fileURLToPath(new URL('../src/components/BranchDocumentSteps.tsx',import.meta.url))],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
 const module={exports:{}};new Function('require','module','exports',result.outputFiles[0].text)(require,module,module.exports);
 const Steps=module.exports.default;
 const data={branch:'task',sharedSessions:2,steps:[{kind:'design',available:true,title:'Design the work',fileName:'design.md',source:'git_history',pinned:false},{kind:'implementation',available:true,title:'Build the work',fileName:'plan.md',source:'agent_reported',pinned:true}]};

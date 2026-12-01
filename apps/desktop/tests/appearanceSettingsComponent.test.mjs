@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -8,7 +9,7 @@ const require = createRequire(import.meta.url);
 const compiledModal = await build({
   stdin: {
     contents: 'export { default } from "./src/components/SettingsModal"; export { applyAppearance, applyMainProcessAppearance } from "./src/theme";',
-    resolveDir: new URL("../", import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL("../", import.meta.url)),
   },
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
