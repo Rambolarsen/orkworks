@@ -4259,6 +4259,24 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().terminal.options.suppressForegroundBackgroundReports'), false);
           assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background.slice(0, 7)'), '#111319');
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#111319');
+          const legacyReplies = await evaluate(`(async () => {
+            const {terminal, ws} = fixture.runtime();
+            const before = fixture.input.length;
+            const beforeOnSocket = ws.input.length;
+            const esc = String.fromCharCode(27);
+            ws.onmessage({data: new TextEncoder().encode(
+              esc + ']10;?' + esc + String.fromCharCode(92) + esc + ']11;?' + String.fromCharCode(7)
+            ).buffer});
+            await new Promise(resolve => terminal.write(new Uint8Array(), resolve));
+            return { replies: ws.input.slice(beforeOnSocket), total: fixture.input.length - before };
+          })()`);
+          assert.deepEqual(legacyReplies, {
+            replies: [
+              '\x1b]10;rgb:c9c9/cece/d6d6\x1b\\',
+              '\x1b]11;rgb:1111/1313/1919\x1b\\',
+            ],
+            total: 2,
+          });
           await evaluate('fixture.replayColor(fixture.runtime(),"dark","phosphor-v2")');
           assert.equal(await evaluate('fixture.runtime().unavailable && fixture.runtime().terminal.options.disableStdin'), true);
           await evaluate('fixture.refusedRuntime=fixture.runtime(); fixture.refusedRuntime.ws.readyState=WebSocket.CLOSING; fixture.select("coding")');
@@ -4460,6 +4478,7 @@ if (process.versions.electron) {
           fixture.socketCount=0;fixture.input=[];fixture.pins=0;fixture.workspaceOpens=0;
           window.WebSocket=class {
             static OPEN=1; static CLOSING=2; static CLOSED=3; readyState=1; bufferedAmount=0;
+            input=[];
             constructor(url){
               if(String(url).includes("/workspace/updates")){
                 if(${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment')){
@@ -4478,7 +4497,14 @@ if (process.versions.electron) {
                 }
               });
             }
-            send(payload){if(payload==="refresh")return;const message=JSON.parse(payload);if(message.type==='input')fixture.input.push(message.data);}
+            send(payload){
+              if(payload==="refresh")return;
+              const message=JSON.parse(payload);
+              if(message.type==='input'){
+                this.input.push(message.data);
+                fixture.input.push(message.data);
+              }
+            }
             close(){}
           };
           fixture.output=text=>fixture.socket.onmessage({data:new TextEncoder().encode(text).buffer});
