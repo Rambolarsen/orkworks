@@ -11,6 +11,7 @@ import { IMAGE_ACCEPT, prepareImageBatch, releaseImages, type DraftImage } from 
 
 interface NewSessionDialogProps {
   workspacePath?: string;
+  workspaceDisplayPath?: string;
   harnesses: HarnessConfig[];
   providerRuntime: ProviderRuntimeResponse | null;
   onConfirm: (opts: CreateSessionOptions) => Promise<void>;
@@ -59,7 +60,14 @@ function resolveInitialDraft(harnesses: HarnessConfig[]) {
   );
 }
 
-export default function NewSessionDialog({ workspacePath = "", harnesses, providerRuntime, onConfirm, onCancel }: NewSessionDialogProps) {
+export default function NewSessionDialog({
+  workspacePath = "",
+  workspaceDisplayPath,
+  harnesses,
+  providerRuntime,
+  onConfirm,
+  onCancel,
+}: NewSessionDialogProps) {
   const harnessesKey = useMemo(
     () => JSON.stringify(harnesses.map((harness) => [harness.id, harness.name, harness.retired, harness.launch, harness.integration])),
     [harnesses],
@@ -479,7 +487,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                       ref={locationChoice}
                       className="new-session-select"
                       aria-label="Location"
-                      title={worktreeMode === "current" ? workspacePath || undefined : undefined}
+                      title={worktreeMode === "current" ? workspaceDisplayPath : undefined}
                       value={worktreeMode}
                       disabled={confirmBusy}
                       onChange={(event) => setWorktreeMode(event.target.value === "new" ? "new" : "current")}

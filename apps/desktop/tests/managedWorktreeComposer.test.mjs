@@ -33,7 +33,7 @@ if (process.versions.electron) {
       const location = 'document.querySelector("#nsd-location")';
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
-      assert.equal(await evaluate(location + '.title'), "/tmp/wt-workspace");
+      assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       const startButton = 'document.querySelector(".new-session-confirm")';
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
@@ -52,7 +52,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
       await evaluate('fixture.choose("#nsd-location", "current")');
       await wait(startButton + '.textContent.trim() === "Start session"');
-      assert.equal(await evaluate(location + '.title'), "/tmp/wt-workspace");
+      assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait(startButton + '.textContent.trim() === "Start in new worktree"');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction #nsd-base-ref")?.getBoundingClientRect().height'), await evaluate('document.querySelector("#nsd-location").getBoundingClientRect().height'));
@@ -295,6 +295,7 @@ if (process.versions.electron) {
                   <Composer
                     key={generation}
                     workspacePath="/tmp/wt-workspace"
+                    workspaceDisplayPath="/tmp/selected-wt-workspace"
                     harnesses={[{ id: 'generic-shell', name: 'Shell', retired: false, launch: { kind: 'platform-shell', login: false }, defaultModel: null, resume: null, models: null, peon: null, capacity: null, sessionSignals: null, integration: null, voice: null }]}
                     providerRuntime={null}
                     onCancel={() => {}}
