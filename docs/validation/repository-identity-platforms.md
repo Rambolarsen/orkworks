@@ -149,3 +149,32 @@ to return `identity_unsupported` under ADR 0080.
 - **Direct byte-for-byte registry rollback:** Durable atomic publication protects against torn writes and crash-before/after-rename inconsistency, but does not prevent a same-user filesystem copy from restoring an older `registry.json`.
 - **Unverified OS/filesystem combinations remain unsupported:** `hfs`, `ext2`, `ext3`, `xfs`, `btrfs`, non-local/volatile filesystems, and Windows (handle-backed `GetFinalPathNameByHandleW`, `FileIdInfo`, NTFS/ReFS allowlisting, and `ReplaceFileW`/`MoveFileExW` durability) remain `identity_unsupported` until separately host-qualified.
 - **Runtime activation remains gated:** Enrollment requires the crate-internal `ElectronRunPreparationEnrollmentAuthority` witness; no HTTP endpoint, `AppState` instance, or `#610` orchestration consumer is wired by `#810`.
+
+### Hosted runner readiness for the orderly NTFS preflight
+
+The completed AppX job used the `ubuntu-24.04` x64 label and reported runner
+image `20261122.23.1`. After removing preinstalled tools, its filesystem
+report for `RUNNER_TEMP` showed 115 GiB available on a 145 GiB root filesystem.
+The Windows guest passed with KVM exposed inside its container. The archived
+log establishes capacity after cleanup and acceleration in that container.
+It leaves free space before cleanup and direct access by the runner process
+unmeasured. GitHub lists 14 GB of SSD for the standard public runner label,
+so use a measurement from the nominated image and workspace for the 40 GiB gate.
+[Archived AppX run](https://github.com/Rambolarsen/orkworks/actions/runs/46597548530/job/142476255454) ·
+[Pinned AppX workflow](https://github.com/Rambolarsen/orkworks/blob/f2096ed525c078e806c237d373f9d0f9f298cb39/.github/workflows/windows-appx-test.yml) ·
+[Runner image release](https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23) ·
+[GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+
+For a candidate runner, record the actual image version and architecture,
+available bytes on `RUNNER_TEMP` before provisioning, and whether the job user
+can open `/dev/kvm` for reading and writing directly. On that same image,
+record the exact installable versions of `qemu-system-x86`, `ovmf`, `swtpm`,
+and `xorriso` for the approval packet. Runner-label history and device presence
+alone leave these inputs unresolved. The merged workflow checks the approved
+revision and image, requires at least 40 GiB before installation, and requires
+direct KVM access before downloading guest media. Its QEMU run verifies enabled
+acceleration through QMP. Owner approval of the exact dispatch inputs and
+one-job budget remains a prerequisite.
+[Orderly preflight workflow](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/.github/workflows/windows-ntfs-preflight.yml#L37-L100) ·
+[QEMU acceleration check](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/scripts/qualification/ntfs_hosted_preflight.py#L193-L196) ·
+[Qualification plan](../superpowers/plans/2026-11-30-windows-repository-identity-qualification.md#hosted-kvm-preflight-proposal)
