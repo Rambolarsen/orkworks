@@ -4114,38 +4114,59 @@ if (process.versions.electron) {
           assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'terminal-launch-color') {
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+          assert.equal(await evaluate('new URL(fixture.runtime().ws.url).searchParams.get("terminalColorReplyVersion")'), '1');
           await evaluate(`(() => {
             const handle = fixture.originalRuntime = fixture.runtime();
-            fixture.replayColor = (handle, terminalColorMode) => handle.ws.onmessage({
-              data: JSON.stringify({type:'replay-start', cursor:0, terminalColorMode}),
+            fixture.replayColor = (handle, terminalColorMode, terminalColorReplyPalette) => handle.ws.onmessage({
+              data: JSON.stringify({type:'replay-start', cursor:0, terminalColorMode, terminalColorReplyPalette}),
             });
             const write = handle.terminal.write.bind(handle.terminal);
             handle.terminal.write = (...args) => {
               fixture.themeAtFirstWrite ??= handle.terminal.options.theme.background;
+              fixture.suppressedAtFirstWrite ??= handle.terminal.options.suppressForegroundBackgroundReports;
               write(...args);
             };
-            fixture.replayColor(handle, 'light');
+            fixture.appearance('light', 'primer');
+            fixture.replayColor(handle, 'light', 'phosphor-v1');
+            fixture.inputBeforeColorQuery = fixture.input.length;
+            fixture.output(String.fromCharCode(27) + ']11;?' + String.fromCharCode(7));
             fixture.output('launch-color=0;15');
             fixture.replayColor(handle, 'dark');
           })()`);
           assert.equal(await evaluate('fixture.themeAtFirstWrite'), '#f7f8f9');
+          assert.equal(await evaluate('fixture.suppressedAtFirstWrite'), true);
           await waitFor('fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="launch-color=0;15"');
+          assert.equal(await evaluate('fixture.input.length'), await evaluate('fixture.inputBeforeColorQuery'));
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'light');
+          await evaluate('fixture.appearance("dark", "nord")');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background'), '#f7f8f9');
           await evaluate('fixture.appearance("dark"); fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '');
           await evaluate('fixture.originalRuntime.ws.readyState=WebSocket.CLOSING; fixture.select("coding")');
           await waitFor('fixture.runtime()?.id==="coding" && fixture.runtime()?.wrapper.style.visibility==="visible"');
-          await evaluate('fixture.replayColor(fixture.runtime(),"light"); fixture.replayColor(fixture.originalRuntime,"dark")');
+          await evaluate('fixture.replayColor(fixture.runtime(),"light","phosphor-v1"); fixture.replayColor(fixture.originalRuntime,"dark")');
           assert.equal(await evaluate('fixture.originalRuntime.disposed'), true);
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'light');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.suppressForegroundBackgroundReports'), true);
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#f7f8f9');
           await evaluate('fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           await evaluate('fixture.replayColor(fixture.runtime(),"dark"); fixture.appearance("light")');
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'dark');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.suppressForegroundBackgroundReports'), false);
           assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background.slice(0, 7)'), '#111319');
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#111319');
+          await evaluate('fixture.replayColor(fixture.runtime(),"dark","phosphor-v2")');
+          assert.equal(await evaluate('fixture.runtime().unavailable && fixture.runtime().terminal.options.disableStdin'), true);
+          await evaluate('fixture.refusedRuntime=fixture.runtime(); fixture.refusedRuntime.ws.readyState=WebSocket.CLOSING; fixture.select("coding")');
+          await waitFor('fixture.runtime()?.id==="coding" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          await evaluate('fixture.select("other")');
+          await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()!==fixture.refusedRuntime && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          const inputBeforeOutOfOrder = await evaluate('fixture.input.length');
+          await evaluate(`fixture.output(String.fromCharCode(27) + ']11;?' + String.fromCharCode(7))`);
+          assert.equal(await evaluate('fixture.runtime().unavailable'), true);
+          assert.equal(await evaluate('fixture.input.length'), inputBeforeOutOfOrder);
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
           await win.setContentSize(1300,700);
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
@@ -4339,14 +4360,21 @@ if (process.versions.electron) {
                 }else queueMicrotask(()=>this.onerror?.());
                 return;
               }
-              fixture.socketCount++;fixture.socket=this;queueMicrotask(()=>this.onopen?.());
+              this.url=String(url);
+              fixture.socketCount++;fixture.socket=this;
+              queueMicrotask(()=>{
+                this.onopen?.();
+                if (!['terminal-launch-color','terminal-output-gap'].includes(${javascriptLiteral(scenario)})) {
+                  this.onmessage?.({data:JSON.stringify({type:'replay-start',cursor:0})});
+                }
+              });
             }
             send(payload){if(payload==="refresh")return;const message=JSON.parse(payload);if(message.type==='input')fixture.input.push(message.data);}
             close(){}
           };
           fixture.output=text=>fixture.socket.onmessage({data:new TextEncoder().encode(text).buffer});
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
-          fixture.appearance=mode=>applyAppearance({mode,palette:'phosphor',resolvedTheme:mode,terminalFollowsLightMode:true});
+          fixture.appearance=(mode,palette='phosphor')=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode:true});
           fixture.runtimeCount=()=>getLiveTerminalCount();
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});

@@ -1,5 +1,8 @@
 import type { ResolvedTheme } from "./appSettingsTypes.ts";
 
+export const TERMINAL_COLOR_REPLY_VERSION = 1;
+const TERMINAL_COLOR_REPLY_PALETTE = "phosphor-v1";
+
 /**
  * DEC private-mode-off sequences for the mouse-tracking variants a terminal
  * program can enable (X10 1000, button-event 1002, any-event 1003, UTF-8 1005,
@@ -12,7 +15,8 @@ export const MOUSE_TRACKING_RESET_SEQUENCE =
   "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l";
 
 export type TerminalControlMessage =
-  | { type: "replay-start"; cursor: number; terminalColorMode?: ResolvedTheme }
+  | { type: "replay-start"; cursor: number; terminalColorMode?: ResolvedTheme; terminalColorReplyPalette?: typeof TERMINAL_COLOR_REPLY_PALETTE }
+  | { type: "terminal-incompatible-color-reply" }
   | { type: "replay-end"; cursor: number }
   | { type: "terminal-output-gap"; fromCursor: number; toCursor: number; checkpoint: number[] }
   | { type: "ended"; status: string }
@@ -27,11 +31,17 @@ export function parseTerminalControlMessage(
     const value = JSON.parse(raw) as Record<string, unknown>;
     switch (value.type) {
       case "replay-start": {
-        if (typeof value.cursor !== "number") return null;
-        const { terminalColorMode } = value;
-        return terminalColorMode === "light" || terminalColorMode === "dark"
-          ? { type: value.type, cursor: value.cursor, terminalColorMode }
-          : { type: value.type, cursor: value.cursor };
+        const { cursor, terminalColorMode, terminalColorReplyPalette } = value;
+        const validMode = terminalColorMode === "light" || terminalColorMode === "dark";
+        if (terminalColorReplyPalette !== undefined) {
+          if (terminalColorReplyPalette !== TERMINAL_COLOR_REPLY_PALETTE || !validMode ||
+              typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < 0) {
+            return { type: "terminal-incompatible-color-reply" };
+          }
+          return { type: value.type, cursor, terminalColorMode, terminalColorReplyPalette };
+        }
+        if (typeof cursor !== "number") return null;
+        return validMode ? { type: value.type, cursor, terminalColorMode } : { type: value.type, cursor };
       }
       case "replay-end":
         if (typeof value.cursor === "number") {

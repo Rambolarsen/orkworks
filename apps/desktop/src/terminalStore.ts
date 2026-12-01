@@ -19,6 +19,7 @@ import {
   appendPendingInput,
   canSendTerminalInput,
   MOUSE_TRACKING_RESET_SEQUENCE,
+  TERMINAL_COLOR_REPLY_VERSION,
 } from "./terminalProtocol";
 import { createTerminalRegistry, type TerminalRegistry } from "./terminalRegistry";
 
@@ -46,7 +47,7 @@ const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<Termi
 
 subscribeAppearance((appearance, nextTheme) => {
   for (const handle of terminals.values()) {
-    if (!handle.disposed) {
+    if (!handle.disposed && !handle.terminal.options.suppressForegroundBackgroundReports) {
       handle.terminal.options.theme = handle.terminalColorMode
         ? getTerminalTheme(appearance.palette, handle.terminalColorMode, true)
         : nextTheme;
@@ -129,7 +130,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   wrapper.append(outputStatus, terminalHost);
   const disposeMouseGuards = installTerminalMouseGuards(terminalHost, term);
 
-  const wsUrl = baseUrl.replace("http", "ws") + `/sessions/${id}/terminal`;
+  const wsUrl = baseUrl.replace("http", "ws") +
+    `/sessions/${id}/terminal?terminalColorReplyVersion=${TERMINAL_COLOR_REPLY_VERSION}`;
   const ws = openBackendSocket(wsUrl);
   ws.binaryType = "arraybuffer";
 
@@ -170,6 +172,16 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
 
   let receivedData = false;
   let receivedReplayStart = false;
+  let incompatibleColorReply = false;
+
+  function refuseColorReplyStream(reason = "incompatible color reply protocol") {
+    incompatibleColorReply = true;
+    handle.unavailable = true;
+    term.options.disableStdin = true;
+    term.options.cursorBlink = false;
+    term.writeln(`\r\n[terminal unavailable: ${reason}]`);
+    ws.close();
+  }
 
   ws.onopen = () => {
     if (terminalHost.isConnected && terminalHost.clientWidth > 0 && terminalHost.clientHeight > 0) {
@@ -188,8 +200,12 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   };
 
   ws.onmessage = (e) => {
-    if (handle.disposed) return;
+    if (handle.disposed || incompatibleColorReply) return;
     if (e.data instanceof ArrayBuffer) {
+      if (!receivedReplayStart) {
+        refuseColorReplyStream("output arrived before replay start");
+        return;
+      }
       receivedData = true;
       term.write(new Uint8Array(e.data));
       return;
@@ -200,17 +216,29 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     }
 
     const message = parseTerminalControlMessage(e.data);
+    if (!receivedReplayStart && (message?.type === "replay-end" || message?.type === "terminal-output-gap")) {
+      refuseColorReplyStream("output arrived before replay start");
+      return;
+    }
     switch (message?.type) {
       case "replay-start":
-        if (!receivedReplayStart && !receivedData && !handle.ended && !handle.unavailable && message.terminalColorMode) {
+        if (message.terminalColorReplyPalette && (receivedReplayStart || handle.ended || handle.unavailable)) {
+          refuseColorReplyStream();
+          break;
+        }
+        if (!receivedReplayStart && !handle.ended && !handle.unavailable && message.terminalColorMode) {
+          if (message.terminalColorReplyPalette) term.options.suppressForegroundBackgroundReports = true;
           handle.terminalColorMode = message.terminalColorMode;
-          term.options.theme = getTerminalTheme(getCurrentResolvedAppearance().palette, message.terminalColorMode, true);
+          const palette = message.terminalColorReplyPalette ? "phosphor" : getCurrentResolvedAppearance().palette;
+          term.options.theme = getTerminalTheme(palette, message.terminalColorMode, true);
           syncTerminalSurface(handle);
         }
         receivedReplayStart = true;
         break;
+      case "terminal-incompatible-color-reply":
+        refuseColorReplyStream();
+        break;
       case "replay-end":
-        receivedReplayStart = true;
         break;
       case "terminal-output-gap":
         receivedData = true;
@@ -235,10 +263,14 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         term.writeln(`\r\n[terminal error: ${message.code}] ${message.message}`);
         break;
       case "terminal-unavailable":
-        term.options.disableStdin = true;
-        term.options.cursorBlink = false;
-        handle.unavailable = true;
-        term.writeln(`\r\n[terminal unavailable: ${message.reason}]`);
+        if (message.reason === "terminal-color-reply-version") {
+          refuseColorReplyStream();
+        } else {
+          term.options.disableStdin = true;
+          term.options.cursorBlink = false;
+          handle.unavailable = true;
+          term.writeln(`\r\n[terminal unavailable: ${message.reason}]`);
+        }
         break;
       case "input-dropped":
         term.writeln(
@@ -258,7 +290,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     term.options.cursorBlink = false;
     handle.unavailable = true;
     if (
-      shouldReplayTerminalOutputOnClose({
+      !incompatibleColorReply && shouldReplayTerminalOutputOnClose({
         disposed: handle.disposed,
         receivedData,
       })
@@ -281,6 +313,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   };
 
   term.onData((data) => {
+    if (incompatibleColorReply) return;
     if (ws.readyState === WebSocket.OPEN) {
       const payload = JSON.stringify({ type: "input", data });
       if (canSendTerminalInput(

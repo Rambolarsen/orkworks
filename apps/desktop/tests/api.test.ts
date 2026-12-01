@@ -42,7 +42,14 @@ test("terminal color negotiation uses committed mode and keeps legacy resume bod
   await resumeSession("http://fixture", "one", "exact", await negotiateTerminalColorMode("http://fixture"));
   capabilities = { terminalColorHintVersion: 1 };
   await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
-  assert.deepEqual(bodies, [undefined, '{"strategy":"exact"}', '{"terminalColorMode":"light"}']);
+  capabilities = { terminalColorHintVersion: 1, terminalColorReplyVersion: 1 };
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  capabilities = { terminalColorHintVersion: 1, terminalColorReplyVersion: "1" };
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  assert.deepEqual(bodies, [
+    undefined, '{"strategy":"exact"}', '{"terminalColorMode":"light"}',
+    '{"terminalColorMode":"light","terminalColorReplyVersion":1}', '{"terminalColorMode":"light"}',
+  ]);
 });
 
 test("resume uses local startup diagnostics and bounds response reads to 1 KiB", async () => {

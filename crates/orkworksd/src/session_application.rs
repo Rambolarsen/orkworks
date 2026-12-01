@@ -336,7 +336,7 @@ pub(crate) enum WorktreeMode {
 
 #[derive(Default)]
 pub(crate) struct CreateSessionCommand {
-    pub(crate) terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
+    pub(crate) terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     pub(crate) initial_images: Vec<crate::image_context::ImageInput>,
     pub(crate) expected_workspace_path: Option<String>,
     pub(crate) harness_id: Option<String>,
@@ -4034,15 +4034,9 @@ impl SessionApplication {
         &self,
         id: &str,
         requested_strategy: Option<harness::ResumeStrategy>,
-        terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
+        terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     ) -> Result<SessionInfo, SessionError> {
-        resume_session_workflow(
-            self.state.clone(),
-            id,
-            requested_strategy,
-            terminal_color_mode,
-        )
-        .await
+        resume_session_workflow(self.state.clone(), id, requested_strategy, terminal_color).await
     }
 
     #[cfg(test)]
@@ -6873,7 +6867,7 @@ async fn resume_session_workflow(
     state: Arc<AppState>,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
-    terminal_color_mode: Option<crate::runtime::terminal_color::TerminalColorMode>,
+    terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = id.to_string();
     let now = iso_now();
@@ -7124,8 +7118,8 @@ async fn resume_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
     runtime.managed_worktree_root = managed_worktree_root.clone();
-    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
-        terminal_color_mode,
+    runtime.terminal_color = crate::runtime::terminal_color::resolve_launch(
+        terminal_color,
         Some(meta.harness.as_str()),
         &command,
     );
@@ -8023,8 +8017,8 @@ async fn create_session_workflow(
     runtime.managed_worktree_root = provisioned_worktree
         .as_ref()
         .map(|provisioned| provisioned.record.root.clone());
-    runtime.terminal_color_mode = crate::runtime::terminal_color::resolve_launch(
-        req.terminal_color_mode,
+    runtime.terminal_color = crate::runtime::terminal_color::resolve_launch(
+        req.terminal_color,
         info.harness_id.as_deref(),
         &resolved_launch.command,
     );

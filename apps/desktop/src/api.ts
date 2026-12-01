@@ -6,6 +6,7 @@ import type {
   HarnessConfigEntry,
   HarnessEditorMode,
   HarnessListResponse,
+  TerminalColorLaunchOptions,
 } from "./harnessTypes.ts";
 import type { ProviderEffectiveState } from "./providerTypes.ts";
 import {
@@ -15,7 +16,7 @@ import {
   type StartupFailure,
 } from "./startupDiagnostics.ts";
 import { backendFetch } from "./backendAccess.ts";
-import type { ResolvedTheme } from "./appSettingsTypes.ts";
+import { TERMINAL_COLOR_REPLY_VERSION } from "./terminalProtocol.ts";
 
 export type { StartupFailure, StartupFailureCode } from "./startupDiagnostics.ts";
 
@@ -311,15 +312,20 @@ export async function listHarnesses(baseUrl: string): Promise<HarnessListRespons
   };
 }
 
-export function negotiateTerminalColorMode(baseUrl: string): Promise<ResolvedTheme | undefined> | undefined {
+export function negotiateTerminalColorMode(baseUrl: string): Promise<TerminalColorLaunchOptions | undefined> | undefined {
   const getInitialAppearance = typeof window === "undefined" ? undefined : window.orkworks?.getInitialAppearance;
   if (!getInitialAppearance) return;
-  return backendFetch(`${baseUrl}/harnesses`, { signal: AbortSignal.timeout(500) }).then(async response => {
+  return backendFetch(`${baseUrl}/harnesses`, { signal: AbortSignal.timeout(500) }).then(async (response): Promise<TerminalColorLaunchOptions | undefined> => {
     if (response.ok) {
-      const capabilities: Pick<HarnessListResponse, "terminalColorHintVersion"> = await response.json();
+      const capabilities: Pick<HarnessListResponse, "terminalColorHintVersion" | "terminalColorReplyVersion"> = await response.json();
       if (capabilities.terminalColorHintVersion === 1) {
         const mode = getInitialAppearance().resolvedTheme;
-        if (mode === "light" || mode === "dark") return mode;
+        if (mode === "light" || mode === "dark") return {
+          terminalColorMode: mode,
+          ...(capabilities.terminalColorReplyVersion === TERMINAL_COLOR_REPLY_VERSION
+            ? { terminalColorReplyVersion: TERMINAL_COLOR_REPLY_VERSION }
+            : {}),
+        };
       }
     }
   }).catch(() => undefined);
@@ -622,12 +628,12 @@ export async function resumeSession(
   baseUrl: string,
   id: string,
   strategy?: ResumeStrategy,
-  terminalColorMode?: ResolvedTheme,
+  terminalColor?: TerminalColorLaunchOptions,
 ): Promise<SessionInfo> {
   const resp = await backendFetch(`${baseUrl}/sessions/${id}/resume`, {
     method: "POST",
-    ...(strategy || terminalColorMode
-      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy, terminalColorMode }) }
+    ...(strategy || terminalColor
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy, ...terminalColor }) }
       : {}),
   });
   if (!resp.ok) {

@@ -21,6 +21,8 @@ test("old sidecars cannot silently discard images", async () => {
 });
 test("image launch preserves only a closed terminal color mode", () => {
   assert.equal(normalizeImageCreation({ ...request(), terminalColorMode: "light" }).terminalColorMode, "light");
+  assert.equal(normalizeImageCreation({ ...request(), terminalColorMode: "light", terminalColorReplyVersion: 1 }).terminalColorReplyVersion, 1);
+  assert.equal(normalizeImageCreation({ ...request(), terminalColorReplyVersion: 1 }).terminalColorReplyVersion, undefined);
   assert.equal(normalizeImageCreation({ ...request(), terminalColorMode: "auto" }).terminalColorMode, undefined);
 });
 test("main negotiates support then sends only bounded creation data with authentication", async () => {

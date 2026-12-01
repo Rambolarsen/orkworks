@@ -605,9 +605,12 @@ mode to the live runtime and sends it on its initial replay marker. The
 protocol and its empty production qualification list.
 
 [ADR 0128](../adr/0128-live-pty-color-reply-ownership.md) accepts a separate
-managed OSC color-reply path. The live PTY driver owns replies and the
-renderer suppresses its own foreground and background replies for the same
-runtime. Implementation and production qualification are pending.
+managed OSC color-reply path. The authenticated launch request and terminal
+attachment negotiate reply support independently. A qualified Unix Shell test
+runtime binds the mode and Phosphor palette before spawn. Its initial replay
+marker enables renderer foreground and background report suppression. An
+incompatible renderer receives a refusal before claiming the live attachment.
+The bounded PTY reply writer and production qualification are pending.
 
 ### API access
 

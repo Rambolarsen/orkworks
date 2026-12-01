@@ -79,7 +79,7 @@ function deps(overrides: Partial<WorkspaceSessionControllerDeps> = {}): Workspac
 }
 
 test("a concurrent resume cannot drop a create waiting for terminal color capability", async () => {
-  const capability = deferred<"light">();
+  const capability = deferred<{ terminalColorMode: "light" }>();
   const negotiationStarted = deferred<undefined>();
   const options: Array<CreateSessionOptions | undefined> = [];
   const controller = createWorkspaceSessionController({
@@ -97,21 +97,21 @@ test("a concurrent resume cannot drop a create waiting for terminal color capabi
   const creating = controller.createSession({ harnessId: "fixture" });
   await negotiationStarted.promise;
   const resuming = controller.resumeSession("other");
-  capability.resolve("light");
+  capability.resolve({ terminalColorMode: "light" });
   await Promise.all([creating, resuming]);
   assert.deepEqual(options, [{ harnessId: "fixture", terminalColorMode: "light" }]);
   controller.dispose();
 });
 
 test("only the newest create dispatches when terminal color discovery overlaps", async () => {
-  const firstCapability = deferred<"light">();
+  const firstCapability = deferred<{ terminalColorMode: "light" }>();
   const firstStarted = deferred<undefined>();
   const launches: Array<CreateSessionOptions | undefined> = [];
   let discoveryCount = 0;
   const controller = createWorkspaceSessionController({
     deps: deps({
       negotiateTerminalColorMode: () => {
-        if (++discoveryCount > 1) return Promise.resolve("dark");
+        if (++discoveryCount > 1) return Promise.resolve({ terminalColorMode: "dark", terminalColorReplyVersion: 1 });
         firstStarted.resolve(undefined);
         return firstCapability.promise;
       },
@@ -124,14 +124,14 @@ test("only the newest create dispatches when terminal color discovery overlaps",
   const first = controller.createSession({ harnessId: "first" });
   await firstStarted.promise;
   assert.equal(await controller.createSession({ harnessId: "second" }), true);
-  firstCapability.resolve("light");
+  firstCapability.resolve({ terminalColorMode: "light" });
   assert.equal(await first, false);
-  assert.deepEqual(launches, [{ harnessId: "second", terminalColorMode: "dark" }]);
+  assert.deepEqual(launches, [{ harnessId: "second", terminalColorMode: "dark", terminalColorReplyVersion: 1 }]);
   controller.dispose();
 });
 
 test("a terminal color capability response cannot dispatch a create in a replacement workspace", async () => {
-  const capability = deferred<"light">();
+  const capability = deferred<{ terminalColorMode: "light" }>();
   const negotiationStarted = deferred<undefined>();
   const controller = createWorkspaceSessionController({
     deps: deps({
@@ -146,7 +146,7 @@ test("a terminal color capability response cannot dispatch a create in a replace
   const creating = controller.createSession({});
   await negotiationStarted.promise;
   await controller.openWorkspace("/second");
-  capability.resolve("light");
+  capability.resolve({ terminalColorMode: "light" });
   assert.equal(await creating, false);
   controller.dispose();
 });
