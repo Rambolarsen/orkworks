@@ -194,3 +194,90 @@ before implementing these preparation checks. The exact media, host,
 toolchain, pipe protocol and guest run allowance still need
 a reviewed run packet. This proposal grants no permission to boot a guest,
 launch Claude or send model requests.
+
+## Proposed guest-only run packet
+
+The first guest run would qualify the offline environment for
+[#2570](https://github.com/Rambolarsen/orkworks/issues/2570). It would run
+the fixed PowerShell topology and loopback probe and return a redacted
+boot and teardown receipt. Its media inventory would contain only
+Windows, the synthetic bootstrap, and the probe. The [hosted harmless
+fixture result](https://github.com/Rambolarsen/orkworks/pull/2653) is
+the input baseline. Pin the Python verifier and PowerShell probe to their
+contents at `51aaa1292f2ce8b85654ce42316af7d2a898ff0e`.
+
+### Separate Windows provisioning from qualification
+
+The merged [qualification profile](https://github.com/Rambolarsen/orkworks/blob/51aaa1292f2ce8b85654ce42316af7d2a898ff0e/scripts/qualification/claude_guest_isolation.py)
+expects an installed `boot.raw`, a separate probe ISO, and a single boot.
+Windows Setup looks for `Autounattend.xml` at the root of read-only
+removable media and may reboot between configuration passes. QEMU exits
+on reboot under the qualification profile. Provisioning therefore needs
+its own offline profile with the official installer, its read-only answer
+media, a scratch boot disk, and bounded Setup restarts. Record the Setup
+phase and verify the process has exited before taking the base disk
+digest. Keep the base disk and firmware variables private. The execution
+decision must cover the provisioning run and the measured guest boot.
+[Windows Setup search order](https://learn.microsoft.com/windows-hardware/manufacture/desktop/windows-setup-automation-overview#implicit-answer-file-search-order)
+· [QEMU reboot behavior](https://www.qemu.org/docs/master/system/invocation.html)
+
+Use English x64 Windows Server 2022 evaluation ISO as the provisioning
+candidate. On 2026-12-01 the [Microsoft download page](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022)
+resolved its ISO to `SERVER_EVAL_x64FRE_en-us.iso` at 5,044,094,976 bytes.
+The response identifies the candidate. The exact payload hash and image
+edition/build still need to be recorded from the staged media before
+either profile runs. Inspect the image catalog before selecting the
+edition. Keep any Setup-only credentials disposable and confined to
+scratch media and guest disk. A qualification startup task in the base
+image would read a fixed probe and its per-boot challenge from a fresh
+probe ISO.
+
+### Runner and boot evidence
+
+Use one manually authorized `ubuntu-24.04` x64 runner. The previous
+[AppX run](https://github.com/Rambolarsen/orkworks/actions/runs/46597548530)
+establishes a KVM precedent. Before admission, record the runner image,
+actual KVM access, exact QEMU and OVMF versions and digests, and measured
+writable capacity. A standard public runner lists 14 GB of storage.
+Windows Server calls for a 32 GB minimum system partition. A sparse disk
+can provide that logical capacity independently of host allocations. The
+[Pinned AppX workflow](https://github.com/Rambolarsen/orkworks/blob/f2096ed525c078e806c237d373f9d0f9f298cb39/.github/workflows/windows-appx-test.yml#L96-L113)
+required at least 40 GiB free after pruning that job's tool caches.
+Measure this job's headroom for the ISO, provisioned blocks, scratch copy,
+and logs before either run. Select a different reviewed runner if the
+measured capacity cannot cover those allocations.
+[GitHub runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+· [Windows Server storage requirements](https://learn.microsoft.com/windows-server/get-started/hardware-requirements)
+
+The qualification controller would start one guest with the merged
+`-nic none` profile and retain the original QEMU process and private QMP
+connection. Use a fresh scratch copy of the pinned disk and firmware
+variables. Bind the independent canary to one explicit private IPv4
+interface before generating the read-only probe ISO, so the staged
+challenge and destination match the live listener. Inspect effective
+arguments and the approved device counts before releasing the paused guest
+and again before teardown. Read effective arguments from the retained
+process. Compare device counts against a reviewed inventory for the pinned
+machine and firmware. A newly observed inventory cannot approve
+itself. Require an empty network-backend inventory at both phases.
+
+The matched COM1 receipt must show the expected Windows build, a successful
+loopback exchange, zero active non-loopback adapters and routes, and an
+unreachable canary. The live host canary must pass both positive controls
+and count zero other connections. Keep listening until the retained guest
+process exits, then take the final canary observation and remove scratch
+media. Treat an unexpected
+reboot, device drift, missing receipt, deadline, or unsettled exit as a
+failed preflight. Keep a redacted receipt with input digests, the matched
+boot observations, and the teardown result. The qualification allowance
+would be one boot, ten minutes through the receipt, and 60 seconds for
+teardown, with no reruns.
+
+**Disposition — Investigate.** The ISO metadata and KVM precedent are
+available. The exact provisioning profile, payload digest, installed
+image, independently reviewed device inventory, and measured host
+capacity are still pending. Dependencies **4** and uncertainty **4**
+reflect those unresolved inputs. Blast radius **1**, state change **2**,
+and reversibility **2** apply to the proposed disposable runner and
+private scratch with a bounded process owner. Review the separate offline
+provisioning profile and controller before authorizing their execution.
