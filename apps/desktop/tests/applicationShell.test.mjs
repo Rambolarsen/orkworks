@@ -1296,6 +1296,33 @@ if (process.versions.electron) {
         await waitFor('!!document.querySelector("[data-session-id=created]")');
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=new-session]")'), true,
           'loading session records without a restored selection keeps the composer visible');
+        const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+        await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+        // The hidden window may omit focus-visible, so apply only the paint state.
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('DOM.enable');
+          await win.webContents.debugger.sendCommand('CSS.enable');
+          const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+          for (const selector of ['.new-session-composer select', '.new-session-composer .new-session-cancel']) {
+            const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
+            const outline=await evaluate(`(() => {
+              const style=getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
+              return [style.outlineColor,style.outlineStyle,style.outlineWidth,style.outlineOffset];
+            })()`);
+            assert.deepEqual(outline,['rgb(255, 211, 61)','solid','2px','3px'],selector+' uses the palette focus color and outline offset');
+          }
+        } finally {
+          win.webContents.debugger.detach();
+          await evaluate(`(() => {
+            const root=document.documentElement;
+            for (const [attribute,value] of Object.entries({'data-theme':${javascriptLiteral(appearance[0])},'data-palette':${javascriptLiteral(appearance[1])}})) {
+              if (value===null) root.removeAttribute(attribute);
+              else root.setAttribute(attribute,value);
+            }
+          })()`);
+        }
         assert.equal(await evaluate('fixture.posts'), 0, 'startup never starts a session');
         await evaluate('Array.from(document.querySelectorAll("[data-shell-region=new-session] button")).find(button=>button.textContent==="Cancel").click()');
         await waitFor('!document.querySelector("[data-shell-region=new-session]")');
