@@ -125,7 +125,18 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-model","__custom__")');
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
       await evaluate('(()=>{const input=document.querySelector("input[aria-label=\\"Custom model id\\"]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"  my-custom-model ");input.dispatchEvent(new Event("input",{bubbles:true}))})()');
-      await evaluate('document.querySelector(".new-session-confirm").click()');
+      const pressEnter = (selector, options = {}) => evaluate(`(() => {
+        const input = document.querySelector(${JSON.stringify(selector)});
+        input.focus();
+        return input.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, ...${JSON.stringify(options)},
+        }));
+      })()`);
+      assert.equal(await pressEnter('input[aria-label="Custom model id"]'), true, 'Enter stays in the custom model field');
+      assert.equal(await pressEnter('#nsd-prompt', {shiftKey: true}), true, 'Shift+Enter stays in the prompt');
+      assert.equal(await pressEnter('#nsd-prompt', {isComposing: true}), true, 'Enter stays with active composition');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      assert.equal(await pressEnter('#nsd-prompt'), false, 'Plain Enter in the prompt starts the session');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted[0].model'),'my-custom-model');
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');

@@ -329,9 +329,10 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, worktreeMode, branchCatalog?.eligible, baseRef]);
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    // Keep Enter on buttons and native selectors so they do not trigger a launch.
-    if (e.key === "Enter" && e.target instanceof HTMLElement && e.target.closest("button, select")) return;
-    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
+    if (
+      e.target === promptRef.current && e.key === "Enter"
+      && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing
+    ) {
       if (canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) {
         e.preventDefault();
         handleConfirm();
