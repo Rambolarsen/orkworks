@@ -27,11 +27,13 @@ and [console handle documentation](https://learn.microsoft.com/en-us/windows/con
 describe the handle roles. [GetConsoleMode](https://learn.microsoft.com/en-us/windows/console/getconsolemode)
 reads the mode of a console input or screen buffer.
 
-`portable-pty` `0.8.1`, pinned in the sidecar lockfile at source
-`0667d4f6998e9306125f301fa647d42745149bca`, opens the same host/child pipe
-directions in `src/win/conpty.rs`. The sidecar takes its reader and writer
-through `MasterPty`. This fixture exercises the underlying Windows transport
-directly.
+The OrkWorks sidecar lockfile at repository commit
+`0667d4f6998e9306125f301fa647d42745149bca` pins the crates.io
+`portable-pty` `0.8.1` package with SHA-256
+`806ee80c2a03dbe1a9fb9534f8d19e4c0546b790cde8fd1fea9d6390644cb0be`.
+Its `src/win/conpty.rs` opens the same host and child pipe directions.
+The sidecar takes its reader and writer through `MasterPty`. This fixture
+exercises the underlying Windows transport directly.
 
 | Step | Child input mode | Host input-write query | Host output-read query | Ordinary input control |
 | --- | --- | --- | --- | --- |
@@ -42,10 +44,9 @@ In this fixture, raw input means line input and echo are disabled. The probe
 leaves other console mode bits as inherited.
 
 The host sent only the ordinary input controls. The child exited successfully
-and the fixture drained its output. A negative control that enabled line mode
-for the initial raw phase was rejected by the child's mode assertion.
-A forced invalid-handle output read after the last marker also failed the
-probe. The fixture waits for the normal pipe-close result from [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile).
+and the fixture drained its output to `ERROR_BROKEN_PIPE`, the documented
+result when the writer closes an anonymous pipe.
+[ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
 
 ## Reproduce
 
@@ -83,6 +84,22 @@ Recorded build uses MSVC `19.52.37029` x64 and linker `14.52.37029.0`.
 SHA-256 values for the recorded source and compiled fixture are
 `1d2647a8d9202f5a1e14759e07918cd6654dbc16b3922a727ff90dbe49bcd947` and
 `8df3a82c0c535c20a5d6a01c566e9388580298c8f6301d6758975a0bfbb46c93`.
+
+## Negative controls
+
+The two fault-injection runs used separate temporary copies of the fixture
+source. For each control, apply only its change and rebuild with the command
+above. Both modified executables should exit with code 2.
+
+- For the wrong-mode control, change `original & ~line_echo` to
+  `original | line_echo` in the first `SetConsoleMode` call. The child
+  reports `unexpected child input mode failed` before the host sends input.
+- For the output-read control, use a local `HANDLE read_from = host_output`
+  in the output thread and pass it to `ReadFile` in place of `host_output`.
+  After appending a chunk that makes `OW_LINE_ORDINARY_INPUT_OK` visible in
+  `output`, set `read_from` to `INVALID_HANDLE_VALUE` before notifying the
+  host. The next read fails and the revised probe reports
+  `output ReadFile failed (6)`.
 
 ## Qualification boundary
 
