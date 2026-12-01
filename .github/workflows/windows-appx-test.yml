@@ -40,10 +40,15 @@ jobs:
       - name: Install desktop dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
       - name: Build the desktop app and sidecar
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           pnpm --dir apps/desktop build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force crates/orkworksd/target/release | Out-Null
+          Copy-Item crates/orkworksd/target/x86_64-pc-windows-msvc/release/orkworksd.exe crates/orkworksd/target/release/orkworksd.exe
       - name: Package and qualify the test build
         shell: powershell
         run: ./scripts/qualification/windows-appx-test.ps1
