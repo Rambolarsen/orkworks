@@ -898,9 +898,11 @@ pub(crate) enum InputOwnerStage {
     PreparationEntered = 2,
     PreparationExited = 3,
     WriterAckReceived = 4,
-    BookkeepingEntered = 5,
-    BookkeepingExited = 6,
-    InputGateReleased = 7,
+    BookkeepingWaitingForProjection = 5,
+    BookkeepingValidatingRuntime = 6,
+    BookkeepingApplyingEffects = 7,
+    BookkeepingExited = 8,
+    InputGateReleased = 9,
 }
 
 #[cfg(test)]
@@ -911,9 +913,11 @@ impl InputOwnerStage {
             2 => Self::PreparationEntered,
             3 => Self::PreparationExited,
             4 => Self::WriterAckReceived,
-            5 => Self::BookkeepingEntered,
-            6 => Self::BookkeepingExited,
-            7 => Self::InputGateReleased,
+            5 => Self::BookkeepingWaitingForProjection,
+            6 => Self::BookkeepingValidatingRuntime,
+            7 => Self::BookkeepingApplyingEffects,
+            8 => Self::BookkeepingExited,
+            9 => Self::InputGateReleased,
             _ => Self::Idle,
         }
     }
@@ -990,7 +994,7 @@ impl InputOwnerDiagnostics {
     pub(crate) fn mark_bookkeeping_entered(&self) {
         self.bookkeeping_entered
             .store(true, std::sync::atomic::Ordering::Release);
-        self.set_stage(InputOwnerStage::BookkeepingEntered);
+        self.set_stage(InputOwnerStage::BookkeepingWaitingForProjection);
     }
 
     pub(crate) fn mark_bookkeeping_exited(&self) {

@@ -560,56 +560,74 @@ async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_witho
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let blocker_state = state.clone();
     let blocker = std::thread::spawn(move || {
-        let _held = blocker_state.projection_lock.lock().unwrap();
+        let projection = blocker_state.projection_lock.lock().unwrap();
+        let sessions = blocker_state.sessions.lock().unwrap();
+        let input_buffer = blocker_state.peon.input_buf.write().unwrap();
         entered_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let wait_for_release = || {
+            release_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        };
+        if wait_for_release().is_err() {
+            return;
+        }
+        drop(projection);
+        if wait_for_release().is_err() {
+            return;
+        }
+        drop(sessions);
+        let _ = wait_for_release();
+        drop(input_buffer);
     });
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(1))
         .unwrap();
 
     accepted.send(Ok(())).unwrap();
-    // Wait until the blocking bookkeeping task has actually entered before
-    // probing timeout diagnostics so slow blocking-pool scheduling cannot
-    // race the short negative-control timeout.
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while input_diag.snapshot().stage != InputOwnerStage::BookkeepingEntered {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("bookkeeping task did not enter under controlled projection_lock stall");
+    for stage in [
+        InputOwnerStage::BookkeepingWaitingForProjection,
+        InputOwnerStage::BookkeepingValidatingRuntime,
+        InputOwnerStage::BookkeepingApplyingEffects,
+    ] {
+        // Sample only once the worker reaches the held resource. This keeps
+        // the negative controls independent of blocking-pool startup.
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while input_diag.snapshot().stage != stage {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected stage {stage:?}, got {:?}", input_diag.snapshot()));
 
-    let diagnostic = wait_for_bookkeeping_release(
-        &input_gate,
-        &input_diag,
-        std::time::Duration::from_millis(80),
-        true,
-        false,
-        rec_id,
-        || Some(request.is_finished()),
-    )
-    .await
-    .expect_err("held projection_lock must stall post-ACK bookkeeping");
-
-    let _ = release_tx.send(());
+        let diagnostic = wait_for_bookkeeping_release(
+            &input_gate,
+            &input_diag,
+            std::time::Duration::from_millis(80),
+            true,
+            false,
+            rec_id,
+            || Some(request.is_finished()),
+        )
+        .await
+        .expect_err("held bookkeeping resource must stall post-ACK bookkeeping");
+        assert!(
+            diagnostic.contains("writer_ack_received=true")
+                && diagnostic.contains("bookkeeping_entered=true")
+                && diagnostic.contains("bookkeeping_exited=false")
+                && diagnostic.contains(&format!("stage={stage:?} "))
+                && diagnostic.contains("input_gate_locked=true")
+                && diagnostic.contains("input_gate_holder=TerminalInputOwner")
+                && diagnostic.contains("request_finished=Some(false)")
+                && diagnostic.contains("elapsed="),
+            "unexpected bookkeeping timeout diagnostic: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains(canary_payload),
+            "diagnostic leaked recommendation payload: {diagnostic}"
+        );
+        release_tx.send(()).unwrap();
+    }
     blocker.join().unwrap();
-
-    assert!(
-        diagnostic.contains("writer_ack_received=true")
-            && diagnostic.contains("bookkeeping_entered=true")
-            && diagnostic.contains("bookkeeping_exited=false")
-            && diagnostic.contains("stage=BookkeepingEntered")
-            && diagnostic.contains("input_gate_locked=true")
-            && diagnostic.contains("input_gate_holder=TerminalInputOwner")
-            && diagnostic.contains("request_finished=Some(false)")
-            && diagnostic.contains("elapsed="),
-        "unexpected bookkeeping timeout diagnostic: {diagnostic}"
-    );
-    assert!(
-        !diagnostic.contains(canary_payload),
-        "diagnostic leaked recommendation payload: {diagnostic}"
-    );
 
     // Once unblocked, bookkeeping releases input_gate cleanly and settlement
     // completes without resending terminal input.
