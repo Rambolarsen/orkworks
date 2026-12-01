@@ -3763,18 +3763,30 @@ if (process.versions.electron) {
           await waitFor('document.activeElement.matches("[role=menuitem]") && document.activeElement.textContent==="Close"');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
           await waitFor('document.activeElement.id==="sessions-list"');
+          await evaluate('fixture.setExtraActionCount(80);fixture.setSessionOverrides({"extra-0":{attention:"needs_you"}})');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===82 && document.querySelector("[data-actions-source=sessions] strong")?.textContent==="1"');
+          const key = async name => evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(name) + ',bubbles:true}))');
+          const readsBeforeBrowsing = await evaluate('fixture.summaryReads');
+          assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
+          await key('ArrowDown');
+          await waitFor('fixture.selections===1 && fixture.activeSessionId==="other"');
+          await key('ArrowUp');
+          await waitFor('fixture.selections===2 && fixture.activeSessionId==="coding"');
+          assert.equal(await evaluate('fixture.summaryReads'), readsBeforeBrowsing, 'browsing reuses the Actions overview for unchanged workspace data');
+          await evaluate('fixture.setExtraActionCount(4);fixture.setSessionOverrides({});fixture.selections=0');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6 && document.querySelector("[data-actions-source=sessions] strong")?.textContent==="0"');
           await win.setContentSize(640,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
           await click('sessions');
           await waitFor('document.getElementById("sessions-list")===document.activeElement');
           await assertSessionsTabOrder();
-          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
+          await key('ArrowDown');
           await waitFor('fixture.selections===1');
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions]")'),true,'arrow selection keeps compact Sessions mounted');
           assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
-          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true}))');
+          await key('ArrowUp');
           await waitFor('fixture.selections===2');
-          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))');
+          await key('Enter');
           await waitFor('fixture.runtime()?.terminal.textarea===document.activeElement');
         } else if (scenario === 'region-focus') {
           // Highlight the actual keyboard destination, rather than any focused toolbar control.
@@ -4369,7 +4381,7 @@ if (process.versions.electron) {
     try {
       const bundle = await build({
         stdin: { contents: `
-          import React, {useCallback, useRef, useState} from 'react';
+          import React, {useCallback, useMemo, useRef, useState} from 'react';
           import {createRoot} from 'react-dom/client';
           import ApplicationShell from './src/components/ApplicationShell';
           import App from './src/App';
@@ -4812,6 +4824,32 @@ if (process.versions.electron) {
             fixture.select=setActiveSessionId;
             const [preferences,setPreferences]=useState({sessionsWidth:240,inspectorWidth:320,sessionsVisible:true,density:'low'});fixture.setPreferences=setPreferences;
             const onRegisterCommand=useCallback(handler=>{commandHandlerRef.current=handler;return ()=>{if(commandHandlerRef.current===handler)commandHandlerRef.current=null}},[]);
+            const keepOtherLive=fixture.keepOtherLive;
+            const items = useMemo(() => {
+              if (empty) return [];
+              const extras = ${javascriptLiteral(scenario)} === 'sidebar-controls'
+                ? Array.from({length:80}, (_, i) => 'history-' + i)
+                : Array.from({length:extraActionCount}, (_, i) => 'extra-' + i);
+              return ['coding', 'other', ...extras].map((id, i) => {
+                const override = sessionOverrides[id];
+                const session = {
+                  id, name:id, cwd:'/tmp/test', harnessId:'codex', harness:'codex', lifecycle:'alive', status:'running',
+                  attention:['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other' ? 'needs_you' : 'idle',
+                  ...sessionState, ...override,
+                  ...(keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),
+                  label:${javascriptLiteral(scenario)}==='actions' && id==='other' ? 'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8) : id,
+                  createdAt:'2026-10-10T10:00:00Z',
+                  lastActivityAt:override?.lastActivityAt ?? (i ? '2026-10-10T09:00:00Z' : '2026-10-10T10:00:00Z'),
+                };
+                if (${javascriptLiteral(scenario)} === 'sessions-browse' && id === 'extra-0') {
+                  Object.defineProperty(session, 'summary', {get() {
+                    fixture.summaryReads = (fixture.summaryReads ?? 0) + 1;
+                    return 'Workspace action';
+                  }});
+                }
+                return session;
+              });
+            }, [empty, extraActionCount, sessionState, sessionOverrides, keepOtherLive]);
             return <ApplicationShell
               workspace={{
                 info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
@@ -4824,7 +4862,7 @@ if (process.versions.electron) {
                 onRetryBackend:()=>{},
               }}
               sessions={{
-                items:empty ? [] : ((${javascriptLiteral(scenario)}==='sidebar-controls'?['coding','other',...Array.from({length:80},(_,i)=>'history-'+i)]:['coding','other',...Array.from({length:extraActionCount},(_,i)=>'extra-'+i)]).map((id,i)=>({id,name:id,cwd:'/tmp/test',harnessId:'codex',harness:'codex',lifecycle:'alive',status:'running',attention:(['actions','toolbar-summary'].includes(${javascriptLiteral(scenario)}) && id==='other'?'needs_you':'idle'),...sessionState,...(sessionOverrides[id]??{}),...(fixture.keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),label:${javascriptLiteral(scenario)}==='actions'&&id==='other'?'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8):id,createdAt:'2026-10-10T10:00:00Z',lastActivityAt:sessionOverrides[id]?.lastActivityAt??(i?'2026-10-10T09:00:00Z':'2026-10-10T10:00:00Z')}))),
+                items,
                 sourceStatus:sessionsSourceStatus,
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),

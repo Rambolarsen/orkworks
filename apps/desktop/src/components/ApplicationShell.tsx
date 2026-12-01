@@ -281,8 +281,12 @@ export default function ApplicationShell(props: Props) {
   const actionsScope = `${workspace.info?.workspaceIdentity || workspace.info?.path || ""}:${workspaceGeneration}`;
   const sourcesReady = !!workspace.info && !isSwitchingWorkspace && backendStatus === "connected";
   const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.path ?? "");
-  const actionsModel = buildActionsOverview(sourcesReady ? sessions.items : [], sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
-    recommendationSource.items, recommendationSource.status);
+  const actionsModel = useMemo(() => buildActionsOverview(
+    sourcesReady ? sessions.items : [],
+    sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
+    recommendationSource.items,
+    recommendationSource.status,
+  ), [sourcesReady, sessions.items, sessions.sourceStatus, recommendationSource.items, recommendationSource.status]);
   const recommendationsPage = inspector === "recommendations";
   const skillsPage = inspector === "skills";
   const changesPage = inspector === "changes";
