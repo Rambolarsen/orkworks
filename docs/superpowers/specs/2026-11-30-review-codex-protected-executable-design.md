@@ -581,6 +581,26 @@ process must confirm the absence of the local Directory Services record,
 configured home, POSIX name, and original numeric UID. The marker and
 mutation checks are pending native evidence.
 
+## Hosted protected marker result
+
+[Run 46595467151, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46595467151/job/142463363813)
+used [fixture `8ff338cd`](https://github.com/Rambolarsen/orkworks/blob/8ff338cd3329dc603f12cd4b49ed9ae4974dcae9/scripts/qualify-protected-codex-hosted-account-lifecycle.py)
+at trigger commit `363c8349962719d9b78cf3d32261874b6160813c`. One macOS 15.8.2 (24H232)
+arm64 job with SDK 15.5 completed in 52 seconds.
+
+The Standard worker ran with UID 502 and GID 20, passed its private
+scratch control, and had sudo denied. It launched the protected marker
+once and confirmed all seven mutation denials. The reported APFS boot
+volume was `/System/Volumes/Data`, and the marker SHA-256 was
+`7added6248b2d6adcc981e4caa9f995ce838e55543574b9a86ee9c6155f14dbf`.
+
+The manager confirmed protected installation removal before deleting the
+identity-checked account once. After its successful exit, the fresh
+verifier confirmed the local record, home, POSIX name and POSIX UID were
+all absent. The temporary workflow was retired. This evidence covers the
+synthetic marker and Standard account on the observed runner. Stock
+Codex qualification and the Stage 3 capture/status join remain separate.
+
 ## Corrected stock probe attempt
 
 The owner approved one corrected run for the same pinned artifact. The
