@@ -107,3 +107,90 @@ with the verified disposable guest and owned launcher. Uncertainty **5**
 remains for native child attribution and stable recovery. The source pin is
 ready. The trial assessment remains incomplete until the fixture, guest
 isolation and process-tree cleanup evidence are available.
+
+## Guest isolation and launcher candidate
+
+[#2613](https://github.com/Rambolarsen/orkworks/pull/2613) verified the
+offline HTTP fixture and ran the existing Windows Job Object tests with
+harmless targets. The Job fixture launches a closed target vocabulary, uses
+the child’s stdin as a release gate, and discards stdout and stderr. Those
+results do not verify the SDK’s three-stream launcher. The
+[ConPTY fixture](https://github.com/Rambolarsen/orkworks/blob/6f36e7bd/scripts/qualification/windows-conpty-input-mode.cpp#L97-L128)
+provides a local precedent for atomic Job assignment at process creation. Its
+console pipes serve a different protocol.
+
+### Disposable guest proof
+
+Propose a Windows Server 2022 x64 guest under QEMU/KVM with `-nic none`.
+Stage the pinned binaries and synthetic cases on a read-only attached image.
+The host controller retains and verifies the exact QEMU configuration. It
+checks the running device inventory at boot and before teardown and keeps
+monitor access private to the controller. The device allowlist excludes
+network adapters, forwarding, vsock, removable pass-through and host shares.
+The controller issues no device changes after boot. COM1 is a one-way status
+sink with a bounded parser that never executes guest text. No raw model
+input, transcript or credential crosses that channel. Do not reuse the Windows 11
+AppX invocation, which provided the container a TUN device for a different
+test. [QEMU network options](https://www.qemu.org/docs/master/system/invocation.html#network-options)
+· [Windows Server 2022 evaluation media](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-server-2022)
+· [AppX guest precedent](https://github.com/Rambolarsen/orkworks/actions/runs/46597548530)
+
+Require both host and guest observations for the same boot. The host checks
+the configured device inventory and launches a disposable canary listener it
+can reach. The guest verifies the absence of an active non-loopback interface
+and routable IPv4 or IPv6 path, confirms an authenticated harmless exchange
+with the loopback fixture, and attempts a bounded connection to the host
+canary by literal address. The host must observe zero connections from the
+guest while that listener is live. Match the guest receipt against the
+current boot’s staged challenge. A timeout alone supplies no isolation proof.
+Missing, inconsistent or stale evidence stops before Claude launch. Keep
+the guest isolated through cleanup.
+
+### SDK stdio and Job ownership
+
+Propose one fixture-specific Windows launcher for the SDK
+`spawnClaudeCodeProcess` callback. The first check uses a fixed, hash-pinned
+harmless parent that exchanges framed stdin/stdout and emits a separate stderr
+marker, plus a known harmless descendant. Restrict this build to those
+targets. A later native candidate would require its own exact allowlisted
+binary, arguments, environment and launch approval.
+[Claude SDK custom process interface](https://code.claude.com/docs/en/agent-sdk/typescript)
+
+Create a private unnamed Job Object with kill-on-close and no breakaway.
+Use `STARTUPINFOEXW` with `PROC_THREAD_ATTRIBUTE_JOB_LIST` and an explicit
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` for the three child stdio ends. Keep the
+Job, parent handles and an independent local cancellation channel out of the
+child’s inherited handles. Start suspended, verify the retained root handle
+belongs to this Job, and then release it. Forward only the three SDK streams.
+The SDK adapter routes cancellation over a private local named pipe bound to
+the exact controller process and attempt. The launcher rejects remote pipe
+clients and validates the peer against the retained controller identity before
+acting. The child receives no pipe handle or cancellation authority. Confirm
+normal stdin EOF only after the SDK intentionally closes input for this
+request. Drain stdout and stderr independently with bounded buffers and
+preserve complete final frames on normal exit. An unexpected stream break or
+buffer exhaustion aborts the attempt. A blocked stream consumer cannot hold
+up cancellation or cleanup. [Windows process attributes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+· [Windows Job Object lifecycle](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+On normal exit or cancellation, require separate observations of retained
+root and descendant exit and an empty Job census while the owner can still
+inspect the Job. A `kill` return, stream EOF or parent exit alone does not
+prove cleanup. The launcher observes controller death through the retained
+controller handle independently of the streams and pipe. On cancellation,
+controller death or excess, terminate the Job and verify the bounded census
+while its handle is live. Treat stale, repeated or missing cancel replies as
+insufficient for settlement. Cover held output, late writes and root exit
+with a live descendant. Before testing launcher death, a separate surviving
+observer retains the original process handles but no Job handle, preserving
+kill-on-last-close. If it cannot prove a complete census, retain the exit
+witnesses for diagnosis and record cleanup as unavailable. Discarding the guest is teardown and
+does not convert an incomplete process receipt into a pass.
+
+### Scoped decision
+
+Approve the no-NIC guest candidate and the fixed harmless stdio launcher
+before implementing these preparation checks. The exact media, host,
+toolchain, pipe protocol and guest run allowance still need
+a reviewed run packet. This proposal grants no permission to boot a guest,
+launch Claude or send model requests.
