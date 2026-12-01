@@ -116,6 +116,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
+  const launchInvoker = useRef<HTMLElement | null>(null);
   const handleCancel = useCallback(() => {
     confirmationGeneration.current += 1;
     onCancel();
@@ -267,11 +268,12 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     });
   }
 
-  const handleConfirm = useCallback(async () => {
+  const handleConfirm = useCallback(async (invoker: HTMLElement) => {
     if (confirmBusy || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
     if (!canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) return;
     const selectedHarness = selectable.find((harness) => harness.id === draft.harnessId);
     const generation = confirmationGeneration.current;
+    launchInvoker.current = document.activeElement === invoker ? invoker : null;
     setConfirmBusy(true);
     setImageError("");
     try {
@@ -328,14 +330,22 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     }
   }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, worktreeMode, branchCatalog?.eligible, baseRef]);
 
+  useLayoutEffect(() => {
+    if (confirmBusy) return;
+    const invoker = launchInvoker.current;
+    launchInvoker.current = null;
+    if (invoker?.isConnected && document.activeElement === document.body) invoker.focus();
+  }, [confirmBusy]);
+
   function handleKeyDown(e: React.KeyboardEvent) {
+    const prompt = promptRef.current;
     if (
-      e.target === promptRef.current && e.key === "Enter"
+      prompt && e.target === prompt && e.key === "Enter"
       && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing
     ) {
       if (canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) {
         e.preventDefault();
-        handleConfirm();
+        void handleConfirm(prompt);
       }
       return;
     }
@@ -561,7 +571,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
               <button
                 type="button"
                 className="new-session-confirm"
-                onClick={handleConfirm}
+                onClick={(event) => void handleConfirm(event.currentTarget)}
                 disabled={confirmBusy || imageBusy || imageUnsupported || !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)}
               >
                 {confirmBusy ? "Starting…" : "Start session"} <ArrowUpRight size={16} aria-hidden="true" />
