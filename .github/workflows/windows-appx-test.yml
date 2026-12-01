@@ -7,10 +7,6 @@ on:
         description: Test the same x64 packages on Windows 11 Arm64
         type: boolean
         default: false
-      windows_11_x64_vm:
-        description: One-off Windows 11 x64 evaluation guest
-        type: boolean
-        default: false
   pull_request:
     paths:
       - .github/workflows/windows-appx-test.yml
@@ -92,83 +88,3 @@ jobs:
             throw 'The runner is not Windows 11 Arm64'
           }
           ./scripts/qualification/windows-appx-test.ps1 -PackageDirectory "$env:RUNNER_TEMP/orkworks-appx-test"
-
-  windows-11-x64-vm:
-    needs: appx-test
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_11_x64_vm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    env:
-      # Dockur v6.06 from its upstream publication run 37376006726.
-      WINDOWS_VM_IMAGE: ghcr.io/dockur/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
-    steps:
-      - name: Check virtualization and make disk space
-        run: |
-          test "$(uname -m)" = x86_64
-          test -c /dev/kvm
-          sudo rm -rf /usr/local/.ghcup /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /opt/hostedtoolcache
-          df -h "$RUNNER_TEMP"
-          test "$(df --output=avail -k "$RUNNER_TEMP" | tail -1)" -ge 41943040
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: OrkWorks-Windows-x64-AppX-test
-          path: ${{ runner.temp }}/oem
-      - name: Pull the verified launcher release
-        run: docker pull "$WINDOWS_VM_IMAGE"
-      - name: Stage the fixture and verify Microsoft's evaluation ISO
-        run: |
-          test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-1.appx"
-          test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-2.appx"
-          test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test.cer"
-          unzip -p "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-1.appx" app/resources/orkworksd.exe > "$RUNNER_TEMP/orkworksd.exe"
-          objdump -p "$RUNNER_TEMP/orkworksd.exe" > "$RUNNER_TEMP/sidecar-imports.txt"
-          grep 'DLL Name:' "$RUNNER_TEMP/sidecar-imports.txt"
-          if grep -Eiq 'DLL Name:.*vcruntime' "$RUNNER_TEMP/sidecar-imports.txt"; then
-            echo 'The candidate still imports the dynamically installed Visual C++ runtime.'
-            exit 1
-          fi
-          cp scripts/qualification/windows-appx-{test.ps1,renderer-probe.mjs} "$RUNNER_TEMP/oem/"
-          cp scripts/qualification/windows-appx-x64-vm.{bat,ps1} "$RUNNER_TEMP/oem/"
-          mv "$RUNNER_TEMP/oem/windows-appx-x64-vm.bat" "$RUNNER_TEMP/oem/install.bat"
-          mkdir "$RUNNER_TEMP/windows-storage"
-          curl --fail --retry 2 --location --max-time 900 --output "$RUNNER_TEMP/windows-storage/custom.iso" \
-            'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso'
-          printf '%s  %s\n' 'bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38' \
-            "$RUNNER_TEMP/windows-storage/custom.iso" | sha256sum --check
-          cd "$RUNNER_TEMP/oem"
-          node_release=https://nodejs.org/dist/v22.22.2
-          curl --fail --retry 2 --location --remote-name "$node_release/node-v22.22.2-win-x64.zip"
-          curl --fail --retry 2 --location "$node_release/SHASUMS256.txt" |
-            grep '  node-v22.22.2-win-x64.zip$' | sha256sum --check
-          unzip -j node-v22.22.2-win-x64.zip '*/node.exe'
-          rm node-v22.22.2-win-x64.zip
-      - name: Install Windows 11 and qualify the signed packages
-        timeout-minutes: 35
-        run: |
-          guest_password="$(cat /proc/sys/kernel/random/uuid)"
-          echo "::add-mask::$guest_password"
-          docker run --detach --name orkworks-windows-vm \
-            --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN \
-            --env 'RAM_SIZE=8G' --env 'CPU_CORES=4' --env 'DISK_SIZE=64G' \
-            --env "PASSWORD=$guest_password" --env 'DEBUG=Y' \
-            --volume "$RUNNER_TEMP/windows-storage:/storage" \
-            --volume "$RUNNER_TEMP/oem:/oem:ro" \
-            "$WINDOWS_VM_IMAGE"
-          deadline=$((SECONDS + 1950))
-          while (( SECONDS < deadline )); do
-            docker logs orkworks-windows-vm > "$RUNNER_TEMP/windows-vm.log" 2>&1
-            marker=$(tr -d '\r' < "$RUNNER_TEMP/windows-vm.log" | grep -m1 -E '^ORKWORKS_APPX_VM_(PASS|FAIL)$' || true)
-            if [[ -n "$marker" ]] || [[ "$(docker inspect --format '{{.State.Running}}' orkworks-windows-vm)" != true ]]; then
-              break
-            fi
-            sleep 5
-          done
-          tail -n 180 "$RUNNER_TEMP/windows-vm.log"
-          test "$marker" = ORKWORKS_APPX_VM_PASS
-          grep -E -- '(^|[[:space:]])(-enable-kvm|-accel[[:space:]]+kvm)' "$RUNNER_TEMP/windows-vm.log"
-      - name: Stop the disposable VM
-        if: always()
-        run: docker rm -f orkworks-windows-vm 2>/dev/null || true
