@@ -68,13 +68,15 @@ bash scripts/verify-repo.sh --dry-run
 
 Use your installation's `bin` directory if Git is installed elsewhere.
 
-The offline fixtures in `pnpm --dir docs docs:check` use `python` on
-Windows and `python3` on other platforms. Install Python 3 on `PATH` under
-that command name.
+The full verifier needs a working `python3` command in the Bash shell.
+The reporter tests invoke that command. On Windows, confirm that
+`python3 --version` runs in Git Bash. The standalone
+`pnpm --dir docs docs:check` fixtures use `python` on Windows and
+`python3` elsewhere.
 
 The verifier's read-only first step checks the Node major from `.nvmrc`, the
-installed direct dependencies of both `apps/desktop/` and `docs/`, and whether
-`fs-ext` loads in host Node. Select
+installed direct dependencies of both `apps/desktop/` and `docs/`, whether
+`fs-ext` loads in host Node, and whether Bash can execute Python 3. Select
 the pinned Node version, then prepare both surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for

@@ -58,7 +58,12 @@ run_prerequisites() {
     echo '[verify] Node is missing. Install/select the Node version in .nvmrc before verification.' >&2
     return 1
   fi
-  node "$repo_root/scripts/verify-prerequisites.cjs"
+  node "$repo_root/scripts/verify-prerequisites.cjs" || return
+  if ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+    echo '[verify] A working python3 command is required on this Bash PATH for reporter tests.' >&2
+    echo '[verify] Add a Python 3 interpreter as python3, then confirm python3 --version in the same shell.' >&2
+    return 1
+  fi
 }
 
 run_step 'Verification prerequisites' run_prerequisites
