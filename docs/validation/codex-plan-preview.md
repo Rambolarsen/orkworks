@@ -57,7 +57,7 @@ Response payloads and unrelated items are omitted.
 | --- | --- | --- |
 | 1–2 | `initialize`, `initialized` | One handshake with experimental API opt-in |
 | 3 | `thread/read` | Selected root, `includeTurns: false` |
-| 4–5 | `thread/turns/list` | Selected root, summary view, two entries per page, then the opaque turn cursor |
+| 4–5 | `thread/turns/list` | Selected root, `itemsView: notLoaded`, two entries per page, then the opaque turn cursor |
 | 6–7 | `thread/items/list` | Selected root and the exact completed turn, two entries per page, then the opaque item cursor |
 
 The replay caps each list at two pages, charges 64 KiB across encoded
@@ -66,6 +66,28 @@ two seconds. These are fixture bounds. A real transport would need to
 enforce its own wire-byte limit and deadline. Tests show that exhausted
 bounds, a missing or changed item, unknown or ambiguous identity, and
 unsupported history yield an unavailable preview.
+
+## Discovery within a verified turn
+
+The replay also recovers a plan whose item ID was never captured when an
+independent fixture assertion supplies the exact turn ID. The turn must be
+completed. Pagination must reach the end of the bounded item sequence and
+find exactly one typed plan with a completion timestamp. The replay
+returns unavailable if the pagination budget runs out. It makes zero
+requests without a turn anchor.
+
+The paginated store's summary view selects the first user item and final
+agent item. Those fields cannot establish whether a turn contains a plan.
+The replay requests `notLoaded` and uses the turn-specific item list for
+the exact selection. The item list filters by turn and page count, while
+individual entries can still include unrelated item bodies. A future
+transport needs a receive-time wire limit in addition to the fixture's
+encoded synthetic JSON accounting. [Store turn views](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/thread-store/src/local/thread_history/read.rs#L102-L159)
+· [Summary projection](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/thread-store/src/local/thread_history/segment_paging.rs#L147-L198)
+· [Item list handler](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/app-server/src/request_processors/thread_processor.rs)
+
+The new result is a synthetic observation for an already verified turn.
+Installed readback and discovery without a turn anchor remain open.
 
 ## Review fit
 

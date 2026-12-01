@@ -9,7 +9,7 @@ const preview = {
   parentThreadId: null, forkedFromId: null, historyMode: 'paginated',
   ephemeral: false, turns: [],
 };
-const completedTurn = { id: expected.turnId, status: 'completed', itemsView: 'summary', items: [] };
+const completedTurn = { id: expected.turnId, status: 'completed', itemsView: 'notLoaded', items: [] };
 const historyItem = { turnId: expected.turnId, item: plan };
 const live = [
   { method: 'turn/plan/updated', params: { threadId: 'root', turnId: expected.turnId, plan: [{ step: 'Checklist' }] } },
@@ -24,17 +24,18 @@ const readSteps = [
   ['initialize', { clientInfo: { name: 'fixture', title: 'Fixture', version: '0' }, capabilities: { experimentalApi: true } }, { userAgent: 'fixture' }],
   ['initialized', undefined, undefined],
   ['thread/read', { threadId: 'root', includeTurns: false }, { thread: preview }],
-  ['thread/turns/list', { threadId: 'root', limit: 2, itemsView: 'summary' }, { data: [{ id: 'newer-turn', status: 'completed' }], nextCursor: 'turn-next' }],
-  ['thread/turns/list', { threadId: 'root', limit: 2, itemsView: 'summary', cursor: 'turn-next' }, { data: [completedTurn], nextCursor: null }],
+  ['thread/turns/list', { threadId: 'root', limit: 2, itemsView: 'notLoaded' }, { data: [{ id: 'newer-turn', status: 'completed' }], nextCursor: 'turn-next' }],
+  ['thread/turns/list', { threadId: 'root', limit: 2, itemsView: 'notLoaded', cursor: 'turn-next' }, { data: [completedTurn], nextCursor: null }],
   ['thread/items/list', { threadId: 'root', turnId: expected.turnId, limit: 2 }, { data: [{ turnId: expected.turnId, item: { type: 'agentMessage', id: 'message-1', text: 'Different item' } }], nextCursor: 'item-next' }],
   ['thread/items/list', { threadId: 'root', turnId: expected.turnId, limit: 2, cursor: 'item-next' }, { data: [historyItem], nextCursor: null }],
 ];
 
-function replay(change = (_index, response) => response, current = () => selection, root = { ...selection }) {
+function replay(change = (_index, response) => response, current = () => selection, root = { ...selection },
+  anchor = { expectedPlan: planFromLive(live, selection.threadId, expected.turnId) }) {
   let requests = 0;
   let now = 0;
   const result = planFromHistory({
-    expected: planFromLive(live, selection.threadId, expected.turnId), selection, root, current, now: () => now,
+    ...anchor, selection, root, current, now: () => now,
     exchange(method, params) {
       const index = requests++;
       const [wantedMethod, wantedParams, response] = readSteps[index];
@@ -65,11 +66,14 @@ function planFromLive(events, threadId, turnId) {
   return item && { threadId, turnId, itemId: item.id, text: item.text };
 }
 
-function planFromHistory({ expected, selection, root, current, now, exchange }) {
-  const { threadId, turnId } = expected;
+function planFromHistory({ expectedPlan, verifiedTurnId, selection, root, current, now, exchange }) {
+  const { threadId } = selection;
+  const turnId = expectedPlan?.turnId ?? verifiedTurnId;
   const matchesSelection = (candidate) => candidate?.threadId === selection.threadId &&
     candidate.worktree === selection.worktree && candidate.revision === selection.revision;
-  if (threadId !== selection.threadId || !matchesSelection(root) || !matchesSelection(current())) return null;
+  if (typeof turnId !== 'string' || !turnId ||
+      (expectedPlan && expectedPlan.threadId !== threadId) ||
+      !matchesSelection(root) || !matchesSelection(current())) return null;
 
   const deadline = now() + 2_000;
   let remainingBytes = 64 * 1024;
@@ -106,7 +110,7 @@ function planFromHistory({ expected, selection, root, current, now, exchange }) 
   if (thread?.id !== threadId || thread.parentThreadId !== null || thread.forkedFromId !== null ||
       thread.historyMode !== 'paginated' || thread.ephemeral !== false) return null;
 
-  const turns = pages('thread/turns/list', { threadId, itemsView: 'summary' });
+  const turns = pages('thread/turns/list', { threadId, itemsView: 'notLoaded' });
   if (!turns || turns.some((turn) => typeof turn?.id !== 'string')) return null;
   const matchingTurns = turns.filter((turn) => turn.id === turnId);
   if (matchingTurns.length !== 1 || matchingTurns[0].status !== 'completed') return null;
@@ -114,8 +118,14 @@ function planFromHistory({ expected, selection, root, current, now, exchange }) 
   const items = pages('thread/items/list', { threadId, turnId });
   if (!items || items.some((entry) => entry?.turnId !== turnId || typeof entry.item?.id !== 'string')) return null;
 
-  const item = completedPlan(items.map((entry) => entry.item).filter((item) => item.type === 'plan'));
-  if (!item || item.id !== expected.itemId || item.text !== expected.text || !matchesSelection(current())) return null;
+  const planEntries = items.filter((entry) => entry.item.type === 'plan');
+  const item = completedPlan(planEntries.map((entry) => entry.item));
+  if (!item || !matchesSelection(current())) return null;
+  if (expectedPlan) {
+    if (item.id !== expectedPlan.itemId || item.text !== expectedPlan.text) return null;
+  } else if (!Number.isFinite(planEntries[0].completedAtMs)) {
+    return null;
+  }
   return { threadId, turnId, itemId: item.id, text: item.text };
 }
 
@@ -187,3 +197,30 @@ test('saved preview stops when the elapsed budget expires', () => {
   });
   assert.deepEqual(outcome, { result: null, requests: 4 });
 });
+
+const knownTurn = { expectedPlan: null, verifiedTurnId: expected.turnId };
+const discovered = { ...plan, id: 'plan-discovered-from-history' };
+const discoveredEntry = { ...historyItem, item: discovered, completedAtMs: 10 };
+
+test('saved preview discovers an uncaptured item ID within one verified completed turn', () => {
+  const result = replay((index, original) => index === 6
+    ? { data: [discoveredEntry], nextCursor: null }
+    : original, undefined, undefined, knownTurn);
+  assert.deepEqual(result, { result: { ...expected, itemId: discovered.id }, requests: readSteps.length });
+});
+
+test('saved preview makes no requests when neither the item nor the turn was captured', () => {
+  assert.deepEqual(replay(undefined, undefined, undefined, { expectedPlan: null }), { result: null, requests: 0 });
+});
+
+for (const [name, data, nextCursor] of [
+  ['no completion marker', [{ ...discoveredEntry, completedAtMs: null }], null],
+  ['two distinct completed plans', [discoveredEntry, { ...discoveredEntry, item: plan }], null],
+  ['incomplete pagination after a plan was found', [discoveredEntry], 'item-third'],
+]) {
+  test(`saved discovery is unavailable with ${name}`, () => {
+    assert.deepEqual(replay((index, original) => index === 6
+      ? { data, nextCursor }
+      : original, undefined, undefined, knownTurn), { result: null, requests: readSteps.length });
+  });
+}
