@@ -488,6 +488,11 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     setCleanupErrors({});
   }, [workspacePath, hasWorkspace, taskmasterReady]);
 
+  function captureWorkspaceGuard() {
+    const generation = workspaceGeneration.current;
+    return () => generation === workspaceGeneration.current && workspacePathRef.current === workspacePath;
+  }
+
   async function analyzeNow() {
     if (!hasWorkspace || !taskmasterReady || analysisRequestBusy) return;
 
@@ -495,13 +500,12 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     setAnalysisBusy(true);
     setAnalysisError(undefined);
     setAnalysisMessage(undefined);
-    const generation = workspaceGeneration.current;
-    const requestedWorkspacePath = workspacePath;
+    const isCurrent = captureWorkspaceGuard();
     try {
       const baseline = currentRunStatus ?? await getAdviceRunStatus(workspacePath ?? "");
-      if (generation !== workspaceGeneration.current || workspacePathRef.current !== requestedWorkspacePath) return;
+      if (!isCurrent()) return;
       const result = await requestAdviceAnalysis(workspacePath ?? "");
-      if (!hasWorkspace || !taskmasterReady || generation !== workspaceGeneration.current || workspacePathRef.current !== requestedWorkspacePath) return;
+      if (!hasWorkspace || !taskmasterReady || !isCurrent()) return;
       if (result.status === "active_recommendation" && result.recommendation) {
         setBlockedRecommendation(result.recommendation);
         setBlockedRecommendationId(result.recommendation.id);
@@ -529,28 +533,27 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         || result.status === "active_recommendation"
       ) void refresh();
     } catch (cause) {
-      if (generation !== workspaceGeneration.current || workspacePathRef.current !== requestedWorkspacePath) return;
+      if (!isCurrent()) return;
       setAnalysisError(cause instanceof Error ? cause.message : "Couldn't start Brain analysis.");
     } finally {
-      if (generation === workspaceGeneration.current && workspacePathRef.current === requestedWorkspacePath) setAnalysisBusy(false);
+      if (isCurrent()) setAnalysisBusy(false);
     }
   }
 
   async function assessWorkflow() {
     if (!hasWorkspace || !taskmasterReady || assessmentRequestBusy) return;
-    const generation = workspaceGeneration.current;
-    const requestedWorkspacePath = workspacePath;
+    const isCurrent = captureWorkspaceGuard();
     setAssessmentBusy(true);
     setAssessmentError(undefined);
     setAssessmentMessage(undefined);
     try {
       const result = await requestAdviceAssessment(workspacePath ?? "");
-      if (!hasWorkspace || !taskmasterReady || generation !== workspaceGeneration.current || workspacePathRef.current !== requestedWorkspacePath) return;
+      if (!hasWorkspace || !taskmasterReady || !isCurrent()) return;
       if (result.status === "active_recommendation" && result.recommendation) {
         const baseUrl = await window.orkworks.getBackendUrl();
-        if (workspacePathRef.current !== requestedWorkspacePath || generation !== workspaceGeneration.current) return;
+        if (!isCurrent()) return;
         const recommendation = await getTaskmasterRecommendation(baseUrl, result.recommendation.id, workspacePath ?? "");
-        if (workspacePathRef.current !== requestedWorkspacePath || generation !== workspaceGeneration.current) return;
+        if (!isCurrent()) return;
         setRecommendations((current) => current.some((item) => item.id === recommendation.id)
           ? current : [...current, recommendation]);
         surfacedAssessmentRecommendationIds.current.add(recommendation.id);
@@ -566,10 +569,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       setAssessmentMessage(result.message ?? messages[result.status]);
       if (result.status === "scheduled" || result.status === "cached" || result.status === "already_running") void refresh();
     } catch (cause) {
-      if (generation !== workspaceGeneration.current || workspacePathRef.current !== requestedWorkspacePath) return;
+      if (!isCurrent()) return;
       setAssessmentError(cause instanceof Error ? cause.message : "Couldn't assess this workflow.");
     } finally {
-      if (generation === workspaceGeneration.current && workspacePathRef.current === requestedWorkspacePath) setAssessmentBusy(false);
+      if (isCurrent()) setAssessmentBusy(false);
     }
   }
 
@@ -602,8 +605,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
 
   async function dismiss(id: string) {
     if (!hasWorkspace || !taskmasterReady) return;
-    const generation = workspaceGeneration.current;
-    const isCurrent = () => generation === workspaceGeneration.current && workspacePathRef.current === workspacePath;
+    const isCurrent = captureWorkspaceGuard();
     setDismissing(id);
     setDismissErrors((current) => ({ ...current, [id]: "" }));
     try {
@@ -624,8 +626,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
 
   async function runCleanup(recommendation: WorkflowRecommendation) {
     if (!hasWorkspace || !taskmasterReady || cleanupRunning) return;
-    const generation = workspaceGeneration.current;
-    const isCurrent = () => generation === workspaceGeneration.current && workspacePathRef.current === workspacePath;
+    const isCurrent = captureWorkspaceGuard();
     const { id } = recommendation;
     setCleanupRunning(id);
     setCleanupErrors((current) => ({ ...current, [id]: "" }));
