@@ -62,6 +62,101 @@ fixture before running it.
   between the guest's commit and receipt on the host.
   [Hyper-V power-off behavior](https://learn.microsoft.com/en-us/powershell/module/hyper-v/stop-vm?view=windowsserver2025-ps)
 
+### Hosted KVM preflight proposal
+
+The hosted route would qualify the guest and control channel for #2376.
+The AppX run booted Windows 11 Enterprise Evaluation x64 build 26300 under
+KVM and delivered a result over COM1. It polled the container logs every
+five seconds and reported after the AppX probe exited. That run establishes
+hosted boot and serial output feasibility. The registry trial needs a
+live, bidirectional channel and a separate witnessed data disk.
+[AppX guest job](https://github.com/Rambolarsen/orkworks/actions/runs/46597548530/job/142476255454) ?
+[Pinned AppX workflow](https://github.com/Rambolarsen/orkworks/blob/f2096ed525c078e806c237d373f9d0f9f298cb39/.github/workflows/windows-appx-test.yml) ?
+[AppX serial sender](https://github.com/Rambolarsen/orkworks/blob/f2096ed525c078e806c237d373f9d0f9f298cb39/scripts/qualification/windows-appx-x64-vm.bat)
+
+1. **Provision one disposable x64 guest.** Use the AppX job's
+   `ubuntu-24.04` hosted label and require usable KVM. Reuse the evaluation
+   ISO and SHA-256 pinned in the successful AppX workflow. Pin QEMU,
+   firmware, the Windows build, Python and fixture source. Record the
+   actual hosted runner image version and free workspace capacity before
+   arming. Use a controller that launches and retains the actual QEMU
+   child. Keep its boot disk, scratch media and sockets in job-owned
+   temporary storage. Attach only those images and read-only provisioning
+   media. Run Windows without networking, host folder sharing or device
+   passthrough. Stop if storage, hardware acceleration or a required
+   input cannot be verified.
+2. **Witness the test disk.** Attach a separate, fully allocated 1 GiB
+   raw image on a virtual SATA controller. Use QEMU `cache=none`.
+   Require direct host file I/O and guest flush processing with the
+   guest-visible writeback cache setting recorded. Record the effective
+   host filesystem, disk, controller and Windows write-cache policy.
+   Match the retained QEMU process's live block attachment and open
+   file device and inode to the job-owned image
+   with its per-case virtual serial. Guest setup must see that serial
+   and its capacity on one non-boot, non-system disk. Format only a
+   newly created blank image after those checks. Require a
+   `DRIVE_FIXED` path bound to that partition. Use its retained volume
+   root handle to verify NTFS and capture the `FileIdInfo` volume serial.
+   Verify the owner-only fixture's anchor custody before running as the
+   standard test user. Recheck boot and data bindings on each boot.
+   Attach a new, separately identified exFAT scratch image for the
+   negative control. Require the fixture's native non-NTFS refusal and
+   confirm the base is absent.
+   [QEMU block and cache options](https://www.qemu.org/docs/master/system/invocation.html) ?
+   [Windows disk identity properties](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-disk)
+3. **Prove live delivery with an orderly trial.** Connect COM1 to a
+   private Unix socket. Require the guest to report the current trial
+   nonce and disk binding before arming the pinned writer. At both
+   paused phases the guest and host validate the complete fixture
+   marker, including the expected nonce, case, phase and disk binding.
+   The guest must observe `ERROR_LOCK_VIOLATION` on the witnessed lock
+   before forwarding the marker over the socket. The host keeps the
+   validated receipt in memory. The guest relays the
+   existing nonce-based release to the child only when the host
+   acknowledges that exact phase and receipt. Exercise partial,
+   duplicate, reordered and mismatched frames and wrong-disk bindings
+   offline before dispatch. A live mismatch invalidates the trial.
+   Complete one initial publication and shut the guest down cleanly.
+   Observe QEMU exit, then cold-boot the revalidated boot and data
+   files in a fresh instance with a new boot nonce. Use the retained
+   marker to check the same directory and lock IDs, exact published
+   file ID and bytes, and absent stage on read-only recovery.
+   A passing receipt must include both live observations, that
+   same-disk recovery, and the exFAT refusal.
+   [QEMU socket character devices](https://www.qemu.org/docs/master/system/invocation.html)
+4. **Review the result before any abrupt cut.** The preflight comprises
+   one job of at most 45 minutes. Its controller has no abrupt-stop
+   path. On mismatch or timeout, disarm and attempt guest-directed
+   orderly shutdown only. Runner reclamation of an unresponsive guest
+   counts as cleanup and invalidates the trial.
+   After a passing preflight and separate batch approval, the controller
+   would send `SIGKILL` only through the retained QEMU child's PID file
+   descriptor while the writer waits for the selected phase's withheld
+   acknowledgement. The controller issues no extra flush or sync after
+   that marker. Confirm that the signal caused the
+   exit. Measure from receipt of the full selected frame to observed
+   exit using the host monotonic clock. Keep the existing two-second
+   bound and trial budget.
+   Cold-boot the same boot and data images without restoring guest
+   memory or snapshots.
+   This would test loss of guest and QEMU state on the witnessed virtual
+   storage stack. The host kernel and physical storage remain powered.
+   [Linux PID file descriptor signaling](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
+
+**Review checkpoint.** Dependencies 3 because the exact runner, firmware
+and QEMU control need a joint preflight. Blast radius 1 because only
+job-owned images and the retained process are in scope. State changes 2
+for creating and formatting disposable scratch disks. Reversibility 1
+because the job and its images can be discarded. Uncertainty 4 because
+live lock-bound serial delivery and disk custody remain unverified.
+**Disposition:** Ready for owner review of the proposed KVM and COM1
+preflight design. Before dispatch, obtain owner authorization for the
+exact workflow revision, pinned inputs, scratch image ownership and stop
+conditions. An unexpected runner image or other input drift leaves the
+trial unarmed. Record it before any further decision. A failed preflight
+supplies no durability receipt. Keep the Windows result at
+`identity_unsupported` while the durability gate remains open.
+
 ### Writer, recovery reader, and cases
 
 Use source-pinned writer and reader fixtures with two distinct complete,
