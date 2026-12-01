@@ -16,8 +16,9 @@ you work in one terminal at a time.
 In current source builds, **New session** opens a composer in the main pane.
 Choose a coding tool and optional model in the introduction. Enter an optional
 initial prompt, then choose **Start session** or press **Enter** in the prompt to
-open the terminal. Press **Shift+Enter** to add a line to the prompt. Empty
-workspaces show the composer automatically. **Cancel** returns to the previous
+open the terminal. Press **Shift+Enter** to add a line to the prompt. When the
+launch button is disabled, **Enter** adds a line if the prompt is editable.
+Empty workspaces show the composer automatically. **Cancel** returns to the previous
 view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
 

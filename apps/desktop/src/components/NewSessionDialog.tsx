@@ -223,6 +223,8 @@ export default function NewSessionDialog({
     }
   }
   const imageUnsupported = images.length > 0 && !imageTools.includes(draft.harnessId);
+  const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
+    && canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,9 +301,9 @@ export default function NewSessionDialog({
     });
   }
 
-  const handleConfirm = useCallback(async (invoker: HTMLElement) => {
-    if (confirmBusy || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
-    if (!canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) return;
+  const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent) => {
+    if (!canConfirm || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
+    keyEvent?.preventDefault();
     const selectedHarness = selectable.find((harness) => harness.id === draft.harnessId);
     const generation = confirmationGeneration.current;
     launchInvoker.current = document.activeElement === invoker ? invoker : null;
@@ -359,7 +361,7 @@ export default function NewSessionDialog({
     } finally {
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef]);
+  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef]);
 
   useLayoutEffect(() => {
     if (confirmBusy) return;
@@ -374,10 +376,7 @@ export default function NewSessionDialog({
       prompt && e.target === prompt && e.key === "Enter"
       && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing
     ) {
-      if (canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)) {
-        e.preventDefault();
-        void handleConfirm(prompt);
-      }
+      void handleConfirm(prompt, e);
       return;
     }
     if (e.key === "Escape") {
@@ -590,14 +589,16 @@ export default function NewSessionDialog({
 
           <footer className="new-session-footer">
             {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
-            <span id="nsd-prompt-hint" className="new-session-prompt-hint">A prompt is optional. Enter to start · Shift+Enter for a new line</span>
+            <span id="nsd-prompt-hint" className="new-session-prompt-hint">
+              A prompt is optional.{canConfirm && " Enter to start · Shift+Enter for a new line"}
+            </span>
             <div className="new-session-actions">
               <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
               <button
                 type="button"
                 className="new-session-confirm"
                 onClick={(event) => void handleConfirm(event.currentTarget)}
-                disabled={confirmBusy || imageBusy || imageUnsupported || !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)}
+                disabled={!canConfirm}
               >
                 {confirmBusy ? "Starting…" : startLabel} <ArrowUpRight size={16} aria-hidden="true" />
               </button>
