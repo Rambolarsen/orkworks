@@ -34,6 +34,14 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
 
+      // Check the managed worktree Delete warning before resizing, which dismisses the menu.
+      await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
+      await wait('document.querySelector("[role=menu]")');
+      await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
+      await wait("fixture.confirmations.length === 1");
+      assert.match(await evaluate("fixture.confirmations[0]"), /\/tmp\/orkworks\/worktrees\/ws\/wt-session/);
+      assert.match(await evaluate("fixture.confirmations[0]"), /uncommitted changes.*not be deleted/i);
+
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction #nsd-base-ref")?.getBoundingClientRect().height'), await evaluate('document.querySelector("#nsd-location").getBoundingClientRect().height'));
@@ -147,13 +155,6 @@ if (process.versions.electron) {
       await evaluate('fixture.finishStart()');
       await wait('fixture.submitted.length === 3');
 
-      // 8) SessionListPanel delete confirmation warns about managed worktree path.
-      await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
-      await wait('document.querySelector("[role=menu]")');
-      await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
-      await wait("fixture.confirmations.length === 1");
-      assert.match(await evaluate("fixture.confirmations[0]"), /\/tmp\/orkworks\/worktrees\/ws\/wt-session/);
-      assert.match(await evaluate("fixture.confirmations[0]"), /uncommitted changes.*not be deleted/i);
       assert.deepEqual(await evaluate("fixture.errors"), []);
     } catch (error) {
       console.error(error);
