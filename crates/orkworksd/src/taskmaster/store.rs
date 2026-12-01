@@ -3748,6 +3748,13 @@ mod tests {
             .apply_recommendation_graph_transaction(&expected, &next_records)
             .unwrap();
         let reads_after_tx = store.owner.disk_read_count();
+        let cached_second = store.read_stored_path(&store.path_for(&second.id)).unwrap();
+        assert_eq!(cached_second.recommendation.title, external.title);
+        assert_eq!(
+            store.owner.disk_read_count(),
+            reads_after_tx,
+            "transaction cleanup must retain the untouched aged file in cache"
+        );
         let after_tx = store.list().unwrap();
         assert_eq!(
             after_tx
@@ -3757,10 +3764,14 @@ mod tests {
                 .title,
             "Graph-updated recommendation"
         );
-        assert_eq!(
-            store.owner.disk_read_count() - reads_after_tx,
-            1,
-            "empty .rollup-transactions cleanup must keep untouched aged files cached"
+        let after_list_second = store.read_stored_path(&store.path_for(&second.id)).unwrap();
+        assert!(
+            Arc::ptr_eq(&cached_second, &after_list_second),
+            "listing must retain the untouched aged file's cached record"
+        );
+        assert!(
+            store.owner.disk_read_count() - reads_after_tx <= 1,
+            "listing may read the rewritten file once, but must keep the untouched file cached"
         );
     }
 
