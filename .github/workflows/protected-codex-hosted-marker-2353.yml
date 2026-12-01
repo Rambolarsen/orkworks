@@ -1,0 +1,29 @@
+name: 'Protected Codex hosted Standard marker #2353'
+"on":
+  push:
+    branches: [codex-native-custody-plan]
+    paths:
+      - '.github/workflows/protected-codex-hosted-marker-2353.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.event.before == '8ff338cd3329dc603f12cd4b49ed9ae4974dcae9' &&
+      github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 8ff338cd3329dc603f12cd4b49ed9ae4974dcae9
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Qualify protected marker and account cleanup
+        env:
+          LC_ALL: C
+        run: >-
+          /usr/bin/python3 -I -B
+          scripts/qualify-protected-codex-hosted-account-lifecycle.py
+          --commit 8ff338cd3329dc603f12cd4b49ed9ae4974dcae9
