@@ -104,9 +104,12 @@ if (process.versions.electron) {
       // the selected coding tool or losing the editable launch draft.
       await evaluate('fixture.choose("#nsd-model","codex-fast");fixture.paste(fixture.file("preflight.png"),"keep this launch draft")');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      const launchAlert = 'document.querySelector(".new-session-footer [role=alert]")';
+      const attachmentAlert = 'document.querySelector(".new-session-images [role=alert]")';
       for (const failure of ['missing','error','throw']) {
         await evaluate(`fixture.detectionFailure=${JSON.stringify(failure)};document.querySelector(".new-session-confirm").click()`);
         await wait('document.querySelector("[role=alert]")?.textContent.includes("try again") && !document.querySelector(".new-session-confirm").disabled');
+        assert.equal(await evaluate(launchAlert + '?.textContent.includes("try again")'), true, 'preflight errors appear beside Start');
         assert.equal(await evaluate('fixture.submitted.length'),0,'failed preflight never submits a creation request');
         assert.equal(await evaluate('document.querySelector("#nsd-harness").value'),'codex','failed preflight never substitutes another tool');
         assert.equal(await evaluate('document.querySelector("#nsd-model").value'),'codex-fast');
@@ -166,10 +169,18 @@ if (process.versions.electron) {
       await evaluate('fixture.picker([fixture.file("picker.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       await evaluate('fixture.fail=true;document.querySelector(".new-session-confirm").click()');
-      await wait('document.querySelector("[role=alert]")?.textContent.includes("fixture creation failed")');
+      await wait(launchAlert + '?.textContent.includes("fixture creation failed")');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
+      await evaluate('fixture.drop([new File(["broken"],"bad.png",{type:"image/png"})])');
+      await wait(attachmentAlert + '?.textContent.includes("PNG, JPEG, or WebP")');
+      assert.equal(await evaluate(launchAlert + '.textContent'), 'fixture creation failed', 'attachment errors leave the launch message visible');
+      await evaluate('fixture.picker([fixture.file("extra.png")])');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===4 && !' + attachmentAlert);
+      assert.equal(await evaluate(launchAlert + '.textContent'), 'fixture creation failed', 'a successful attachment leaves the launch message visible');
+      await evaluate(`document.querySelector('[aria-label="Remove extra.png"]').click()`);
       await evaluate('fixture.fail=false;document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
+      assert.equal(await evaluate('!!' + launchAlert), false, 'retry clears the launch error');
       assert.deepEqual(await evaluate('fixture.submitted[0].initialImages.map(image=>image.name)'),['drop.png','paste.png','picker.png']);
       assert.equal(await evaluate('fixture.submitted[0].imageWorkspacePath'),'/tmp/image-workspace');
       assert.equal(await evaluate('fixture.submitted[0].initialImages.every(image=>image.dataBase64===fixture.png)'),true);

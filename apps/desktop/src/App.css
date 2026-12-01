@@ -3422,6 +3422,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer .new-session-attach:disabled { opacity: .5; cursor: default; }
 .new-session-composer .new-session-image-hint { opacity: 1; color: var(--text-muted); font-size: var(--text-xs); }
 .new-session-composer .new-session-footer { padding: 14px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.new-session-launch-error { width: 100%; margin: 0; color: var(--state-error); overflow-wrap: anywhere; }
 .new-session-prompt-hint { color: var(--text-muted); font-size: var(--text-xs); max-width: 30ch; line-height: 1.5; }
 .new-session-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .new-session-composer .new-session-cancel { border-color: transparent; padding: 9px 12px; }
