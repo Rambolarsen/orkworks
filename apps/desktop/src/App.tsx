@@ -493,16 +493,11 @@ function App() {
 
   const handleConfirmNewSession = useCallback(async (opts: CreateSessionOptions) => {
     const intent = composerIntent.current;
-    try {
-      const created = await workspaceSessionController.createSession(opts, () => intent === composerIntent.current);
-      if (!created || intent !== composerIntent.current) return;
-      cancelNewSession();
-      requestShellCommand("terminal");
-      void shellNavigationController.saveNavigation("terminal");
-    } catch (error) {
-      if (opts.initialImages?.length || opts.worktreeMode === "new") throw error;
-      pushToast("error", "Couldn't start a new session.");
-    }
+    const created = await workspaceSessionController.createSession(opts, () => intent === composerIntent.current);
+    if (!created || intent !== composerIntent.current) return;
+    cancelNewSession();
+    requestShellCommand("terminal");
+    void shellNavigationController.saveNavigation("terminal");
   }, [workspaceSessionController, requestShellCommand, cancelNewSession, shellNavigationController]);
 
   const [fixRequest, setFixRequest] = useState<{
