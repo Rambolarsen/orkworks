@@ -245,6 +245,8 @@ jobs:
           python-version: '3.12'
       - run: pnpm install --frozen-lockfile
         working-directory: docs
+      - name: Test OKF validator
+        run: node --test docs/.vitepress/okf.test.mjs
       - name: Run documentation fixtures with Windows encoding
         working-directory: docs
         env:
