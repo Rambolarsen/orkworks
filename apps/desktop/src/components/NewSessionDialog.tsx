@@ -82,6 +82,8 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "failed" | "retrying" | null>(null);
   const retryingBranches = branchLookup === "retrying";
   const branchCatalog = typeof branchLookup === "object" ? branchLookup : null;
+  const startInWorktree = worktreeMode === "new" && branchCatalog?.eligible === true;
+  const startLabel = startInWorktree ? "Start in new worktree" : "Start session";
   const readBranches = useRef<(() => void) | null>(null);
   const retryBranchButton = useRef<HTMLButtonElement>(null);
   const locationChoice = useRef<HTMLSelectElement>(null);
@@ -324,7 +326,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
         model,
         ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}),
         initialPrompt: initialPrompt.trim() || undefined,
-        ...(worktreeMode === "new" && branchCatalog?.eligible
+        ...(startInWorktree
           ? {
             worktreeMode: "new" as const,
             ...(baseRef ? { baseRef } : {}),
@@ -338,7 +340,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
     } finally {
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, worktreeMode, branchCatalog?.eligible, baseRef]);
+  }, [selectedEffort, confirmBusy, detectedHarnessIds, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef]);
 
   useLayoutEffect(() => {
     if (confirmBusy) return;
@@ -588,7 +590,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                 onClick={(event) => void handleConfirm(event.currentTarget)}
                 disabled={confirmBusy || imageBusy || imageUnsupported || !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds)}
               >
-                {confirmBusy ? "Starting…" : "Start session"} <ArrowUpRight size={16} aria-hidden="true" />
+                {confirmBusy ? "Starting…" : startLabel} <ArrowUpRight size={16} aria-hidden="true" />
               </button>
             </div>
           </footer>
