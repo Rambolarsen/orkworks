@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Structured Claude plan review](2026-12-01-claude-structured-review-design.md) — Proposed separate approved snapshot review and native qualification boundary for #2570.
+
 - [Claude review evidence producer qualification](2026-12-01-claude-review-evidence-producers-design.md) — Proposed source owners and qualification checks for #2550.
 
 - [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
