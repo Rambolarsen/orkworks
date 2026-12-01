@@ -425,6 +425,7 @@ jobs:
             "repository_identity::platform::windows_tests::junction_alias_resolves_but_a_replaced_canonical_path_exposes_the_junction",
             "repository_identity::platform::windows_tests::symlink_alias_resolves_but_a_replaced_canonical_path_exposes_the_symlink",
             "runtime::session_runtime::windows_cwd::tests::npm_cmd_shim_starts_in_selected_workspace",
+            "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "procfs::tests::live_cwd_resolves_a_running_child_process",
             "procfs::tests::live_cwds_resolves_multiple_pids_in_one_batched_scan",
             "procfs::tests::windows_cwd_fixture_child",
@@ -437,6 +438,8 @@ jobs:
           foreach ($test in $required) {
             if ($listed -notcontains "$($test): test") { throw "Missing required Windows test: $test" }
           }
+      - name: Test native terminal exit fixtures
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::session_exit_clears_pending_input_buffer -- --exact
       - name: Test owned short probe processes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process -- --test-threads=1
       - name: Test harness tool detection

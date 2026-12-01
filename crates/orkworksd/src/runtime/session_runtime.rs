@@ -9461,7 +9461,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        let _runtime_task = tokio::spawn(start_session_runtime(
+        let runtime_task = tokio::spawn(start_session_runtime(
             state.clone(),
             session_id.to_string(),
             command,
@@ -9481,6 +9481,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         // in a task detached from start_session_runtime's own returned future,
         // so wait for the Ended event rather than the outer future resolving.
         tokio::time::timeout(Duration::from_secs(3), async {
+            runtime_task
+                .await
+                .expect("runtime startup task should finish")
+                .expect("exit fixture should start");
             loop {
                 match events.recv().await {
                     Ok(RuntimeEvent::Ended { .. }) => break,
