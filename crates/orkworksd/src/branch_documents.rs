@@ -1449,14 +1449,14 @@ mod tests {
             .load(&identity(dir.path()).unwrap())
             .unwrap();
         assert_eq!(documents.len(), 2);
+        let legacy_plan = store
+            .read_session("terminal-docs")
+            .unwrap()
+            .plan_path
+            .unwrap();
         assert_eq!(
-            store
-                .read_session("terminal-docs")
-                .unwrap()
-                .plan_path
-                .unwrap()
-                .relative_path,
-            "specs/current.md"
+            Path::new(&legacy_plan.relative_path),
+            Path::new("specs/current.md")
         );
     }
 
