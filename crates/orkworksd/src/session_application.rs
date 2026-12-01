@@ -7972,15 +7972,28 @@ async fn create_session_workflow(
     let (initial_prompt, runtime_initial_prompt) =
         match (image_route.as_ref(), image_bundle.as_ref()) {
             // A prompt delivered through argv already has a native submission owner.
-            (Some(route), Some(bundle)) => (
-                Some(crate::image_context::apply_delivery(
-                    route,
-                    &mut resolved_launch.command,
-                    req.initial_prompt.as_deref().unwrap_or_default(),
-                    bundle.paths(),
-                )),
-                None,
-            ),
+            (Some(route), Some(bundle)) => match crate::image_context::apply_delivery(
+                route,
+                &mut resolved_launch.command,
+                req.initial_prompt.as_deref().unwrap_or_default(),
+                bundle.paths(),
+            ) {
+                Ok(prompt) => (Some(prompt), None),
+                Err(message) => {
+                    if let (Some(parent_ws), Some(provisioned)) = (
+                        parent_workspace_path.as_deref(),
+                        provisioned_worktree.as_ref(),
+                    ) {
+                        let _ = crate::managed_worktree::rollback_unused_worktree(
+                            parent_ws,
+                            &provisioned.record,
+                            &provisioned.base_oid,
+                        )
+                        .await;
+                    }
+                    return Err(SessionError::BadRequest(message));
+                }
+            },
             _ => {
                 let runtime_prompt =
                     resolved_launch.prepare_initial_prompt(req.initial_prompt.clone());

@@ -331,7 +331,7 @@ fn apply_antigravity_delivery(
     command: &mut crate::harness::CommandSpec,
     prompt: &str,
     paths: &[PathBuf],
-) -> String {
+) -> Result<String, &'static str> {
     use std::fmt::Write as _;
 
     let user_prompt = effective_image_prompt(prompt);
@@ -346,7 +346,25 @@ fn apply_antigravity_delivery(
     command
         .args
         .push(format!("--prompt-interactive={delivered}"));
-    user_prompt.to_owned()
+    // Count a conservative upper bound for ConPTY's UTF-16 command line.
+    // Escaping can double quotes and backslashes. Three units per argument
+    // cover surrounding quotes and a separator, including the final NUL.
+    const WINDOWS_COMMAND_LINE_LIMIT: usize = 32_767;
+    let command_line_upper_bound: usize = std::iter::once(&command.program)
+        .chain(&command.args)
+        .map(|arg| {
+            arg.encode_utf16().count()
+                + arg
+                    .bytes()
+                    .filter(|&byte| matches!(byte, b'\\' | b'"'))
+                    .count()
+                + 3
+        })
+        .sum();
+    if command_line_upper_bound > WINDOWS_COMMAND_LINE_LIMIT {
+        return Err("Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.");
+    }
+    Ok(user_prompt.to_owned())
 }
 
 pub(crate) fn apply_delivery(
@@ -354,12 +372,12 @@ pub(crate) fn apply_delivery(
     command: &mut crate::harness::CommandSpec,
     prompt: &str,
     paths: &[PathBuf],
-) -> String {
+) -> Result<String, &'static str> {
     match route {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        ImageDelivery::NativeCodex => apply_codex_delivery(command, prompt, paths),
+        ImageDelivery::NativeCodex => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
-        ImageDelivery::NativeWindowsCodex(_) => apply_codex_delivery(command, prompt, paths),
+        ImageDelivery::NativeWindowsCodex(_) => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
         ImageDelivery::NativeWindowsAntigravity(_) => {
             apply_antigravity_delivery(command, prompt, paths)
@@ -540,6 +558,23 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_image_delivery_rejects_windows_argv_that_cannot_fit() {
+        let paths = [PathBuf::from(r"C:\private images\0.png")];
+        for prompt in [
+            "a".repeat(32_768),
+            "😀".repeat(16_384),
+            r#"\""#.repeat(9_000),
+        ] {
+            let mut command = crate::harness::CommandSpec {
+                program: r"C:\Program Files\Antigravity\agy.exe".into(),
+                args: vec!["--model".into(), "gemini-4-neon-high".into()],
+                cwd: r"C:\repo".into(),
+            };
+            assert!(apply_antigravity_delivery(&mut command, &prompt, &paths).is_err());
+        }
+    }
+
+    #[test]
     fn antigravity_image_delivery_builds_interactive_prompt_and_returns_clean_label_prompt() {
         let paths = vec![
             PathBuf::from(r"C:\Users\alice\image qualification é\session-images\id\0.png"),
@@ -551,7 +586,8 @@ mod tests {
             cwd: r"C:\repo".into(),
         };
         let label_prompt =
-            apply_antigravity_delivery(&mut command, "Compare these two screenshots.", &paths);
+            apply_antigravity_delivery(&mut command, "Compare these two screenshots.", &paths)
+                .unwrap();
         assert_eq!(label_prompt, "Compare these two screenshots.");
         assert_eq!(command.args.len(), 3);
         assert_eq!(command.args[0], "--model");
@@ -575,7 +611,7 @@ mod tests {
             cwd: r"C:\repo".into(),
         };
         let image_only_label =
-            apply_antigravity_delivery(&mut image_only_command, "   ", &paths[..1]);
+            apply_antigravity_delivery(&mut image_only_command, "   ", &paths[..1]).unwrap();
         assert_eq!(image_only_label, "Describe the attached images.");
         let delivered = image_only_command.args[0]
             .strip_prefix("--prompt-interactive=")
