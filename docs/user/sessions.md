@@ -57,7 +57,8 @@ Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require a workspace metadata
 directory on fixed local NTFS and either native Codex 0.172.0 or native
 Antigravity CLI (`agy.exe`) 1.5.20. The installed CLI must pass its
-startup capability check on either platform.
+startup capability check on either platform. Antigravity image attachments
+require the standard launch arguments, which allow an optional model selection.
 Paste a screenshot, drop image files
 into the composer, or choose **Attach images**. Review the thumbnails and use
 **Remove** before starting. PNG, JPEG, and WebP are supported, up to eight images,

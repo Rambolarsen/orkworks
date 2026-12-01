@@ -7548,15 +7548,18 @@ async fn create_session_workflow(
         )?;
     }
 
+    let session_harness = resolved_launch
+        .session_harness_id
+        .as_deref()
+        .and_then(|id| registry.get(id));
     let (image_route, validated_images) = if req.initial_images.is_empty() {
         (None, Vec::new())
     } else {
         if req.expected_workspace_path.as_deref() != Some(cwd.as_str()) {
             return Err(SessionError::Conflict);
         }
-        let route = crate::image_context::delivery(
-            resolved_launch.session_harness_id.as_deref().unwrap_or_default(),
-            &resolved_launch.command.program,
+        let route = crate::image_context::delivery_for_harness(
+            session_harness,
             workspace_metadata_root.as_deref(),
         )
         .await
@@ -7578,10 +7581,6 @@ async fn create_session_workflow(
         (Some(route), validated)
     };
 
-    let session_harness = resolved_launch
-        .session_harness_id
-        .as_deref()
-        .and_then(|id| registry.get(id));
     let integration_enabled = if let Some(harness) = session_harness {
         let metadata_root = workspace_metadata_root.clone();
         let harness_id = harness.definition.id.clone();

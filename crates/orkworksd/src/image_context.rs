@@ -143,7 +143,7 @@ mod windows_qualification;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(crate) use windows_qualification::capture_fixture as capture_windows_image_fixture;
 
-pub(crate) async fn delivery(
+async fn delivery(
     harness: &str,
     command: &str,
     metadata_root: Option<&Path>,
@@ -264,6 +264,34 @@ fn has_codex_image_option(help: &str) -> bool {
             && line.split_whitespace().any(|word| word == "<FILE>...")
     })
 }
+fn supports_antigravity_image_args(args: &[String], model_prefix: Option<&str>) -> bool {
+    model_prefix.is_none() && (args.is_empty() || args == ["--model", "{model}"])
+}
+
+pub(crate) async fn delivery_for_harness(
+    harness: Option<&crate::harness::registry::ResolvedHarness>,
+    metadata_root: Option<&Path>,
+) -> Option<ImageDelivery> {
+    use crate::harness::definition::LaunchCapability;
+
+    let harness = harness?;
+    let id = harness.definition.id.as_str();
+    let LaunchCapability::CommandTemplate {
+        command,
+        args,
+        model_prefix,
+    } = &harness.definition.launch
+    else {
+        return None;
+    };
+    if harness.definition.retired
+        || (id == "antigravity" && !supports_antigravity_image_args(args, model_prefix.as_deref()))
+    {
+        return None;
+    }
+    delivery(id, command, metadata_root).await
+}
+
 pub(crate) async fn capabilities(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::AppState>>,
 ) -> axum::Json<serde_json::Value> {
@@ -280,14 +308,11 @@ pub(crate) async fn capabilities(
         .map(|workspace| workspace.metadata.root_path());
     let mut supported = Vec::new();
     for id in ["codex", "antigravity"] {
-        if let Some(harness) = registry.get(id) {
-            if !harness.definition.retired
-                && delivery(id, &harness.launch_command(), metadata_root.as_deref())
-                    .await
-                    .is_some()
-            {
-                supported.push(id);
-            }
+        if delivery_for_harness(registry.get(id), metadata_root.as_deref())
+            .await
+            .is_some()
+        {
+            supported.push(id);
         }
     }
     axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
@@ -453,6 +478,17 @@ mod tests {
         assert!(is_antigravity_executable(Path::new("AgY.EXE")));
         assert!(!is_antigravity_executable(Path::new("other.exe")));
         assert!(!is_antigravity_executable(Path::new("agy.cmd")));
+    }
+
+    #[test]
+    fn antigravity_image_delivery_requires_stock_startup_arguments() {
+        let model = ["--model".into(), "{model}".into()];
+        assert!(supports_antigravity_image_args(&[], None));
+        assert!(supports_antigravity_image_args(&model, None));
+        for option in ["--prompt-interactive=other", "-i", "--print", "--"] {
+            assert!(!supports_antigravity_image_args(&[option.into()], None));
+        }
+        assert!(!supports_antigravity_image_args(&model, Some("prefix/")));
     }
 
     #[test]

@@ -84,4 +84,5 @@ submission) while keeping session labels and Peon hints bound to the clean user
 prompt. Admission requires a pinned native `.exe` whose bounded `--version`
 probe reports exactly `1.5.20` and whose successful `--help` probe
 advertises `--prompt-interactive`, gated on real Windows x64 launch
-qualification before activation.
+qualification before activation. Capability discovery and session creation
+require the standard startup arguments with an optional model selection.
