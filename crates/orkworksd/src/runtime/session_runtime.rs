@@ -9688,7 +9688,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        tokio::spawn(start_session_runtime(
+        let runtime_task = tokio::spawn(start_session_runtime(
             state,
             session_id.to_string(),
             command,
@@ -9705,6 +9705,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         ));
 
         tokio::time::timeout(Duration::from_secs(3), async {
+            runtime_task
+                .await
+                .expect("runtime startup task should finish")
+                .expect("replay fixture should start");
             loop {
                 match events.recv().await {
                     Ok(RuntimeEvent::Ended { .. }) => break,

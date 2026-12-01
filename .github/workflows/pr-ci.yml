@@ -476,6 +476,7 @@ jobs:
             "runtime::session_runtime::windows_cwd::tests::npm_cmd_shim_starts_in_selected_workspace",
             "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status",
+            "runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix",
             "procfs::tests::live_cwd_resolves_a_running_child_process",
             "procfs::tests::live_cwds_resolves_multiple_pids_in_one_batched_scan",
             "procfs::tests::windows_cwd_fixture_child",
@@ -494,6 +495,8 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::session_exit_clears_pending_input_buffer -- --exact
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status -- --exact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix -- --exact
       - name: Test owned short probe processes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process -- --test-threads=1
       - name: Test harness tool detection
