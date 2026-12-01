@@ -13,7 +13,7 @@ use crate::AppState;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 mod cold_decode;
@@ -178,6 +178,7 @@ struct CachedGitContext {
 #[derive(Default)]
 pub(crate) struct GitContextCache {
     entries: HashMap<PathBuf, CachedGitContext>,
+    in_flight: HashMap<PathBuf, Weak<OnceLock<git::GitContext>>>,
     generation: u64,
     pub(crate) changes: Arc<std::sync::Mutex<crate::git_changes::CaptureStore>>,
     pub(crate) changes_busy: Arc<std::sync::atomic::AtomicBool>,
@@ -211,7 +212,7 @@ impl GitContextCache {
         now: Instant,
         detect: impl FnOnce(&Path) -> git::GitContext,
     ) -> git::GitContext {
-        let generation = {
+        let (generation, scan) = {
             let mut guard = cache.lock().expect("Git context cache lock poisoned");
             if let Some(entry) = guard.entries.get(cwd) {
                 if now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL {
@@ -221,16 +222,27 @@ impl GitContextCache {
             guard.entries.retain(|_, entry| {
                 now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL
             });
-            guard.generation
+            // Weak slots left by panicking scanners cannot retain a job.
+            guard.in_flight.retain(|_, slot| slot.strong_count() != 0);
+            let slot = guard.in_flight.entry(cwd.to_path_buf()).or_default();
+            let scan = slot.upgrade().unwrap_or_else(|| {
+                let scan = Arc::new(OnceLock::new());
+                *slot = Arc::downgrade(&scan);
+                scan
+            });
+            (guard.generation, scan)
         };
-        // Release the shared cache mutex while spawning/waiting on the Git
-        // scanner subprocess so concurrent projections do not serialize.
-        let context = detect(cwd);
-        let mut guard = cache.lock().expect("Git context cache lock poisoned");
-        if guard.generation == generation {
-            guard.insert_entry(cwd, now, context.clone());
-        }
-        context
+        // Wait only for this worktree's result, outside the shared cache mutex.
+        scan.get_or_init(|| {
+            let context = detect(cwd);
+            let mut guard = cache.lock().expect("Git context cache lock poisoned");
+            if guard.generation == generation {
+                guard.insert_entry(cwd, now, context.clone());
+                guard.in_flight.remove(cwd);
+            }
+            context
+        })
+        .clone()
     }
 
     fn insert_entry(&mut self, cwd: &Path, now: Instant, context: git::GitContext) {
@@ -262,6 +274,7 @@ impl GitContextCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.in_flight.clear();
         self.generation = self.generation.wrapping_add(1);
         self.changes = Default::default();
         self.changes_busy = Default::default();
@@ -4311,6 +4324,65 @@ mod tests {
     }
 
     #[test]
+    fn git_context_cache_shares_a_concurrent_cold_scan() {
+        use super::GitContextCache;
+        use crate::git;
+        use std::path::Path;
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let cache = Arc::new(Mutex::new(GitContextCache::default()));
+        let cwd = Path::new("/tmp/shared-cold-worktree");
+        let now = Instant::now();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (duplicate_tx, duplicate_rx) = mpsc::channel();
+        let first_cache = cache.clone();
+        let first = std::thread::spawn(move || {
+            GitContextCache::get_or_detect_with_mutex(&first_cache, cwd, now, |_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                git::GitContext {
+                    branch: Some("shared".into()),
+                    ..git::GitContext::default()
+                }
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second_cache = cache.clone();
+        let second = std::thread::spawn(move || {
+            GitContextCache::get_or_detect_with_mutex(&second_cache, cwd, now, |_| {
+                duplicate_tx.send(()).unwrap();
+                git::GitContext::default()
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let joined = loop {
+            // Each caller holds one strong reference while awaiting this scan.
+            if cache
+                .lock()
+                .unwrap()
+                .in_flight
+                .get(cwd)
+                .is_some_and(|scan| scan.strong_count() == 2)
+            {
+                break true;
+            }
+            if Instant::now() >= deadline
+                || duplicate_rx.recv_timeout(Duration::from_millis(10))
+                    != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                break false;
+            }
+        };
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap().branch.as_deref(), Some("shared"));
+        let second_context = second.join().unwrap();
+        assert!(joined, "the second lookup did not join the paused scan");
+        assert_eq!(second_context.branch.as_deref(), Some("shared"));
+    }
+
+    #[test]
     fn git_context_cache_does_not_block_concurrent_readers_during_detect() {
         use super::GitContextCache;
         use crate::git;
@@ -4355,11 +4427,19 @@ mod tests {
         });
         assert_eq!(warm.branch.as_deref(), Some("main"));
 
-        // Clearing the cache while a scan is in flight must prevent stale insertion.
+        let unrelated = GitContextCache::get_or_detect_with_mutex(
+            &cache,
+            std::path::Path::new("/tmp/other-cold-repo"),
+            now,
+            |_| git::GitContext {
+                branch: Some("other-worktree".into()),
+                ..git::GitContext::default()
+            },
+        );
+        assert_eq!(unrelated.branch.as_deref(), Some("other-worktree"));
+
+        // The replacement must finish before the retired scan is released.
         cache.lock().unwrap().clear();
-        release_tx.send(()).unwrap();
-        let returned = worker.join().unwrap();
-        assert_eq!(returned.branch.as_deref(), Some("stale-before-clear"));
         let post_clear = GitContextCache::get_or_detect_with_mutex(&cache, &cold_path, now, |_| {
             git::GitContext {
                 branch: Some("fresh-after-clear".into()),
@@ -4367,6 +4447,9 @@ mod tests {
             }
         });
         assert_eq!(post_clear.branch.as_deref(), Some("fresh-after-clear"));
+        release_tx.send(()).unwrap();
+        let returned = worker.join().unwrap();
+        assert_eq!(returned.branch.as_deref(), Some("stale-before-clear"));
 
         // An older scan finishing after a newer scan must not overwrite the newer entry.
         let newer_time = now + std::time::Duration::from_millis(50);
