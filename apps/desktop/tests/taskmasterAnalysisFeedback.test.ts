@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { analysisStatusAdvanced, formatAnalysisDuration, type TaskmasterRunStatus } from "../src/taskmasterAnalysisFeedback.ts";
@@ -37,7 +38,7 @@ const { build } = await import("esbuild");
 const { createRequire } = await import("node:module");
 const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
-const compiled = await build({ entryPoints: [new URL("../src/components/TaskmasterAnalysisStatus.tsx", import.meta.url).pathname], bundle: true, write: false, platform: "node", format: "cjs", packages: "external" });
+const compiled = await build({ entryPoints: [fileURLToPath(new URL("../src/components/TaskmasterAnalysisStatus.tsx", import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs", packages: "external" });
 const module = { exports: {} as Record<string, unknown> };
 new Function("require", "module", "exports", compiled.outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const Status = module.exports.default as (props: { status: TaskmasterRunStatus | null; requesting: boolean; pending: boolean; error?: string }) => import("react").ReactElement;

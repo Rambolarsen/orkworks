@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -8,7 +9,7 @@ import {buildActionsOverview} from '../src/actionsOverview.ts';
 import {unverifiedRecommendation} from './fixtures/unverifiedAdvice.ts';
 
 const require=createRequire(import.meta.url);
-const result=await build({entryPoints:[new URL('../src/components/ActionsOverview.tsx',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
+const result=await build({entryPoints:[fileURLToPath(new URL('../src/components/ActionsOverview.tsx',import.meta.url))],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
 const module={exports:{}};
 new Function('require','module','exports',result.outputFiles[0].text)(require,module,module.exports);
 const Actions=module.exports.default;

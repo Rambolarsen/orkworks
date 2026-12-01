@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { unverifiedRecommendation } from './fixtures/unverifiedAdvice.ts';
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import * as React from "react";
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  entryPoints: [new URL("../src/components/RecommendationEvidence.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/RecommendationEvidence.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const evidence = (id) => ({ observationId: id, sessionId: `session-${id}`, description: `Observation ${id}`, source: "agent", observedAt: "2026-09-14T10:00:00Z", problemArea: "Testing", evidence: `Full evidence ${id}` });
