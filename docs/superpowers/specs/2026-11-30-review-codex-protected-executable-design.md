@@ -731,7 +731,7 @@ declares `--no-daemon`. The static inspection did not execute the binary.
 The temporary archive was removed. This leaves signature, notarization,
 live probe output, and functional isolation open for these bytes.
 
-### Proposed hosted Standard-user stock probes
+### Hosted Standard-user stock probes
 
 Use the verified 0.160.0 asset for a single, separately approved
 GitHub-hosted macOS 15 arm64 job. Bound it to the reviewed fixture commit,
@@ -764,9 +764,8 @@ Keep the 256 MiB executable bound.
    Leave the fixture on the ephemeral runner if worker or probe cleanup
    is uncertain. Retire the workflow after the single attempt.
 
-This would qualify the exact artifact and bounded probes at the accepted
-size limit. Functional isolation, selected-model capability, SessionStart,
-and the Stage 3 capture and status joins still need their own evidence.
+The [hosted in-limit stock probe result](#hosted-in-limit-stock-probe-result)
+records the bounded probes and cleanup for the selected artifact.
 
 ## Stock candidates within the executable limit
 
@@ -789,7 +788,7 @@ also exceeded the limit. The 0.166.0 build workflow
 [identifies the Bazel assets as opt-in](https://github.com/openai/codex/blob/rust-v0.166.0/.github/workflows/rust-release.yml#L70-L74).
 The 0.165.0 Cargo build is the newest in-limit standard archive examined.
 It uses the same artifact type as 0.160.0, which has more size headroom and
-the existing fixture proposal. The 0.166.0 Bazel build is a newer opt-in
+the completed hosted stock probe. The 0.166.0 Bazel build is a newer opt-in
 alternative. The owner selects the exact artifact for qualification.
 
 | Pinned evidence | 0.165.0 Cargo | 0.166.0 Bazel |
@@ -819,8 +818,11 @@ capture/status passes remain a separate verification step.
 
 [Run 46660581934, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/46660581934/job/142688721427)
 used the [pinned stock fixture](https://github.com/Rambolarsen/orkworks/blob/1378637a461bd5bedb36fcc2b8ff6868fbf2811d/scripts/qualify-protected-codex-hosted-stock.py)
-at trigger commit `ea9f80c3c7b83e85d29442607d01804c8535b442`. One macOS 15.8.2 (24H232)
-arm64 job with SDK 15.5 completed in 52 seconds. It verified the archive
+at trigger commit `ea9f80c3c7b83e85d29442607d01804c8535b442`. Fixture commit
+`1378637a` fetched the pinned archive by release asset ID. The controller
+reported source SHA-256
+`9f8a465f96621ca4b5ed256822881067befef408a83d45a3d69a61f74a37f03f`.
+One macOS 15.8.2 (24H232) arm64 job with SDK 15.5 completed in 52 seconds. It verified the archive
 and executable digests of the selected Codex 0.160.0 Cargo asset
 `604061152`. The 241,555,024-byte executable met the 256 MiB limit and
 took 164 ms to hash on the protected APFS boot Data volume.
@@ -831,11 +833,13 @@ confirmed the private home outside system temp, strict OpenAI Developer
 ID, standalone notarization, 15 platform library references, and
 protected identity rechecks. One `--version` produced the accepted
 `codex-cli 0.160.0` record. One subsequent `--help` returned the required
-`--no-daemon` advertisement under the existing deadline and stream caps.
+`--no-daemon` advertisement. Both probes met the three-second deadline
+and 64 KiB per-stream cap, and both process groups were confirmed gone.
 
-The manager confirmed installation cleanup before one identity-checked
-account deletion. A fresh process confirmed that the local record,
-configured home, POSIX name and UID were absent. The one-time workflow
+The manager confirmed installation and probe scratch cleanup before one
+identity-checked account deletion. After the manager exited, a fresh
+process confirmed that the local record, configured home, POSIX name and
+UID were absent. The one-time workflow
 was retired.
 
 This evidence applies to the exact artifact and probe context in this
