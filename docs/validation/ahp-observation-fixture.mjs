@@ -31,12 +31,15 @@ export function createObserver({ hostId, workspaceRoot }) {
   let pending = new Map();
   let notifications = [];
   let cursors = new Set();
+  let expectedPageId = null;
   let alerts = [];
   const alerted = new Set();
   const messages = [];
   let requestId = 0;
   const send = (method, params, request = true) => {
-    messages.push({ jsonrpc: "2.0", ...(request ? { id: ++requestId } : {}), method, params });
+    const id = request ? ++requestId : null;
+    messages.push({ jsonrpc: "2.0", ...(request ? { id } : {}), method, params });
+    return id;
   };
   const key = resource => `${hostId}\u0000${resource}`;
   const eligible = item => item?.provider === "copilot" &&
@@ -73,6 +76,7 @@ export function createObserver({ hostId, workspaceRoot }) {
       freshness = "refreshing";
       initialized = false;
       catalogue = new Map(); pending = new Map(); notifications = []; cursors = new Set(); alerts = [];
+      expectedPageId = null;
       send("initialize", { channel: ROOT,
         protocolVersions: ["0.3.0"], clientId: "synthetic-read-only-observer", initialSubscriptions: [ROOT] });
       return generation;
@@ -83,10 +87,11 @@ export function createObserver({ hostId, workspaceRoot }) {
         freshness = "unavailable"; notifications = []; return;
       }
       initialized = true;
-      send("listSessions", { channel: ROOT, limit: 50 });
+      expectedPageId = send("listSessions", { channel: ROOT, limit: 50 });
     },
-    page(receivedGeneration, result) {
+    page(receivedGeneration, requestId, result) {
       if (receivedGeneration !== generation || freshness !== "refreshing" || !initialized) return;
+      if (requestId !== expectedPageId) return;
       if (!Array.isArray(result?.items) || result.items.some(item => !item?.resource)) {
         freshness = "unavailable"; pending.clear(); return;
       }
@@ -96,7 +101,7 @@ export function createObserver({ hostId, workspaceRoot }) {
           freshness = "unavailable"; pending.clear(); return;
         }
         cursors.add(result.nextCursor);
-        send("listSessions", { channel: ROOT, limit: 50, cursor: result.nextCursor });
+        expectedPageId = send("listSessions", { channel: ROOT, limit: 50, cursor: result.nextCursor });
         return;
       }
       // Root notifications have no replay cursor or ordering proof relative to a page.
@@ -104,6 +109,7 @@ export function createObserver({ hostId, workspaceRoot }) {
         freshness = "unavailable"; pending.clear(); notifications = []; return;
       }
       catalogue = pending; pending = new Map();
+      expectedPageId = null;
       freshness = "current";
       reconcileAlerts();
     },
@@ -124,6 +130,7 @@ export function createObserver({ hostId, workspaceRoot }) {
       freshness = "unavailable";
       initialized = false;
       catalogue.clear(); pending.clear(); notifications = []; alerts = [];
+      expectedPageId = null;
     },
     close() {
       send("unsubscribe", { channel: ROOT }, false);
