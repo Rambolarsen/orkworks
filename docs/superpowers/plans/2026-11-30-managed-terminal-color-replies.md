@@ -34,6 +34,11 @@ the Shell fixture. Windows remains on the legacy path until an equivalent
 native PTY check and fixture pass. Do not turn on a production harness based on
 transport tests.
 
+[Windows mode evidence](../../validation/windows-conpty-input-mode.md) shows
+that the native host pipe handles cannot read the attached child's console
+mode through GetConsoleMode. Windows dispatch-time mode and bounded writer
+qualification remain tracked in [#2599](https://github.com/Rambolarsen/orkworks/issues/2599).
+
 The pinned xterm.js 6.0.0 public `registerOscHandler` can consume a standalone
 query. Its built-in OSC 10/11 handler processes stacked query/set payloads
 within one handler and emits color reports through an internal event. A
