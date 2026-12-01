@@ -240,6 +240,40 @@ test("ArrowRight keyboard navigation advances mode selection and moves focus", a
   assert.equal(view.savedPayloads.at(-1).mode, "light");
 });
 
+test("palette keyboard navigation moves focus and saves the selected palette", async (t) => {
+  const view = await createAppearanceModalFixture(t);
+  const paletteIds = ["phosphor", "primer", "tokyo-night", "nord", "gruvbox", "catppuccin", "dracula", "high-contrast"];
+  let focused;
+  const group = {
+    querySelectorAll: () => paletteIds.map((id) => ({ focus: () => { focused = id; } })),
+  };
+  let selected = "phosphor";
+  for (const [key, expected] of [
+    ["ArrowRight", "primer"],
+    ["End", "high-contrast"],
+    ["ArrowDown", "phosphor"],
+    ["ArrowUp", "high-contrast"],
+    ["ArrowLeft", "dracula"],
+    ["Home", "phosphor"],
+  ]) {
+    let prevented = false;
+    view.paletteCard(selected).props.onKeyDown({
+      key,
+      currentTarget: { parentElement: group },
+      preventDefault: () => { prevented = true; },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(prevented, true, key);
+    assert.equal(focused, expected, key);
+    assert.equal(view.savedPayloads.at(-1).palette, expected, key);
+    assert.equal(view.paletteCard(expected).props["aria-checked"], true, key);
+    assert.equal(view.paletteCard(expected).props.tabIndex, 0, key);
+    assert.equal(view.paletteCard(selected).props.tabIndex, -1, key);
+    selected = expected;
+  }
+});
+
 test("rejected appearance save reverts UI state and DOM attributes and reports an alert", async (t) => {
   const view = await createAppearanceModalFixture(t, {
     initialAppearance: { mode: "dark", palette: "nord", terminalFollowsLightMode: false },

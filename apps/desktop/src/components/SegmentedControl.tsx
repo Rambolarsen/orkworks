@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { handleRadioGroupKeyDown } from "./radioGroupKeyboard";
 
 export interface SegmentedOption<T extends string> {
   id: T;
@@ -24,29 +24,6 @@ export default function SegmentedControl<T extends string>({
   disabled = false,
   onChange,
 }: SegmentedControlProps<T>) {
-  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (disabled || options.length === 0) return;
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (index + 1) % options.length;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (index - 1 + options.length) % options.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = options.length - 1;
-    }
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const target = options[nextIndex];
-    if (target) {
-      onChange(target.id);
-      const group = event.currentTarget.parentElement;
-      const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-      buttons?.[nextIndex]?.focus();
-    }
-  }
-
   const hasSelection = options.some((option) => option.id === value);
 
   return (
@@ -63,7 +40,7 @@ export default function SegmentedControl<T extends string>({
             disabled={disabled}
             className={`ui-segmented-option ${selected ? "ui-segmented-option--active" : ""}`}
             onClick={() => onChange(option.id)}
-            onKeyDown={(event) => handleKeyDown(event, index)}
+            onKeyDown={disabled ? undefined : (event) => handleRadioGroupKeyDown(event, index, options, onChange)}
           >
             {option.label}
           </button>
