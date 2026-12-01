@@ -82,7 +82,6 @@ export type PresentationEvent =
   | { type: "focus" | "inspect" | "toggle"; key: string }
   | { type: "reconcile" };
 export function transition(workflow: Workflow, state: PresentationState, event: PresentationEvent): PresentationState {
-  const rows = outline(workflow, state.collapsed);
   if (event.type === "reconcile") {
     const allKeys = new Set(outline(workflow, []).map(row => row.key));
     const collapsed = state.collapsed.filter(key => allKeys.has(key));
@@ -96,7 +95,7 @@ export function transition(workflow: Workflow, state: PresentationState, event: 
     };
     return { ...state, focusedKey: fallback(state.focusedKey), inspectedKey: fallback(state.inspectedKey), collapsed, collapseReasons: [] };
   }
-  const row = rows.find(node => node.key === event.key);
+  const row = outline(workflow, state.collapsed).find(node => node.key === event.key);
   if (!row) return state;
   if (event.type === "focus") return { ...state, focusedKey: event.key, collapseReasons: [] };
   if (event.type === "inspect") return { ...state, inspectedKey: event.key, collapseReasons: [] };
