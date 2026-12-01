@@ -81,12 +81,14 @@ scratch directory, supplied initial component observations:
   fresh lock, the before-move cases had an intact stage and the expected absent
   or old target. The after-move cases had the exact new bytes and no stage.
 
-The probes exercised process exit and local visibility on one host. They did not
-exercise abrupt system interruption. Native Git worktree and clone bindings,
-junction and symlink aliases, unsupported volume refusal, private ACLs, and the
-full adapter recovery and durability gates remain open. Windows stays
-`identity_unsupported`.
+These initial probes established writer-process recovery and local visibility
+on one host.
+
 ### Repeatable Windows identity probes
+
+Repeatable fixtures cover Git layouts, path handling, junctions, and directory
+symlinks. [PR #2400](https://github.com/Rambolarsen/orkworks/pull/2400) ·
+[PR #2496](https://github.com/Rambolarsen/orkworks/pull/2496)
 
 On Windows x64 with a fixed local NTFS temporary directory and permission
 to create directory symlinks, run:
@@ -108,10 +110,26 @@ directory. An ordinary open still resolves to that directory. An open with
 `FILE_FLAG_OPEN_REPARSE_POINT` reports the reparse point and a different file
 ID at the old path.
 
-These tests qualify individual observations. Unsupported-volume refusal,
-other reparse targets, protected registry paths, and survival of an
-acknowledged update across system interruption still need evidence. The
-Windows adapter remains unsupported under ADR 0080.
+### Registry scratch path controls
+
+Run the local suite on non-elevated x64 Windows Python with a fixed NTFS
+temporary directory and permission to create directory and file symlinks.
+
+```powershell
+python -X dev -B scripts/qualification/ntfs_registry_durability.test.py
+```
+
+The suite checks the registry directory before lock acquisition. A retained generic-read
+handle without delete sharing blocks a rename with `ERROR_SHARING_VIOLATION`.
+The same rename succeeds after the handle closes. The recovery reader rejects
+symlinks at either registry directory or at `registry.lock`, `registry.json`,
+or `registry.pending`, even when they lead to valid synthetic fixture data.
+
+These controls use disposable directories under a stable scratch root. Full
+registry ACL admission, unsupported-volume refusal, other reparse targets,
+full adapter recovery, and survival of an acknowledged update across system
+interruption still need evidence. Windows continues to return
+`identity_unsupported` under ADR 0080.
 
 ## Remaining explicit limits
 

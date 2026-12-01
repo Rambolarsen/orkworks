@@ -69,3 +69,18 @@ substrate refresh**, not a layout or component-contract change.
   is net-new product behavior and warrants its own design pass before wiring.
 - This ADR records a visual-direction decision; it does not change the
   single-active-context primitive (ADR 0013) or any other architectural boundary.
+
+## Amendment — Appearance settings, 2026-11-30
+
+The original decision established the Phosphor token layer. Current desktop
+source builds offer **System**, **Light**, and **Dark** in **Settings →
+Appearance**, with a separate choice of eight built-in palettes. Existing
+settings without appearance fields use Dark and Phosphor. Only System mode
+follows the operating system. Palettes change semantic colors while sharing
+the same layout and controls. [Appearance implementation](https://github.com/Rambolarsen/orkworks/pull/2350)
+
+Embedded terminals use the selected palette's dark terminal theme by default.
+Enabling **Match terminal to Light mode** uses its light terminal theme when the
+app resolves to Light. Runtime launch-color hints and production tool
+qualification are tracked separately. [ADR 0127](0127-runtime-terminal-launch-color.md) ·
+[Terminal color qualification](https://github.com/Rambolarsen/orkworks/issues/2348)

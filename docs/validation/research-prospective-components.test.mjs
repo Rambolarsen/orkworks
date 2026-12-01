@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -10,7 +11,7 @@ import {validateProspective,measureProspectiveRow,checkProspectiveWidths} from '
 import {checkScopeRetry} from './research-scope-rejection-components.mjs';
 const raw=()=>readFileSync(new URL('research-prospective-components.json',import.meta.url)),packet=()=>JSON.parse(raw());
 function generated(){const d=mkdtempSync(join(tmpdir(),'prospective components % '));try{
- const output=join(d,'oracle.json'),r=spawnSync('python3',[fileURLToPath(new URL('generate-research-prospective.py',import.meta.url)),'--output',output],{encoding:'utf8'});
+ const output=join(d,'oracle.json'),r=spawnSync(pythonCommand,[fileURLToPath(new URL('generate-research-prospective.py',import.meta.url)),'--output',output],{encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);return readFileSync(output);
 }finally{rmSync(d,{recursive:true,force:true});}}
 test('independent generator retains A collecting beside unreserved non-collecting B',()=>{

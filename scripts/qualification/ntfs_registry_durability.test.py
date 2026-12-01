@@ -173,6 +173,46 @@ class PublicationTests(unittest.TestCase):
             finally:
                 lock.chmod(stat.S_IWRITE)
 
+    def test_registry_parent_refuses_a_rename_before_lock_acquisition(self):
+        with scratch_directory() as path:
+            root = Path(path).resolve()
+            parent = root / "repository-identities" / "v1"
+            parent.mkdir(parents=True)
+            moved = root / "renamed"
+
+            with fixture._parent(fixture._Windows(), root):
+                with self.assertRaises(OSError) as error:
+                    parent.rename(moved)
+                self.assertEqual(error.exception.winerror, 32)  # ERROR_SHARING_VIOLATION
+                self.assertFalse((parent / "registry.lock").exists())
+
+            parent.rename(moved)
+            self.assertTrue(moved.is_dir())
+
+    def test_reader_refuses_reparse_registry_paths(self):
+        registry_dir = Path("repository-identities") / "v1"
+        entries = (
+            registry_dir.parent, registry_dir, registry_dir / "registry.lock",
+            registry_dir / "registry.json", registry_dir / "registry.pending",
+        )
+        for relative in entries:
+            with self.subTest(path=relative), scratch_directory() as path:
+                root = Path(path).resolve()
+                parent = root / registry_dir
+                parent.mkdir(parents=True)
+                (parent / "registry.lock").touch()
+                (parent / "registry.json").write_bytes(fixture.OLD)
+                (parent / "registry.pending").write_bytes(fixture.NEW)
+
+                entry = root / relative
+                redirected = root / "redirected"
+                entry.rename(redirected)
+                os.symlink(redirected, entry, target_is_directory=redirected.is_dir())
+
+                with self.assertRaisesRegex(ValueError, "normal one-link"):
+                    fixture.read_recovery(root)
+                self.assertTrue(entry.is_symlink())
+
     def test_reader_refuses_hard_linked_target(self):
         with scratch_directory() as path:
             root = Path(path).resolve()

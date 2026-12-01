@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
 
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import("electron");
@@ -24,6 +25,7 @@ if (process.versions.electron) {
     };
     try {
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
+      const eligibleBranches = await evaluate("fixture.branchResponse");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
@@ -75,7 +77,54 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-ineligible]")'), false, `${reason} hides hint`);
       }
 
-      // 6) SessionListPanel delete confirmation warns about managed worktree path.
+      // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
+      await evaluate('fixture.deferBranchResponse = true; fixture.reopen()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.setPrompt("Investigate from the current workspace"); fixture.finishBranchResponse(503)');
+      const branchNotice = 'document.querySelector(".new-session-worktree-hint[role=status]")';
+      await wait(branchNotice);
+      assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
+      assert.match(await evaluate(branchNotice + '.textContent'), /start in the current workspace/i);
+      assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
+      const retryBranches = 'document.querySelector(".new-session-worktree-retry")';
+      assert.equal(await evaluate(retryBranches + '?.textContent.trim()'), "Retry branch lookup");
+      const branchReads = await evaluate('fixture.branchReads');
+      await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      assert.equal(await evaluate(retryBranches + ' === document.activeElement'), true);
+      assert.equal(await evaluate(retryBranches + '.getAttribute("aria-disabled")'), "true");
+      await evaluate(retryBranches + '.click()');
+      assert.equal(await evaluate('fixture.branchReads'), branchReads + 1, "repeat clicks do not start another lookup");
+      await evaluate('document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length === 2');
+      assert.equal(await evaluate('fixture.submitted[1].initialPrompt'), "Investigate from the current workspace");
+      assert.equal(await evaluate('Object.hasOwn(fixture.submitted[1], "worktreeMode")'), false);
+
+      await evaluate(`fixture.setBranchResponse(${JSON.stringify(eligibleBranches)}); fixture.finishBranchResponse(200)`);
+      const location = 'document.querySelector("#nsd-location")';
+      await wait(location);
+      assert.equal(await evaluate(location + '.value'), "current", "retry keeps the current workspace selected");
+      assert.equal(await evaluate(location + ' === document.activeElement'), true);
+      assert.equal(await evaluate('!!' + retryBranches), false);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
+
+      // 7) A lookup finishing during Start moves focus to an enabled control.
+      await evaluate('fixture.finishBranchResponse = null; fixture.reopen()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.finishBranchResponse(503)');
+      await wait(retryBranches);
+      await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
+      await wait('typeof fixture.finishBranchResponse === "function"');
+      await evaluate('fixture.deferStart = true; document.querySelector(".new-session-confirm").click()');
+      await wait('typeof fixture.finishStart === "function"');
+      await evaluate('fixture.finishBranchResponse(200)');
+      await wait(location + '?.disabled');
+      assert.equal(await evaluate('document.activeElement.matches(".new-session-cancel")'), true);
+      await evaluate('fixture.finishStart()');
+      await wait('fixture.submitted.length === 3');
+
+      // 8) SessionListPanel delete confirmation warns about managed worktree path.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
       await wait('document.querySelector("[role=menu]")');
       await evaluate('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent.startsWith("Delete")).click()');
@@ -88,8 +137,7 @@ if (process.versions.electron) {
       app.exit(1);
       return;
     }
-    win.destroy();
-    app.quit();
+    app.exit(0);
   }).catch((error) => {
     console.error(error);
     app.exit(1);
@@ -100,7 +148,6 @@ if (process.versions.electron) {
     const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const { spawnSync } = await import("node:child_process");
     const { createRequire } = await import("node:module");
     const { build } = await import("esbuild");
     const require = createRequire(import.meta.url);
@@ -123,6 +170,7 @@ if (process.versions.electron) {
               confirmations: [],
               errors: [],
               fail: false,
+              branchReads: 0,
               branchResponse: {
                 eligible: true,
                 reason: null,
@@ -156,7 +204,11 @@ if (process.versions.electron) {
             };
             window.fetch = async (url) => {
               if (String(url).endsWith('/workspace/git/branches')) {
-                return new Response(JSON.stringify(fixture.branchResponse), { status: 200 });
+                fixture.branchReads += 1;
+                const status = fixture.deferBranchResponse
+                  ? await new Promise((resolve) => { fixture.finishBranchResponse = resolve; })
+                  : 200;
+                return new Response(JSON.stringify(fixture.branchResponse), { status });
               }
               return new Response(JSON.stringify({ version: 1, supportedHarnesses: ['codex'] }), { status: 200 });
             };
@@ -193,6 +245,7 @@ if (process.versions.electron) {
                     onCancel={() => {}}
                     onConfirm={async (opts) => {
                       if (fixture.fail) throw new Error('worktree creation failed');
+                      if (fixture.deferStart) await new Promise((resolve) => { fixture.finishStart = resolve; });
                       fixture.submitted.push(opts);
                     }}
                   />
@@ -237,9 +290,8 @@ if (process.versions.electron) {
       const args = [fileURLToPath(import.meta.url)];
       if (process.platform === "linux") args.unshift("--no-sandbox");
       if (headless) args.unshift("-a", electron);
-      const result = spawnSync(headless ? "xvfb-run" : electron, args, { env, encoding: "utf8", timeout: 30000 });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const result = await runShellSubprocess(headless ? "xvfb-run" : electron, args, { env, timeout: 30000, logDir: directory });
+      assertShellSubprocess(result);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

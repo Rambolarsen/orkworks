@@ -125,6 +125,18 @@ impl MetadataStore {
         read_revisioned_session_at(&self.sessions_dir().join(format!("{id}.json")), id)
     }
 
+    pub(crate) fn try_read_revisioned_session_with_prepared(
+        &self,
+        id: &str,
+        prepared: PreparedSessionRecord,
+    ) -> io::Result<Option<RevisionedSession>> {
+        read_revisioned_session_using(
+            &self.sessions_dir().join(format!("{id}.json")),
+            id,
+            Some(prepared),
+        )
+    }
+
     /// Attempt publication without parking behind another writer under the workspace lock.
     pub(crate) fn publish_output_recency(
         &self,
@@ -194,21 +206,51 @@ impl StagedOutputRecency {
     }
 }
 
+pub(crate) struct PreparedSessionRecord {
+    bytes: Vec<u8>,
+    record: RevisionedSession,
+}
+
+impl PreparedSessionRecord {
+    #[cfg(unix)]
+    pub(crate) fn decode(bytes: Vec<u8>, id: &str) -> io::Result<Self> {
+        let record = decode_revisioned_record(&bytes, id)?;
+        Ok(Self { bytes, record })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREPARED_READ_REUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn take_prepared_read_reuses() -> usize {
+    PREPARED_READ_REUSES.with(|count| count.replace(0))
+}
+
 fn read_revisioned_session_at(path: &Path, id: &str) -> io::Result<Option<RevisionedSession>> {
+    read_revisioned_session_using(path, id, None)
+}
+
+fn read_revisioned_session_using(
+    path: &Path,
+    id: &str,
+    prepared: Option<PreparedSessionRecord>,
+) -> io::Result<Option<RevisionedSession>> {
     let bytes = match crate::durable_file::read_metadata_file(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut record: RevisionedSession = serde_json::from_slice(&bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if record.metadata.id != id {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "session identity mismatch",
-        ));
-    }
-    record.metadata = normalize_session_metadata(record.metadata);
+    let mut record = match prepared {
+        Some(prepared) if prepared.bytes == bytes && prepared.record.metadata.id == id => {
+            #[cfg(test)]
+            PREPARED_READ_REUSES.with(|count| count.set(count.get() + 1));
+            prepared.record
+        }
+        _ => decode_revisioned_record(&bytes, id)?,
+    };
     record.metadata.provenance.hydrate_legacy(
         &record.metadata.metadata_source,
         record.metadata.metadata_confidence,
@@ -217,6 +259,19 @@ fn read_revisioned_session_at(path: &Path, id: &str) -> io::Result<Option<Revisi
             .and_then(|stamp| stamp.modified().ok()),
     );
     Ok(Some(record))
+}
+
+fn decode_revisioned_record(bytes: &[u8], id: &str) -> io::Result<RevisionedSession> {
+    let mut record: RevisionedSession = serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if record.metadata.id != id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "session identity mismatch",
+        ));
+    }
+    record.metadata = normalize_session_metadata(record.metadata);
+    Ok(record)
 }
 
 impl MetadataStore {

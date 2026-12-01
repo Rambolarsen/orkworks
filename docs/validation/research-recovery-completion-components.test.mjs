@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -22,7 +23,7 @@ function reseal(p){
 }
 test('generator emits independently reproducible source packet',()=>{
  const dir=mkdtempSync(join(tmpdir(),'recovery-completion-'));
- try{const out=join(dir,'packet.json');const r=spawnSync('python3',[fileURLToPath(new URL('generate-research-recovery-completion.py',import.meta.url)),'--output',out],{encoding:'utf8'});
+ try{const out=join(dir,'packet.json');const r=spawnSync(pythonCommand,[fileURLToPath(new URL('generate-research-recovery-completion.py',import.meta.url)),'--output',out],{encoding:'utf8'});
   assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(out),raw());
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

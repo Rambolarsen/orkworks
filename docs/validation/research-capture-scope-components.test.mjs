@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
@@ -113,12 +114,12 @@ test('byte decoder rejects malformed UTF-8 without replacement',()=>{
   assert.throws(()=>decodeResearchComponent(Buffer.from([0x22,0xc3,0x28,0x22])));
 });
 test('independent Python packet contains two complete joined source occurrences',()=>{
-  const wire=execFileSync('python3',[fileURLToPath(new URL('generate-research-capture-scope.py',import.meta.url))]);
+  const wire=execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-capture-scope.py',import.meta.url))]);
   const p=JSON.parse(wire);assert.equal(p.captures?.length,2);
   assert.equal(check(p).rawCaptureBytes,29);
 });
 test('retained oracle regenerates byte-for-byte without validator code',()=>{
-  const wire=execFileSync('python3',[fileURLToPath(new URL('generate-research-capture-scope.py',import.meta.url))]);
+  const wire=execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-capture-scope.py',import.meta.url))]);
   assert.deepEqual(wire,readFileSync(new URL('research-capture-scope-components.json',import.meta.url)));
   // Independently measured from the Python packet, including JSON framing.
   const p=JSON.parse(wire);assert.deepEqual(check(p),{rawCaptureBytes:29,captureBodyBytes:1330,scopeBodyBytes:2059});
@@ -128,7 +129,7 @@ test('generator paths with spaces and percent signs produce identical UTF-8 LF b
   try{
     const script=join(dir,'generate source.py'),output=join(dir,'result %.json');
     copyFileSync(fileURLToPath(new URL('generate-research-capture-scope.py',import.meta.url)),script);
-    execFileSync('python3',[script,'--output',output]);
+    execFileSync(pythonCommand,[script,'--output',output]);
     assert.deepEqual(readFileSync(output),readFileSync(new URL('research-capture-scope-components.json',import.meta.url)));
   }finally{rmSync(dir,{recursive:true,force:true});}
 });

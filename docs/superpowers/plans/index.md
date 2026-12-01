@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Managed terminal color replies for a Shell fixture](2026-11-30-managed-terminal-color-replies.md) — Scoped OSC 10/11 implementation handoff with renderer and PTY investigation gates.
+
 - [Prepare cold session record decoding outside the input fence](2026-11-30-cold-session-decode-input-fence.md) — Proposed #1222 cold history preparation with authoritative byte comparison and input timing checks.
 
 - [Prepare the Windows Copilot plan-review trial](2026-11-30-copilot-native-trial-preflight.md) — Proposed #2443 launch packet, harmless-substitute checks, and approval boundary.

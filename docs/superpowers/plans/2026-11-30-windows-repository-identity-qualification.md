@@ -98,7 +98,8 @@ promotes or adopts a stage.
 ### Local fixture controls
 
 Run the synthetic writer and recovery reader on non-elevated x64 Windows
-Python with a fixed NTFS temporary directory.
+Python with a fixed NTFS temporary directory and permission to create
+directory and file symlinks.
 
 ```powershell
 python -B scripts/qualification/ntfs_registry_durability.test.py

@@ -172,7 +172,8 @@ def _parent(api, root, first_use=False):
     if api.drive(root.anchor) != DRIVE_FIXED:
         raise ValueError("fixture requires a fixed drive")
     with ExitStack() as stack:
-        held_root = stack.enter_context(api.open(root, READ_ATTRIBUTES, directory=True))
+        # An attributes-only handle does not enforce delete sharing on these directories.
+        held_root = stack.enter_context(api.open(root, GENERIC_READ, directory=True))
         filesystem = c.create_unicode_buffer(16)
         _check(api.volume(held_root, None, 0, None, None, None, filesystem, len(filesystem)))
         if filesystem.value != "NTFS":
@@ -183,7 +184,7 @@ def _parent(api, root, first_use=False):
             parent = parent / part
             if first_use:
                 parent.mkdir()
-            directory = stack.enter_context(api.open(parent, READ_ATTRIBUTES, directory=True))
+            directory = stack.enter_context(api.open(parent, GENERIC_READ, directory=True))
             if api.identity(directory)["volume"] != volume:
                 raise ValueError("fixture directory crossed a volume")
         yield parent, api.identity(directory)

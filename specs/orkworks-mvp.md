@@ -73,8 +73,17 @@ OrkWorks should not own by default:
 - stashing
 - branch deletion or force-discarding uncommitted worktree changes
 - task decomposition
-- automatic terminal input, except the explicit user-approved session-plan review prompt defined in `specs/session-plan-review.md`
+- automatic terminal input outside the explicitly approved session-plan review path in
+  `specs/session-plan-review.md` and the fixed terminal-protocol reply exception below
 - automatic command approval
+
+For a qualified managed terminal, its live PTY driver may answer a fresh,
+standalone OSC 10 or 11 color query with a fixed-format reply derived from
+the runtime's bound palette. The driver answers only its own original live
+output. Replay and recovery cannot initiate a reply. The exception grants no
+command, prompt, approval, or renderer-provided input authority. Production
+eligibility starts empty under
+[ADR 0128](../docs/adr/0128-live-pty-color-reply-ownership.md).
 
 Workflow actions may be added later as explicit opt-in conveniences, such as the opt-in launch-time managed worktree convenience accepted in [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md) ([#2306](https://github.com/Rambolarsen/orkworks/issues/2306)).
 

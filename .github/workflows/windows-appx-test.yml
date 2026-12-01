@@ -2,6 +2,11 @@ name: Windows AppX test package
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_11_arm:
+        description: Test the same x64 packages on Windows 11 Arm64
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/windows-appx-test.yml
@@ -52,3 +57,29 @@ jobs:
             ${{ runner.temp }}/orkworks-appx-test/*.cer
           if-no-files-found: warn
           retention-days: 7
+
+  windows-11-arm-test:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_11_arm
+    needs: appx-test
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: OrkWorks-Windows-x64-AppX-test
+          path: "${{ runner.temp }}/orkworks-appx-test"
+      - name: Install and upgrade the x64 test package on Windows 11
+        shell: powershell
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "$($os.Caption) ($env:RUNNER_ARCH)"
+          if ($os.Caption -notlike '*Windows 11*' -or $env:RUNNER_ARCH -ne 'ARM64') {
+            throw 'The runner is not Windows 11 Arm64'
+          }
+          ./scripts/qualification/windows-appx-test.ps1 -PackageDirectory "$env:RUNNER_TEMP/orkworks-appx-test"

@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,rmSync,cpSync,statSync} from 'node:fs';
@@ -228,7 +229,7 @@ test('independent receipt bytes/hash/link and accounting match the real codec, r
 test('independent generator reproduces the complete retained oracle byte-for-byte',()=>{
  const temporary=mkdtempSync(join(tmpdir(),'orkworks-ui-authority-'));
  try{
-  const output=join(temporary,'vectors.json');execFileSync('python3',[fileURLToPath(new URL('generate-terminal-authority-vectors.py',import.meta.url)),'--output',output]);
+  const output=join(temporary,'vectors.json');execFileSync(pythonCommand,[fileURLToPath(new URL('generate-terminal-authority-vectors.py',import.meta.url)),'--output',output]);
   assert.deepEqual(readFileSync(output),readFileSync(new URL('terminal-authority-vectors.json',import.meta.url)));
  }finally{rmSync(temporary,{recursive:true,force:true});}
 });
@@ -297,7 +298,7 @@ test('independent oracle keeps explicit UTF-8 and LF under simulated Windows tex
    "sys.argv = [script, '--output', output]",
    "runpy.run_path(script, run_name='__main__')"
   ].join('\n');
-  execFileSync('python3',['-c',script,fileURLToPath(new URL('generate-terminal-authority-vectors.py',import.meta.url)),output]);
+  execFileSync(pythonCommand,['-c',script,fileURLToPath(new URL('generate-terminal-authority-vectors.py',import.meta.url)),output]);
   assert.deepEqual(readFileSync(output),readFileSync(new URL('terminal-authority-vectors.json',import.meta.url)));
  }finally{rmSync(temporary,{recursive:true,force:true});}
 });

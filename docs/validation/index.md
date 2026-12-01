@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Claude saved review evidence](claude-saved-review-evidence.md) — Synthetic Windows x64 saved-session scope, completion and subagent attribution checks for #2505.
+
 - [Repository identity platform qualification](repository-identity-platforms.md) — Handle-backed canonical path, directory-object identity, durable publication, retained advisory locking, and `git2` layout evidence for ADR 0080 and #810 Task 1.
 
 - [Initial evaluation publication trace in the fresh pair](initial-evaluation-publication-trace.md) — Exact core key and proof map, with the original accepted result as the first unsupported join.

@@ -1,19 +1,19 @@
 ---
 type: Implementation Plan
 title: Prepare cold session record decoding outside the input fence
-description: Proposes reusing decoded history records only after an authoritative fenced read confirms the exact bytes.
+description: Reuses decoded history records only after an authoritative fenced read confirms the exact bytes.
 tags: [orkworks, terminal, sessions, performance, concurrency]
 status: draft
-workflow_status: proposed
+workflow_status: approved
 ---
 
 # Prepare cold session record decoding outside the input fence
 
 Tracks [#1222](https://github.com/Rambolarsen/orkworks/issues/1222). Reduce the
 time terminal input can wait behind the first large session refresh. Keep
-the existing listing, freshness, and runtime ownership behavior. The proposal
-requires owner approval before runtime implementation because it changes
-where metadata work runs under [ADR 0102](../../adr/0102-terminal-projection-input-fence.md).
+the existing listing, freshness, and runtime ownership behavior. The owner
+approved the measured tradeoff described below. The amendment to
+[ADR 0102](../../adr/0102-terminal-projection-input-fence.md) records the scope.
 
 ## Evidence and choice
 
@@ -35,7 +35,7 @@ Keep any change to that rule out of this proposal.
 
 ## Work and publication boundaries
 
-- [ ] In `SessionProjection::prepare_projection`, capture the weak workspace
+- [x] In `SessionProjection::prepare_projection`, capture the weak workspace
   lease, metadata root, and weak identity of the current store's
   `session_reader()`. Use the directory state to select only a cold
   remembered-session listing. Release the capacity analysis lane before
@@ -43,7 +43,7 @@ Keep any change to that rule out of this proposal.
   busy, a refresh takes the existing path immediately, including after
   switching workspaces. Hold no workspace, session, directory-state,
   capacity, or projection guard across preparation I/O or decode.
-- [ ] Prepare valid single-leaf session JSON entries on leased Unix stores.
+- [x] Prepare valid single-leaf session JSON entries on leased Unix stores.
   Use a read-only directory handle validated against the workspace lease,
   then open the fixed `sessions` child and each leaf relative to its
   directory handle. Reuse the existing descriptor-relative no-follow
@@ -54,7 +54,7 @@ Keep any change to that rule out of this proposal.
   anchored directory. Use the existing fenced read when preparation
   cannot establish safe eligibility. Windows and unleased stores use
   the existing path, pending their own qualification.
-- [ ] Bound one preparation to 800 directory entries examined, 64 KiB per
+- [x] Bound one preparation to 800 directory entries examined, 64 KiB per
   accepted record, and 8 MiB total bytes read, including reads that subsequently
   fail decode or exceed the per-record limit. Enforce the tighter remaining
   bound while reading, including any overflow-detection byte. Skip young
@@ -62,7 +62,7 @@ Keep any change to that rule out of this proposal.
   bytes and the owned decoded value only for successful preparations.
   Oversize, missing, misnamed, changed, unreadable, or malformed candidates
   have no prepared result. Keep preparation local to this refresh.
-- [ ] Keep workspace revalidation, directory discovery and completeness,
+- [x] Keep workspace revalidation, directory discovery and completeness,
   existing stat-cache admission, and live-row reads under their current
   owners. Apply a prepared historical record only for a currently listed
   ID in the still-owned workspace, after an actual authoritative read
@@ -71,8 +71,8 @@ Keep any change to that rule out of this proposal.
   or byte mismatch takes the existing decoder once on current bytes.
   Directory and read errors keep their existing results. A prepared
   entry supplies neither a deletion nor an authoritative row on its own.
-- [ ] Keep the revisioned decoder shared by metadata readers. Split only
-  pure JSON decode and normalization from identity validation and
+- [x] Keep the revisioned decoder shared by metadata readers. Split only
+  pure JSON decode, identity validation, and normalization from
   filesystem-dependent provenance hydration. Discard preparation unless
   the current workspace and metadata root still match and its reader is
   the same Arc. A same-path reopen can reuse the workspace lease and
@@ -122,7 +122,17 @@ Keep any change to that rule out of this proposal.
 | Reversibility | 1 | Previous read and decode path remains available. |
 | Uncertainty | 4 | Added reads and buffering may outweigh lock savings. Same-path replacement and fallback need the barrier tests. |
 
-**Disposition — ready for owner review.** Fresh enumeration and byte
-comparison preserve the existing publication authority. Approve the
-leased Unix scope and preparation limits before the implementation or
-proof changes the runtime.
+**Review disposition.** Fresh enumeration and byte comparison preserve the
+existing publication authority. The owner decision below covers the leased
+Unix scope and preparation limits.
+
+## Owner decision
+
+The leased Unix prototype reduced median cold lock hold from 69 to 38 ms in
+both tested modes. Median total cold refresh rose from 241 to 267 ms for full
+projection and from 69 to 86 ms for status-only projection. Each prepared
+pass added 798 reads and retained 1,093,150 raw candidate bytes plus the
+decoded values. The owner replied “keep going” after review of these
+measurements and the request to accept the tradeoff. Proceed with the scoped
+implementation and verification above. Live typing performance remains
+unmeasured. [Prototype evidence](https://github.com/Rambolarsen/orkworks/issues/1222)

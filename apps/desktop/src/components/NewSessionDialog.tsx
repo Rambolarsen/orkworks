@@ -1,5 +1,5 @@
 import { backendFetch } from "../backendAccess.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
 import type { HarnessConfig, CreateSessionOptions, IntegrationStatusResult } from "../harnessTypes";
 import type { ProviderModelsResponse } from "../providerTypes";
@@ -73,7 +73,13 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
   const [initialPrompt, setInitialPrompt] = useState("");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
-  const [branchCatalog, setBranchCatalog] = useState<WorkspaceGitBranchesResponse | null>(null);
+  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "failed" | "retrying" | null>(null);
+  const retryingBranches = branchLookup === "retrying";
+  const branchCatalog = typeof branchLookup === "object" ? branchLookup : null;
+  const readBranches = useRef<(() => void) | null>(null);
+  const retryBranchButton = useRef<HTMLButtonElement>(null);
+  const locationChoice = useRef<HTMLSelectElement>(null);
+  const restoreBranchFocus = useRef(false);
   const [baseRef, setBaseRef] = useState("");
   const [images, setImages] = useState<DraftImage[]>([]);
   const imagesRef = useRef<DraftImage[]>([]);
@@ -98,6 +104,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const selectedEffort = efforts.some((effort) => effort.id === reasoningEffort) ? reasoningEffort : "";
   const [confirmBusy, setConfirmBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
   const handleCancel = useCallback(() => {
     confirmationGeneration.current += 1;
@@ -118,16 +125,22 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
 
   useEffect(() => {
     let cancelled = false;
+    let pending = false;
     // Always default to Current workspace; never persist worktree mode across opens.
     setWorktreeMode("current");
-    setBranchCatalog(null);
+    setBranchLookup(null);
     setBaseRef("");
-    if (!workspacePath) return () => { cancelled = true; };
-    window.orkworks.getBackendUrl()
-      .then((url) => getWorkspaceGitBranches(url))
-      .then((catalog) => {
+    if (!workspacePath) return;
+
+    async function loadBranches() {
+      if (pending || cancelled) return;
+      pending = true;
+      try {
+        const url = await window.orkworks.getBackendUrl();
+        const catalog = await getWorkspaceGitBranches(url);
         if (cancelled) return;
-        setBranchCatalog(catalog);
+        restoreBranchFocus.current = document.activeElement === retryBranchButton.current;
+        setBranchLookup(catalog);
         setBaseRef(
           catalog.defaultFullRef
             ?? catalog.defaultRef
@@ -135,10 +148,28 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
             ?? catalog.refs[0]?.name
             ?? "",
         );
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
+      } catch {
+        if (!cancelled) setBranchLookup("failed");
+      } finally {
+        pending = false;
+      }
+    }
+
+    readBranches.current = loadBranches;
+    void loadBranches();
+    return () => {
+      cancelled = true;
+      readBranches.current = null;
+    };
   }, [workspacePath]);
+
+  useLayoutEffect(() => {
+    if (!branchCatalog || !restoreBranchFocus.current) return;
+    restoreBranchFocus.current = false;
+    if (document.activeElement !== document.body) return;
+    const target = confirmBusy ? cancelButton.current : locationChoice.current ?? promptRef.current;
+    target?.focus();
+  }, [branchCatalog, confirmBusy]);
 
   async function addImages(files: File[]) {
     if (!files.length || imageBusyRef.current || confirmBusy) return;
@@ -408,6 +439,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                   working in <span className="new-session-choice">
                     <select
                       id="nsd-location"
+                      ref={locationChoice}
                       className="new-session-select"
                       aria-label="Location"
                       value={worktreeMode}
@@ -452,6 +484,27 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
         </header>
 
         <div className="new-session-body">
+          {(branchLookup === "failed" || retryingBranches) && (
+            <div className="new-session-worktree-recovery">
+              <p className="new-session-worktree-hint" role="status">
+                {retryingBranches ? "Checking which branches are available…" : "Couldn’t check which branches are available."}
+                {" You can still start in the current workspace."}
+              </p>
+              <button
+                type="button"
+                ref={retryBranchButton}
+                className="new-session-worktree-retry ui-button ui-button--sm ui-button--secondary"
+                aria-disabled={retryingBranches || confirmBusy}
+                onClick={() => {
+                  if (branchLookup !== "failed" || confirmBusy || !readBranches.current) return;
+                  setBranchLookup("retrying");
+                  readBranches.current();
+                }}
+              >
+                Retry branch lookup
+              </button>
+            </div>
+          )}
           {branchCatalog && !branchCatalog.eligible && branchCatalog.reason === "unborn" && (
             <p className="new-session-worktree-hint" data-worktree-ineligible="unborn">
               Create an initial commit before starting a session in a new worktree.
@@ -488,7 +541,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
           <footer className="new-session-footer">
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">A prompt is optional. Enter to start · Shift+Enter for a new line</span>
             <div className="new-session-actions">
-              <button type="button" className="new-session-cancel" onClick={handleCancel}>Cancel</button>
+              <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
               <button
                 type="button"
                 className="new-session-confirm"

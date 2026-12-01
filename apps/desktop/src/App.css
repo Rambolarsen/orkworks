@@ -2833,6 +2833,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 @media (max-height: 480px) {
   .shell-region--sessions { overflow-y: auto; }
   .shell-region--sessions > .panel-content { min-height: 120px; }
+  /* Keep a usable Actions scrollport when the compact toolbar wraps. */
+  .shell-layout[data-mode="compact"] .shell-main:has(> [data-shell-region="utility"] > .actions-overview) > .shell-toolbar {
+    row-gap: var(--space-1);
+    padding-block: var(--space-1);
+  }
   /* Let the Actions heading scroll away when it would squeeze out its controls. */
   [data-shell-region="utility"]:has(> .actions-overview) { overflow-y: auto; }
   [data-shell-region="utility"] > .actions-overview { flex-shrink: 0; overflow: visible; }
@@ -3864,6 +3869,19 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--state-warn-bg);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.new-session-worktree-recovery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.new-session-worktree-retry[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .new-session-worktree-hint {

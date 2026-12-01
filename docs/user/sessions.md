@@ -29,7 +29,10 @@ sentence. The picker starts at the repository’s default branch when available,
 falling back to the current branch. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
 workspaces omit the location picker. Repositories with no commits show a hint
-to create the first commit.
+to create the first commit. If the branch lookup fails, the composer explains
+why the picker is unavailable. Choose **Retry branch lookup** to reload the
+branches without clearing your draft. You can still start in the current
+workspace while the retry runs.
 
 With **a new worktree** selected, starting the session creates an isolated Git
 worktree under
