@@ -26,13 +26,14 @@ export default function GitDiff({
   const diffRegion = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => parseGitPatch(patch), [patch]);
   const split = useMemo(() => mode === "split" ? splitDiffRows(lines) : [], [lines, mode]);
+  const code = (line: DiffLine) => <code>{tokenizeDiffLine(line.text).map((token, i) =>
+    <span key={i} className={`git-token-${token.kind}`}>{token.text}</span>)}</code>;
   const lineContent = (line: DiffLine) => {
     const marker = changeMarkers[line.kind] ?? contextMarker;
     return <>
       <span className="git-diff-sign" aria-hidden="true">{marker.sign}</span>
       <span className="sr-only">{marker.label}</span>
-      <code>{tokenizeDiffLine(line.text).map((token, i) =>
-        <span key={i} className={`git-token-${token.kind}`}>{token.text}</span>)}</code>
+      {code(line)}
     </>;
   };
   const number = (value: number | null) => <span className="git-diff-number" aria-hidden="true">{value}</span>;
