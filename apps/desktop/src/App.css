@@ -3430,7 +3430,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer .new-session-cancel { border-color: transparent; padding: 9px 12px; }
 .new-session-composer .new-session-cancel:hover { background: var(--surface-active); color: var(--text-primary); }
 .new-session-composer .new-session-confirm { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 14px; font-weight: 500; }
-.new-session-composer :is(select, button):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+.new-session-composer :is(select, button):focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .shell-main[hidden], .shell-composer-region[hidden] { display: none; }
 @media (max-width: 600px) {
   .new-session-composer { padding: 24px 16px; }
