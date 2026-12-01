@@ -847,7 +847,8 @@ fn expect_worktree_mode(
     path: &Path,
     mode: i32,
 ) -> Result<(Option<Oid>, crate::git_changes_eol::Eol), String> {
-    let path = path.to_str().ok_or("Unsupported path.")?;
+    let git_path = git_relative_path(path).ok_or("Unsupported path.")?;
+    let path = git_path.as_str();
     let mode = sets.effective_mode(path, mode);
     let expected = sets
         .old
@@ -2023,6 +2024,8 @@ mod tests {
     fn unchanged_oversized_files_are_not_reported_as_deltas() {
         let d = init();
         std::fs::write(d.path().join("large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-qm", "large baseline"]);
         let a = capture(d.path(), Comparison::Uncommitted, None).unwrap();
