@@ -31,8 +31,8 @@ def run(*cmd, **options):
     return subprocess.run(cmd, check=True, timeout=20, **options)
 
 
-ARCHIVE_URL = ("https://github.com/openai/codex/releases/download/rust-v0.160.0/"
-               "codex-aarch64-apple-darwin.tar.gz")
+ASSET_ID = 604061152
+ARCHIVE_URL = f"https://api.github.com/repos/openai/codex/releases/assets/{ASSET_ID}"
 ARCHIVE_SIZE = 95_893_648
 ARCHIVE_DIGEST = "07c3c7ca376a8f791115342f53138dda37e97cfa29b8125d0652d93784894b5d"
 STOCK_SIZE = 241_555_024
@@ -52,6 +52,7 @@ def stage_asset(folder):
     archive = folder / "source.tar.gz"
     run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--max-time", "18",
+        "--header", "Accept: application/octet-stream",
         "--max-filesize", str(ARCHIVE_SIZE), "--output", archive, ARCHIVE_URL)
     if archive.stat().st_size != ARCHIVE_SIZE:
         raise Denied("archive-shape-or-digest")
