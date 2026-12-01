@@ -36,7 +36,7 @@ pub(crate) enum TerminalColorReplyPalette {
 #[cfg(test)]
 impl TerminalColorReplyPalette {
     // The bounded writer will use these versioned RGB bytes to format replies.
-    fn colors(self, mode: TerminalColorMode) -> [[u8; 3]; 2] {
+    pub(super) fn colors(self, mode: TerminalColorMode) -> [[u8; 3]; 2] {
         match (self, mode) {
             (Self::PhosphorV1, TerminalColorMode::Light) => {
                 [[0x1f, 0x23, 0x28], [0xf7, 0xf8, 0xf9]]
