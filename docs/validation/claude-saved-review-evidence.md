@@ -37,6 +37,21 @@ native invocation to a unique completed child output. The
 [selected-session review spec](../../specs/session-plan-review.md) continues
 to govern product behavior.
 
+## Project directory collision, 2026-12-01
+
+The fixture also checks two distinct real directories named `collision-a`
+and `collision_a`. The pinned SDK maps them to the same project directory
+key. The fixture saves one synthetic session only for the first directory.
+With the exact native session ID and the second directory selected, the
+SDK returned three parent messages, the one child ID, and two child
+messages. The existing unrelated-project control still returned empty
+results. This matched on Windows Server 2022 x64 and macOS arm64 with Node
+22.23.5. [Windows collision fixture run](https://github.com/Rambolarsen/orkworks/actions/runs/46591708639)
+
+Independent proof of the selected worktree remains necessary even when
+the native session ID is exact and the directories share no Git worktree
+relationship.
+
 ## Reproduce the saved reads
 
 Use Node 22, Git and pnpm. In a disposable directory, download the
