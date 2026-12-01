@@ -4,6 +4,8 @@ Captured fixture context for reproducible validation.
 
 ## Sections
 
+- [Claude native plan-review preflight](claude-native-plan-review/index.md) — Synthetic loopback and Windows substitute evidence for #2570.
+
 - [copilot-1.0.90-capture](copilot-1.0.90-capture/index.md) — Validation fixture context for copilot-1.0.90-capture.
 - [copilot-1.0.90-native](copilot-1.0.90-native/index.md) — Validation fixture context for copilot-1.0.90-native.
 
