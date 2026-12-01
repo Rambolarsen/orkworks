@@ -2450,15 +2450,20 @@ if (process.versions.electron) {
             id:"created",revision,state:"ready",checkedAt:Date.now(),
             data:{cwd:"/tmp/test",branch,repoRoot:"/tmp/test",hasOpenablePlan:true,
               planDocuments:{branch,sharedSessions:1,steps:[
-                {kind:"design",title,available:true,pinned:false,selectionId:"d".repeat(64)},
+                {kind:"design",title,available:true,pinned:true,selectionId:"d".repeat(64)},
                 {kind:"implementation",available:false,pinned:false}
               ]}}
+          });
+          window.orkworks.useLatestPlanDocument = () => new Promise((_resolve, reject) => {
+            fixture.rejectLatest = reject;
           });
           fixture.workspaceFrame({type:"session-enrichment-delta",base:1,sequence:2,
             changed:[fixture.branchEnrichment("r1","feature","Previous design")]})`);
           await waitFor('document.querySelector(".branch-documents > summary")');
           await evaluate('document.querySelector(".branch-documents > summary").click()');
           await waitFor('document.querySelector(".branch-documents")?.open');
+          await evaluate('document.querySelector(".branch-document-latest").click()');
+          await waitFor('fixture.rejectLatest && document.querySelector(".branch-document-latest").disabled');
           await evaluate(`fixture.workspaceFrame({type:"session-status-delta",base:2,sequence:3,removed:[],
             changed:fixture.sessionList.filter(row=>row.id==="created").map(({cwd,branch,repoRoot,hasOpenablePlan,...row})=>({
               ...row,enrichmentRevision:"r2"
@@ -2471,6 +2476,11 @@ if (process.versions.electron) {
             changed:[fixture.branchEnrichment("r2","next-work","Current design")]})`);
           await waitFor('document.querySelector("[data-document-kind=design]")?.textContent.includes("Current design")');
           assert.equal(await evaluate('document.querySelector("[data-document-kind=design]").checkVisibility()'), true, 'current documents appear without reopening the disclosure');
+          const latestDisabled = await evaluate('document.querySelector(".branch-document-latest").disabled');
+          await evaluate(`fixture.rejectLatest(new Error("Previous branch changed"));
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+          assert.equal(await evaluate('!!document.querySelector(".branch-documents [role=alert]")'), false, 'the previous branch error stays out of the current disclosure');
+          assert.equal(latestDisabled, false, 'the previous branch action leaves the current controls enabled');
         }
         await evaluate('fixture.releaseSessions()');
         assert.deepEqual(await evaluate('fixture.errors'), []);
