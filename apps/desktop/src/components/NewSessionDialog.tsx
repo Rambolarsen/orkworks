@@ -97,7 +97,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const [imageTools, setImageTools] = useState<string[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [modelCatalog, setModelCatalog] = useState<(ProviderModelsResponse & { harnessId: string }) | null>(null);
-  const models = modelCatalog?.harnessId === draft.harnessId ? modelCatalog.models : [];
+  const selectedCatalog = modelCatalog?.harnessId === draft.harnessId ? modelCatalog : null;
+  const models = selectedCatalog?.models ?? [];
+  const modelLookupPending = draft.harnessId && draft.harnessId !== "generic-shell" && !selectedCatalog;
   const [moreModels, setMoreModels] = useState(false);
   const visibleModels = draft.harnessId === "claude-code" && !moreModels
     ? models.filter(model => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
@@ -107,8 +109,8 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const selectedModel = models.includes(draft.model) ? draft.model : "";
   const customModelInput = useRef<HTMLInputElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState("");
-  const efforts = draft.harnessId === "codex" && modelCatalog?.harnessId === draft.harnessId
-    ? modelCatalog.modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? [] : [];
+  const efforts = draft.harnessId === "codex"
+    ? selectedCatalog?.modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? [] : [];
   const selectedEffort = efforts.some((effort) => effort.id === reasoningEffort) ? reasoningEffort : "";
   const modelPunctuation = !modelChoice.custom && efforts.length === 0
     ? branchCatalog?.eligible ? "," : "."
@@ -437,7 +439,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                     {visibleModels.length < models.length && <option value={MORE_MODELS_VALUE}>More options…</option>}
                     {models.length > 0 && <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>}
                   </select>
-                  <ChevronDown size={16} aria-hidden="true" />
+                  {models.length > 0 && <ChevronDown size={16} aria-hidden="true" />}
                 </span>{modelPunctuation}
               </span>{modelChoice.custom && <>{" "}<input
               ref={customModelInput}
@@ -506,6 +508,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
               </>
             )}
             {modelPunctuation !== "." && (!branchCatalog?.eligible || worktreeMode !== "new") && "."}
+          </p>
+          <p id="nsd-model-status" className="new-session-model-status" role="status">
+            {modelLookupPending ? "Checking available models…" : ""}
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>

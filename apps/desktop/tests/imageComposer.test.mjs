@@ -44,20 +44,35 @@ if (process.versions.electron) {
       await wait('!!document.querySelector("#nsd-effort")');
       assert.equal(await evaluate('document.querySelector("#nsd-effort").value'),'');
       await evaluate('fixture.choose("#nsd-harness","other")');
-      await wait('document.querySelector("#nsd-model").options.length===1');
+      await wait('fixture.finishOther && document.querySelector("#nsd-model-status")?.textContent.includes("Checking available models")');
+      assert.deepEqual(await evaluate(`(() => {
+        const model = document.querySelector("#nsd-model");
+        return [model.selectedOptions[0].textContent, model.disabled, !!model.parentElement.querySelector("svg"),
+          document.querySelector("#nsd-model-status").getAttribute("role")];
+      })()`), ['my default model', true, false, 'status']);
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().model'),undefined,'Pending discovery must not submit a stale default');
       await evaluate('fixture.choose("#nsd-harness","codex");fixture.finishOther({models:["other-only"]})');
       await wait('document.querySelector("#nsd-model").options.length===4');
       assert.deepEqual(await evaluate('Array.from(document.querySelector("#nsd-model").options, option=>option.value)'),['','codex-fast','codex-review','__custom__']);
+      assert.equal(await evaluate('document.querySelector("#nsd-model-status").textContent'),'');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-model + svg")'),true);
+      await evaluate('fixture.finishOther=undefined;fixture.choose("#nsd-harness","other")');
+      await wait('fixture.finishOther && document.querySelector("#nsd-model-status").textContent.includes("Checking available models")');
+      await evaluate('fixture.finishOther({models:[]})');
+      await wait('document.querySelector("#nsd-model-status").textContent===""');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-model + svg")'),false);
+      await evaluate('fixture.choose("#nsd-harness","codex")');
+      await wait('document.querySelector("#nsd-model").options.length===4');
       await evaluate('fixture.failModels=true;fixture.choose("#nsd-harness","other")');
-      await wait('document.querySelector("#nsd-model").options.length===1');
+      await wait('document.querySelector("#nsd-model").options.length===1 && document.querySelector("#nsd-model-status").textContent===""');
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().model'),undefined,'Failed discovery must use tool default');
       await evaluate('fixture.choose("#nsd-harness","generic-shell")');
       await wait('document.querySelector("#nsd-model").options.length===1');
+      assert.equal(await evaluate('document.querySelector("#nsd-model-status").textContent'),'');
       await evaluate('fixture.choose("#nsd-harness","codex")');
       await wait('document.querySelector("#nsd-model").options.length===4');
       // Claude starts with family aliases; advanced choices never change the model just by expanding.

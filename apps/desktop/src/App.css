@@ -3391,6 +3391,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer-card { width: 100%; min-width: 0; max-width: 760px; margin: auto; }
 .new-session-composer .new-session-header { padding: 0 0 28px; border: 0; }
 .new-session-introduction { margin: 0 0 16px; color: var(--text-secondary); font-size: clamp(18px, 2vw, 24px); line-height: 1.9; }
+.new-session-model-status { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.new-session-model-status:not(:empty) { margin-bottom: var(--space-3); }
 .new-session-phrase { display: inline-block; max-width: 100%; }
 .new-session-choice { position: relative; display: inline-flex; min-width: 0; max-width: 100%; vertical-align: baseline; }
 .new-session-choice > svg { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--accent-strong); }
@@ -3403,6 +3405,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-select--truncate { text-overflow: ellipsis; }
 .new-session-composer .new-session-select:hover:not(:disabled) { border-color: var(--accent-strong); }
 .new-session-composer .new-session-select:disabled { cursor: default; color: var(--text-secondary); }
+.new-session-composer #nsd-model:only-child { padding-inline-end: 10px; }
 .new-session-composer .new-session-custom-model { flex: none; padding-right: 10px; min-width: 12ch; cursor: text; }
 .new-session-composer .new-session-custom-model:focus { outline: none; border-color: var(--accent-strong); }
 .new-session-composer .new-session-select option { background: var(--surface-1); color: var(--text-primary); font-size: var(--text-md); }
