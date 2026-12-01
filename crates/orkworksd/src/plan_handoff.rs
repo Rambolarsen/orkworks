@@ -271,11 +271,15 @@ fn is_supported_printed_plan_path(path: &str) -> bool {
 /// hook-reported `planPath` (ADR 0037/0038) and to user-approved
 /// terminal-link selections.
 pub(crate) fn printed_plan_path(output: &str) -> Option<String> {
+    const MARKDOWN_SUFFIX: &str = ".md";
+
     output.lines().find_map(|line| {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.is_empty() {
+        // Trimming a token preserves a slice of the original line, so a
+        // matching suffix must occur in the line before tokenization.
+        if !line.contains(MARKDOWN_SUFFIX) {
             return None;
         }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
         // Pre-compute the token positions of write-signal verbs on this
         // line so the proximity / adjacency gates can scan the line once
         // and rank paths against authorship-shaped verbs, catching prose
@@ -303,7 +307,7 @@ pub(crate) fn printed_plan_path(output: &str) -> Option<String> {
                 return None;
             }
             if !is_supported_printed_plan_path(path)
-                || !path.ends_with(".md")
+                || !path.ends_with(MARKDOWN_SUFFIX)
                 || path.chars().any(char::is_control)
             {
                 return None;
@@ -859,6 +863,22 @@ mod tests {
                 "Spec written and committed: docs/superpowers/specs/2026-08-03-recorded-terminal-size-cue-design.md."
             ),
             Some("docs/superpowers/specs/2026-08-03-recorded-terminal-size-cue-design.md".into())
+        );
+    }
+
+    #[test]
+    fn finds_a_printed_plan_after_unrelated_terminal_lines() {
+        let output = concat!(
+            "Saved terminal.log\r\n",
+            "Wrote specs/uppercase.MD\r\n",
+            "Read specs/old.md\r\n",
+            "Plan written to `specs/current.md`.\r\n",
+            "Created specs/later.md",
+        );
+
+        assert_eq!(
+            printed_plan_path(output).as_deref(),
+            Some("specs/current.md")
         );
     }
 
