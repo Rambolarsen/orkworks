@@ -846,3 +846,88 @@ This evidence applies to the exact artifact and probe context in this
 run. Independent functional isolation, selected-model capability,
 SessionStart context, and the five consecutive native Stage 3
 capture/status passes remain open.
+
+## Proposed native startup isolation check
+
+Use the same [qualified Codex 0.160.0 artifact](#hosted-in-limit-stock-probe-result)
+and protected installation to check one behavioral question. With a live
+local app server available, does an interactive launch with
+`--no-daemon` reach sign-in without contacting that server?
+
+In the pinned upstream source, `--no-daemon` excludes daemon reuse.
+Ordinary startup probes the default socket and can fall back to embedded
+mode. A successful control therefore needs a completed backend request.
+[Daemon exclusion](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/daemon_startup.rs#L25-L52),
+[default socket probe](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/startup_orchestration.rs#L302-L315),
+[embedded fallback](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/lib.rs#L551-L607).
+
+The TUI can render an early welcome banner before the backend completes
+startup. It reads the backend account without requesting token refresh
+before rendering the login choices.
+[Onboarding order](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/lib.rs#L1259-L1316),
+[account read](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/tui/src/app_server_session.rs#L720-L739).
+
+1. Use one separately approved, first-attempt hosted macOS 15 arm64 job
+   with an eight-minute cap. Reuse the Standard account and private home
+   checks, the 256 MiB bound, the exact protected descriptor and digest,
+   and the signing and notarization requirements. Start the worker
+   with a fresh, short `CODEX_HOME` and empty workspace. Use an identical
+   clean environment, terminal setup, and fixture config across both TUI
+   launches. Disable daemon auto-start and startup update checks in both,
+   and use file-based credential storage with an empty credential store.
+   Exclude explicit remotes, profiles, and executor overrides. Stop at
+   sign-in before providing credentials, creating a thread, or sending a
+   model request.
+2. Start one foreground `app-server --listen unix://<fixture-backend>`
+   using the same pinned executable under the Standard UID. Place the
+   fixture's bounded relay at the
+   [default rendezvous](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/app-server-transport/src/transport/mod.rs#L49-L71),
+   `$CODEX_HOME/app-server-control/app-server-control.sock`. The backend
+   uses a separate, fixture-owned rendezvous. The
+   [physical socket root](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/uds/src/daemon_directory.rs#L10-L36)
+   is `/private/tmp/codex-daemon-<uid>` on the hosted Mac. Require it to
+   be absent before startup. Bind the observed socket and its lock to the
+   [pinned path derivation](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/app-server-transport/src/transport/unix_socket.rs#L282-L302).
+   Reject foreign paths, unexpected files, or loss of socket identity.
+3. Launch the pinned executable once in a PTY with no arguments. Count
+   every connection to the default endpoint, including discovery. Require
+   the relay to forward a successful `initialize` exchange and a matched
+   successful `account/read` request and response on the same TUI session
+   connection. The response must indicate no account and
+   `requiresOpenaiAuth=true`. Require the TUI to render the post-account
+   login choices. A failed connection, fallback, or compatibility-only
+   session gives an inconclusive control. Count accepts independently of
+   the parser. The initial discovery connection may close before
+   upgrading. Inspect bounded WebSocket exchanges over Unix and
+   correlate JSON-RPC IDs on the same connection. Cap the relay at 16
+   connections and 256 KiB per direction per connection.
+4. Keep the same server, socket, and relay alive. Launch the same executable
+   once with the sole argument `--no-daemon`. Require the same post-account
+   login choices and zero accepts at the default rendezvous from before
+   spawn until confirmed process exit and queue drain. Bracket this
+   interval with successful local health checks through the relay.
+   Complete health traffic outside both measured intervals. Treat
+   recorder loss, restart, overflow, or unconfirmed drain as inconclusive.
+5. Allow ten seconds for backend readiness and three seconds per health
+   check. Bound each TUI startup to 20 seconds and 512 KiB of PTY bytes,
+   and each shutdown to five seconds. After the login choices render in
+   each PTY, send only the pinned onboarding quit key `q` and require a
+   clean exit. Stop the owned foreground listener with its supported
+   SIGTERM shutdown. Recheck the protected path and descriptor around
+   each launch. Require exact-child reaping and group disappearance.
+   Verify both
+   socket paths, the physical socket and lock, and fixture scratch are
+   removed before the manager deletes the identity-checked account once.
+   Check UID, type, and identity before unlinking the known socket or
+   lock. Remove the per-UID directory only if it was created during this
+   run, is still owned by the worker, and is empty.
+   Reuse the fresh post-exit removal verifier. Retain the fixture when
+   ownership or settlement is uncertain. Persist classified receipts only
+   and retire the workflow after the single attempt.
+
+Before native execution, test the observer with a valid control and
+isolated pair, a discovery-only connection, a welcome banner before
+account read, a wrong response ID, a failed backend, a late accept, and
+recorder loss. Each incomplete case must deny proof. A pass qualifies startup routing for the observed
+binary and account context. Selected-model capability, SessionStart,
+and the five Stage 3 capture and status passes require separate evidence.

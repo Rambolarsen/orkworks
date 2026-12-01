@@ -40,7 +40,17 @@ post-exit account removal. The
 [hosted stock probe](../specs/2026-11-30-review-codex-protected-executable-design.md#hosted-in-limit-stock-probe-result)
 also confirmed the bounded version and help observations for the in-limit
 0.160.0 artifact under a Standard worker. Native Stage 4A capture and
-status joins remain open.
+status joins remain open. The [proposed native startup isolation check](../specs/2026-11-30-review-codex-protected-executable-design.md#proposed-native-startup-isolation-check)
+uses a live fixture-owned local server as its control and stops at the
+post-account sign-in screen. It awaits scoped approval before fixture
+implementation.
+
+The isolation fixture depends on the pinned stock transport and native
+PTY (3). Its blast radius is isolated (1) and its state is fixture-local
+(2) under the Standard account. Reversibility is bounded (2) by removing
+only owned processes and paths. The remaining uncertainty is native
+startup timing and observation (4). The control, receipt, and cleanup
+criteria make missing evidence fail closed.
 
 Keep this operation private to the Rust sidecar and callable only by controlled
 qualification fixtures in this slice. Production routes, UI, startup, manual
