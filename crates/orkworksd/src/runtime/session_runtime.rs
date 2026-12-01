@@ -9555,8 +9555,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         );
     }
 
-    fn exit_fixture_command(cwd: &std::path::Path, code: u8) -> harness::CommandSpec {
-        let exit = format!("exit {code}");
+    fn terminal_fixture_command(cwd: &std::path::Path, script: &str) -> harness::CommandSpec {
         #[cfg(windows)]
         let (program, args) = {
             let root = std::env::var_os("SystemRoot").expect("Windows system root");
@@ -9565,11 +9564,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 cmd.to_str()
                     .expect("Windows command interpreter path")
                     .to_owned(),
-                vec!["/D".into(), "/C".into(), exit],
+                vec!["/D".into(), "/C".into(), script.into()],
             )
         };
         #[cfg(not(windows))]
-        let (program, args) = ("/bin/sh".to_owned(), vec!["-c".into(), exit]);
+        let (program, args) = ("/bin/sh".to_owned(), vec!["-c".into(), script.into()]);
         harness::CommandSpec {
             program,
             args,
@@ -9596,7 +9595,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
 
-        let command = exit_fixture_command(dir.path(), 0);
+        let command = terminal_fixture_command(dir.path(), "exit 0");
 
         {
             let mut sessions = state.sessions.lock().unwrap();
@@ -9652,6 +9651,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[tokio::test]
     async fn session_exit_persists_and_replays_unterminated_output_suffix() {
+        use crate::metadata::TerminalOutputRecord;
+
         let dir = tempfile::tempdir().unwrap();
         let session_id = "runtime-exit-persists-suffix";
         let state = test_state_with_runtime_session(session_id);
@@ -9676,11 +9677,18 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
-        let command = harness::CommandSpec {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "printf 'one\\ntwo\\nthree'".into()],
-            cwd: dir.path().display().to_string(),
+        #[cfg(windows)]
+        let script = {
+            std::fs::write(
+                dir.path().join("replay-fixture.txt"),
+                b"one\r\ntwo\r\nthree",
+            )
+            .expect("write replay fixture");
+            "type replay-fixture.txt"
         };
+        #[cfg(not(windows))]
+        let script = "printf 'one\\ntwo\\nthree'";
+        let command = terminal_fixture_command(dir.path(), script);
 
         {
             let mut sessions = state.sessions.lock().unwrap();
@@ -9688,7 +9696,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        tokio::spawn(start_session_runtime(
+        let runtime_task = tokio::spawn(start_session_runtime(
             state,
             session_id.to_string(),
             command,
@@ -9704,22 +9712,46 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             },
         ));
 
-        tokio::time::timeout(Duration::from_secs(3), async {
+        let captured = tokio::time::timeout(Duration::from_secs(3), async {
+            runtime_task
+                .await
+                .expect("runtime startup task should finish")
+                .expect("replay fixture should start");
+            let mut captured = Vec::new();
             loop {
-                match events.recv().await {
-                    Ok(RuntimeEvent::Ended { .. }) => break,
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(error) => panic!("unexpected runtime event error: {error}"),
+                match events.recv().await.expect("complete replay fixture events") {
+                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
+                    RuntimeEvent::Ended { status } => {
+                        assert_eq!(status, "ended");
+                        break captured;
+                    }
+                    event @ RuntimeEvent::Error { .. } => {
+                        panic!("replay fixture failed: {event:?}")
+                    }
+                    _ => {}
                 }
             }
         })
         .await
         .expect("ended event should be emitted for the completed command");
 
+        // ConPTY can add terminal control sequences to the child output.
+        let captured = String::from_utf8(captured).expect("UTF-8 replay fixture output");
+        let suffix = captured.rsplit('\n').next().unwrap();
+        assert!(
+            suffix.contains("three"),
+            "missing unterminated suffix in {captured:?}"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(suffix, "three");
+
         let replay = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let replay = replay_store.read_terminal_output(session_id, 10);
-                if replay.iter().any(|record| record.text() == "three") {
+                if replay
+                    .last()
+                    .is_some_and(|record| record.text().contains("three"))
+                {
                     break replay;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -9728,9 +9760,17 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .await
         .expect("persisted replay should contain the final unterminated suffix");
 
-        assert!(replay
+        assert_eq!(replay.last(), Some(&TerminalOutputRecord::raw(suffix, "")));
+        let persisted: String = replay
             .iter()
-            .any(|record| { record == &crate::metadata::TerminalOutputRecord::raw("three", "") }));
+            .flat_map(|record| match record {
+                TerminalOutputRecord::Raw { text, delimiter } => {
+                    [text.as_str(), delimiter.as_str()]
+                }
+                TerminalOutputRecord::Legacy(_) => panic!("expected raw replay record"),
+            })
+            .collect();
+        assert_eq!(persisted, captured);
     }
 
     #[tokio::test]
@@ -9767,7 +9807,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         start_session_runtime(
             state.clone(),
             id.into(),
-            exit_fixture_command(dir.path(), 7),
+            terminal_fixture_command(dir.path(), "exit 7"),
             None,
             control_rx,
             output_tx,
