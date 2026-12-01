@@ -2051,6 +2051,8 @@ if (process.versions.electron) {
         await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Check recommendation backlog").click()');
         await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Review stale recommendation"');
         await waitFor('document.querySelector(".recommendation-analysis-status")?.textContent.includes("Audit proposed")');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-origin")?.textContent'), 'Cleanup');
+        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]")?.textContent'), 'Cleanup');
         const action = scenario.includes('-dismiss') ? '.recommendation-dismiss' : '.recommendation-fix';
         await evaluate('document.querySelector('+javascriptLiteral(action)+').click()');
         await waitFor('typeof fixture.finishRecommendationAction==="function"');
@@ -2073,6 +2075,8 @@ if (process.versions.electron) {
       } else if (scenario === 'recommendations-inbox') {
         await evaluate('fixture.command("recommendations",true)');
         await waitFor('document.querySelector(".readiness-overview-score strong")?.textContent === "50"');
+        const originButtons = await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].map(button => [button.textContent, button.getAttribute("aria-pressed")])');
+        assert.deepEqual(originButtons, [['All', 'true'], ['Analysis', 'false'], ['Observations', 'false'], ['Cleanup', 'false']]);
         assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'opening Recommendations does not run inference');
         assert.equal(await evaluate('!!document.querySelector(".readiness-failure details:not([open])")'), true, 'previous failure detail starts collapsed');
         assert.equal(await evaluate('document.querySelector(".readiness-failure time").dateTime'), '2026-11-02T10:01:00Z');

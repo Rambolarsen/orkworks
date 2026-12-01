@@ -57,6 +57,13 @@ interface RecommendationsPanelProps {
   onOpenSettings?: () => void;
 }
 
+const originLabels: Record<PanelOriginFilter, string> = {
+  all: "All",
+  analysis: "Analysis",
+  observations: "Observations",
+  cleanup: "Cleanup",
+};
+
 function isActiveBrainRecommendation(recommendation: WorkflowRecommendation): boolean {
   return recommendationOrigin(recommendation.dedupeKey) === "analysis"
     && recommendation.type === "improve_workflow"
@@ -144,7 +151,7 @@ function RecommendationCard({
           {!isCleanup && <span className="recommendation-target">{formatTargetSurface(improvement.targetSurface)}</span>}
           {origin && (
             <span className={`recommendation-origin recommendation-origin--${origin}`}>
-              {origin === "analysis" ? "Analysis" : origin === "cleanup" ? "Cleanup" : "Observations"}
+              {originLabels[origin]}
             </span>
           )}
         </div>
@@ -742,7 +749,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <div className="recommendation-origin-filter" role="group" aria-label="Filter by origin">
           {(["all", "analysis", "observations", "cleanup"] as const).map((value) => (
             <button key={value} type="button" className={`recommendation-origin-filter-option${originFilter === value ? " recommendation-origin-filter-option--active" : ""}`} aria-pressed={originFilter === value} onClick={() => setOriginFilter(value)}>
-              {value === "all" ? "All" : value === "analysis" ? "Analysis" : value === "cleanup" ? "Cleanup" : "Observations"}
+              {originLabels[value]}
             </button>
           ))}
         </div>
