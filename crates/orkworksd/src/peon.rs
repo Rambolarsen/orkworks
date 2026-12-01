@@ -940,11 +940,9 @@ fn safe_ansi_drop_offset(input: &str, requested_drop: usize) -> usize {
                 None => return offset,
             }
         } else {
-            offset += input[offset..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(1);
+            // ESC is ASCII and cannot occur inside a multibyte code point.
+            // The caller has already aligned requested_drop to a character boundary.
+            offset += 1;
         }
     }
     requested_drop
@@ -2376,6 +2374,21 @@ mod tests {
         let mut retained = format!("old{banner}");
         truncate_usage_scan_buffer(&mut retained, banner.len() - 1);
         assert_eq!(retained, "usage limit reached");
+    }
+
+    #[test]
+    fn truncate_usage_scan_buffer_keeps_a_split_escape_after_unicode() {
+        let mut retained = "é🧪\x1b[".to_string();
+        truncate_usage_scan_buffer(&mut retained, 1);
+        assert_eq!(retained, "\x1b[");
+
+        let banner = "■usage limit reached";
+        retained.push('H');
+        retained.push_str(banner);
+        truncate_usage_scan_buffer(&mut retained, banner.len() + 1);
+
+        assert_eq!(retained, banner);
+        assert!(detect_usage_limit_raw(&["usage limit reached"], &retained));
     }
 
     #[test]
