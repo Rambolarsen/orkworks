@@ -479,6 +479,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                       ref={locationChoice}
                       className="new-session-select"
                       aria-label="Location"
+                      title={worktreeMode === "current" ? workspacePath || undefined : undefined}
                       value={worktreeMode}
                       disabled={confirmBusy}
                       onChange={(event) => setWorktreeMode(event.target.value === "new" ? "new" : "current")}

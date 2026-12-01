@@ -30,8 +30,10 @@ if (process.versions.electron) {
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
       const eligibleBranches = await evaluate("fixture.branchResponse");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
+      const location = 'document.querySelector("#nsd-location")';
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
+      assert.equal(await evaluate(location + '.title'), "/tmp/wt-workspace");
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       const startButton = 'document.querySelector(".new-session-confirm")';
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
@@ -46,9 +48,11 @@ if (process.versions.electron) {
 
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.equal(await evaluate(location + '.getAttribute("title")'), null);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
       await evaluate('fixture.choose("#nsd-location", "current")');
       await wait(startButton + '.textContent.trim() === "Start session"');
+      assert.equal(await evaluate(location + '.title'), "/tmp/wt-workspace");
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait(startButton + '.textContent.trim() === "Start in new worktree"');
       assert.equal(await evaluate('document.querySelector(".new-session-introduction #nsd-base-ref")?.getBoundingClientRect().height'), await evaluate('document.querySelector("#nsd-location").getBoundingClientRect().height'));
@@ -160,7 +164,6 @@ if (process.versions.electron) {
       assert.equal(await evaluate('Object.hasOwn(fixture.submitted[1], "worktreeMode")'), false);
 
       await evaluate(`fixture.setBranchResponse(${JSON.stringify(eligibleBranches)}); fixture.finishBranchResponse(200)`);
-      const location = 'document.querySelector("#nsd-location")';
       await wait(location);
       assert.equal(await evaluate(location + '.value'), "current", "retry keeps the current workspace selected");
       assert.equal(await evaluate(location + ' === document.activeElement'), true);
