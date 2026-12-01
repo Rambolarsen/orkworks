@@ -221,16 +221,23 @@ decision must cover the provisioning run and the measured guest boot.
 [Windows Setup search order](https://learn.microsoft.com/windows-hardware/manufacture/desktop/windows-setup-automation-overview#implicit-answer-file-search-order)
 · [QEMU reboot behavior](https://www.qemu.org/docs/master/system/invocation.html)
 
-Use English x64 Windows Server 2022 evaluation ISO as the provisioning
-candidate. On 2026-12-01 the [Microsoft download page](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022)
-resolved its ISO to `SERVER_EVAL_x64FRE_en-us.iso` at 5,044,094,976 bytes.
-The response identifies the candidate. The exact payload hash and image
-edition/build still need to be recorded from the staged media before
-either profile runs. Inspect the image catalog before selecting the
-edition. Keep any Setup-only credentials disposable and confined to
-scratch media and guest disk. A qualification startup task in the base
-image would read a fixed probe and its per-boot challenge from a fresh
-probe ISO.
+Pin the English x64 Windows Server 2022 evaluation ISO. A complete
+download from the [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022)
+on 2026-12-01 resolved to [SERVER_EVAL_x64FRE_en-us.iso](https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso).
+The downloaded file measured 5,044,094,976 bytes with SHA-256
+`3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325`.
+Require both the size and the digest on the staged copy before provisioning.
+
+Read-only inspection found an EFI El Torito boot entry, an x64 EFI boot
+file, and four en-US x64 images in `sources/install.wim`, all at
+`10.0.20348.587`. Select image index `1` (`ServerStandardEval`, Server
+Core) for the first guest-only packet to reduce the storage footprint.
+The catalog records the source build and boot entries. The measured boot
+must still verify the actual Windows build against the probe receipt.
+
+Keep any Setup-only credentials disposable and confined to scratch media
+and guest disk. A qualification startup task in the base image would read
+a fixed probe and its per-boot challenge from a fresh probe ISO.
 
 ### Runner and boot evidence
 
@@ -273,10 +280,10 @@ boot observations, and the teardown result. The qualification allowance
 would be one boot, ten minutes through the receipt, and 60 seconds for
 teardown, with no reruns.
 
-**Disposition — Investigate.** The ISO metadata and KVM precedent are
-available. The exact provisioning profile, payload digest, installed
-image, independently reviewed device inventory, and measured host
-capacity are still pending. Dependencies **4** and uncertainty **4**
+**Disposition — Investigate.** The ISO bytes and source image are pinned,
+and the KVM precedent is available. The exact provisioning profile,
+installed image, independently reviewed device inventory, and measured
+host capacity are still pending. Dependencies **4** and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
 private scratch with a bounded process owner. Review the separate offline
