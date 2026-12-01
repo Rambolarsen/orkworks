@@ -581,11 +581,13 @@ bypass the periodic wait; output events never postpone the start clock.
 
 Metadata watches trigger status capture; changed location/plan inputs invalidate
 enrichment. A successful selection write notifies recommendation subscribers.
-Successful generic attention reports with no directory or plan field notify status
-and recommendation subscribers. Requests rejected by the attention handler before
-application work add no invalidation. Requests with unknown effects still
-invalidate conservatively. Thirty-second reconciliation and watcher rearming
-recover missed metadata events.
+Successful attention reports notify status and recommendation subscribers.
+Changed reported directories or session plan references fence in-flight
+projection work and recheck the affected row keys. Other rows retain their
+enrichment revisions. Requests rejected before a known write attempt add no
+invalidation. Unknown or potentially partial effects still invalidate
+conservatively. Thirty-second reconciliation and watcher rearming recover
+missed metadata events.
 Pending/stale/unavailable enrichment is explicit and never authorizes an action;
 selected document reads/actions and full REST queries retain their fresh checks.
 Slow consumers reconnect; incomplete status queries never imply removal. Stream

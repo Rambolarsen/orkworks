@@ -2324,6 +2324,7 @@ impl MetadataStore {
     /// authoritative source are turn boundaries that must apply immediately (e.g.
     /// `working` -> `waiting_for_input` as soon as the model finishes), not gated
     /// behind a staleness window.
+    #[cfg(test)]
     pub fn merge_agent_attention_signal_with_plan(
         &self,
         id: &str,
@@ -2335,6 +2336,31 @@ impl MetadataStore {
         confidence: f64,
         activate_work_hook: bool,
     ) -> AttentionMergeResult {
+        self.merge_agent_attention_with_plan_effect(
+            id,
+            status,
+            message,
+            plan_path,
+            timestamp,
+            source,
+            confidence,
+            activate_work_hook,
+        )
+        .0
+    }
+
+    /// Return whether the accepted merge changed the stored plan reference.
+    pub(crate) fn merge_agent_attention_with_plan_effect(
+        &self,
+        id: &str,
+        status: &str,
+        message: Option<&str>,
+        plan_path: &PlanPathUpdate,
+        timestamp: &str,
+        source: &str,
+        confidence: f64,
+        activate_work_hook: bool,
+    ) -> (AttentionMergeResult, bool) {
         use session_transactions::{SessionTransactionError, WriteScope};
         let event_type = match plan_path {
             PlanPathUpdate::Clear => "session.plan_path_cleared",
@@ -2347,6 +2373,7 @@ impl MetadataStore {
         let opencode_hook = source == "opencode_hook" || antigravity_hook;
         let source = if opencode_hook { "agent" } else { source };
         let mut checkpoint_written = false;
+        let mut plan_changed = false;
         let result = self.mutate_session_decided_before_replace(
             id,
             |meta| {
@@ -2404,13 +2431,17 @@ impl MetadataStore {
                         .is_some_and(|reference| reference.source == PlanSource::UserSelected);
                 match plan_path {
                     PlanPathUpdate::Unchanged => {}
-                    PlanPathUpdate::Clear if !preserve_user_selection => meta.plan_path = None,
+                    PlanPathUpdate::Clear if !preserve_user_selection => {
+                        plan_changed = meta.plan_path.take().is_some();
+                    }
                     PlanPathUpdate::Set(path) if !preserve_user_selection => {
-                        meta.plan_path = Some(PlanReference {
+                        let reference = Some(PlanReference {
                             worktree_root: None,
                             relative_path: path.clone(),
                             source: PlanSource::HookReported,
                         });
+                        plan_changed = meta.plan_path != reference;
+                        meta.plan_path = reference;
                     }
                     PlanPathUpdate::Clear | PlanPathUpdate::Set(_) => {}
                 }
@@ -2469,15 +2500,15 @@ impl MetadataStore {
         );
         let meta = match result {
             Ok(Some(record)) => record.metadata,
-            Ok(None) => return AttentionMergeResult::Ignored,
+            Ok(None) => return (AttentionMergeResult::Ignored, false),
             Err(SessionTransactionError::Io(error))
                 if error.kind() == std::io::ErrorKind::NotFound =>
             {
-                return AttentionMergeResult::NotFound
+                return (AttentionMergeResult::NotFound, false)
             }
             Err(error) => {
                 warn!("failed to persist attention signal for {id}: {error}");
-                return AttentionMergeResult::PersistFailed;
+                return (AttentionMergeResult::PersistFailed, false);
             }
         };
 
@@ -2497,7 +2528,7 @@ impl MetadataStore {
             );
         }
 
-        AttentionMergeResult::Accepted
+        (AttentionMergeResult::Accepted, plan_changed)
     }
 
     /// Applies the initial Claude/Copilot prompt wait without changing

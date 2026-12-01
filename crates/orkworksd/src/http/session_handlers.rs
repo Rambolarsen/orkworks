@@ -8,12 +8,12 @@ use crate::session_projection::enrich_sessions_with_git_context as project_git_c
 use crate::session_projection::SessionProjection;
 #[cfg(test)]
 use crate::session_types::{PeonDiagnostics, SessionInfo};
-use crate::workspace_runtime::WorkspaceIdentity;
 #[cfg(test)]
 use crate::workspace_runtime::{orkworks_global_dir, WorkspaceLease};
 #[cfg(test)]
 use crate::{git, peon, SessionHandle, WorkspaceState};
 use crate::{harness, metadata, AppState};
+use crate::{workspace_runtime::WorkspaceIdentity, workspace_updates::MutationImpact};
 use axum::{
     extract::{Path, State},
     http::HeaderMap,
@@ -505,7 +505,7 @@ pub(crate) async fn report_attention_with_headers(
     headers: HeaderMap,
     Json(req): Json<AttentionReportRequest>,
 ) -> axum::response::Response {
-    SessionApplication::new(state)
+    match SessionApplication::new(state)
         .report_attention(
             &id,
             crate::session_application::AttentionSignal {
@@ -521,8 +521,27 @@ pub(crate) async fn report_attention_with_headers(
             },
         )
         .await
-        .map(|_| axum::http::StatusCode::OK.into_response())
-        .unwrap_or_else(application_error_response)
+    {
+        Ok(()) => MutationImpact::Status.annotate(axum::http::StatusCode::OK),
+        Err(error @ (SessionError::EmptyBadRequest | SessionError::Conflict)) => {
+            MutationImpact::Unchanged.annotate(application_error_response(error))
+        }
+        // A storage error can surface as NotFound after a partial write.
+        Err(error) => application_error_response(error),
+    }
+}
+
+pub(crate) async fn report_attention_http(
+    state: State<Arc<AppState>>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    headers: HeaderMap,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    match (path, body) {
+        (Ok(path), Ok(body)) => report_attention_route(state, path, headers, body).await,
+        (Err(rejection), _) => MutationImpact::Unchanged.annotate(rejection),
+        (_, Err(rejection)) => MutationImpact::Unchanged.annotate(rejection),
+    }
 }
 
 pub(crate) async fn report_attention_route(
@@ -531,8 +550,6 @@ pub(crate) async fn report_attention_route(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    use crate::workspace_updates::MutationImpact;
-
     let raw = match super::parse_bounded_json::<RawAttentionRouteRequest>(
         &body,
         MAX_ATTENTION_BODY_BYTES,
@@ -561,8 +578,8 @@ pub(crate) async fn report_attention_route(
         let cwd = raw.cwd;
         return match tokio::task::spawn_blocking(move || {
             let application = SessionApplication::new(state);
-            application
-                .report_prompt_attention(crate::session_application::PromptAttentionRequest {
+            let (result, write_attempted) = application.report_prompt_attention_with_effect(
+                crate::session_application::PromptAttentionRequest {
                     id: &id,
                     source: &source,
                     event: Some(&event),
@@ -573,18 +590,21 @@ pub(crate) async fn report_attention_route(
                     observed_at: observed_at.as_deref(),
                     cwd: cwd.as_deref(),
                     token: token.as_deref(),
-                })
-                .map(|_| axum::http::StatusCode::OK.into_response())
-                .or_else(|error| match error {
-                    crate::session_application::SessionError::Accepted => {
-                        if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
-                            application.commit_prompt_identity_reset(&id);
-                        }
-                        Ok(axum::http::StatusCode::ACCEPTED.into_response())
+                },
+            );
+            match result {
+                Ok(()) => MutationImpact::Status.annotate(axum::http::StatusCode::OK),
+                Err(SessionError::Accepted) => {
+                    if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
+                        application.commit_prompt_identity_reset(&id);
                     }
-                    error => Err(error),
-                })
-                .unwrap_or_else(application_error_response)
+                    axum::http::StatusCode::ACCEPTED.into_response()
+                }
+                Err(error) if !write_attempted => {
+                    MutationImpact::Unchanged.annotate(application_error_response(error))
+                }
+                Err(error) => application_error_response(error),
+            }
         })
         .await
         {
@@ -592,7 +612,6 @@ pub(crate) async fn report_attention_route(
             Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
-    let status_only = raw.cwd.is_none() && raw.plan_path == metadata::PlanPathUpdate::Unchanged;
     let request = AttentionReportRequest {
         status: raw.status,
         message: raw.message,
@@ -603,13 +622,7 @@ pub(crate) async fn report_attention_route(
         event: raw.event,
         hook_fingerprint: raw.hook_fingerprint,
     };
-    let response =
-        report_attention_with_headers(State(state), Path(id), headers, Json(request)).await;
-    if status_only && response.status().is_success() {
-        MutationImpact::Status.annotate(response)
-    } else {
-        response
-    }
+    report_attention_with_headers(State(state), Path(id), headers, Json(request)).await
 }
 
 #[cfg(test)]
