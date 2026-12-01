@@ -174,6 +174,8 @@ if (process.versions.electron) {
           key: "Enter", bubbles: true, cancelable: true, ...${JSON.stringify(options)},
         }));
       })()`);
+      const promptHint = 'document.querySelector("#nsd-prompt-hint").textContent';
+      assert.match(await evaluate(promptHint), /Enter to start/);
       assert.equal(await pressEnter('input[aria-label="Custom model id"]'), true, 'Enter stays in the custom model field');
       assert.equal(await pressEnter('#nsd-prompt', {shiftKey: true}), true, 'Shift+Enter stays in the prompt');
       assert.equal(await pressEnter('#nsd-prompt', {isComposing: true}), true, 'Enter stays with active composition');
@@ -227,6 +229,9 @@ if (process.versions.electron) {
       await evaluate('(()=>{const select=document.querySelector("#nsd-harness");select.value="generic-shell";select.dispatchEvent(new Event("change",{bubbles:true}))})()');
       await wait('document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
+      assert.equal(await pressEnter('#nsd-prompt'), true, 'Unsupported attachments leave native Enter enabled');
+      assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);
+      assert.equal(await evaluate('fixture.submitted.length'),1);
       const {writeFileSync} = await import('node:fs');
       writeFileSync((await import('node:path')).join((await import('node:os')).tmpdir(),'orkworks-image-composer.png'),(await win.webContents.capturePage()).toPNG());
       await evaluate('document.querySelector(".new-session-cancel").click()');
@@ -236,7 +241,10 @@ if (process.versions.electron) {
       await evaluate('fixture.show();');
       await wait('!!document.querySelector(".new-session-composer")');
       await evaluate('fixture.delayedDrop()');
-      await wait('document.querySelector(".new-session-confirm").disabled');
+      await wait('document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
+      assert.equal(await pressEnter('#nsd-prompt'),true,'Preparing images leaves native Enter enabled');
+      assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);
       assert.equal(await evaluate('fixture.paste(fixture.file("retry.png"),"keep this text")'),false,'Busy image ingestion must leave native text paste enabled');
       await wait('document.querySelector("[role=alert]")?.textContent.includes("Paste the image again")');
       await evaluate('fixture.hide();fixture.finishRead();fixture.show()');
