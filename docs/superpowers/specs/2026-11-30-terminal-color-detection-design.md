@@ -235,3 +235,21 @@ qualification remains empty. Use the [Shell fixture evidence](../plans/2026-11-3
 for the transport baseline and record the live results in the
 [harness integration contract](../../agents/harness-integration-contracts.md#managed-terminal-color-replies)
 before considering activation.
+
+Run the [synthetic preflight](https://github.com/Rambolarsen/orkworks/blob/main/scripts/qualification/codex_terminal_color_preflight.py)
+on a Unix host before preparing the separate CLI trial.
+
+```sh
+python3 -B scripts/qualification/codex_terminal_color_preflight.test.py
+python3 -B scripts/qualification/codex_terminal_color_preflight.py > terminal-color-preflight.json
+```
+
+The preflight uses a Python child on a real PTY. The JSON records the child’s
+observed environment and dimensions, the requested display palette and theme,
+the captured query and reply bytes, the elapsed time from the child's probe
+start, and the child’s received bytes and
+post-probe keystroke. The `transcript` object contains the synthetic prompt,
+assistant Markdown, and the before/after contents of `status.py` for the
+scratch diff. Use those inputs to seed the separate CLI trial. The preflight
+establishes independent signal inputs and exact PTY transfer. Codex startup,
+native resume, and rendered readability still require live observations.
