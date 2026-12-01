@@ -1,7 +1,7 @@
 """One hosted Standard account and protected-marker qualification for ADR 0127."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -30,9 +30,19 @@ SCRATCH_WORKER = (
     ":scripts/qualify-protected-codex-standard-account.py"
 )
 FIXTURE_PATH = "scripts/qualify-protected-codex-hosted-account-lifecycle.py"
+STOCK_PATH = "scripts/qualify-protected-codex-hosted-stock.py"
+STOCK_DIGEST = "112fae7a5a1223e673c8a1791d32338f37df8b527ff1159bb8adac6c4dbf1b4b"
+STOCK_BYTES = 241_555_024
+STOCK_ARCHIVE_DIGEST = "07c3c7ca376a8f791115342f53138dda37e97cfa29b8125d0652d93784894b5d"
 MARKER_WORKER_PASS = "marker_worker_exit=0 marker_launch=passed mutation_denials=7"
 LIBRARY_MOUNT = r"(?:/|/System/Volumes/Data)"
 MARKER_WORKER_RECEIPT = rf"{MARKER_WORKER_PASS} library_mount={LIBRARY_MOUNT} marker_sha256=[0-9a-f]{{64}}"
+STOCK_WORKER_RECEIPT = (
+    r"stock_worker_exit=0 stock_version=0\.160\.0 isolation=Advertised"
+    rf" library_mount={LIBRARY_MOUNT} hash_ms=[0-9]{{1,6}}"
+    rf" archive_sha256={STOCK_ARCHIVE_DIGEST} executable_sha256={STOCK_DIGEST}"
+    r" private_home=outside_system_temp identity_rechecks=passed"
+)
 
 
 def classify_policy(result, host):
@@ -154,26 +164,44 @@ def read_git_object(repo, spec):
     )
 
 
-def run_worker(script, uid, digest=None):
+def invoke_worker(script, uid, arguments, timeout):
     command = [
         SUDO, "-n", "-u", ACCOUNT, "--", "/usr/bin/env", "-i", "LC_ALL=C",
         "/usr/bin/python3", "-I", "-B", str(script), "--worker", str(uid), str(STAFF_GID),
     ]
-    if digest is not None:
-        command.append(digest)
     try:
-        result = subprocess.run(
-            command,
-            cwd=script.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
+        return subprocess.run(
+            [*command, *arguments],
+            cwd=script.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError("worker timed out before confirmed completion") from None
     except OSError:
         raise RuntimeError("worker launch was unavailable") from None
-    expected = [
+
+
+def scratch_receipt(uid):
+    return [
         f"PASS worker real/effective uid={uid} gid={STAFF_GID} without admin or wheel".encode("ascii"),
         b"PASS worker scratch creation and removal",
     ]
+
+
+def verify_worker_receipt(result, patterns, phase):
+    lines = result.stdout.splitlines()
+    if (
+        result.returncode or result.stderr or len(lines) != len(patterns)
+        or any(re.fullmatch(pattern, line) is None for pattern, line in zip(patterns, lines))
+    ):
+        print(f"{phase}_exit={result.returncode} {phase}_proof=unconfirmed", flush=True)
+        raise RuntimeError("worker exit or proof was not confirmed")
+    return lines
+
+
+def run_worker(script, uid, digest=None):
+    arguments = () if digest is None else (digest,)
+    result = invoke_worker(script, uid, arguments, 45)
+    expected = scratch_receipt(uid)
     mount_index = len(expected)
     if digest is not None:
         denied = rb"errno=(?:1|13|30)"
@@ -188,19 +216,48 @@ def run_worker(script, uid, digest=None):
             rb"PASS unprivileged replace version parent: " + denied,
             rb"PASS unprivileged replace managed root: " + denied,
         ))
-    lines = result.stdout.splitlines()
-    if (
-        result.returncode or result.stderr or len(lines) != len(expected)
-        or any(re.fullmatch(pattern, line) is None for pattern, line in zip(expected, lines))
-    ):
-        phase = "marker_worker" if digest is not None else "worker"
-        print(f"{phase}_exit={result.returncode} {phase}_proof=unconfirmed", flush=True)
-        raise RuntimeError("worker exit or proof was not confirmed")
+    phase = "marker_worker" if digest is not None else "worker"
+    lines = verify_worker_receipt(result, expected, phase)
     if digest is not None:
         mount = lines[mount_index].decode("ascii").removeprefix("Library boot-volume view: ")
         print(f"{MARKER_WORKER_PASS} library_mount={mount} marker_sha256={digest}", flush=True)
     else:
         print(f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed", flush=True)
+
+
+def run_stock_worker(script, uid, area):
+    result = invoke_worker(script, uid, (str(area),), 120)
+    expected = scratch_receipt(uid) + [
+        rb"PASS private fixture home outside system temporary root",
+        b"boot data mount=" + LIBRARY_MOUNT.encode("ascii"),
+        f"verified protected executable sha256={STOCK_DIGEST} bytes={STOCK_BYTES} ".encode("ascii")
+        + rb"hash_ms=[0-9]{1,6}",
+        rb"PASS strict OpenAI Developer ID requirement",
+        rb"PASS exact standalone binary notarization",
+        rb"PASS 15 platform library references",
+        rb"PASS parsed version=0\.160\.0",
+        rb"PASS isolation advertisement=Advertised",
+        rb"PASS protected identity rechecked around both probes",
+        rb"PASS stock probe scratch removed",
+    ]
+    try:
+        lines = verify_worker_receipt(result, expected, "stock_worker")
+    except RuntimeError:
+        verified = 0
+        for pattern, line in zip(expected, result.stdout.splitlines()):
+            if re.fullmatch(pattern, line) is None:
+                break
+            verified += 1
+        print(f"stock_worker_verified_receipt_lines={verified}", flush=True)
+        raise
+    mount = lines[3].decode("ascii").removeprefix("boot data mount=")
+    timing = lines[4].decode("ascii").rsplit(" ", 1)[1]
+    print(
+        f"stock_worker_exit=0 stock_version=0.160.0 isolation=Advertised library_mount={mount} {timing} "
+        f"archive_sha256={STOCK_ARCHIVE_DIGEST} executable_sha256={STOCK_DIGEST}"
+        " private_home=outside_system_temp identity_rechecks=passed",
+        flush=True,
+    )
 
 
 def require_absent(*paths):
@@ -212,13 +269,7 @@ def require_absent(*paths):
         raise RuntimeError("protected fixture location is occupied")
 
 
-def run_protected_marker(worker_script, uid):
-    folder = worker_script.parent
-    installer = runpy.run_path(str(worker_script))
-    managed_root, store, moved_root = (installer[key] for key in ("ROOT", "STORE", "MOVED_ROOT"))
-    root = installer["root"]
-    require_absent(managed_root, moved_root)
-
+def prepare_layout(folder, installer):
     previous = folder / "previous_fixture.py"
     repo = Path(__file__).resolve().parent.parent
     previous.write_bytes(read_git_object(repo, installer["PREVIOUS_FIXTURE"]))
@@ -227,12 +278,14 @@ def run_protected_marker(worker_script, uid):
     compile_c = marker["compile_c"]
     helper = compile_c(folder, "inspect-fd", marker["FD_CHECK"])
     helper.chmod(0o755)
-    binary = compile_c(
-        folder, "marker-A",
-        '#include <stdio.h>\nint main(void) { puts("marker-A"); return 0; }\n',
-    )
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    return compile_c
 
+
+@contextmanager
+def protected_installation(installer, binary, digest):
+    managed_root, store, moved_root = (installer[key] for key in ("ROOT", "STORE", "MOVED_ROOT"))
+    root = installer["root"]
+    require_absent(managed_root, moved_root)
     with ExitStack() as cleanup:
         root("/bin/mkdir", "-m", "0755", managed_root)
         cleanup.callback(root, "/bin/rmdir", managed_root)
@@ -242,15 +295,74 @@ def run_protected_marker(worker_script, uid):
         cleanup.callback(root, "/bin/rmdir", version)
         cleanup.callback(root, "/bin/rm", version / "codex")
         try:
-            run_worker(worker_script, uid, digest)
+            yield
         except (Exception, KeyboardInterrupt):
             # A failed or interrupted sudo call does not prove its descendants exited.
             cleanup.pop_all()
-            print("marker_cleanup=unconfirmed", flush=True)
             raise
 
     require_absent(managed_root, moved_root)
+
+
+def run_protected_marker(worker_script, uid):
+    folder = worker_script.parent
+    installer = runpy.run_path(str(worker_script))
+    require_absent(installer["ROOT"], installer["MOVED_ROOT"])
+    compile_c = prepare_layout(folder, installer)
+    binary = compile_c(
+        folder, "marker-A",
+        '#include <stdio.h>\nint main(void) { puts("marker-A"); return 0; }\n',
+    )
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    try:
+        with protected_installation(installer, binary, digest):
+            run_worker(worker_script, uid, digest)
+    except (Exception, KeyboardInterrupt):
+        print("marker_cleanup=unconfirmed", flush=True)
+        raise
     print("marker_cleanup=confirmed", flush=True)
+
+
+def run_protected_stock(worker_script, uid, commit):
+    folder = worker_script.parent
+    installer = runpy.run_path(str(worker_script))
+    require_absent(installer["ROOT"], installer["MOVED_ROOT"])
+    prepare_layout(folder, installer)
+
+    repo = Path(__file__).resolve().parent.parent
+    stock_script = folder / Path(STOCK_PATH).name
+    stock_script.write_bytes(read_git_object(repo, f"{commit}:{STOCK_PATH}"))
+    stock_script.chmod(0o644)
+    stock = runpy.run_path(str(stock_script))
+    if (stock["STOCK_DIGEST"], stock["STOCK_SIZE"], stock["ARCHIVE_DIGEST"]) != (
+        STOCK_DIGEST, STOCK_BYTES, STOCK_ARCHIVE_DIGEST,
+    ):
+        raise RuntimeError("stock worker pin mismatch")
+    private_parent = stock["PROBE_PARENT"]
+    parent = private_parent.lstat()
+    if (
+        not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+        or stat.S_IMODE(parent.st_mode) != 0o1777
+        or private_parent.resolve(strict=True) != private_parent
+    ):
+        raise RuntimeError("stock probe scratch parent is unavailable")
+    asset = stock["stage_asset"](folder)
+    with ExitStack() as cleanup:
+        outer = Path(tempfile.mkdtemp(prefix=stock["PROBE_PREFIX"], dir=private_parent))
+        cleanup.callback(outer.rmdir)
+        area = outer / "probe"
+        area.mkdir(mode=0o700)
+        cleanup.callback(area.rmdir)
+        installer["root"]("/usr/sbin/chown", f"{uid}:{STAFF_GID}", area)
+        outer.chmod(0o755)
+        try:
+            with protected_installation(installer, asset, STOCK_DIGEST):
+                run_stock_worker(stock_script, uid, area)
+        except (Exception, KeyboardInterrupt):
+            cleanup.pop_all()
+            print("stock_cleanup=unconfirmed", flush=True)
+            raise
+    print("stock_cleanup=confirmed", flush=True)
 
 
 def verified_fixture(commit):
@@ -276,7 +388,7 @@ def verified_fixture(commit):
     return script_path, script
 
 
-def manage_account(commit, folder):
+def manage_account(commit, folder, stock):
     script_path, _ = verified_fixture(commit)
     if folder.parent != Path("/private/tmp") or not folder.name.startswith("orkworks-2353-account-"):
         raise RuntimeError("manager scratch path is outside the fixture area")
@@ -304,7 +416,10 @@ def manage_account(commit, folder):
     uid = archived["provision_account"](home)
     check_policy()
     run_worker(worker_script, uid)
-    run_protected_marker(worker_script, uid)
+    if stock:
+        run_protected_stock(worker_script, uid, commit)
+    else:
+        run_protected_marker(worker_script, uid)
     delete_account(archived, home, uid)
     print(f"managed_uid={uid}", flush=True)
 
@@ -323,7 +438,7 @@ if os.getppid() != controller:
     raise RuntimeError("fixture controller is not the parent process")
 fixture = runpy.run_path(sys.argv[1])
 if sys.argv[2] == "--manage-account":
-    fixture["manage_account"](request[0], Path(request[1]))
+    fixture["manage_account"](request[0], Path(request[1]), request[2])
 elif sys.argv[2] == "--observe-target":
     print(" ".join(fixture["posix_lookup"](tuple(request))))
 elif sys.argv[2] == "--verify-removal":
@@ -340,9 +455,9 @@ else:
         raise RuntimeError(f"fixture phase {flag} did not complete") from None
 
 
-def qualify_account(script, commit, folder):
+def qualify_account(script, commit, folder, *, stock=False):
     # subprocess.run waits for the managing process to exit before returning.
-    managed = run_phase(script, "--manage-account", [commit, str(folder)], 360)
+    managed = run_phase(script, "--manage-account", [commit, str(folder), stock], 360)
     print(f"account_manager_exit={managed.returncode}", flush=True)
     lines = managed.stdout.splitlines()
     stage_log = (
@@ -351,6 +466,9 @@ def qualify_account(script, commit, folder):
         rf"|worker_exit=0 worker_uid=[1-9][0-9]{{0,9}} worker_gid={STAFF_GID} worker_scratch=passed"
         r"|marker_worker_exit=-?[0-9]+ marker_worker_proof=unconfirmed"
         rf"|{MARKER_WORKER_RECEIPT}|marker_cleanup=(?:confirmed|unconfirmed)"
+        r"|stock_worker_exit=-?[0-9]+ stock_worker_proof=unconfirmed"
+        rf"|{STOCK_WORKER_RECEIPT}|stock_cleanup=(?:confirmed|unconfirmed)"
+        r"|stock_worker_verified_receipt_lines=[0-9]{1,2}"
         r"|predelete_identity=confirmed|delete_exit=-?[0-9]+"
     )
     for line in lines:
@@ -360,12 +478,14 @@ def qualify_account(script, commit, folder):
     if managed.returncode or managed.stderr or receipt is None:
         raise RuntimeError("account manager exit or deletion proof was unconfirmed")
     uid = int(receipt[1])
-    marker_receipt = re.fullmatch(MARKER_WORKER_RECEIPT, lines[2]) if len(lines) > 2 else None
+    receipt_pattern = STOCK_WORKER_RECEIPT if stock else MARKER_WORKER_RECEIPT
+    worker_receipt = re.fullmatch(receipt_pattern, lines[2]) if len(lines) > 2 else None
+    cleanup_receipt = "stock_cleanup=confirmed" if stock else "marker_cleanup=confirmed"
     expected = [
         "sudo_exit=0 sudo_policy=denied",
         f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed",
-        marker_receipt[0] if marker_receipt else None,
-        "marker_cleanup=confirmed",
+        worker_receipt[0] if worker_receipt else None,
+        cleanup_receipt,
         "predelete_identity=confirmed",
         "delete_exit=0",
         f"managed_uid={uid}",
@@ -387,7 +507,7 @@ def qualify_account(script, commit, folder):
         raise RuntimeError("fresh verifier did not confirm account removal")
 
 
-def qualify(commit):
+def qualify(commit, *, stock=False):
     script_path, script = verified_fixture(commit)
     print(f"fixture_commit={commit} fixture_sha256={hashlib.sha256(script).hexdigest()}", flush=True)
     for command in (["/usr/bin/sw_vers"], ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"]):
@@ -397,16 +517,21 @@ def qualify(commit):
         folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-account-", dir="/private/tmp"))
         scratch.callback(shutil.rmtree, folder)
         try:
-            qualify_account(script_path, commit, folder)
+            qualify_account(script_path, commit, folder, stock=stock)
         except (Exception, KeyboardInterrupt):
             scratch.pop_all()
             print("account cleanup unconfirmed; retained fixture scratch", flush=True)
             raise
 
-    print("PASS Standard worker protected marker, seven mutation denials, and confirmed removal", flush=True)
+    if stock:
+        print("PASS Standard worker stock Codex probes and confirmed removal", flush=True)
+    else:
+        print("PASS Standard worker protected marker, seven mutation denials, and confirmed removal", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True, help="full approved fixture commit")
-    qualify(parser.parse_args().commit)
+    parser.add_argument("--stock", action="store_true", help="run the pinned stock Codex 0.160.0 probes")
+    args = parser.parse_args()
+    qualify(args.commit, stock=args.stock)
