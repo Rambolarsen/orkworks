@@ -12,7 +12,7 @@ interface AreaProps {
   comparable: boolean;
   evidence: ReadinessData['repositoryEvidence'];
 }
-function ReadinessArea({ row, prior, comparable, evidence }: AreaProps) {
+function ReadinessArea({ row, prior, comparable, evidence }: Readonly<AreaProps>) {
   const delta = comparable && row.maturity !== null && prior?.maturity != null
     ? row.maturity - prior.maturity : null;
   const citedEvidence = evidence.filter(fact => row.repositoryFactHashes.includes(fact.factId));
@@ -29,12 +29,20 @@ function ReadinessArea({ row, prior, comparable, evidence }: AreaProps) {
   </details>;
 }
 
-export default function ReadinessSummary({ snapshot, baseline, freshness }: Props) {
+function worktreeStateLabel(dirty: ReadinessData['git']['dirty']) {
+  if (dirty === true) return 'uncommitted changes';
+  return dirty === false ? 'clean worktree' : 'worktree state unknown';
+}
+
+export default function ReadinessSummary({ snapshot, baseline, freshness }: Readonly<Props>) {
   if (!adviceIsSupported(snapshot) || (baseline && !adviceIsSupported(baseline))) return <p role="alert">This assessment requires an updated advice protocol.</p>;
   const data = snapshot.data;
   if (snapshot.redacted || !data) return <p>Assessment evidence and scores were redacted after access changed.</p>;
   const comparison = compareReadiness(snapshot, baseline);
   const selection = data.inferenceIdentity.selection;
+  const baselineData = baseline?.data;
+  const baselineScore = baselineData?.overallScore ?? null;
+  const omissionCount = data.inputManifest?.collector.selectionOmissions?.length ?? 0;
   const nextImprovements = data.concepts
     .filter(row => row.nextTransition || row.unassessedReason)
     .sort((a, b) => (a.maturity ?? -1) - (b.maturity ?? -1))
@@ -49,11 +57,11 @@ export default function ReadinessSummary({ snapshot, baseline, freshness }: Prop
     <p>{data.coverage}/14 areas assessed{data.rawTotal !== null ? ` · ${data.rawTotal}/56 maturity points` : ''}</p>
     {freshness === 'changed' && <p className="readiness-notice">Changes since assessment — rerun to update.</p>}
     {freshness === 'unknown' && <p className="readiness-notice">Currentness could not be verified. This is a saved assessment.</p>}
-    <p>Assessed at <time dateTime={snapshot.completedAt}>{new Date(snapshot.completedAt).toLocaleString()}</time> · {data.git.headOid ? `Commit ${data.git.headOid.slice(0, 10)}` : 'No commit available'} · {data.git.dirty === true ? 'uncommitted changes' : data.git.dirty === false ? 'clean worktree' : 'worktree state unknown'}</p>
+    <p>Assessed at <time dateTime={snapshot.completedAt}>{new Date(snapshot.completedAt).toLocaleString()}</time> · {data.git.headOid ? `Commit ${data.git.headOid.slice(0, 10)}` : 'No commit available'} · {worktreeStateLabel(data.git.dirty)}</p>
     <p>{data.summary}</p>
     <p className="readiness-notice">{readinessQualification(data)}</p>
-    {!!data.inputManifest?.collector.selectionOmissions?.length && <p className="readiness-notice">
-      {data.inputManifest.collector.selectionOmissions.length} evidence selection{data.inputManifest.collector.selectionOmissions.length === 1 ? '' : 's'} did not fit this assessment. Unread evidence remains unknown.
+    {omissionCount > 0 && <p className="readiness-notice">
+      {omissionCount} evidence selection{omissionCount === 1 ? '' : 's'} did not fit this assessment. Unread evidence remains unknown.
     </p>}
     <section aria-label="What to improve next">
       <h4>What to improve next</h4>
@@ -65,13 +73,13 @@ export default function ReadinessSummary({ snapshot, baseline, freshness }: Prop
         {row.limits.length > 0 && <ul>{row.limits.map((limit, index) => <li key={index}>{limit}</li>)}</ul>}
       </li>)}</ol>
     </section>
-    {baseline && <p>Baseline: {baseline.data?.overallScore ?? 'Partial/redacted'}{baseline.data?.overallScore !== null && baseline.data ? ' / 100' : ''} · {new Date(baseline.completedAt).toLocaleString()}{comparison.reason ? ` · ${comparison.reason}` : ''}</p>}
-    {data.inputFingerprint && baseline?.data?.inputFingerprint === data.inputFingerprint && <p>Same assessed inputs — score differences may reflect model variability.</p>}
+    {baseline && <p>Baseline: {baselineScore === null ? 'Partial/redacted' : `${baselineScore} / 100`} · {new Date(baseline.completedAt).toLocaleString()}{comparison.reason ? ` · ${comparison.reason}` : ''}</p>}
+    {data.inputFingerprint && baselineData?.inputFingerprint === data.inputFingerprint && <p>Same assessed inputs — score differences may reflect model variability.</p>}
     <details>
       <summary>Individual scores ({data.concepts.length})</summary>
       <div className="readiness-areas">{data.concepts.map(row => <ReadinessArea
         key={row.conceptId} row={row}
-        prior={baseline?.data?.concepts.find(prior => prior.conceptId === row.conceptId)}
+        prior={baselineData?.concepts.find(prior => prior.conceptId === row.conceptId)}
         comparable={comparison.delta !== null} evidence={data.repositoryEvidence}
       />)}</div>
     </details>
