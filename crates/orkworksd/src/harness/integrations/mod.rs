@@ -2970,6 +2970,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn portable_reporter_path_rewrites_the_resolved_path_as_home_relative() {
         let home = tempfile::tempdir().unwrap();
@@ -2986,6 +2987,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn portable_reporter_path_errors_when_reporter_is_not_under_home() {
         let home = tempfile::tempdir().unwrap();
