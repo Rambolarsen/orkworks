@@ -302,17 +302,18 @@ async fn set_workspace_inner(
 pub(crate) async fn set_active_session(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActiveSessionRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     match tokio::task::spawn_blocking(move || {
         SessionApplication::new(state).set_active_session(&req.session_id)
     })
     .await
     {
-        Ok(Ok(())) => axum::http::StatusCode::OK,
+        Ok(Ok(())) => crate::workspace_updates::MutationImpact::Recommendations
+            .annotate(axum::http::StatusCode::OK),
         Ok(Err(crate::session_application::SessionError::Conflict)) => {
-            axum::http::StatusCode::CONFLICT
+            axum::http::StatusCode::CONFLICT.into_response()
         }
-        Ok(Err(_)) | Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(Err(_)) | Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -530,16 +531,18 @@ pub(crate) async fn report_attention_route(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
+    use crate::workspace_updates::MutationImpact;
+
     let raw = match super::parse_bounded_json::<RawAttentionRouteRequest>(
         &body,
         MAX_ATTENTION_BODY_BYTES,
     ) {
         Ok(raw) => raw,
         Err(super::BoundedJsonError::TooLarge) => {
-            return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
         }
         Err(super::BoundedJsonError::InvalidJson) => {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::BAD_REQUEST);
         }
     };
     if matches!(raw.source.as_deref(), Some("claude_hook" | "copilot_hook")) {
@@ -549,7 +552,7 @@ pub(crate) async fn report_attention_route(
             raw.harness_session_id,
             raw.prompt_hook_generation,
         ) else {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::BAD_REQUEST);
         };
         let token = bearer_token(&headers).map(str::to_owned);
         let notification_type = raw.notification_type;
@@ -589,6 +592,7 @@ pub(crate) async fn report_attention_route(
             Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
+    let status_only = raw.cwd.is_none() && raw.plan_path == metadata::PlanPathUpdate::Unchanged;
     let request = AttentionReportRequest {
         status: raw.status,
         message: raw.message,
@@ -599,7 +603,13 @@ pub(crate) async fn report_attention_route(
         event: raw.event,
         hook_fingerprint: raw.hook_fingerprint,
     };
-    report_attention_with_headers(State(state), Path(id), headers, Json(request)).await
+    let response =
+        report_attention_with_headers(State(state), Path(id), headers, Json(request)).await;
+    if status_only && response.status().is_success() {
+        MutationImpact::Status.annotate(response)
+    } else {
+        response
+    }
 }
 
 #[cfg(test)]
