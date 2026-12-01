@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   appx-test:
-    if: (github.event_name != 'workflow_dispatch' || !inputs.windows_11_x64_vm) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -44,10 +44,15 @@ jobs:
       - name: Install desktop dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
       - name: Build the desktop app and sidecar
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           pnpm --dir apps/desktop build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force crates/orkworksd/target/release | Out-Null
+          Copy-Item crates/orkworksd/target/x86_64-pc-windows-msvc/release/orkworksd.exe crates/orkworksd/target/release/orkworksd.exe
       - name: Package and qualify the test build
         shell: powershell
         run: ./scripts/qualification/windows-appx-test.ps1
@@ -89,15 +94,13 @@ jobs:
           ./scripts/qualification/windows-appx-test.ps1 -PackageDirectory "$env:RUNNER_TEMP/orkworks-appx-test"
 
   windows-11-x64-vm:
+    needs: appx-test
     if: github.event_name == 'workflow_dispatch' && inputs.windows_11_x64_vm
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
       # Dockur v6.06 from its upstream publication run 37376006726.
       WINDOWS_VM_IMAGE: ghcr.io/dockur/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
-    permissions:
-      actions: read
-      contents: read
     steps:
       - name: Check virtualization and make disk space
         run: |
@@ -111,10 +114,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          github-token: ${{ github.token }}
-          run-id: 46508478282
-          artifact-ids: '15422916269'
-          merge-multiple: true
+          name: OrkWorks-Windows-x64-AppX-test
           path: ${{ runner.temp }}/oem
       - name: Pull the verified launcher release
         run: docker pull "$WINDOWS_VM_IMAGE"
@@ -123,6 +123,13 @@ jobs:
           test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-1.appx"
           test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-2.appx"
           test -f "$RUNNER_TEMP/oem/OrkWorks-AppX-Test.cer"
+          unzip -p "$RUNNER_TEMP/oem/OrkWorks-AppX-Test-1.appx" app/resources/orkworksd.exe > "$RUNNER_TEMP/orkworksd.exe"
+          objdump -p "$RUNNER_TEMP/orkworksd.exe" > "$RUNNER_TEMP/sidecar-imports.txt"
+          grep 'DLL Name:' "$RUNNER_TEMP/sidecar-imports.txt"
+          if grep -Eiq 'DLL Name:.*vcruntime' "$RUNNER_TEMP/sidecar-imports.txt"; then
+            echo 'The candidate still imports the dynamically installed Visual C++ runtime.'
+            exit 1
+          fi
           cp scripts/qualification/windows-appx-{test.ps1,renderer-probe.mjs} "$RUNNER_TEMP/oem/"
           cp scripts/qualification/windows-appx-x64-vm.{bat,ps1} "$RUNNER_TEMP/oem/"
           mv "$RUNNER_TEMP/oem/windows-appx-x64-vm.bat" "$RUNNER_TEMP/oem/install.bat"
