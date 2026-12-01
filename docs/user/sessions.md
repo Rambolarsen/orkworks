@@ -47,7 +47,8 @@ yet.
 In current source builds, Claude Code's model dropdown shows the main model
 aliases first. Choose **More options…** to reveal explicit versions, long-context
 variants and special modes, or **Custom model…** to enter a model ID. A saved
-catalog selection remains visible and keeps its exact model ID.
+catalog selection remains visible and keeps its exact model ID. Hover over
+**Model** to see the full ID when the selection is shortened to fit.
 
 Current source builds recheck the chosen coding tool when you press **Start
 session**. If the check fails or the tool cannot be found, the composer explains

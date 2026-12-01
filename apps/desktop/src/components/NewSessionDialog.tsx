@@ -109,6 +109,9 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
   const efforts = draft.harnessId === "codex" && modelCatalog?.harnessId === draft.harnessId
     ? modelCatalog.modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? [] : [];
   const selectedEffort = efforts.some((effort) => effort.id === reasoningEffort) ? reasoningEffort : "";
+  const modelPunctuation = !modelChoice.custom && efforts.length === 0
+    ? branchCatalog?.eligible ? "," : "."
+    : "";
   const [confirmBusy, setConfirmBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -389,38 +392,42 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
               </select>
               <ChevronDown size={16} aria-hidden="true" />
             </span>,</span>{" "}
-            <span className="new-session-phrase">using <span className="new-session-choice">
-              <select
-                id="nsd-model"
-                className="new-session-select"
-                aria-label="Model"
-                disabled={confirmBusy || models.length === 0}
-                value={modelChoice.selectValue}
-                onChange={(e) => {
-                  if (e.target.value === MORE_MODELS_VALUE) {
-                    setMoreModels(true);
-                    return;
-                  }
-                  setReasoningEffort("");
-                  if (e.target.value === CUSTOM_MODEL_VALUE) {
-                    setCustomModelRequested(true);
-                    setDraft((current) => ({ ...current, model: modelChoice.custom ? current.model : "" }));
-                    setTimeout(() => customModelInput.current?.focus(), 0);
-                    return;
-                  }
-                  setCustomModelRequested(false);
-                  setDraft((current) => ({ ...current, model: e.target.value }));
-                }}
-              >
-                <option value="">{!draft.harnessId || draft.harnessId === "generic-shell" ? "default settings" : "my default model"}</option>
-                {visibleModels.map((model) => (
-                  <option key={model} value={model}>{model}</option>
-                ))}
-                {visibleModels.length < models.length && <option value={MORE_MODELS_VALUE}>More options…</option>}
-                {models.length > 0 && <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>}
-              </select>
-              <ChevronDown size={16} aria-hidden="true" />
-            </span>{modelChoice.custom && <>{" "}<input
+            <span className="new-session-phrase">
+              <span className="new-session-phrase new-session-joined-phrase">
+                {"using\u00a0"}<span className="new-session-choice">
+                  <select
+                    id="nsd-model"
+                    className="new-session-select new-session-select--truncate"
+                    aria-label="Model"
+                    title={modelChoice.custom ? undefined : modelChoice.model}
+                    disabled={confirmBusy || models.length === 0}
+                    value={modelChoice.selectValue}
+                    onChange={(e) => {
+                      if (e.target.value === MORE_MODELS_VALUE) {
+                        setMoreModels(true);
+                        return;
+                      }
+                      setReasoningEffort("");
+                      if (e.target.value === CUSTOM_MODEL_VALUE) {
+                        setCustomModelRequested(true);
+                        setDraft((current) => ({ ...current, model: modelChoice.custom ? current.model : "" }));
+                        setTimeout(() => customModelInput.current?.focus(), 0);
+                        return;
+                      }
+                      setCustomModelRequested(false);
+                      setDraft((current) => ({ ...current, model: e.target.value }));
+                    }}
+                  >
+                    <option value="">{!draft.harnessId || draft.harnessId === "generic-shell" ? "default settings" : "my default model"}</option>
+                    {visibleModels.map((model) => (
+                      <option key={model} value={model}>{model}</option>
+                    ))}
+                    {visibleModels.length < models.length && <option value={MORE_MODELS_VALUE}>More options…</option>}
+                    {models.length > 0 && <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>}
+                  </select>
+                  <ChevronDown size={16} aria-hidden="true" />
+                </span>{modelPunctuation}
+              </span>{modelChoice.custom && <>{" "}<input
               ref={customModelInput}
               className="new-session-select new-session-custom-model"
               aria-label="Custom model id"
@@ -441,7 +448,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
             </span></span>}
             {branchCatalog?.eligible && (
               <>
-                {", "}
+                {modelPunctuation === "," ? " " : ", "}
                 <span className="new-session-phrase" data-worktree-controls>
                   working in <span className="new-session-choice">
                     <select
@@ -462,11 +469,11 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                 {worktreeMode === "new" && (
                   <>
                     {" "}
-                    <span className="new-session-phrase new-session-base-phrase">
+                    <span className="new-session-phrase new-session-joined-phrase">
                       {"from\u00a0"}<span className="new-session-choice">
                         <select
                           id="nsd-base-ref"
-                          className="new-session-select new-session-base-branch"
+                          className="new-session-select new-session-select--truncate"
                           aria-label="Base branch"
                           title={baseBranch ? branchLabel(baseBranch) : undefined}
                           value={baseRef}
@@ -486,7 +493,7 @@ export default function NewSessionDialog({ workspacePath = "", harnesses, provid
                 )}
               </>
             )}
-            {(!branchCatalog?.eligible || worktreeMode !== "new") && "."}
+            {modelPunctuation !== "." && (!branchCatalog?.eligible || worktreeMode !== "new") && "."}
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>
