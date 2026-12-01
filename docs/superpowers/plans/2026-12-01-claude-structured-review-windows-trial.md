@@ -279,10 +279,56 @@ memory capability `1`, and in-kernel interrupt controller capability
 | `OVMF_VARS_4M.ms.fd` | `2024.02-2ubuntu0.10` | `a9b2b13aba3d4629593913471af7545bd8eef1d414f33cab4c86fff7d5bc09b9` |
 
 The observed QEMU build advertised KVM and listed `q35` aliases for both
-`pc-q35-noble` and `pc-q35-8.2`. Pin the full machine name and the chosen
-OVMF variables template in the reviewed profile before approving a device
-inventory. The capacity and fingerprints describe the sampled runner.
-Recheck them on the job selected for provisioning or qualification.
+`pc-q35-noble` and `pc-q35-8.2`. The capacity and fingerprints describe the
+sampled runner. Recheck them on the job selected for provisioning or
+qualification.
+
+#### Proposed machine and firmware profile
+
+Use the explicit `pc-q35-8.2` machine from the fingerprinted QEMU build in
+both stages. Set `smm=on` and `cfi.pflash01.secure=on`. The second setting
+protects variable-store flash through SMM. Pair the pinned read-only
+`OVMF_CODE_4M.secboot.fd` with a private copy of the pinned
+`OVMF_VARS_4M.ms.fd` for provisioning. The exact Ubuntu package's enrolled
+Secure Boot descriptor specifies this template. Its code filename is a
+symlink to the fingerprinted `secboot` binary. Qualification starts from a
+fresh copy of the firmware variables produced by provisioning. Record the
+derived digest and keep that original private.
+[Ubuntu OVMF package](https://archive.ubuntu.com/ubuntu/pool/main/e/edk2/ovmf_2024.02-2ubuntu0.10_all.deb)
+· [OVMF Secure Boot configuration](https://github.com/tianocore/edk2/blob/edk2-stable202402/OvmfPkg/README#secure-boot)
+
+A bounded read of the pinned ISO found that its default EFI El Torito
+image matches `efisys.bin`. The same ISO also includes
+`efi/microsoft/boot/efisys_noprompt.bin` at 1,474,560 bytes with SHA-256
+`e7eb523c4468ffd2853723b1646ac41f655716b0906b1d665d35b315bf223e96`.
+Both images contain x64 loaders with a Windows Production PCA 2011
+certificate chain. The stock variables template includes that CA in its
+allow database and contains one SHA-256 entry, the empty-content digest,
+in its forbidden database. These observations establish the packaged
+inputs. The boot result under that policy remains untested.
+[Microsoft boot-media guidance](https://support.microsoft.com/en-us/servicing/os/windows/2025/02/updating-windows-bootable-media-to-use-the-pca2023-signed-boot-manager)
+
+For unattended provisioning, propose a private installer derivative
+using the ISO's no-prompt EFI image as its El Torito entry. Require the
+original ISO pin and verify the derivative's read-only installer contents
+and boot entry before use. Keep the Windows image files and signed
+executables byte-identical. Record the derivative digest and retain no
+media after the run. Attach the answer-file image separately as read-only.
+The first phase orders the installer before the scratch disk. On a
+matched Setup reset, wait for QEMU exit before starting the disk-first
+phase with the same private disk and variables. Bind the allowed phase
+transitions to Setup evidence and a bounded restart allowance. Treat an
+unexpected reset, signature rejection, or missing phase evidence as a
+failed run.
+[Windows UEFI ISO authoring](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/oscdimg-command-line-options)
+· [QEMU boot order](https://www.qemu.org/docs/master/system/bootindex.html)
+· [QEMU shutdown reasons](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#enum-ShutdownCause)
+
+Review the variables policy, installer derivation, and exact boot profiles
+before implementation. Collect the initial QMP inventories with synthetic
+disks while vCPUs stay paused. Review the two profiles' device and backend
+inventories before a Windows boot. A machine alias or a newly observed
+device list alone cannot establish the approved profile.
 
 #### Qualification evidence
 
@@ -312,8 +358,10 @@ teardown, with no reruns.
 
 **Disposition — Investigate.** The ISO bytes and source image are pinned.
 A host-only run measured runner capacity, KVM access, and toolchain
-fingerprints. The exact provisioning profile, installed image, reviewed
-device inventory, and capacity recheck on the selected runner remain pending. Dependencies **4** and uncertainty **4**
+fingerprints. The machine, variables template, and installer boot image
+are proposed for review. The installed image, device inventories, and
+capacity recheck on the selected runner remain pending. Dependencies **4**
+and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
 private scratch with a bounded process owner. Review the separate offline
