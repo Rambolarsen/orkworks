@@ -123,6 +123,17 @@ test("a delayed same-generation page cannot complete a different cursor request"
   ]);
 });
 
+test("an explicitly empty next cursor cannot complete the catalogue", t => {
+  const { a, aUri } = fixture(t);
+  const observer = createObserver({ hostId: "host-a", workspaceRoot: a });
+  const generation = connect(observer);
+  page(observer, generation, {
+    items: [summary("ahp-session:/one", [aUri], INPUT_NEEDED)], nextCursor: "",
+  });
+  assert.deepEqual(observer.snapshot(), { freshness: "unavailable", sessions: [], alerts: [] });
+  assert.deepEqual(observer.outbound().map(message => message.method), ["initialize", "listSessions"]);
+});
+
 test("incomplete pagination stays unavailable and outbound messages remain read-only", t => {
   const { a, aUri } = fixture(t);
   const observer = createObserver({ hostId: "host-a", workspaceRoot: a });

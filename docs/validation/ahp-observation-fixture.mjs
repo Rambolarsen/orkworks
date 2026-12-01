@@ -96,8 +96,8 @@ export function createObserver({ hostId, workspaceRoot }) {
         freshness = "unavailable"; pending.clear(); return;
       }
       for (const item of result.items) pending.set(item.resource, item);
-      if (result.nextCursor) {
-        if (typeof result.nextCursor !== "string" || cursors.has(result.nextCursor)) {
+      if (result.nextCursor !== undefined && result.nextCursor !== null) {
+        if (typeof result.nextCursor !== "string" || !result.nextCursor || cursors.has(result.nextCursor)) {
           freshness = "unavailable"; pending.clear(); return;
         }
         cursors.add(result.nextCursor);

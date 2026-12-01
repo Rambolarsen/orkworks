@@ -23,7 +23,7 @@ The [AHP root channel](https://microsoft.github.io/agent-host-protocol/reference
 
 ## Synthetic fixture result
 
-Run `node --test docs/validation/ahp-observation-fixture.test.mjs`. Seven tests passed on the Windows x64 preparation host. The fixture and its assertions live in [the observer model](ahp-observation-fixture.mjs) and [tests](ahp-observation-fixture.test.mjs). The model never opens a WebSocket, obtains a token, launches a host, writes session metadata, or reads chat/terminal content.
+Run `node --test docs/validation/ahp-observation-fixture.test.mjs`. Eight tests passed on the Windows x64 preparation host. The fixture and its assertions live in [the observer model](ahp-observation-fixture.mjs) and [tests](ahp-observation-fixture.test.mjs). The model never opens a WebSocket, obtains a token, launches a host, writes session metadata, or reads chat/terminal content.
 
 | Case | Synthetic result |
 | --- | --- |
@@ -32,7 +32,7 @@ Run `node --test docs/validation/ahp-observation-fixture.test.mjs`. Seven tests 
 | Reconnect | Disconnect removes live attention. A complete catalogue with no overlapping session notification can restore it. Any relevant notification during pagination leaves the result unavailable because source ordering against a page is unproven; a later clean catalogue shows a resolved or removed wait as clear. A continuing wait does not alert again, while a later observed working-to-wait transition does. Stale generation responses cannot restore old attention. |
 | Page/notification race | A buffered `sessionAdded` reporting Needs You cannot overwrite a newer fetched working summary or emit an alert. The fixture keeps this ambiguous overlap unavailable and requires another complete read. |
 | Page response ordering | Each page is accepted only for its outstanding `listSessions` request ID, which identifies the requested cursor. A delayed duplicate first-page response cannot complete the second-page request or hide its sessions. |
-| Incomplete read | A repeated cursor or an expired incomplete page sequence leaves the projection unavailable. Unsupported protocol versions remain unavailable. |
+| Incomplete read | An empty or repeated cursor, or an expired incomplete page sequence, leaves the projection unavailable. Unsupported protocol versions remain unavailable. |
 
 The fixture's outbound trace for the two-page case is limited to these exact method and parameter shapes. Request IDs are synthetic; the connection token is deliberately absent:
 
