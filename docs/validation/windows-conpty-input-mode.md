@@ -1,0 +1,91 @@
+---
+type: Validation Record
+title: Windows ConPTY input mode visibility
+description: Native Windows observations of input discipline on the ConPTY host pipe handles and an attached fixture child.
+tags: [validation, windows, terminal, conpty]
+status: stable
+---
+
+# Windows ConPTY input mode visibility
+
+On Windows x64 build `10.0.26300.9974`, both ConPTY host pipe handles
+returned `ERROR_INVALID_HANDLE` (6) from `GetConsoleMode` in both tested
+child modes. The attached child's `CONIN$` handle reported the mode change.
+This gives [#2599](https://github.com/Rambolarsen/orkworks/issues/2599)
+native evidence for the input-discipline prerequisite in
+[ADR 0128](../adr/0128-live-pty-color-reply-ownership.md).
+
+## Native fixture
+
+The fixture calls `CreatePseudoConsole` with two synchronous `CreatePipe`
+channels and starts itself as the sole console child. The host checks its
+input-write and output-read handles. The child opens `CONIN$` and `CONOUT$`
+directly so redirected standard streams cannot affect the measurement.
+The host drains the output on a separate thread.
+[Microsoft's ConPTY setup](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session)
+and [console handle documentation](https://learn.microsoft.com/en-us/windows/console/console-handles)
+describe the handle roles. [GetConsoleMode](https://learn.microsoft.com/en-us/windows/console/getconsolemode)
+reads the mode of a console input or screen buffer.
+
+`portable-pty` `0.8.1`, pinned in the sidecar lockfile at source
+`0667d4f6998e9306125f301fa647d42745149bca`, opens the same host/child pipe
+directions in `src/win/conpty.rs`. The sidecar takes its reader and writer
+through `MasterPty`. This fixture exercises the underlying Windows transport
+directly.
+
+| Step | Child input mode | Host input-write query | Host output-read query | Ordinary input control |
+| --- | --- | --- | --- | --- |
+| Raw input | `0x1f1`, line and echo bits clear | Error 6 | Error 6 | `R` arrived without a carriage return. |
+| After the child enables line input and echo | `0x1f7`, both bits set | Error 6 | Error 6 | The witness echoed while `ReadConsoleA` waited. The child read the exact line after a carriage return. |
+
+In this fixture, raw input means line input and echo are disabled. The probe
+leaves other console mode bits as inherited.
+
+The host sent only the ordinary input controls. The child exited successfully
+and the fixture drained its output. A negative control that enabled line mode
+for the initial raw phase was rejected by the child's mode assertion.
+
+## Reproduce
+
+From the repository root in PowerShell with the Visual Studio x64 C++ tools
+on `PATH`, build and run the owned fixture in a fresh temporary directory.
+The test process places its child in a kill-on-close job. The launcher
+enforces a 35-second outer limit.
+
+```powershell
+$source = (Resolve-Path 'scripts/qualification/windows-conpty-input-mode.cpp').Path
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('orkworks-conpty-mode-' + [Guid]::NewGuid())
+New-Item -ItemType Directory -Path $scratch | Out-Null
+Push-Location $scratch
+try {
+    cl /std:c++17 /EHsc /W4 /WX /O2 /MT $source /Fe:conpty-mode.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed' }
+    $proc = Start-Process -FilePath (Join-Path $scratch 'conpty-mode.exe') -WindowStyle Hidden `
+        -PassThru -RedirectStandardOutput 'fixture.out' -RedirectStandardError 'fixture.err'
+    $null = $proc.Handle
+    if (-not $proc.WaitForExit(35000)) {
+        $proc.Kill()
+        $proc.WaitForExit()
+        throw 'Fixture exceeded its deadline'
+    }
+    $output = Get-Content 'fixture.out'
+    $output
+    Get-Content 'fixture.err'
+    if ($proc.ExitCode -ne 0 -or $output -notcontains 'PASS') { throw 'Fixture failed' }
+} finally {
+    Pop-Location
+}
+```
+
+Recorded build uses MSVC `19.52.37029` x64 and linker `14.52.37029.0`.
+SHA-256 values for the recorded source and compiled fixture are
+`e13419578b1f45286c2ba93931f3c3fa1554a5549c6fae4bb0f771f6c19fa0c0` and
+`2651629d10765eaba0e024beac6b040abe61c9e722594c20e8cbcd15e671252a`.
+
+## Qualification boundary
+
+The measured host pipe query cannot supply ADR 0128's dispatch-time
+check. An unavailable check drops the reply. A Windows managed path would
+need reviewed evidence for how it obtains the live input mode and bounds a
+single write through backpressure, cancellation and child exit. The current
+Windows path uses the existing xterm reply behavior.
