@@ -8,12 +8,15 @@ import base64
 from contextlib import contextmanager, ExitStack
 import ctypes as c
 from ctypes import wintypes as w
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import sys
 from sysconfig import get_platform
+
+from ntfs_registry_durability_acl import OwnerAcl, READ_CONTROL
 
 
 ROOT_PREFIX = "orkworks-2376-fixture-"
@@ -101,7 +104,7 @@ class _Windows:
         self.close = bind("CloseHandle", w.BOOL, handle)
         self.info = bind("GetFileInformationByHandleEx", w.BOOL, handle, c.c_int,
                          ptr, dword)
-        self.get_temp_path = bind("GetTempPathW", dword, dword, w.LPWSTR)
+        self.create_directory = bind("CreateDirectoryW", w.BOOL, w.LPCWSTR, ptr)
         self.drive = bind("GetDriveTypeW", w.UINT, w.LPCWSTR)
         self.volume = bind("GetVolumeInformationByHandleW", w.BOOL, handle,
                            w.LPWSTR, dword, ptr, ptr, ptr, w.LPWSTR, dword)
@@ -111,21 +114,21 @@ class _Windows:
         self.write = bind("WriteFile", w.BOOL, handle, ptr, dword, dword_out, ptr)
         self.flush = bind("FlushFileBuffers", w.BOOL, handle)
         self.move = bind("MoveFileExW", w.BOOL, w.LPCWSTR, w.LPCWSTR, dword)
+        self.acl = OwnerAcl()
 
-    def temp_path(self):
-        # GetTempPathW reports the configured path without writing a probe.
-        path = c.create_unicode_buffer(261)
-        length = self.get_temp_path(len(path), path)
-        _check(length)
-        if length >= len(path):
-            raise ValueError("Windows temporary path exceeds the Win32 bound")
-        return Path(path.value)
+    def mkdir(self, path):
+        _check(self.create_directory(str(path), c.byref(self.acl.attributes)))
 
     @contextmanager
     def open(self, path, access, disposition=OPEN_EXISTING, *, directory=False,
-             missing_ok=False):
+             missing_ok=False, private=False):
         flags = OPEN_REPARSE_POINT | (BACKUP_SEMANTICS if directory else 0)
-        handle = self.create(str(path), access, SHARE_READ_WRITE, None, disposition,
+        security = None
+        if private:
+            access |= READ_CONTROL
+            if disposition != OPEN_EXISTING:
+                security = c.byref(self.acl.attributes)
+        handle = self.create(str(path), access, SHARE_READ_WRITE, security, disposition,
                              flags, None)
         if handle == c.c_void_p(-1).value:
             error = c.get_last_error()
@@ -135,6 +138,8 @@ class _Windows:
             raise c.WinError(error)
         try:
             self.verify_kind(handle, directory)
+            if private:
+                self.acl.verify(handle)
             yield handle
         finally:
             _check(self.close(handle))
@@ -157,59 +162,122 @@ class _Windows:
         return {"volume": format(info.volume, "016x"), "fileId": file_id.hex()}
 
 
-def _verified_scratch_root(api, root):
-    canonical = root.resolve(strict=True)
-    temp = api.temp_path().resolve(strict=True)
-    if (canonical != root or canonical.parent != temp or not canonical.name.startswith(ROOT_PREFIX)
-            or len(canonical.drive) != 2 or canonical.drive[1] != ":"):
-        raise ValueError("expected a direct owned scratch directory on a local drive")
-    return canonical
+@dataclass(frozen=True)
+class ScratchBase:
+    anchor: Path
+    path: Path
+    volume: str
+    file_id: str
+    ancestor_ids: tuple[str, ...]
+
+
+def _hold_anchor(api, anchor, stack, scratch=None):
+    # The caller approves the anchor's namespace custody. Walk its exact path
+    # from the fixed volume root without following any component.
+    if not anchor.is_absolute() or len(anchor.drive) != 2 or ".." in anchor.parts:
+        raise ValueError("expected a fixed-drive scratch anchor")
+    path = Path(anchor.anchor)
+    if api.drive(path.anchor) != DRIVE_FIXED:
+        raise ValueError("fixture requires a fixed drive")
+    root = stack.enter_context(api.open(path, GENERIC_READ, directory=True))
+    filesystem = c.create_unicode_buffer(16)
+    _check(api.volume(root, None, 0, None, None, None, filesystem, len(filesystem)))
+    if filesystem.value != "NTFS":
+        raise ValueError("fixture requires NTFS")
+    root_id = api.identity(root)
+    volume = root_id["volume"]
+    if scratch is not None:
+        if volume != scratch.volume:
+            raise ValueError("fixture scratch volume changed")
+        if (len(scratch.ancestor_ids) != len(anchor.parts)
+                or root_id["fileId"] != scratch.ancestor_ids[0]):
+            raise ValueError("fixture scratch ancestor identity changed")
+    ancestor_ids = [root_id["fileId"]]
+    for index, part in enumerate(anchor.parts[1:], start=1):
+        path = path / part
+        handle = stack.enter_context(api.open(path, GENERIC_READ, directory=True))
+        identity = api.identity(handle)
+        if identity["volume"] != volume:
+            raise ValueError("fixture directory crossed a volume")
+        file_id = identity["fileId"]
+        if scratch is not None and file_id != scratch.ancestor_ids[index]:
+            raise ValueError("fixture scratch ancestor identity changed")
+        ancestor_ids.append(file_id)
+    if path.resolve(strict=True) != path:
+        raise ValueError("expected a canonical scratch anchor")
+    return volume, tuple(ancestor_ids)
+
+
+def _verify_base_path(anchor, path):
+    if path.parent != anchor or not re.fullmatch(ROOT_PREFIX + r"[0-9a-f]{32}", path.name):
+        raise ValueError("expected a direct owned scratch directory")
+
+
+def create_base(anchor, path):
+    """Create a unique private child of the runner's approved anchor."""
+    _verify_base_path(anchor, path)
+    api = _Windows()
+    with ExitStack() as stack:
+        volume, ancestors = _hold_anchor(api, anchor, stack)
+        api.mkdir(path)
+        with api.open(path, GENERIC_READ, directory=True, private=True) as handle:
+            identity = api.identity(handle)
+            if identity["volume"] != volume:
+                raise ValueError("fixture directory crossed a volume")
+            return ScratchBase(anchor, path, volume, identity["fileId"], ancestors)
 
 
 @contextmanager
-def _parent(api, root, first_use=False):
-    root = _verified_scratch_root(api, root)
-    if api.drive(root.anchor) != DRIVE_FIXED:
-        raise ValueError("fixture requires a fixed drive")
+def _parent(api, scratch, first_use=False, expected_directories=None):
+    parts = ("repository-identities", "v1")
+    if expected_directories is not None and len(expected_directories) != len(parts):
+        raise ValueError("fixture recovery directory identity changed")
+    _verify_base_path(scratch.anchor, scratch.path)
     with ExitStack() as stack:
-        # An attributes-only handle does not enforce delete sharing on these directories.
-        held_root = stack.enter_context(api.open(root, GENERIC_READ, directory=True))
-        filesystem = c.create_unicode_buffer(16)
-        _check(api.volume(held_root, None, 0, None, None, None, filesystem, len(filesystem)))
-        if filesystem.value != "NTFS":
-            raise ValueError("fixture requires NTFS")
-        volume = api.identity(held_root)["volume"]
-        parent = root
-        for part in ("repository-identities", "v1"):
+        volume, _ = _hold_anchor(api, scratch.anchor, stack, scratch)
+        parent = scratch.path
+        handle = stack.enter_context(api.open(parent, GENERIC_READ, directory=True, private=True))
+        if api.identity(handle) != {"volume": volume, "fileId": scratch.file_id}:
+            raise ValueError("fixture scratch identity changed")
+        directories = []
+        for index, part in enumerate(parts):
             parent = parent / part
             if first_use:
-                parent.mkdir()
-            directory = stack.enter_context(api.open(parent, GENERIC_READ, directory=True))
-            if api.identity(directory)["volume"] != volume:
+                api.mkdir(parent)
+            directory = stack.enter_context(
+                api.open(parent, GENERIC_READ, directory=True, private=True)
+            )
+            identity = api.identity(directory)
+            if identity["volume"] != volume:
                 raise ValueError("fixture directory crossed a volume")
-        yield parent, api.identity(directory)
+            if expected_directories is not None and identity != expected_directories[index]:
+                raise ValueError("fixture recovery directory identity changed")
+            directories.append(identity)
+        yield parent, directories
 
 
 def _path_identity(api, path, directory=False):
-    with api.open(path, READ_ATTRIBUTES, directory=directory) as handle:
+    with api.open(path, READ_ATTRIBUTES, directory=directory, private=True) as handle:
         return api.identity(handle)
 
 
 @contextmanager
-def _registry_lock(api, parent, create=False):
+def _registry_lock(api, parent, create=False, expected=None):
     path = parent / "registry.lock"
     access = GENERIC_READ | GENERIC_WRITE if create else GENERIC_READ
-    with api.open(path, access, OPEN_ALWAYS if create else OPEN_EXISTING) as handle:
+    with api.open(path, access, OPEN_ALWAYS if create else OPEN_EXISTING, private=True) as handle:
+        identity = api.identity(handle)
+        if expected is not None and identity != expected:
+            raise ValueError("fixture recovery lock identity changed")
         # Nonblocking exclusive one-byte lock. The scratch run has one writer.
         _check(api.lock(handle, 3, 0, 1, 0, c.byref(_Overlapped())))
-        identity = api.identity(handle)
         if _path_identity(api, path) != identity:
             raise ValueError("fixture lock was replaced")
         yield identity
 
 
 def _observe(api, path):
-    with api.open(path, GENERIC_READ, missing_ok=True) as handle:
+    with api.open(path, GENERIC_READ, missing_ok=True, private=True) as handle:
         if handle is None:
             return None
         buf = c.create_string_buffer(MAX_BYTES + 1)
@@ -222,7 +290,14 @@ def _observe(api, path):
         return {**api.identity(handle), "sha256": digest}
 
 
-def publish(root, case, nonce, marker):
+def _write_all(api, handle, data):
+    count = w.DWORD()
+    _check(api.write(handle, c.create_string_buffer(data), len(data), c.byref(count), None))
+    if count.value != len(data):
+        raise OSError("short fixture write")
+
+
+def publish(scratch, case, nonce, marker):
     """Offer the two cut points while the same writer holds the registry lock."""
     if case not in ("initial", "first-use", "replacement"):
         raise ValueError("unknown fixture publication case")
@@ -230,7 +305,8 @@ def publish(root, case, nonce, marker):
         raise ValueError("invalid fixture nonce")
     replace = case == "replacement"
     api = _Windows()
-    with _parent(api, root, first_use=case == "first-use") as (parent, parent_id):
+    with _parent(api, scratch, first_use=case == "first-use") as (parent, directories):
+        parent_id = directories[-1]
         with _registry_lock(api, parent, create=True) as lock_id:
             target = parent / "registry.json"
             pending = parent / "registry.pending"
@@ -238,36 +314,44 @@ def publish(root, case, nonce, marker):
             if (replace and (prior is None or prior["sha256"] != OLD_DIGEST)
                     or not replace and prior is not None):
                 raise ValueError("fixture target differs from the expected seed")
-            with api.open(pending, GENERIC_WRITE, CREATE_NEW) as stage:
-                count = w.DWORD()
-                _check(api.write(stage, c.create_string_buffer(NEW), len(NEW),
-                                 c.byref(count), None))
-                if count.value != len(NEW):
-                    raise OSError("short fixture write")
+            with api.open(pending, GENERIC_WRITE, CREATE_NEW, private=True) as stage:
+                _write_all(api, stage, NEW)
                 _check(api.flush(stage))
                 stage_id = api.identity(stage)
             staged = _observe(api, pending)
             if staged != {**stage_id, "sha256": NEW_DIGEST}:
                 raise ValueError("fixture stage changed")
             receipt = {"case": case, "nonce": nonce, "parent": parent_id,
-                       "lock": lock_id, "prior": prior, "stage": staged}
+                       "directories": directories, "lock": lock_id, "prior": prior, "stage": staged}
             marker({**receipt, "phase": "before-move"})
             if (_path_identity(api, parent, directory=True) != parent_id
                     or _path_identity(api, parent / "registry.lock") != lock_id
                     or _observe(api, target) != prior or _observe(api, pending) != staged):
                 raise ValueError("fixture path changed before publication")
             flags = WRITE_THROUGH | (REPLACE_EXISTING if replace else 0)
-            _check(api.move(str(pending), str(target), flags))
-            if _observe(api, target) != staged or _observe(api, pending) is not None:
-                raise ValueError("fixture publication could not be confirmed")
+            try:
+                _check(api.move(str(pending), str(target), flags))
+                if _observe(api, target) != staged or _observe(api, pending) is not None:
+                    raise ValueError("published fixture identity or bytes changed")
+            except (OSError, ValueError) as error:
+                raise ValueError("fixture publication unconfirmed") from error
             marker({**receipt, "phase": "after-move"})
 
 
-def read_recovery(root):
-    """Read exact known bytes under the existing lock before any repair."""
+def read_recovery(scratch, expected=None):
+    """Read the existing exact fixture bytes and optionally bind to a marker."""
+    expected_directories = lock_expected = None
+    if expected is not None:
+        expected_directories = expected.get("directories")
+        lock_expected = expected.get("lock")
+        if expected_directories is None or lock_expected is None or expected.get("parent") is None:
+            raise ValueError("incomplete recovery marker")
     api = _Windows()
-    with _parent(api, root) as (parent, parent_id):
-        with _registry_lock(api, parent) as lock_id:
-            return {"parent": parent_id, "lock": lock_id,
+    with _parent(api, scratch, expected_directories=expected_directories) as (parent, directories):
+        parent_id = directories[-1]
+        if expected is not None and parent_id != expected["parent"]:
+            raise ValueError("fixture recovery parent identity changed")
+        with _registry_lock(api, parent, expected=lock_expected) as lock_id:
+            return {"parent": parent_id, "directories": directories, "lock": lock_id,
                     "registry": _observe(api, parent / "registry.json"),
                     "pending": _observe(api, parent / "registry.pending")}

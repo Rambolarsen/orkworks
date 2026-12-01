@@ -112,8 +112,9 @@ ID at the old path.
 
 ### Registry scratch path controls
 
-Run the local suite on non-elevated x64 Windows Python with a fixed NTFS
-temporary directory and permission to create directory and file symlinks.
+Run the local suite on non-elevated x64 Windows Python 3.13 or later from an owned
+checkout on fixed local NTFS with reviewed ancestor custody and
+permission to create directory and file symlinks.
 
 ```powershell
 python -X dev -B scripts/qualification/ntfs_registry_durability.test.py
@@ -125,11 +126,19 @@ The same rename succeeds after the handle closes. The recovery reader rejects
 symlinks at either registry directory or at `registry.lock`, `registry.json`,
 or `registry.pending`, even when they lead to valid synthetic fixture data.
 
-These controls use disposable directories under a stable scratch root. Full
-registry ACL admission, unsupported-volume refusal, other reparse targets,
-full adapter recovery, and survival of an acknowledged update across system
-interruption still need evidence. Windows continues to return
-`identity_unsupported` under ADR 0080.
+The disposable writer and reader verify the protected owner-only ACL on
+the opened registry objects. The controls refuse a protected default ACL
+with multiple entries, inherited ACLs, an extra explicit allow entry, and
+a replaced intermediate directory. A pre-move ACL failure preserves the
+old target. A post-move ACL failure leaves publication unconfirmed. The
+runner supplies the witnessed volume, ancestry and base identities. The
+writer records both registry directory identities, and recovery checks
+each identity before proceeding.
+
+Production registry ACL admission, unsupported-volume refusal, other
+reparse targets, full adapter recovery, and survival of an acknowledged
+update across system interruption still need evidence. Windows continues
+to return `identity_unsupported` under ADR 0080.
 
 ## Remaining explicit limits
 
