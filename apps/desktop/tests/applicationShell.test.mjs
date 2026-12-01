@@ -4220,6 +4220,26 @@ if (process.versions.electron) {
           await waitFor('fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="launch-color=0;15"');
           assert.equal(await evaluate('fixture.input.length'), await evaluate('fixture.inputBeforeColorQuery'));
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'light');
+          const gapInput = await evaluate(`(async () => {
+            const {terminal, ws} = fixture.runtime();
+            const before = fixture.input.length;
+            ws.onmessage({data: JSON.stringify({
+              type: 'terminal-output-gap', fromCursor: 1, toCursor: 3,
+              checkpoint: [27, 91, 63, 50, 48, 48, 52, 104],
+            })});
+            const esc = String.fromCharCode(27);
+            fixture.output(esc + ']10;?' + esc + String.fromCharCode(92) + 'gap output');
+            await new Promise(resolve => terminal.write(new Uint8Array(), resolve));
+            const recovered = terminal.buffer.active.getLine(0)?.translateToString(true);
+            terminal.input('after gap', true);
+            return {
+              recovered, bracketedPaste: terminal.modes.bracketedPasteMode,
+              input: fixture.input.slice(before),
+            };
+          })()`);
+          assert.deepEqual(gapInput, {
+            recovered: 'gap output', bracketedPaste: true, input: ['after gap'],
+          });
           await evaluate('fixture.appearance("dark", "nord")');
           assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background'), '#f7f8f9');
           await evaluate('fixture.appearance("dark"); fixture.select("other")');

@@ -142,6 +142,12 @@ alternate-buffer wheel fix.
    current-head `/code-review low` gate. Update the
    [harness contract](../../agents/harness-integration-contracts.md) with the
    test-only result and explicit absence of production qualification.
+   The native sidecar fixture forces eviction through original Shell output,
+   then recovers its checkpoint and a retained foreground query while the Shell
+   is still reading raw input. The WebSocket fixture checks the gap frame and
+   the unmodified query bytes. The native Electron fixture checks that restoring
+   the checkpoint and drawing the retained output produce no renderer reply
+   and preserve subsequent human input.
 
 ## Plan review
 
