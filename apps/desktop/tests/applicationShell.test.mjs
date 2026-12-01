@@ -3101,6 +3101,7 @@ if (process.versions.electron) {
           // A fixed utility header must not leave a scrollport too short for Open.
           await evaluate('document.getElementById("root").style.height="100%";document.getElementById("root").style.paddingTop="38px";fixture.setSessionState({attention:"needs_you",detectedQuestion:"Ready to continue?"})');
           await waitFor('document.querySelector("[data-shell-command=actions]").getAttribute("aria-description").includes("Session attention: 2")');
+          await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
           for (const [width,height,zoom] of [[1000,570,2],[720,480,2],[640,700,1]]) {
             win.webContents.setZoomFactor(zoom);
             win.setContentSize(width,height);
@@ -3111,6 +3112,17 @@ if (process.versions.electron) {
             win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
             await waitFor('document.activeElement===document.querySelector("[data-actions-detail] button")');
             await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+            // The hidden window can move focus without applying Chromium's focus-visible modality.
+            win.webContents.debugger.attach('1.3');
+            try {
+              await win.webContents.debugger.sendCommand('DOM.enable');
+              await win.webContents.debugger.sendCommand('CSS.enable');
+              const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+              const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector:'[data-actions-detail] button'});
+              await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
+              assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineColor'),
+                'rgb(255, 211, 61)', 'Open uses the High Contrast dark keyboard focus color');
+            } finally { win.webContents.debugger.detach(); }
             const geometry=await evaluate(`(()=>{
               const button=document.activeElement,r=button.getBoundingClientRect();
               let top=0,bottom=innerHeight,left=0,right=innerWidth;
