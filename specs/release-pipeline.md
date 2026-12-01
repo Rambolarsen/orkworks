@@ -186,12 +186,12 @@ delivery prerequisites, not assumed available.
 - [electron-builder auto-update requirements](https://www.electron.build/v26/docs/features/auto-update/)
 - [Electron code signing](https://www.electronjs.org/docs/latest/tutorial/code-signing)
 
-## Proposed scope extension — Private Microsoft Store beta
+## Approved scope extension — Private Microsoft Store beta, 2026-12-01
 
-This proposal needs owner approval before implementation. The pilot would give
-invited Windows 11 testers a Store install and update path without importing a
-test certificate. The signed GitHub stable and nightly channels continue to
-follow the approved requirements above. Track review in [#2605](https://github.com/Rambolarsen/orkworks/issues/2605).
+The pilot gives invited Windows 11 testers a Store install and update path
+without importing a test certificate. The signed GitHub stable and nightly
+channels follow the approved requirements above. Track the scope decision in
+[#2605](https://github.com/Rambolarsen/orkworks/issues/2605).
 
 ### Package, audience, and update ownership
 
@@ -255,8 +255,8 @@ follow the approved requirements above. Track review in [#2605](https://github.c
 
 ### Plan review
 
-Ready for owner review. The existing AppX tests establish runtime behavior after
-sideloading. Store certification, acquisition and update timing need evidence
+The existing AppX tests establish runtime behavior after sideloading. Store
+certification, acquisition and update timing need evidence
 from Partner Center and a real Store install. Dependencies are moderate given
 the owner and Microsoft certification. Blast radius is low with a private
 audience and dedicated identity. State changes are additive with a separate
