@@ -3489,8 +3489,7 @@ async fn run_session_runtime(
         let codex_hook_report_relay = codex_hook_report_relay;
         let report_token_for_driver = report_token.clone();
         let mut codex_report_interval =
-            tokio::time::interval(std::time::Duration::from_millis(100));
-        codex_report_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            super::codex_hook_report_relay::MailboxPoller::new(codex_hook_report_relay.as_ref());
         let mut writer = Some(writer);
         let mut pending_write: Option<PendingPtyWrite> = None;
         #[cfg(all(test, unix))]
@@ -3747,6 +3746,7 @@ async fn run_session_runtime(
                                 run_generation,
                             )
                             .await;
+                        codex_report_interval.pass_completed(relay);
                         if outcome.reports_consumed > 0 {
                             tracing::debug!(
                                 reports_consumed = outcome.reports_consumed,
@@ -5980,6 +5980,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         )
         .unwrap();
 
+        #[cfg(windows)]
+        {
+            let poller = super::super::codex_hook_report_relay::MailboxPoller::new(Some(&relay));
+            drop(poller);
+        }
         let outcome =
             drain_codex_reports_before_exit(state, Some(&relay), &id, &token, generation).await;
 
