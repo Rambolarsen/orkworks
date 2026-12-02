@@ -565,21 +565,70 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-document-kind=design]").checkVisibility()');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".branch-document-label")].map(el=>el.textContent)'), ['Design / specification','Implementation plan']);
         const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
-        await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+        const focusSelectors = ['.branch-documents > summary', '.branch-document-open', '[data-session-activity]', '.session-info > summary'];
         // The hidden window may omit focus-visible, so apply only the paint state.
         win.webContents.debugger.attach('1.3');
         try {
           await win.webContents.debugger.sendCommand('DOM.enable');
           await win.webContents.debugger.sendCommand('CSS.enable');
           const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
-          for (const selector of ['.branch-documents > summary', '.branch-document-open', '[data-session-activity]', '.session-info > summary']) {
+          for (const selector of focusSelectors) {
             const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            assert.ok(nodeId, selector);
             await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
-            const outline=await evaluate(`(() => {
-              const style=getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
-              return [style.outlineColor,style.outlineStyle,style.outlineWidth,style.outlineOffset];
-            })()`);
-            assert.deepEqual(outline,['rgb(255, 211, 61)','solid','2px','-2px'],selector+' uses the palette focus color and inset offset');
+          }
+          const paletteDetails = await evaluate(`(() => {
+            const root = document.documentElement;
+            const probe = document.createElement('span');
+            probe.hidden = true;
+            document.body.append(probe);
+            const token = name => {
+              probe.style.color = 'var(--' + name + ')';
+              return getComputedStyle(probe).color;
+            };
+            const style = selector => getComputedStyle(document.querySelector(selector));
+            try {
+              const samples = [];
+              for (const palette of fixture.appearancePalettes) {
+                for (const mode of ['dark', 'light']) {
+                  Object.assign(root.dataset, {theme: mode, palette});
+                  const outlines = ${javascriptLiteral(focusSelectors)}.map(selector => {
+                    const s = style(selector);
+                    return [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset];
+                  });
+                  const icon = style('.branch-documents .session-menu-icon');
+                  samples.push({
+                    palette, mode, outlines,
+                    focus: token('accent-focus'),
+                    colors: [
+                      style('.branch-document-open').color,
+                      style('.branch-document-label').color,
+                      style('.branch-document-steps').borderTopColor,
+                      icon.backgroundColor, icon.borderTopColor,
+                      style('.session-info > summary').color,
+                    ],
+                    expectedColors: [
+                      token('text-primary'), token('text-secondary'), token('border-default'),
+                      token('surface-2'), token('border-subtle'), token('text-muted'),
+                    ],
+                  });
+                }
+              }
+              return samples;
+            } finally {
+              probe.remove();
+            }
+          })()`);
+          assert.equal(paletteDetails.length, 16);
+          for (const sample of paletteDetails) {
+            const context = sample.palette + ' ' + sample.mode;
+            if (sample.palette === 'high-contrast' && sample.mode === 'dark') {
+              assert.equal(sample.focus, 'rgb(255, 211, 61)', context + ' focus token');
+            }
+            for (const [index, selector] of focusSelectors.entries()) {
+              assert.deepEqual(sample.outlines[index], [sample.focus, 'solid', '2px', '-2px'], context + ' ' + selector);
+            }
+            assert.deepEqual(sample.colors, sample.expectedColors, context + ' Details text, surfaces and borders');
           }
         } finally {
           win.webContents.debugger.detach();
