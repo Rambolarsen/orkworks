@@ -26,7 +26,7 @@ test("TerminalPanel uses read-only replay only for dead sessions", () => {
 test("HistoricalTerminal loads output without opening an interactive terminal transport", () => {
   const source = readFileSync(new URL("../src/components/HistoricalTerminal.tsx", import.meta.url), "utf8");
 
-  assert.match(source, /getTerminalOutput\(baseUrl, sessionId\)/);
+  assert.match(source, /getTerminalOutput\(baseUrl, sessionId(?:,|\))/);
   assert.match(source, /loadTerminalReplay/);
   assert.doesNotMatch(source, /WebSocket/);
   assert.doesNotMatch(source, /ensureTerminal/);
