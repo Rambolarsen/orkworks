@@ -861,7 +861,10 @@ app.whenReady().then(async () => {
   installTaskmasterIpc({
     handle: (name, handler) => ipcMain.handle(name, handler),
     withReady: (operation) => runtime.runReady(({ port, token, signal }) => operation(port, token, signal)),
-    workspacePath: () => runtime.getWorkspacePath(),
+    workspaceIdentity: () => {
+      const lifecycle = runtime.getLifecycle();
+      return lifecycle.state === "ready" ? lifecycle.workspace?.workspaceIdentity ?? null : null;
+    },
     getGeneration: () => runtime.getGeneration(),
     getReadiness: () => runtime.getReadiness(),
     getToken: () => runtime.getOpenPlanToken(),

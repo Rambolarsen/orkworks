@@ -1621,7 +1621,7 @@ for (const entry of ["restore", "open"] as const) {
       }),
     } as MessageEvent);
     assert.deepEqual(snapshots.at(-1), ["pushed"]);
-    assert.equal(workspaceUpdateSignal(path).healthy, true);
+    assert.equal(workspaceUpdateSignal(workspaceIdentity).healthy, true);
   });
 }
 
