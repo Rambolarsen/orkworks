@@ -106,6 +106,7 @@ export default function NewSessionDialog({
   const [launchError, setLaunchError] = useState("");
   const [imageTools, setImageTools] = useState<string[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachButton = useRef<HTMLButtonElement>(null);
   const [modelLookup, setModelLookup] = useState<{ harnessId: string; catalog: ProviderModelsResponse | null } | null>(null);
   const selectedLookup = modelLookup?.harnessId === draft.harnessId ? modelLookup : null;
   const selectedCatalog = selectedLookup?.catalog;
@@ -223,6 +224,17 @@ export default function NewSessionDialog({
       imageBusyRef.current = false;
       if (generation === confirmationGeneration.current) setImageBusy(false);
     }
+  }
+  function removeImage(image: DraftImage, invoker: HTMLButtonElement) {
+    if (document.activeElement === invoker) {
+      const row = invoker.closest("li");
+      const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+      const target = neighbor?.querySelector<HTMLButtonElement>("button") ?? attachButton.current;
+      target?.focus();
+    }
+    releaseImages([image]);
+    imagesRef.current = imagesRef.current.filter((entry) => entry.id !== image.id);
+    setImages(imagesRef.current);
   }
   const imageUnsupported = images.length > 0 && !imageTools.includes(draft.harnessId);
   const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
@@ -582,12 +594,12 @@ export default function NewSessionDialog({
           </div>
           <div className="new-session-images">
             <input ref={fileInput} type="file" accept={IMAGE_ACCEPT} multiple hidden aria-label="Choose image files" onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void addImages(files); }} />
-            <button type="button" className="new-session-attach" disabled={confirmBusy || imageBusy} onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /> Attach images</button>
+            <button type="button" ref={attachButton} className="new-session-attach" disabled={confirmBusy || imageBusy} onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /> Attach images</button>
             <span className="new-session-image-hint">Or paste or drop · PNG, JPEG, WebP · 5 MiB each</span>
             {imageBusy && <span role="status">Preparing images…</span>}
             {images.length > 0 && <ul className="new-session-image-list" aria-label="Attached images">{images.map((image) => <li key={image.id}>
               <img src={image.previewUrl} alt={image.name} /><span title={image.name}>{image.name}</span>
-              <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy || imageBusy} onClick={() => { releaseImages([image]); imagesRef.current = imagesRef.current.filter((entry) => entry.id !== image.id); setImages(imagesRef.current); }}>Remove</button>
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy || imageBusy} onClick={(event) => removeImage(image, event.currentTarget)}>Remove</button>
             </li>)}</ul>}
             {imageUnsupported && <p role="status">Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images.</p>}
             {imageError && <p className="new-session-image-error" role="alert">{imageError}</p>}
