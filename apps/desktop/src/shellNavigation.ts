@@ -851,10 +851,13 @@ export function createShellNavigationController(
     try {
       const result = await port.completeWorkspaceNavigation(surface);
       if (disposed || navigation.workspaceGeneration !== generation) return;
-      navigationDiagnostic = result.ok ? null : result.diagnostic;
+      const diagnostic = result.ok ? null : result.diagnostic;
+      if (navigationDiagnostic === diagnostic) return;
+      navigationDiagnostic = diagnostic;
       emit();
     } catch {
       if (disposed || navigation.workspaceGeneration !== generation) return;
+      if (navigationDiagnostic === "write_failed") return;
       navigationDiagnostic = "write_failed";
       emit();
     }
