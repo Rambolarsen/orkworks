@@ -53,6 +53,8 @@ async function exerciseTerminal() {
 
 if (process.versions.electron) {
   const { app, BrowserWindow } = require("electron");
+  app.on("quit", (_event, code) => console.error(`[color-reports] app quit: ${code}`));
+  process.on("exit", code => console.error(`[color-reports] process exit: ${code}`));
   app.setPath("userData", process.env.ORKWORKS_COLOR_REPORT_PROFILE);
   app.disableHardwareAcceleration();
   app.whenReady().then(async () => {
@@ -89,8 +91,10 @@ if (process.versions.electron) {
         console.log("Color report checks passed in", bundle);
       }
     } finally {
+      console.error("[color-reports] destroying window");
       window.destroy();
     }
+    console.error("[color-reports] exiting app: 0");
     app.exit(0);
   }).catch(error => {
     console.error(error);
