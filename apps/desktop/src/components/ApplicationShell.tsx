@@ -232,7 +232,6 @@ export default function ApplicationShell(props: Props) {
       ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
       : prev);
   }, []);
-  const visibleJumpSessions = orderedSessionsForList(sessions.items, sessionFilter);
   const jumpWorkspaceKey = workspace.info?.workspaceIdentity || workspace.info?.path || "";
   useEffect(() => {
     if (!jumpWorkspaceKey || !sessions.activeId || !sessions.items.some(session => session.id === sessions.activeId)) return;
@@ -964,7 +963,7 @@ export default function ApplicationShell(props: Props) {
     </div>
     {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
       && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
-      sessions={visibleJumpSessions} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
+      sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
       harnesses={sessions.harnesses} onPick={pickJump} onClose={() => closeJump(true)} />}
   </div>;
 }

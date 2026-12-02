@@ -3988,16 +3988,27 @@ if (process.versions.electron) {
           await waitFor('document.activeElement.matches("[role=menuitem]") && document.activeElement.textContent==="Close"');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
           await waitFor('document.activeElement.id==="sessions-list"');
-          await evaluate('fixture.setExtraActionCount(80);fixture.setSessionOverrides({"extra-0":{attention:"needs_you"}})');
+          await evaluate('fixture.setExtraActionCount(80);fixture.setSessionOverrides(Object.fromEntries([["extra-0",{attention:"needs_you"}],...Array.from({length:79},(_,i)=>["extra-"+(i+1),{lifecycle:"dead",status:"ended",sessionState:"closed"}])]))');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===82 && document.querySelector("[data-actions-source=sessions] strong")?.textContent==="1"');
           const key = async name => evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(name) + ',bubbles:true}))');
           const readsBeforeBrowsing = await evaluate('fixture.summaryReads');
           assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
+          const historyReadsBeforeBrowsing = await evaluate('fixture.historyTimestampReads');
+          assert.ok(historyReadsBeforeBrowsing >= 79, 'the initial list read the recorded-session timestamps');
           await key('ArrowDown');
           await waitFor('fixture.selections===1 && fixture.activeSessionId==="other"');
           await key('ArrowUp');
           await waitFor('fixture.selections===2 && fixture.activeSessionId==="coding"');
           assert.equal(await evaluate('fixture.summaryReads'), readsBeforeBrowsing, 'browsing reuses the Actions overview for unchanged workspace data');
+          assert.equal(await evaluate('fixture.historyTimestampReads'), historyReadsBeforeBrowsing,
+            'ordinary arrows skip grouping the closed Jump to Session picker');
+          await click('jump-to-session');
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
+          assert.ok(await evaluate('fixture.historyTimestampReads') > historyReadsBeforeBrowsing,
+            'opening Jump to Session prepares the current grouped history');
+          assert.equal(await evaluate('document.querySelector("#session-jump-results [role=option]")?.id'), 'session-jump-coding');
+          await key('Escape');
+          await waitFor('!document.querySelector(".session-jump-dialog")');
           await evaluate('fixture.setExtraActionCount(4);fixture.setSessionOverrides({});fixture.selections=0');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6 && document.querySelector("[data-actions-source=sessions] strong")?.textContent==="0"');
           await win.setContentSize(640,700);
@@ -5191,6 +5202,12 @@ if (process.versions.electron) {
                   Object.defineProperty(session, 'summary', {get() {
                     fixture.summaryReads = (fixture.summaryReads ?? 0) + 1;
                     return 'Workspace action';
+                  }});
+                }
+                if (${javascriptLiteral(scenario)} === 'sessions-browse' && session.sessionState === 'closed') {
+                  Object.defineProperty(session, 'lastOutputAt', {get() {
+                    fixture.historyTimestampReads = (fixture.historyTimestampReads ?? 0) + 1;
+                    return undefined;
                   }});
                 }
                 return session;
