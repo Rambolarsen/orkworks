@@ -3651,6 +3651,75 @@ if (process.versions.electron) {
             win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
             win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
             await waitFor('document.activeElement===document.querySelector("[data-actions-detail] button")');
+            const paletteActions = await evaluate(`(() => {
+              const root = document.documentElement;
+              const previous = ['data-theme', 'data-palette'].map(name => root.getAttribute(name));
+              const probe = document.createElement('span');
+              probe.hidden = true;
+              document.body.append(probe);
+              const tokenColor = token => {
+                probe.style.color = 'var(--' + token + ')';
+                return getComputedStyle(probe).color;
+              };
+              const selected = document.querySelector('[data-action-key="session:coding"]');
+              const peer = document.querySelector('[data-action-key="session:extra-0"]');
+              const inspection = document.querySelector('[data-actions-detail]');
+              const open = inspection.querySelector('button');
+              const paint = element => {
+                const style = getComputedStyle(element);
+                return [style.backgroundColor, style.color, style.borderTopColor];
+              };
+              try {
+                const samples = [];
+                for (const palette of fixture.appearancePalettes) {
+                  for (const mode of ['dark', 'light']) {
+                    Object.assign(root.dataset, {theme: mode, palette});
+                    const primary = tokenColor('text-primary');
+                    const secondary = tokenColor('text-secondary');
+                    const muted = tokenColor('text-muted');
+                    const border = tokenColor('border-default');
+                    samples.push({
+                      palette, mode,
+                      rows: [paint(selected), paint(peer), paint(open)],
+                      expectedRows: [
+                        [tokenColor('surface-3'), primary, border],
+                        [tokenColor('surface-2'), primary, border],
+                        [tokenColor('surface-2'), primary, border],
+                      ],
+                      detail: [
+                        getComputedStyle(inspection).backgroundColor,
+                        getComputedStyle(inspection).borderTopColor,
+                        getComputedStyle(inspection.querySelector('h3')).color,
+                        getComputedStyle(inspection.querySelector('.actions-detail-source')).color,
+                        getComputedStyle(selected.querySelector('.actions-row-source')).color,
+                      ],
+                      expectedDetail: [tokenColor('surface-1'), tokenColor('border-subtle'), primary, muted, secondary],
+                      state: [
+                        selected.getAttribute('aria-pressed'), peer.getAttribute('aria-pressed'),
+                        selected.getAttribute('aria-label'), selected.getAttribute('aria-description'),
+                        inspection.querySelector('h3').textContent, open.textContent,
+                        document.activeElement === open,
+                      ],
+                    });
+                  }
+                }
+                return samples;
+              } finally {
+                probe.remove();
+                for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+                  if (previous[index] === null) root.removeAttribute(name);
+                  else root.setAttribute(name, previous[index]);
+                }
+              }
+            })()`);
+            assert.equal(paletteActions.length, 16);
+            for (const sample of paletteActions) {
+              const context = width + 'px ' + sample.palette + ' ' + sample.mode;
+              assert.deepEqual(sample.rows, sample.expectedRows, context + ' row and Open control colors');
+              assert.deepEqual(sample.detail, sample.expectedDetail, context + ' inspection and source metadata colors');
+              assert.deepEqual(sample.state, ['true', 'false', 'coding', 'Session', 'coding', 'Open live terminal', true], context + ' selected action and focus');
+              assert.notEqual(sample.rows[0][0], sample.rows[1][0], context + ' selected row is distinguishable');
+            }
             for (const theme of ['dark','light']) {
               await evaluate(`document.documentElement.dataset.theme=${javascriptLiteral(theme)};new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
               const cues=await evaluate(`(()=>{
