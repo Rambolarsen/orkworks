@@ -87,7 +87,7 @@ export default function NewSessionDialog({
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
   const [initialPrompt, setInitialPrompt] = useState("");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
-  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "failed" | "retrying" | null>(null);
+  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "loading" | "failed" | "retrying" | null>(null);
   const retryingBranches = branchLookup === "retrying";
   const branchCatalog = typeof branchLookup === "object" ? branchLookup : null;
   const startInWorktree = worktreeMode === "new" && branchCatalog?.eligible === true;
@@ -164,7 +164,7 @@ export default function NewSessionDialog({
     let pending = false;
     // Always default to Current workspace; never persist worktree mode across opens.
     setWorktreeMode("current");
-    setBranchLookup(null);
+    setBranchLookup(workspacePath ? "loading" : null);
     setBaseRef("");
     if (!workspacePath) return;
 
@@ -479,12 +479,12 @@ export default function NewSessionDialog({
             {branchCatalog?.eligible && (
               <>
                 {modelPunctuation === "," ? " " : ", "}
-                <span className="new-session-phrase" data-worktree-controls>
-                  working in <span className="new-session-choice">
+                <span className="new-session-phrase new-session-joined-phrase" data-worktree-controls>
+                  {"working\u00a0in\u00a0"}<span className="new-session-choice">
                     <select
                       id="nsd-location"
                       ref={locationChoice}
-                      className="new-session-select"
+                      className="new-session-select new-session-select--truncate"
                       aria-label="Location"
                       title={worktreeMode === "current" ? workspaceDisplayPath : undefined}
                       value={worktreeMode}
@@ -495,7 +495,7 @@ export default function NewSessionDialog({
                       <option value="new">a new worktree</option>
                     </select>
                     <ChevronDown size={16} aria-hidden="true" />
-                  </span>
+                  </span>{worktreeMode === "current" && "."}
                 </span>
                 {worktreeMode === "new" && (
                   <>
@@ -524,10 +524,13 @@ export default function NewSessionDialog({
                 )}
               </>
             )}
-            {modelPunctuation !== "." && (!branchCatalog?.eligible || worktreeMode !== "new") && "."}
+            {modelPunctuation !== "." && !branchCatalog?.eligible && "."}
           </p>
-          <p id="nsd-model-status" className="new-session-model-status" role="status">
+          <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
+          </p>
+          <p id="nsd-branch-status" className="new-session-lookup-status" role="status">
+            {branchLookup === "loading" ? "Checking which branches are available… You can still start in the current workspace." : ""}
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>

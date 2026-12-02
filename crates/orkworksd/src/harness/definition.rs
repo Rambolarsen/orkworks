@@ -1619,6 +1619,28 @@ mod tests {
                 .label_reset_commands,
             ["/clear", "/new"]
         );
+        assert_eq!(
+            resolved
+                .get("antigravity")
+                .unwrap()
+                .definition
+                .label_reset_commands,
+            ["/clear", "/new"]
+        );
+        assert_eq!(
+            resolved
+                .get("aider")
+                .unwrap()
+                .definition
+                .label_reset_commands,
+            ["/clear", "/reset"]
+        );
+        assert!(resolved
+            .get("generic-shell")
+            .unwrap()
+            .definition
+            .label_reset_commands
+            .is_empty());
     }
 
     #[test]

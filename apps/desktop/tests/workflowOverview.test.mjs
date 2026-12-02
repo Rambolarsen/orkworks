@@ -60,6 +60,9 @@ if (process.versions.electron) {
               probe.remove();
               return color;
             })()`);
+            if (theme === 'dark' && palette === 'high-contrast') {
+              assert.equal(focusColor, 'rgb(255, 211, 61)', 'High Contrast Dark uses the reviewed gold focus color');
+            }
             for (const [selector, offset] of targets) {
               const outline = await evaluate(`(() => {
                 const style = getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));

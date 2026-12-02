@@ -167,6 +167,26 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-model","__custom__")');
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
       await evaluate('(()=>{const input=document.querySelector("input[aria-label=\\"Custom model id\\"]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"  my-custom-model ");input.dispatchEvent(new Event("input",{bubbles:true}))})()');
+      await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+      // Apply the paint states explicitly in the hidden fixture window.
+      win.webContents.debugger.attach('1.3');
+      try {
+        await win.webContents.debugger.sendCommand('DOM.enable');
+        await win.webContents.debugger.sendCommand('CSS.enable');
+        const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+        for (const [selector, pseudoClass] of [['.new-session-body','focus-within'],['.new-session-custom-model','focus']]) {
+          const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+          await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[pseudoClass]});
+          const border=await evaluate(`(() => {
+            const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+            return [style.borderTopColor,style.borderTopStyle,style.borderTopWidth];
+          })()`);
+          assert.deepEqual(border,['rgb(255, 211, 61)','solid','1px'],selector+' uses the palette focus color');
+        }
+      } finally {
+        win.webContents.debugger.detach();
+        await evaluate('document.documentElement.removeAttribute("data-theme");document.documentElement.removeAttribute("data-palette")');
+      }
       const pressEnter = (selector, options = {}) => evaluate(`(() => {
         const input = document.querySelector(${JSON.stringify(selector)});
         input.focus();
