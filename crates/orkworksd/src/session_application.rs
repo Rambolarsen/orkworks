@@ -7495,6 +7495,9 @@ async fn create_session_workflow(
             )
         })
         .unzip();
+    if workspace_cwd.is_none() {
+        return Err(SessionError::Conflict);
+    }
     let wants_new_worktree = req.worktree_mode == Some(WorktreeMode::New);
     if !wants_new_worktree && req.base_ref.is_some() {
         return Err(SessionError::BadRequest(
@@ -8118,7 +8121,10 @@ async fn create_session_workflow(
                         break None;
                     }
                     Some(ws) => ws.path.clone(),
-                    None => break Some(workspace),
+                    None => {
+                        workspace_conflict = true;
+                        break None;
+                    }
                 }
             };
             meta_git_ctx = scan_git(next_cwd.clone()).await?;
@@ -12993,6 +12999,42 @@ mod tests {
             .metadata
             .read_session(&info.id)
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn create_without_a_workspace_does_not_start_an_untracked_session() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        *state.workspace.lock().unwrap() = None;
+        let application = SessionApplication::new(state.clone());
+
+        assert!(matches!(
+            application
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("generic-shell".into()),
+                    ..Default::default()
+                })
+                .await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_aborts_if_workspace_closes_during_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let request = git_creation_request(&state);
+        let state_for_scan = state.clone();
+
+        let result = create_session_workflow(state.clone(), request, move |cwd| {
+            *state_for_scan.workspace.lock().unwrap() = None;
+            git::detect(cwd)
+        })
+        .await;
+
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
