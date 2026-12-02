@@ -47,9 +47,11 @@ no Claude launch, model request, hosted provider or change to product behavior.
 
 ## Harmless guest and launcher checks
 
-The host fixture builds the fixed no-NIC QEMU arguments, checks the owned
-monitor's device counts at boot and teardown, and checks an independent
-listener before and after the guest witness. The verifier requires the
+The host fixture builds the pinned no-NIC qualification command and checks
+the owned monitor's device counts, secure flash, attached media, named block
+nodes and character backends at boot and teardown. It checks an independent
+listener before and after the guest witness. The updated command and
+backend shapes come from the [paused inventory receipt](https://github.com/Rambolarsen/orkworks/pull/2718). The verifier requires the
 same boot challenge and canary endpoint in the source observations. The
 PowerShell guest probe checks the IPv4 and IPv6 loopback routes, rejects
 unexpected route shapes, and emits only a bounded topology and canary
