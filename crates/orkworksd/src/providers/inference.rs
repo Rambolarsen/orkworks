@@ -23,6 +23,7 @@ fn profile(definition: &ProviderDefinition) -> Option<Profile> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn supports(definition: &ProviderDefinition) -> bool {
     profile(definition).is_some()
 }
@@ -538,6 +539,7 @@ fn parse_codex_login_preferences(config: &str) -> Result<Vec<String>, ProviderOp
 }
 
 impl PreparedInference {
+    #[cfg(test)]
     pub(super) fn check_version(
         &self,
         runner: &dyn super::ProviderRunner,
