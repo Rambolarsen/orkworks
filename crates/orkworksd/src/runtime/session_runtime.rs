@@ -9370,6 +9370,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     #[test]
     #[ignore = "spawned by the native runtime startup test"]
     fn windows_startup_size_fixture_child() {
+        // The locked dependency graph already enables Win32_System_Console.
+        // Keep the qualification-pinned Cargo manifest unchanged.
         use windows_sys::Win32::System::Console::{
             GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
         };
