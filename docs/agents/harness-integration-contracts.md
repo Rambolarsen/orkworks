@@ -882,7 +882,10 @@ Codex and Claude Code `SessionStart`, and Copilot `sessionStart`, supply scoped
 task-worktree reporting instructions when the existing session capability is
 available. Claude/Codex use `hookSpecificOutput.additionalContext`; Copilot uses
 root `additionalContext`. Only Codex may combine the separately gated general
-metadata instructions. See the [qualification evidence](../validation/harness-workspace-signals.md)
+metadata instructions. The native Windows reporter resolves a nonempty
+`python.exe` application and skips context generation if none is available,
+without changing lifecycle reporting. It does not launch the WindowsApps
+`python3.exe` alias. See the [qualification evidence](../validation/harness-workspace-signals.md)
 for live delivery, platform fixtures and unverified native signals. `session-metadata.py worktree PATH`
 (or `worktree --clear`) runs from the actual agent context and sends only a
 revisioned worktree patch. Its optional explicit HTTP proxy has the same transport
