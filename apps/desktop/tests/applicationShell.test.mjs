@@ -15,7 +15,7 @@ if (process.versions.electron) {
   app.on('quit', (_event, code) => progress(`app quit: ${code}`));
   process.on('exit', code => progress(`process exit: ${code}`));
   if (process.env.ORKWORKS_SHELL_PROFILE) app.setPath('userData', process.env.ORKWORKS_SHELL_PROFILE);
-  app.disableHardwareAcceleration();
+  if (process.env.ORKWORKS_SHELL_WEBGL !== "1") app.disableHardwareAcceleration();
   progress('waiting for app ready');
   app.whenReady().then(async () => {
     progress('creating window');
@@ -406,9 +406,31 @@ if (process.versions.electron) {
           for (const edge of ['right','bottom']) assert.ok(view.screen[edge]<=view.content[edge]+1, edge+' fits content');
           return view;
         };
+        const historicalColors = `(() => {
+          const background = getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim();
+          const rgb = color => color.startsWith('#')
+            ? [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
+            : color.match(/\\d+/g).slice(0, 3).map(Number);
+          const luminance = color => rgb(color).map(n => n/255).map(n => n <= .04045 ? n/12.92 : ((n+.055)/1.055)**2.4)
+            .reduce((sum, n, i) => sum + n*[.2126,.7152,.0722][i],0);
+          return ['contrast-code', 'contrast-add', 'contrast-remove', 'contrast-ansi'].map(text => {
+            const span = [...document.querySelectorAll('.terminal-container .xterm-rows span')].find(node => node.textContent.includes(text));
+            const style = getComputedStyle(span);
+            const a = luminance(style.color);
+            const b = luminance(style.backgroundColor === 'rgba(0, 0, 0, 0)' ? background : style.backgroundColor);
+            return { text, color: style.color, contrast: (Math.max(a,b)+.05)/(Math.min(a,b)+.05) };
+          });
+        })()`;
+        const assertLightContrast = async () => {
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+          for (const color of await evaluate(historicalColors)) {
+            assert.ok(color.contrast >= 4.5, `${color.text} contrast: ${color.contrast}`);
+          }
+        };
         for (const initiallyHidden of [false, true]) {
           if (initiallyHidden) await fresh();
           await evaluate('document.documentElement.dataset.platform="win32"');
+          await evaluate(`fixture.appearance(${initiallyHidden ? '"light"' : '"dark"'})`);
           await waitFor('document.querySelector("[data-session-id=other] .session-row-select")');
           await evaluate('document.querySelector("[data-session-id=other] .session-row-select").click()');
           await waitFor('!!fixture.releaseReplay');
@@ -427,6 +449,16 @@ if (process.versions.electron) {
           // render. Wait for ResizeObserver to fit that final layout too.
           await waitFor(`(${snapshot}).screen.right<=(${snapshot}).content.right+1 && (${snapshot}).screen.bottom<=(${snapshot}).content.bottom+1`);
           const original = await assertReplay();
+          if (!initiallyHidden) {
+            assert.equal((await evaluate(historicalColors))[0].color, 'rgb(205, 214, 244)');
+            await evaluate('fixture.appearance("light")');
+          }
+          await assertLightContrast();
+          await evaluate('fixture.appearance("light", "primer")');
+          await assertLightContrast();
+          await evaluate('fixture.appearance("light", "phosphor", false)');
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+          assert.equal((await evaluate(historicalColors))[0].color, 'rgb(205, 214, 244)');
           const scrollbar = 'document.querySelector(".terminal-container .scrollbar.vertical")';
           await waitFor(scrollbar + '?.classList.contains("fade")');
           await waitFor('getComputedStyle(' + scrollbar + ').opacity === "1"');
@@ -4343,6 +4375,13 @@ if (process.versions.electron) {
         } else if (scenario === 'terminal-launch-color') {
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           assert.equal(await evaluate('new URL(fixture.runtime().ws.url).searchParams.get("terminalColorReplyVersion")'), '1');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 1);
+          await evaluate('fixture.appearance("light", "primer", false)');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 1);
+          await evaluate('fixture.appearance("light", "primer")');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 4.5);
+          await evaluate('fixture.appearance("dark")');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 1);
           await evaluate(`(() => {
             const handle = fixture.originalRuntime = fixture.runtime();
             fixture.replayColor = (handle, terminalColorMode, terminalColorReplyPalette) => handle.ws.onmessage({
@@ -4351,10 +4390,11 @@ if (process.versions.electron) {
             const write = handle.terminal.write.bind(handle.terminal);
             handle.terminal.write = (...args) => {
               fixture.themeAtFirstWrite ??= handle.terminal.options.theme.background;
+              fixture.contrastAtFirstWrite ??= handle.terminal.options.minimumContrastRatio;
               fixture.suppressedAtFirstWrite ??= handle.terminal.options.suppressForegroundBackgroundReports;
               write(...args);
             };
-            fixture.appearance('light', 'primer');
+            fixture.appearance('light', 'primer', false);
             fixture.replayColor(handle, 'light', 'phosphor-v1');
             fixture.inputBeforeColorQuery = fixture.input.length;
             fixture.output(String.fromCharCode(27) + ']11;?' + String.fromCharCode(7));
@@ -4362,6 +4402,7 @@ if (process.versions.electron) {
             fixture.replayColor(handle, 'dark');
           })()`);
           assert.equal(await evaluate('fixture.themeAtFirstWrite'), '#f7f8f9');
+          assert.equal(await evaluate('fixture.contrastAtFirstWrite'), 4.5);
           assert.equal(await evaluate('fixture.suppressedAtFirstWrite'), true);
           await waitFor('fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="launch-color=0;15"');
           assert.equal(await evaluate('fixture.input.length'), await evaluate('fixture.inputBeforeColorQuery'));
@@ -4386,11 +4427,70 @@ if (process.versions.electron) {
           assert.deepEqual(gapInput, {
             recovered: 'gap output', bracketedPaste: true, input: ['after gap'],
           });
+          // Exercise real xterm rendering (DOM normally, WebGL when explicitly requested).
+          const samples = await evaluate(`(async () => {
+            const {terminal} = fixture.runtime();
+            const esc = String.fromCharCode(27);
+            const sample = [
+              esc + '[38;2;205;214;244mPrompt: do the task',
+              esc + '[38;2;205;214;244mstatus = "ready"',
+              esc + '[38;2;205;214;244;48;2;223;247;223m+ addition        ',
+              esc + '[38;2;205;214;244;48;2;255;225;225m- removal         ',
+            ];
+            fixture.output(esc + '[2J' + esc + '[H' + sample.map((row, i) => esc + '[' + (i+1) + ';1H' + row + esc + '[0m').join(''));
+            await new Promise(resolve => terminal.write(new Uint8Array(), resolve));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const screen = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+            return {screen: screen.toJSON(), cols: terminal.cols, rows: terminal.rows,
+              rawForeground: terminal.buffer.active.getLine(1).getCell(0).getFgColor(),
+              webgl: terminal.element.querySelectorAll('canvas').length > 0};
+          })()`);
+          assert.equal(samples.rawForeground, 0xcdd6f4, 'rendering must not rewrite output colors');
+          if (process.env.ORKWORKS_SHELL_WEBGL === '1') assert.equal(samples.webgl, true, 'native WebGL renderer attached');
+          const viewportWidth = await evaluate('innerWidth');
+          const cellWidth = samples.screen.width / samples.cols;
+          const cellHeight = samples.screen.height / samples.rows;
+          const luminance = rgb => rgb.map(n => n/255).map(n => n <= .04045 ? n/12.92 : ((n+.055)/1.055)**2.4)
+            .reduce((sum, n, i) => sum + n*[.2126,.7152,.0722][i],0);
+          const contrast = (a,b) => (Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
+          const expectedBackgrounds = [[247,248,249],[247,248,249],[223,247,223],[255,225,225]];
+          const sampleFrame = async () => {
+            const shot = await win.webContents.capturePage();
+            const scale = shot.getSize().width / viewportWidth;
+            return expectedBackgrounds.map((expectedBg, row) => {
+              const crop = shot.crop({x: Math.ceil(samples.screen.left * scale),
+                y: Math.ceil((samples.screen.top+row*cellHeight)*scale),
+                width: Math.floor(17*cellWidth*scale), height: Math.floor(cellHeight*scale)-1});
+              const pixels = crop.toBitmap();
+              const frequencies = new Map();
+              for (let i = 0; i < pixels.length; i += 4) {
+                const color = [pixels[i+2],pixels[i+1],pixels[i]].join(',');
+                frequencies.set(color, (frequencies.get(color)??0)+1);
+              }
+              const colors = [...frequencies].sort((a,b)=>b[1]-a[1]).map(([color])=>color.split(',').map(Number));
+              const bg = colors[0];
+              const ink = colors.find(color=>color.some((n,i)=>Math.abs(n-bg[i])>15));
+              return { bg, ink, matchesBackground: bg.every((n,i)=>Math.abs(n-expectedBg[i])<=8), ratio: ink ? contrast(bg,ink) : 0 };
+            });
+          };
+          // The GPU compositor can lag the terminal's write callback by a frame.
+          // Bound the retry to actual sampled output; a persistent contrast failure still fails.
+          const deadline = Date.now()+2000;
+          let rendered;
+          do {
+            rendered = await sampleFrame();
+            if (rendered.every(row=>row.matchesBackground && row.ratio>=4.3)) break;
+            await new Promise(resolve=>setTimeout(resolve,30));
+          } while (Date.now()<deadline);
+          assert.ok(rendered.every(row=>row.matchesBackground && row.ratio>=4.3),
+            'rendered contrast (pixel sampling tolerance): '+JSON.stringify(rendered));
           await evaluate('fixture.appearance("dark", "nord")');
           assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background'), '#f7f8f9');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 4.5);
           await evaluate('fixture.appearance("dark"); fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 1);
           await evaluate('fixture.originalRuntime.ws.readyState=WebSocket.CLOSING; fixture.select("coding")');
           await waitFor('fixture.runtime()?.id==="coding" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           await evaluate('fixture.replayColor(fixture.runtime(),"light","phosphor-v1"); fixture.replayColor(fixture.originalRuntime,"dark")');
@@ -4398,12 +4498,14 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'light');
           assert.equal(await evaluate('fixture.runtime().terminal.options.suppressForegroundBackgroundReports'), true);
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#f7f8f9');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 4.5);
           await evaluate('fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
           await evaluate('fixture.replayColor(fixture.runtime(),"dark"); fixture.appearance("light")');
           assert.equal(await evaluate('fixture.runtime().terminalColorMode'), 'dark');
           assert.equal(await evaluate('fixture.runtime().terminal.options.suppressForegroundBackgroundReports'), false);
           assert.equal(await evaluate('fixture.runtime().terminal.options.theme.background.slice(0, 7)'), '#111319');
+          assert.equal(await evaluate('fixture.runtime().terminal.options.minimumContrastRatio'), 1);
           assert.equal(await evaluate('fixture.runtime().wrapper.parentElement.style.getPropertyValue("--live-term-bg")'), '#111319');
           const legacyReplies = await evaluate(`(async () => {
             const {terminal, ws} = fixture.runtime();
@@ -4655,7 +4757,7 @@ if (process.versions.electron) {
           };
           fixture.output=text=>fixture.socket.onmessage({data:new TextEncoder().encode(text).buffer});
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
-          fixture.appearance=(mode,palette='phosphor')=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode:true});
+          fixture.appearance=(mode,palette='phosphor',terminalFollowsLightMode=true)=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode});
           fixture.runtimeCount=()=>getLiveTerminalCount();
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
@@ -4851,7 +4953,7 @@ if (process.versions.electron) {
               if(path.endsWith('/summary-log'))return response({entries:[]});
               if(path==='/sessions/other/terminal-output' && ${javascriptLiteral(scenario)}==='app-review-replay') {
                 await new Promise(resolve=>fixture.releaseReplay=resolve);
-                return response({lines:[{text:'earlier output\\r\\n'.repeat(40)+'\\x1b[2J\\x1b[H'+'0123456789'.repeat(12)+'Z\\x1b[3;1Hsecond-row\\x1b[40;1Hlast-row',delimiter:''}],cols:120,rows:40});
+                return response({lines:[{text:'earlier output\\r\\n'.repeat(40)+'\\x1b[2J\\x1b[H'+'0123456789'.repeat(12)+'Z\\x1b[3;1Hsecond-row\\x1b[5;1H\\x1b[38;2;205;214;244mcontrast-code\\x1b[0m\\x1b[6;1H\\x1b[38;2;205;214;244;48;2;223;247;223mcontrast-add\\x1b[0m\\x1b[7;1H\\x1b[38;2;205;214;244;48;2;255;225;225mcontrast-remove\\x1b[0m\\x1b[8;1H\\x1b[97mcontrast-ansi\\x1b[0m\\x1b[40;1Hlast-row',delimiter:''}],cols:120,rows:40});
               }
               if(path==='/sessions/other/terminal-output')return response({lines:[${javascriptLiteral(scenario)}==='app-review-terminal-links'?'specs/history.md':'saved output'],cols:80,rows:24});
               if(path==='/sessions'){fixture.sessionPolls=(fixture.sessionPolls||0)+1;if((${javascriptLiteral(scenario)}==='app-startup-composer' || ${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment'))&&!fixture.sessionsReleased)await new Promise(resolve=>fixture.releaseSessions=()=>{fixture.sessionsReleased=true;resolve()});return response(fixture.sessionList);}
@@ -5134,7 +5236,7 @@ if (process.versions.electron) {
         plugins: [{ name: 'lifecycle-fixture', setup(builder) {
           builder.onResolve({filter:/icon-dark\.svg\?no-inline$/},()=>({path:'icon',namespace:'fixture-icon'}));
           builder.onLoad({filter:/.*/,namespace:'fixture-icon'},()=>({contents:'export default \"data:image/svg+xml,<svg/>\"',loader:'js'}));
-          builder.onResolve({filter:/^@xterm\/addon-webgl$/},()=>({path:'webgl',namespace:'no-gpu'}));
+          if (process.env.ORKWORKS_SHELL_WEBGL !== '1') builder.onResolve({filter:/^@xterm\/addon-webgl$/},()=>({path:'webgl',namespace:'no-gpu'}));
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },

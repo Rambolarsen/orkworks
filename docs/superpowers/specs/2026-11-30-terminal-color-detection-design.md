@@ -375,3 +375,46 @@ resume and reattachment trial was not run. No production qualification,
 launcher behavior or coding-tool configuration was changed. Raw PTY captures,
 query/reply timing, decoded cell spans, native synthetic rollouts and Electron
 screenshots were retained in the operator's disposable trial directory.
+
+
+### Light renderer contrast floor (#2733)
+
+A renderer-only follow-up to the negative trial uses xterm's built-in
+`minimumContrastRatio: 4.5` for an effective light terminal and `1` for dark.
+It intentionally adjusts displayed foreground colors (including explicit RGB
+and ANSI from fixed coding-tool syntax themes). Original output bytes and
+coding-tool configuration, palette values, OSC reports, launch hints and
+qualification records remain unchanged. This is not a new setting or an
+automatic light-mode activation. Manual light opt-in and historical replay
+use their resolved presentation; managed attachments use their bound mode
+before first output, keeping the floor with the runtime's terminal handle.
+
+The follow-up standalone Electron spike replayed the captured startup/resume
+transcripts with xterm.js 6.0.0 and WebGL add-on 0.19.0. The minimum contrasts
+for the sampled code cells were:
+
+| Comparison | DOM computed, default → floor | WebGL sampled, default → floor |
+| --- | --- | --- |
+| Matching light replies | 3.14 → 4.59 | 3.08 → 4.53 |
+| Fixed Mocha on light | 1.36 → 4.69 | 1.36 → 4.68 |
+| Manual light, no replies | 1.36 → 4.69 | 1.36 → 4.68 |
+| Matching dark replies | 12.47 → 12.47 | 12.60 → 12.60 |
+
+The app-level regression reuses the real terminal components with a synthetic
+transport: `app-review-replay` tests the current historical presentation with
+explicit RGB/ANSI and diff fills; `terminal-launch-color` checks the floor
+before first output, frozen managed mode, bound dark mode and stale handles.
+The same live scenario samples rendered prompt, code, and synthetic diff
+colors without altering the terminal-buffer RGB. Run it with the native WebGL
+addon instead of the default DOM test renderer on a GPU-capable host:
+
+```sh
+ORKWORKS_SHELL_WEBGL=1 pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: terminal-launch-color$' tests/applicationShell.test.mjs
+```
+
+WebGL ratios are based on sampled non-background glyph pixels, not formal
+accessibility conformance. Dim styles, non-text graphics and every emitted
+color combination are not proven. The renderer change does not resolve the
+pinned CLI's isolated `/diff` failure or qualify the live embedded runtime.
+Automatic light switching remains disabled for Codex until the remaining
+controlled live trial and conditional reattachment gates pass.

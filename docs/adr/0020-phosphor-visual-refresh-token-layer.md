@@ -81,6 +81,11 @@ the same layout and controls. [Appearance implementation](https://github.com/Ram
 
 Embedded terminals use the selected palette's dark terminal theme by default.
 Enabling **Match terminal to Light mode** uses its light terminal theme when the
-app resolves to Light. Runtime launch-color hints and production tool
+app resolves to Light. Light terminals apply xterm's 4.5:1 minimum text
+contrast option; dark terminals retain the default ratio of 1 (no adjustment).
+This may adjust the displayed foreground of explicit RGB and ANSI colors,
+including fixed coding-tool themes, but does not modify output bytes or tool
+settings. Historical replay uses the current presentation, not the original
+runtime's appearance. Runtime launch-color hints and production tool
 qualification are tracked separately. [ADR 0127](0127-runtime-terminal-launch-color.md) ·
 [Terminal color qualification](https://github.com/Rambolarsen/orkworks/issues/2348)

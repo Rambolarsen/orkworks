@@ -6,7 +6,7 @@ import type {
   ResolvedAppearance,
   ResolvedTheme,
 } from "./appSettingsTypes.ts";
-import { getTerminalTheme, resolveTerminalThemeMode } from "./terminalTheme.ts";
+import { getTerminalAppearanceOptions, getTerminalTheme, resolveTerminalThemeMode } from "./terminalTheme.ts";
 
 export interface PaletteOption {
   id: AppearancePaletteId;
@@ -168,7 +168,11 @@ export function getCurrentResolvedAppearance(): ResolvedAppearance {
 }
 
 export function getCurrentTerminalTheme(): ITheme {
-  return getTerminalTheme(
+  return getCurrentTerminalAppearanceOptions().theme;
+}
+
+export function getCurrentTerminalAppearanceOptions() {
+  return getTerminalAppearanceOptions(
     currentAppearance.palette,
     currentAppearance.resolvedTheme,
     currentAppearance.terminalFollowsLightMode,

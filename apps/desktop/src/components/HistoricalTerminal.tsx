@@ -5,8 +5,8 @@ import "@xterm/xterm/css/xterm.css";
 import { getTerminalOutput } from "../api";
 import { loadTerminalReplay } from "../terminalReplay";
 import { computeReplayScale, availableContentBox } from "../terminalReplayScale";
-import { orkworksTerminalOptions } from "../terminalTheme";
-import { getCurrentTerminalTheme, subscribeAppearance } from "../theme";
+import { getTerminalAppearanceOptions, orkworksTerminalOptions } from "../terminalTheme";
+import { getCurrentTerminalAppearanceOptions, subscribeAppearance } from "../theme";
 import { markTerminalScrollback } from "../terminalScrollbar";
 import { createTerminalPlanLinkProvider, terminalLinkHandler } from "../terminalLinks";
 import {
@@ -46,9 +46,11 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
     let planLinks: { dispose(): void } | undefined;
     let disposeMouseGuards: (() => void) | undefined;
     let loadedSize: { cols: number; rows: number } | null = null;
-    const unsubscribeAppearance = subscribeAppearance((_appearance, nextTheme) => {
+    const unsubscribeAppearance = subscribeAppearance((appearance) => {
       if (terminal && current) {
-        terminal.options.theme = nextTheme;
+        terminal.options = getTerminalAppearanceOptions(
+          appearance.palette, appearance.resolvedTheme, appearance.terminalFollowsLightMode,
+        );
       }
     });
 
@@ -67,7 +69,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
           if (hasFixedSize) loadedSize = { cols, rows };
           terminal = new Terminal({
             ...orkworksTerminalOptions,
-            theme: getCurrentTerminalTheme(),
+            ...getCurrentTerminalAppearanceOptions(),
             disableStdin: true,
             cursorBlink: false,
             scrollback: 2000,
