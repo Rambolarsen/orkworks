@@ -233,6 +233,16 @@ after its Shell child exits and checks that the observed exit blocks the
 pending reply while the PTY still accepts writes. Production harness
 qualification is empty.
 
+The 2026-12-02 [controlled Codex trial](../superpowers/specs/2026-11-30-terminal-color-detection-design.md#controlled-codex-trial-results)
+used CLI 0.172.0 on macOS arm64 with `--no-daemon` and a loopback-only synthetic
+provider. Across 11 startup/resume comparisons, the full OSC pair selected
+syntax colors independently of `COLORFGBG`, while incomplete replies and
+fixed themes retained dark syntax. Matching light code reached only 3.14:1
+minimum contrast; manual and fixed-theme light controls reached 1.36:1.
+The isolated `/diff` command failed, so diff readability and the conditional
+embedded reattachment trial remain unverified. Codex remains unqualified;
+production automatic light switching is not enabled by this evidence.
+
 ### Codex terminal status
 
 The sidecar reads live OSC 7501 frames for Codex sessions (ADR 0093). Once a

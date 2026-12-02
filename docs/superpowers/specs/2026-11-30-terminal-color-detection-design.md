@@ -229,8 +229,9 @@ Record the OrkWorks source revision, exact launcher and arguments, palette,
 and the corresponding captures. The existing production build leaves Codex
 on the legacy path.
 
-**Trial status:** The executable inventory and source review are complete.
-Live signal, readability and reattachment results are pending. Production
+**Trial status:** The controlled CLI matrix was executed on 2026-12-02.
+See the [measured results](#controlled-codex-trial-results). The trial did not
+qualify Codex; the diff and embedded reattachment gates remain open. Production
 qualification remains empty. Use the [Shell fixture evidence](../plans/2026-11-30-managed-terminal-color-replies.md#fixture-verification)
 for the transport baseline and record the live results in the
 [harness integration contract](../../agents/harness-integration-contracts.md#managed-terminal-color-replies)
@@ -299,3 +300,78 @@ ID after an orderly exit, then resume that ID in a fresh process. Use the
 same one-line scratch diff and the same transcript text across comparisons.
 The fixture's HTTP tests verify the message and event sequence. The pinned
 CLI's request and native session behavior remain part of the live trial.
+
+
+### Controlled Codex trial results
+
+On 2026-12-02 the operator ran the fixtures from merged
+[PR #2700](https://github.com/Rambolarsen/orkworks/pull/2700), revision
+`f76252b6d29071d5548175be760be31f3eae109d`. The executable version, arm64
+architecture, hash and macOS build matched the inventory above. All six PTY
+unit tests, 11 synthetic comparisons and four Responses fixture tests passed.
+The disposable homes contained no provider credentials. An isolated macOS
+sandbox allowed IPv4 loopback and rejected a non-loopback connection. The
+pinned CLI's default daemon startup failed when it could not invoke `ps`;
+all measured runs therefore used `codex --no-daemon` and
+`codex --no-daemon resume SESSION_ID` with the local fixture provider,
+model `gpt-5.5`, a read-only tool sandbox and never-approve policy. The operator
+kept the existing model at the first-run model announcement. Terminal size
+was 24 rows by 100 columns, with the preflight environment and palettes.
+
+All 11 comparisons completed startup and native resume (22 processes).
+The saved native rollout contained the exact synthetic prompt and assistant
+Markdown in each case; resumed output displayed the same transcript. Each
+process emitted both color queries (`1b5d31303b3f1b5c` and
+`1b5d31313b3f1b5c`) and accepted an ordinary `k` in the composer after the
+probe. The operator sent only the selected reply slots, using the 25-byte
+preflight ST-terminated reply for each. All 26 writes completed in raw/no-echo
+mode, within 0.718 ms of the first query observed at the PTY master, with no
+literal reply echo. This measures observation-to-write timing, not the
+CLI's internal probe timestamp. Matching and conflicting signal colors
+provide behavioral evidence of reply consumption, not an internal parser trace.
+
+The installed xterm.js 6.0.0 buffer replay recovered the actual foreground
+and background colors of the synthetic code cells. The following minimum
+unadjusted RGB contrasts and syntax colors were identical for startup and
+resume. The three foreground values are for `status`, `=`, and `"ready"`.
+
+| Comparison | Display | Syntax foreground RGB | Minimum code contrast |
+| --- | --- | --- | --- |
+| Fallback | Dark | `#cdd6f4`, `#94e2d5`, `#a6e3a1` | 12.47:1 |
+| Hint light only | Dark | Same dark syntax | 12.47:1 |
+| Hint dark only | Dark | Same dark syntax | 12.47:1 |
+| Light replies only | Light | `#4c4f69`, `#179299`, `#40a02b` | 3.14:1 |
+| Dark replies only | Dark | Same dark syntax | 12.47:1 |
+| Conflicting hint, light replies | Light | Same light syntax | 3.14:1 |
+| Conflicting hint, dark replies | Dark | Same dark syntax | 12.47:1 |
+| Partial light reply | Light | Same dark syntax | 1.36:1 |
+| Fixed Mocha, light replies | Light | Same dark syntax | 1.36:1 |
+| Fixed Mocha, dark replies | Dark | Same dark syntax | 12.47:1 |
+| Manual light, no replies | Light | Same dark syntax | 1.36:1 |
+
+The composer keystroke and submitted prompt text measured 11.74:1 on dark
+and 14.86:1 on light. A separate native Electron replay of the captured bytes
+confirmed the appearance of matching light and dark, fixed Mocha on light,
+and manual light on startup and resume. Fixed and manual light controls
+visibly washed out the fenced code. The matching light syntax is visibly
+adapted, but its string and operator measure 3.14:1 and 3.52:1 respectively,
+below a conservative 4.5:1 normal-text comparison. These measurements are
+not a formal accessibility conformance test or a live embedded WebGL trial.
+
+The results establish that the complete OSC pair, not the launch hint alone,
+selects the default syntax theme for this tested configuration. An incomplete
+pair falls back to dark syntax and a fixed theme overrides the adaptation.
+All 22 `/diff` invocations reported `not inside a git repository`, despite the
+scratch repository containing the intended single-line change. The exact
+read-only Git probe run directly inside the same outer sandbox returned true;
+a nested restrictive `sandbox-exec` invocation returned `Operation not
+permitted`. The latter is evidence of an isolation limitation consistent with
+the failure, not a traced diagnosis of the CLI's internal command. Diff
+additions and removals therefore have no qualified readability evidence.
+
+**Disposition:** Keep Codex unqualified. The controlled trial did not satisfy
+readability and diff gates. The conditional test-only OrkWorks startup,
+resume and reattachment trial was not run. No production qualification,
+launcher behavior or coding-tool configuration was changed. Raw PTY captures,
+query/reply timing, decoded cell spans, native synthetic rollouts and Electron
+screenshots were retained in the operator's disposable trial directory.
