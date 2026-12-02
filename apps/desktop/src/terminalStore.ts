@@ -5,8 +5,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { attachWebglAddon } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
-import { getTerminalTheme, orkworksTerminalOptions } from "./terminalTheme";
-import { getCurrentResolvedAppearance, getCurrentTerminalTheme, subscribeAppearance } from "./theme";
+import { getTerminalAppearanceOptions, orkworksTerminalOptions } from "./terminalTheme";
+import { getCurrentResolvedAppearance, getCurrentTerminalAppearanceOptions, subscribeAppearance } from "./theme";
 import type { ResolvedTheme } from "./appSettingsTypes.ts";
 import { markTerminalScrollback } from "./terminalScrollbar";
 import { getTerminalOutput } from "./api";
@@ -45,12 +45,14 @@ export interface TerminalHandle {
 
 const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<TerminalHandle>();
 
-subscribeAppearance((appearance, nextTheme) => {
+subscribeAppearance((appearance) => {
   for (const handle of terminals.values()) {
     if (!handle.disposed && !handle.terminal.options.suppressForegroundBackgroundReports) {
-      handle.terminal.options.theme = handle.terminalColorMode
-        ? getTerminalTheme(appearance.palette, handle.terminalColorMode, true)
-        : nextTheme;
+      handle.terminal.options = getTerminalAppearanceOptions(
+        appearance.palette,
+        handle.terminalColorMode ?? appearance.resolvedTheme,
+        handle.terminalColorMode !== undefined || appearance.terminalFollowsLightMode,
+      );
       if (handle.terminalColorMode) syncTerminalSurface(handle);
     }
   }
@@ -99,7 +101,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
 
   const term = new Terminal({
     ...orkworksTerminalOptions,
-    theme: getCurrentTerminalTheme(),
+    ...getCurrentTerminalAppearanceOptions(),
     cursorBlink: true,
     allowProposedApi: true,
     scrollback: 2000,
@@ -230,7 +232,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
           if (message.terminalColorReplyPalette) term.options.suppressForegroundBackgroundReports = true;
           handle.terminalColorMode = message.terminalColorMode;
           const palette = message.terminalColorReplyPalette ? "phosphor" : getCurrentResolvedAppearance().palette;
-          term.options.theme = getTerminalTheme(palette, message.terminalColorMode, true);
+          term.options = getTerminalAppearanceOptions(palette, message.terminalColorMode, true);
           syncTerminalSurface(handle);
         }
         receivedReplayStart = true;

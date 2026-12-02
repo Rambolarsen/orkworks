@@ -21,7 +21,7 @@ import {
   getCurrentTerminalTheme,
   subscribeAppearance,
 } from "../src/theme.ts";
-import { getTerminalTheme, orkworksTerminalTheme, resolveTerminalThemeMode } from "../src/terminalTheme.ts";
+import { getTerminalAppearanceOptions, getTerminalTheme, orkworksTerminalTheme, resolveTerminalThemeMode } from "../src/terminalTheme.ts";
 
 function parseTokensCss(): Record<string, Record<string, string>> {
   const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
@@ -253,7 +253,9 @@ test("terminal themes stay dark by default in Light mode and switch to light onl
 
   for (const palette of APPEARANCE_PALETTES) {
     for (const mode of ["dark", "light"] as const) {
-      const theme = getTerminalTheme(palette, mode, mode === "light");
+      const { theme, minimumContrastRatio } = getTerminalAppearanceOptions(palette, mode, mode === "light");
+      assert.equal(minimumContrastRatio, mode === "light" ? 4.5 : 1);
+      assert.equal(getTerminalAppearanceOptions(palette, "light", false).minimumContrastRatio, 1);
       assert.ok(theme.background && theme.foreground && theme.cursor && theme.blue, `${palette} ${mode} terminal colors`);
       assert.ok(
         contrastRatio(theme.foreground, theme.background) >= 6.0,

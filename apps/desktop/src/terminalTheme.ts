@@ -469,8 +469,22 @@ export function getTerminalTheme(
   resolvedTheme: ResolvedTheme,
   terminalFollowsLightMode: boolean,
 ): ITheme {
+  return getTerminalAppearanceOptions(palette, resolvedTheme, terminalFollowsLightMode).theme;
+}
+
+export function getTerminalAppearanceOptions(
+  palette: AppearancePaletteId,
+  resolvedTheme: ResolvedTheme,
+  terminalFollowsLightMode: boolean,
+): { theme: ITheme; minimumContrastRatio: number } {
   const effectiveMode = resolveTerminalThemeMode(resolvedTheme, terminalFollowsLightMode);
-  return TERMINAL_THEMES[palette]?.[effectiveMode] ?? orkworksTerminalTheme;
+  const theme = TERMINAL_THEMES[palette]?.[effectiveMode];
+  return {
+    theme: theme ?? orkworksTerminalTheme,
+    // Improve rendered text on light terminals without changing emitted colors
+    // or the default dark renderer behavior.
+    minimumContrastRatio: theme && effectiveMode === "light" ? 4.5 : 1,
+  };
 }
 
 // Shared look for live and historical terminals.
