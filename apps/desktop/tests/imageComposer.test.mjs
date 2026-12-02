@@ -311,8 +311,19 @@ if (process.versions.electron) {
       await evaluate('fixture.fail=true;document.querySelector(".new-session-confirm").click()');
       await wait(launchAlert + '?.textContent.includes("fixture creation failed")');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
-      await evaluate('fixture.drop([new File(["broken"],"bad.png",{type:"image/png"})])');
+      const longInvalidFilename = "unbroken".repeat(18) + ".png";
+      await evaluate(`document.querySelector(".new-session-composer-card").style.maxWidth = "260px";
+        fixture.drop([new File(["broken"],${JSON.stringify(longInvalidFilename)},{type:"image/png"})])`);
       await wait(attachmentAlert + '?.textContent.includes("PNG, JPEG, or WebP")');
+      assert.ok((await evaluate(attachmentAlert + '.textContent')).includes(longInvalidFilename));
+      assert.equal(await evaluate(`(() => {
+        const alert = ${attachmentAlert};
+        const bounds = alert.getBoundingClientRect();
+        const composer = alert.closest(".new-session-body").getBoundingClientRect();
+        return bounds.left >= composer.left && bounds.right <= composer.right + 1
+          && alert.scrollWidth <= alert.clientWidth + 1;
+      })()`), true, "long filename errors wrap inside the composer");
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       assert.equal(await evaluate(launchAlert + '.textContent'), 'fixture creation failed', 'attachment errors leave the launch message visible');
       await evaluate('fixture.picker([fixture.file("extra.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===4 && !' + attachmentAlert);
