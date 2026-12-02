@@ -10,7 +10,8 @@ import type { CreateSessionOptions } from "../src/harnessTypes.ts";
 import type { PollScheduler } from "../src/sessionPolling.ts";
 import { startWorkspaceUpdates } from "../src/workspaceUpdates.ts";
 import { workspaceUpdateSignal } from "../src/workspaceUpdateSignals.ts";
-import { ResumeSessionError } from "../src/api.ts";
+import { ResumeSessionError, createSession as apiCreateSession } from "../src/api.ts";
+import type { CreationReceiptOutcome } from "../src/creationDraftRecovery.ts";
 
 function session(id: string, lifecycle: SessionInfo["lifecycle"] = "alive", status = "running"): SessionInfo {
   return {
@@ -674,6 +675,74 @@ for (const invalidation of ["admission", "workspace", "dispose"] as const) {
     controller.dispose();
   });
 }
+
+for (const result of ["accepted", "workspace-unavailable", "unknown", "invalid-receipt"] as const) {
+  test(`creation recovery observes ${result} after workspace invalidation without publishing stale state`, async (t) => {
+    const reply = deferred<Response>();
+    const sent = deferred<void>();
+    const outcomes: CreationReceiptOutcome[] = [];
+    const selected: Array<string | null> = [];
+    const snapshots: string[][] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      assert.equal(init?.method, "POST");
+      sent.resolve();
+      return reply.promise;
+    });
+    const controller = createWorkspaceSessionController({
+      deps: deps({ createSession: apiCreateSession }),
+      onActiveSession: id => selected.push(id),
+      onSessions: rows => snapshots.push(rows.map(row => row.id)),
+    });
+    const pending = controller.createSession({ initialPrompt: "Original draft" }, () => true, outcome => outcomes.push(outcome));
+    await sent.promise;
+    assert.deepEqual(outcomes, ["unconfirmed"]);
+    controller.setAdmissionEnabled(false);
+    if (result === "accepted") reply.resolve(Response.json(session("late")));
+    else if (result === "workspace-unavailable") reply.resolve(new Response(null, { status: 409 }));
+    else if (result === "invalid-receipt") reply.resolve(Response.json({}));
+    else reply.reject(new Error("network lost"));
+    assert.equal(await pending, false);
+    assert.deepEqual(outcomes, result === "accepted" || result === "workspace-unavailable" ? ["unconfirmed", result] : ["unconfirmed"]);
+    assert.deepEqual(selected, []);
+    assert.deepEqual(snapshots, []);
+    controller.dispose();
+  });
+}
+
+test("malformed current creation receipts keep recovery unconfirmed and publish no session", async (t) => {
+  const outcomes: CreationReceiptOutcome[] = [];
+  const selected: Array<string | null> = [];
+  const snapshots: string[][] = [];
+  let receipt: unknown = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
+  const controller = createWorkspaceSessionController({
+    deps: deps({ createSession: apiCreateSession }),
+    onActiveSession: id => selected.push(id),
+    onSessions: rows => snapshots.push(rows.map(row => row.id)),
+  });
+  for (const value of [{}, { id: " " }]) {
+    receipt = value;
+    await assert.rejects(controller.createSession({ initialPrompt: "Keep draft" }, () => true, outcome => outcomes.push(outcome)), /Couldn't start a new session/);
+  }
+  assert.deepEqual(outcomes, ["unconfirmed", "unconfirmed"]);
+  assert.deepEqual(selected, []);
+  assert.deepEqual(snapshots, []);
+  controller.dispose();
+});
+
+test("recovery does not classify a creation invalidated before dispatch as unconfirmed", async () => {
+  const backend = deferred<string>();
+  const outcomes: CreationReceiptOutcome[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({ getBackendUrl: () => backend.promise, createSession: async () => assert.fail("stale request dispatched") }),
+  });
+  const pending = controller.createSession({ initialPrompt: "Draft" }, () => true, outcome => outcomes.push(outcome));
+  controller.setAdmissionEnabled(false);
+  backend.resolve("http://backend");
+  assert.equal(await pending, false);
+  assert.deepEqual(outcomes, []);
+  controller.dispose();
+});
 
 test("disabling admission invalidates an in-flight create", async () => {
   const create = deferred<SessionInfo>();

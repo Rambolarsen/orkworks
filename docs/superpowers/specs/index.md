@@ -428,4 +428,4 @@ Dated design records; these do not establish current product behavior.
 
 - [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
 
-- [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Proposed workspace-scoped memory-only recovery after an interrupted Start; owner acceptance required.
+- [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.

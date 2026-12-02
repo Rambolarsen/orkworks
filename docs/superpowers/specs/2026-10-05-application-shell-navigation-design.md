@@ -621,7 +621,10 @@ before coding tool and model controls. Cancel returns to the previous content;
 selecting a session or explicitly navigating to Terminal exits creation. Start
 keeps the draft while pending or after failure and opens the new terminal after
 success. Empty workspaces initially show the composer, without launching work.
-Workspace changes discard the draft and invalidate pending availability checks.
+Workspace changes discard ordinary unsent drafts and invalidate pending availability
+checks. The accepted [interrupted creation draft recovery](2026-12-02-session-creation-draft-recovery-design.md)
+exception retains explicitly attempted ordinary text drafts in renderer memory
+for their original workspace, with explicit recovery and a fresh Start.
 The composer is transient presentation, not a persisted navigation destination
 or new creation authority. Existing terminal runtimes keep draining output.
 

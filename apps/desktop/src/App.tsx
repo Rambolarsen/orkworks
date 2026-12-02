@@ -1,7 +1,7 @@
 import { isUnverifiedAdvice } from './advice.ts';
 import { isSessionAlive } from "./sessionRuntimeState";
 import orkworksIcon from "../build/icon-dark.svg?no-inline";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import ApplicationShell, { type ShellCommand, type ShellDestination } from "./components/ApplicationShell";
 import ShellPreferencesNotice from "./components/ShellPreferencesNotice";
 import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
@@ -24,6 +24,7 @@ import {
 import { VOCAB } from "./labels";
 import { pushToast } from "./feedback";
 import { activeNewSessionHarnesses } from "./newSessionDialogState";
+import { createCreationDraftRecovery } from "./creationDraftRecovery";
 import {
   type SessionAction,
   type ResumeStrategy,
@@ -114,11 +115,25 @@ function App() {
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [automaticComposerDismissed, setAutomaticComposerDismissed] = useState(false);
   const composerIntent = useRef(0);
-  const cancelNewSession = useCallback(() => {
+  const [, setRecoveryRevision] = useState(0);
+  const draftRecoveryRef = useRef<ReturnType<typeof createCreationDraftRecovery> | null>(null);
+  if (!draftRecoveryRef.current) {
+    draftRecoveryRef.current = createCreationDraftRecovery(() => setRecoveryRevision(revision => revision + 1));
+  }
+  const draftRecovery = draftRecoveryRef.current;
+  const creationScope = useMemo(() => ({
+    workspaceIdentity: workspace?.workspaceIdentity ?? "",
+    generation: shellNavigation.workspaceGeneration,
+  }), [workspace?.workspaceIdentity, shellNavigation.workspaceGeneration]);
+  const closeNewSession = useCallback(() => {
     composerIntent.current += 1;
     setNewSessionOpen(false);
     setAutomaticComposerDismissed(true);
   }, []);
+  const cancelNewSession = useCallback(() => {
+    draftRecovery.abandon(creationScope);
+    closeNewSession();
+  }, [draftRecovery, creationScope, closeNewSession]);
   const backendRetryGuardRef = useRef(createBackendRetryGuard());
   const workspaceLifecycleRef = useRef({ generation: 0, readyGeneration: null as number | null });
   const initialWorkspaceSnapshotRef = useRef<{
@@ -162,7 +177,10 @@ function App() {
       generation,
       readyGeneration: event.state === "ready" ? generation : workspaceLifecycleRef.current.readyGeneration,
     };
-    cancelNewSession();
+    draftRecovery.transition(event.state === "ready" && event.workspace ? {
+      workspaceIdentity: event.workspace.workspaceIdentity ?? "", generation,
+    } : null);
+    closeNewSession();
     setAutomaticComposerDismissed(false);
     setProviderRuntime(null);
     shellNavigationController.handleLifecycleTransition(
@@ -197,7 +215,7 @@ function App() {
     } else {
       setBackendStatus("connecting…");
     }
-  }, [workspaceSessionController, shellNavigationController, cancelNewSession]);
+  }, [workspaceSessionController, shellNavigationController, draftRecovery, closeNewSession]);
 
   useEffect(() => window.orkworks.onBackendLifecycle(handleBackendLifecycle), [handleBackendLifecycle]);
 
@@ -266,7 +284,8 @@ function App() {
   useEffect(() => () => {
     workspaceSessionController.dispose();
     shellNavigationController.dispose();
-  }, [workspaceSessionController, shellNavigationController]);
+    draftRecovery.dispose();
+  }, [workspaceSessionController, shellNavigationController, draftRecovery]);
 
   useEffect(() => {
     const enabled = shouldEnableSessionPolling(backendStatus, workspace !== null, isSwitchingWorkspace);
@@ -491,14 +510,16 @@ function App() {
     return () => { cancelled = true; };
   }, [showNewSession, shellNavigation.workspaceGeneration]);
 
-  const handleConfirmNewSession = useCallback(async (opts: CreateSessionOptions) => {
+  const handleConfirmNewSession = useCallback(async (opts: CreateSessionOptions, attemptId?: number) => {
+    if (!draftRecovery.isCurrent(creationScope) || (attemptId !== undefined && !draftRecovery.ownsAttempt(creationScope, attemptId))) return;
     const intent = composerIntent.current;
-    const created = await workspaceSessionController.createSession(opts, () => intent === composerIntent.current);
+    const created = await workspaceSessionController.createSession(opts, () => intent === composerIntent.current,
+      attemptId === undefined ? undefined : outcome => draftRecovery.observe(attemptId, outcome));
     if (!created || intent !== composerIntent.current) return;
     cancelNewSession();
     requestShellCommand("terminal");
     void shellNavigationController.saveNavigation("terminal");
-  }, [workspaceSessionController, requestShellCommand, cancelNewSession, shellNavigationController]);
+  }, [workspaceSessionController, requestShellCommand, cancelNewSession, shellNavigationController, draftRecovery, creationScope]);
 
   const [fixRequest, setFixRequest] = useState<{
     recommendation: WorkflowRecommendation;
@@ -879,6 +900,12 @@ function App() {
             workspaceDisplayPath={workspace?.path}
             key={shellNavigation.workspaceGeneration}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
+            recovery={{
+              ...draftRecovery.view(creationScope),
+              begin: (snapshot, withoutRecovery, acknowledgment) => draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
+              restore: id => draftRecovery.restore(creationScope, id),
+              discard: id => draftRecovery.discard(creationScope, id),
+            }}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
           onCreate: handleCreateSession,
           onCancel: cancelNewSession,

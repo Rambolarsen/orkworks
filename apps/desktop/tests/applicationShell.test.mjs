@@ -2906,6 +2906,193 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.body.textContent.includes("Previous workspace document")'),false,'old generation bytes never paint after workspace switch');
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario.startsWith('app-creation-draft-')) {
+        const setPrompt = value => evaluate(`(() => {const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,${javascriptLiteral(value)});prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        const activeTools = ['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario) ? ['codex','generic-shell'] : ['generic-shell'];
+        const switchWorkspace = async path => {
+          await evaluate('fixture.lifecycle({state:"closing"})');
+          await waitFor('!document.querySelector("#nsd-prompt")');
+          await evaluate(`fixture.lifecycle({state:"ready",workspace:{path:${javascriptLiteral(path)},workspaceIdentity:${javascriptLiteral(path)},lastActiveSessionId:null,activeHarnessIds:${javascriptLiteral(activeTools)}},historyDiagnostic:null})`);
+          await waitFor('document.querySelector("#nsd-prompt")');
+        };
+        const prompt = '  My interrupted task\nKeep exact spacing  ';
+        await waitFor('document.querySelector("#nsd-prompt")&&!document.querySelector(".new-session-confirm").disabled');
+        if (scenario === 'app-creation-draft-invalid') {
+          await setPrompt(prompt);
+          await evaluate('fixture.invalidCreation=true;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('document.querySelector(".new-session-composer [role=alert]")?.textContent'), "Couldn't start a new session.");
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),prompt);
+          assert.equal(await evaluate('document.querySelectorAll("[data-session-id]").length'),0);
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          assert.match(await evaluate('document.querySelector("[data-draft-recovery]").textContent'),/Start outcome unconfirmed/);
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+          assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
+          await evaluate('document.querySelector("[data-draft-acknowledge]").click()');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          await evaluate('fixture.invalidCreation=false;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===2');
+          assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),prompt.trim());
+          await waitFor('document.querySelector("[data-shell-region=terminal]")');
+          assert.deepEqual(await evaluate('fixture.errors'), []);
+          return;
+        }
+        if (scenario === 'app-creation-draft-budget') {
+          await setPrompt('x'.repeat(260 * 1024));
+          await evaluate('document.querySelector(".new-session-confirm").click()');
+          await waitFor('[...document.querySelectorAll("button")].some(button=>button.textContent==="Start without recovery")');
+          assert.equal(await evaluate('fixture.posts'), 0, 'overflow warns before dispatch');
+          await evaluate('fixture.failCreation=true; fixture.creationStatus=409; const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Start without recovery");button.click();button.click()');
+          await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('fixture.creationRequest.initialPrompt.length'), 260 * 1024);
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          assert.equal(await evaluate('!!document.querySelector("[data-draft-recover]")'), false, 'explicit bypass retains no draft');
+          await setPrompt('Discard this attempt');
+          await evaluate('document.querySelector(".new-session-confirm").click();document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===2&&!document.querySelector(".new-session-confirm").disabled');
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-discard]")');
+          await evaluate('document.querySelector("[data-draft-discard]").click()');
+          await waitFor('!document.querySelector("[data-draft-recover]")');
+          assert.equal(await evaluate('fixture.posts'),2);
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'');
+          assert.deepEqual(await evaluate('fixture.errors'), []);
+          return;
+        }
+        if (scenario === 'app-creation-draft-predispatch') {
+          await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex")');
+          await evaluate('const select=document.querySelector("#nsd-harness");select.value="codex";select.dispatchEvent(new Event("change",{bubbles:true}))');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled&&document.querySelector("#nsd-harness").value==="codex"');
+          await setPrompt(prompt);
+          await evaluate('fixture.deferDetection=true;document.querySelector(".new-session-confirm").click()');
+          await waitFor('typeof fixture.releaseDetection==="function"');
+          assert.equal(await evaluate('fixture.posts'),0);
+          await evaluate('fixture.deferDetection=false');
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          assert.match(await evaluate('document.querySelector("[data-draft-recovery]").textContent'),/Not submitted/);
+          await evaluate('fixture.releaseDetection()');
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+          assert.equal(await evaluate('fixture.posts'),0,'old availability response cannot dispatch after a transition');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          await evaluate('document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===1');
+          assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),prompt.trim());
+          await waitFor('document.querySelector("[data-shell-region=terminal]")');
+          assert.deepEqual(await evaluate('fixture.errors'), []);
+          return;
+        }
+        if (scenario === 'app-creation-draft-selection') {
+          const choose = (selector, value) => evaluate(`(() => {const el=document.querySelector(${javascriptLiteral(selector)});el.value=${javascriptLiteral(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+          await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex")');
+          await choose('#nsd-harness','codex');
+          await waitFor('[...document.querySelector("#nsd-model").options].some(option=>option.value==="fixture-model")');
+          await choose('#nsd-model','fixture-model');
+          await waitFor('document.querySelector("#nsd-effort")');
+          await choose('#nsd-effort','high');
+          await setPrompt(prompt);
+          await evaluate('fixture.failCreation=true;fixture.creationStatus=409;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('fixture.creationRequest.reasoningEffort'),'high');
+          await evaluate('fixture.modelAvailable=false');
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+          assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
+          assert.equal(await evaluate('fixture.posts'),1,'unavailable model or effort does not silently launch');
+          await evaluate('[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults").click()');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          await evaluate('document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===2&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('fixture.creationRequest.harnessId'),'codex');
+          assert.equal(await evaluate('fixture.creationRequest.model??null'),null);
+          assert.equal(await evaluate('fixture.creationRequest.reasoningEffort??null'),null);
+          await evaluate('fixture.toolDetected=false');
+          await switchWorkspace('/tmp/other');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor('document.querySelector("#nsd-harness").value==="codex" && document.querySelector("#nsd-harness").selectedOptions[0].textContent.includes("unavailable")');
+          assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
+          assert.equal(await evaluate('fixture.posts'),2);
+          await choose('#nsd-harness','generic-shell');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          await evaluate('fixture.failCreation=false;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===3');
+          assert.equal(await evaluate('fixture.creationRequest.harnessId'),'generic-shell');
+          assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),prompt.trim());
+          await waitFor('document.querySelector("[data-shell-region=terminal]")');
+          assert.deepEqual(await evaluate('fixture.errors'), []);
+          return;
+        }
+        await setPrompt(prompt);
+        if (scenario === 'app-creation-draft-late') {
+          await evaluate('fixture.deferCreation=true;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===1&&typeof fixture.releaseCreation==="function"');
+        } else {
+          await evaluate('fixture.failCreation=true;fixture.creationStatus=409;document.querySelector(".new-session-confirm").click()');
+          await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), prompt);
+        }
+        await switchWorkspace('/tmp/other');
+        assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), '');
+        assert.equal(await evaluate('!!document.querySelector("[data-draft-recover]")'), false);
+        await setPrompt('Unsent different workspace draft');
+        await switchWorkspace('/tmp/test');
+        await waitFor('document.querySelector("[data-draft-recover]")');
+        assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), '', 'recovery is explicit');
+        assert.match(await evaluate('document.querySelector("[data-draft-recovery]").textContent'), scenario === 'app-creation-draft-late' ? /Start outcome unconfirmed/ : /Workspace unavailable/);
+        assert.match(await evaluate('document.querySelector("[data-draft-recovery]").textContent'), /\/tmp\/test/);
+        if (scenario === 'app-creation-draft-recovery') {
+          await setPrompt('Different text');
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor('document.querySelector("[data-draft-replace]")');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Different text');
+          await evaluate('document.querySelector("[data-draft-replace]").click()');
+        } else {
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+        }
+        await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+        assert.equal(await evaluate('fixture.posts'), 1, 'restoration never launches');
+        assert.equal(await evaluate('Object.values(localStorage).some(value=>value.includes("My interrupted task"))'), false);
+        if (scenario === 'app-creation-draft-late') {
+          await waitFor('document.querySelector("[data-draft-acknowledge]")');
+          assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true);
+          await evaluate('document.querySelector("[data-draft-acknowledge]").click()');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          await setPrompt('Edited recovered text');
+          await evaluate('fixture.deferCreation=false;fixture.releaseCreation()');
+          await waitFor('document.querySelector("[data-draft-outcome]")?.textContent.includes("accepted")');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Edited recovered text');
+          assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'late acceptance requires a fresh acknowledgment');
+          assert.equal(await evaluate('fixture.posts'), 1);
+          await evaluate('document.querySelector("[data-draft-acknowledge]").click()');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+        } else {
+          await switchWorkspace('/tmp/other');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), '');
+          assert.equal(await evaluate('!!document.querySelector("[data-draft-recover]")'), false, 'unsent draft in other workspace was discarded');
+          await switchWorkspace('/tmp/test');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+          await evaluate('fixture.failCreation=false');
+        }
+        await evaluate('document.querySelector(".new-session-confirm").click()');
+        await waitFor('fixture.posts===2');
+        assert.equal(await evaluate('fixture.creationRequest.initialPrompt'), scenario === 'app-creation-draft-late' ? 'Edited recovered text' : prompt.trim());
+        await waitFor('document.querySelector("[data-shell-region=terminal]")');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-new-session') {
         await waitFor('document.querySelector("[data-shell-region=new-session] textarea")');
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
@@ -4789,7 +4976,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -5005,13 +5192,13 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
               openRememberedWorkspace:async()=>new Promise((resolve,reject)=>{fixture.rejectRememberedWorkspace=reject}),
               getSettings:async()=>({debug:{showSessionIds:false,rendererHealthLogMs:0}}),
-              getProviderModels:async()=>({models:[]}),getWorkspaceNavigation:async()=>({lastCentralSurface:fixture.savedSurface,revision:0,diagnostic:fixture.navigationDiagnostic}),
+              getProviderModels:async id=>(${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)} && id==='codex' && fixture.modelAvailable!==false)?{models:['fixture-model'],modelOptions:[{id:'fixture-model',reasoningEfforts:[{id:'high',description:'High'}]}]}:{models:[]},getHarnessIntegrationStatus:async()=>{if(fixture.deferDetection)await new Promise(resolve=>fixture.releaseDetection=resolve);return {ok:true,status:{toolDetected:fixture.toolDetected!==false}}},getWorkspaceNavigation:async()=>({lastCentralSurface:fixture.savedSurface,revision:0,diagnostic:fixture.navigationDiagnostic}),
               completeWorkspaceNavigation:async surface=>{if(["corrupt_record","unsupported_version"].includes(fixture.navigationDiagnostic))return {ok:false,diagnostic:fixture.navigationDiagnostic};fixture.navigation.push(surface);if(${javascriptLiteral(scenario)}==='app-review-create-persistence')fixture.savedSurface=surface;return {ok:true}},
               rebuildWorkspaceNavigation:async()=>{fixture.navigationRebuilds++;if(fixture.cancelNavigationRebuild)return {ok:false,diagnostic:'user_cancelled'};fixture.navigationDiagnostic=null;return {ok:true}},
               resetSavedPlanDocuments:async (id,recoveryId)=>{fixture.documentResets.push([id,recoveryId]);await new Promise((resolve,reject)=>{fixture.finishDocumentReset=resolve;fixture.rejectDocumentReset=reject})},
@@ -5066,6 +5253,8 @@ if (process.versions.electron) {
               if(path==='/sessions' && options.method==='POST'){
                 fixture.posts++;
                 fixture.creationRequest = JSON.parse(options.body);
+                if(fixture.deferCreation)await new Promise(resolve=>fixture.releaseCreation=resolve);
+                if(fixture.invalidCreation)return response({});
                 if(fixture.failCreation)return {ok:false,status:fixture.creationStatus??500};
                 const created={id:fixture.createdId||'created',label:fixture.createdId||'created',hasOpenablePlan:${javascriptLiteral(scenario)}==='app-review-create-persistence',harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none'};
                 fixture.sessionList=[created];return response(created);
@@ -5111,7 +5300,7 @@ if (process.versions.electron) {
                   group(state, "copilot", "GitHub Copilot CLI"),
                 ] : [group(state)]);
               }
-              if(path==='/harnesses')return response({harnesses:[],documentRevision:null});
+              if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
               if(path==='/providers')return response({providers:[],appliedRevision:null});
               if(path==='/workspace/active-session'){fixture.activeWrites++;return response({})}
               throw new Error('Unexpected fixture request '+path);

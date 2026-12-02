@@ -1,16 +1,17 @@
 ---
-type: Design Proposal
+type: Design Spec
 title: Recover interrupted New session drafts
-description: Proposed workspace-scoped, memory-only recovery of explicitly attempted ordinary text session drafts.
+description: Accepted workspace-scoped, memory-only recovery of explicitly attempted ordinary text session drafts.
 tags: [orkworks, desktop, sessions, drafts]
-status: draft
+status: stable
 ---
 
 # Recover interrupted New session drafts
 
-**Status:** Proposed for owner review. This proposal does not amend the
-[accepted creation refinement](2026-10-05-application-shell-navigation-design.md#ordinary-session-creation-refinement-845)
-or authorize implementation. Tracking: [#1009](https://github.com/Rambolarsen/orkworks/issues/1009).
+**Status:** Accepted for this limited recovery scope on 2026-12-02. The owner
+replied “keep going” to the concrete approval request following PR #2777. The
+[creation refinement](2026-10-05-application-shell-navigation-design.md#ordinary-session-creation-refinement-845)
+now links this exception. Tracking: [#1009](https://github.com/Rambolarsen/orkworks/issues/1009).
 
 ## Problem and decision
 
@@ -22,7 +23,7 @@ in the current composer. A workspace lifecycle transition still unmounts that
 composer and discards its draft. None of these findings determines the fate of
 the three originally reported October 24 launches.
 
-Proposed first slice: recover the last explicitly attempted, ordinary text-only
+Accepted first slice: recover the last explicitly attempted, ordinary text-only
 New session draft when a workspace transition interrupts it or follows an
 unresolved rejection. Ordinary unsent drafts continue to follow the existing
 discard-on-switch behavior. Retain the exact prompt text, coding tool ID, model
@@ -67,7 +68,7 @@ new APIs, and any automatic retry or inferred launch success.
   new attempt, an older receipt cannot alter that new composer or attempt.
 - Keep at most one snapshot per workspace identity, up to eight workspaces, with
   a 256 KiB UTF-8 snapshot limit and 1 MiB total draft-content budget. These are
-  proposed renderer recovery limits, independent of ordinary creation limits.
+  renderer recovery limits, independent of ordinary creation limits.
   Preserve previous recovery entries when a new reservation cannot fit. Before
   submitting a draft without a recovery reservation, communicate that recovery
   will be unavailable and let the user explicitly proceed or copy their text.
@@ -126,6 +127,6 @@ in the picker or an unresolved workspace.
   another identity with a similar display name, stale responses and double Start
   without weakening the admitted-workspace or existing image/worktree guards.
 - Keep the historical #1009 attribution and native launch qualification open.
-  On owner acceptance, amend the authoritative shell refinement and the MVP's
-  creation-draft paragraph, then prepare a concise implementation plan and
-  regressions before changing behavior.
+  The authoritative shell refinement and MVP link this accepted exception.
+  Follow the [implementation plan](../plans/2026-12-02-session-creation-draft-recovery.md)
+  for the bounded renderer change.

@@ -19,6 +19,7 @@ import {
   type WorkspaceInfo,
 } from "./api.ts";
 import type { CreateSessionOptions } from "./harnessTypes.ts";
+import type { CreationReceiptOutcome } from "./creationDraftRecovery.ts";
 import { resolvePendingCreates, trackPendingCreate } from "./pendingCreate.ts";
 import { browserScheduler, startSessionPolling, type PollScheduler } from "./sessionPolling.ts";
 import { mergeSessionsById } from "./sessionSort.ts";
@@ -71,7 +72,7 @@ export interface WorkspaceSessionController {
   adoptRestoredWorkspace(workspace: WorkspaceInfo | null): Promise<void>;
   refreshSessions(): Promise<readonly SessionInfo[] | null>;
   /** Rejects current request failures with a user-facing message. Returns false if superseded. */
-  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean): Promise<boolean>;
+  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean, observeReceipt?: (outcome: CreationReceiptOutcome) => void): Promise<boolean>;
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
   selectSession(id: string): boolean;
@@ -407,11 +408,19 @@ export function createWorkspaceSessionController(
     await initialList;
   }
 
-  async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
+  async function createSession(
+    optionsForCreate: CreateSessionOptions,
+    shouldSelect: () => boolean = () => true,
+    observeReceipt?: (outcome: CreationReceiptOutcome) => void,
+  ): Promise<boolean> {
     const admissionToken = requireAdmission();
     const workspaceToken = workspaceGeneration;
     const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
+    let dispatched = false;
+    const reportReceipt = (outcome: CreationReceiptOutcome) => {
+      try { observeReceipt?.(outcome); } catch { /* Presentation observation does not own creation. */ }
+    };
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
@@ -420,7 +429,13 @@ export function createWorkspaceSessionController(
       // A newer create supersedes this request. Unrelated row actions only fence its receipt.
       if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
       const launchOptions = terminalColor ? { ...optionsForCreate, ...terminalColor } : optionsForCreate;
+      dispatched = true;
+      reportReceipt("unconfirmed");
       const created = await deps.createSession(baseUrl, launchOptions);
+      if (typeof created?.id !== "string" || !created.id.trim()) {
+        throw new CreateSessionError("Couldn't start a new session.");
+      }
+      reportReceipt("accepted");
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       // A list started while creation was pending may not include this record.
       // Fence it before publishing so it cannot drop the card or prune its terminal.
@@ -441,6 +456,9 @@ export function createWorkspaceSessionController(
       }
       return true;
     } catch (error) {
+      if (dispatched && error instanceof CreateSessionError && error.reason === "workspace-conflict") {
+        reportReceipt("workspace-unavailable");
+      }
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       const showLaunchDetails = optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new";
       if (error instanceof CreateSessionError || (showLaunchDetails && error instanceof Error)) throw error;
