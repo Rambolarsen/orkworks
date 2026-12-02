@@ -33,6 +33,12 @@ FIXTURE_PATH = "scripts/qualify-protected-codex-hosted-account-lifecycle.py"
 STOCK_PATH = "scripts/qualify-protected-codex-hosted-stock.py"
 STOCK_DIGEST = "112fae7a5a1223e673c8a1791d32338f37df8b527ff1159bb8adac6c4dbf1b4b"
 STOCK_BYTES = 241_555_024
+STARTUP_SCRIPTS = (
+    "qualify-protected-codex-hosted-startup.py",
+    "qualify-codex-startup-screen.py",
+    "qualify-codex-startup-wire.py",
+)
+STARTUP_RECEIPT_SUFFIX = " startup=paired_clean zero_default_accepts=confirmed"
 STOCK_ARCHIVE_DIGEST = "07c3c7ca376a8f791115342f53138dda37e97cfa29b8125d0652d93784894b5d"
 MARKER_WORKER_PASS = "marker_worker_exit=0 marker_launch=passed mutation_denials=7"
 LIBRARY_MOUNT = r"(?:/|/System/Volumes/Data)"
@@ -225,8 +231,9 @@ def run_worker(script, uid, digest=None):
         print(f"worker_exit=0 worker_uid={uid} worker_gid={STAFF_GID} worker_scratch=passed", flush=True)
 
 
-def run_stock_worker(script, uid, area):
-    result = invoke_worker(script, uid, (str(area),), 120)
+def run_stock_worker(script, uid, area, startup=False):
+    arguments = (str(area), "--startup") if startup else (str(area),)
+    result = invoke_worker(script, uid, arguments, 240 if startup else 120)
     expected = scratch_receipt(uid) + [
         rb"PASS private fixture home outside system temporary root",
         b"boot data mount=" + LIBRARY_MOUNT.encode("ascii"),
@@ -240,6 +247,8 @@ def run_stock_worker(script, uid, area):
         rb"PASS protected identity rechecked around both probes",
         rb"PASS stock probe scratch removed",
     ]
+    if startup:
+        expected.insert(-2, rb"PASS paired native startup isolation and socket cleanup")
     try:
         lines = verify_worker_receipt(result, expected, "stock_worker")
     except RuntimeError:
@@ -255,7 +264,8 @@ def run_stock_worker(script, uid, area):
     print(
         f"stock_worker_exit=0 stock_version=0.160.0 isolation=Advertised library_mount={mount} {timing} "
         f"archive_sha256={STOCK_ARCHIVE_DIGEST} executable_sha256={STOCK_DIGEST}"
-        " private_home=outside_system_temp identity_rechecks=passed",
+        " private_home=outside_system_temp identity_rechecks=passed"
+        + (STARTUP_RECEIPT_SUFFIX if startup else ""),
         flush=True,
     )
 
@@ -323,7 +333,7 @@ def run_protected_marker(worker_script, uid):
     print("marker_cleanup=confirmed", flush=True)
 
 
-def run_protected_stock(worker_script, uid, commit):
+def run_protected_stock(worker_script, uid, commit, startup=False):
     folder = worker_script.parent
     installer = runpy.run_path(str(worker_script))
     require_absent(installer["ROOT"], installer["MOVED_ROOT"])
@@ -333,6 +343,11 @@ def run_protected_stock(worker_script, uid, commit):
     stock_script = folder / Path(STOCK_PATH).name
     stock_script.write_bytes(read_git_object(repo, f"{commit}:{STOCK_PATH}"))
     stock_script.chmod(0o644)
+    if startup:
+        for name in STARTUP_SCRIPTS:
+            script = folder / name
+            script.write_bytes(read_git_object(repo, f"{commit}:scripts/{name}"))
+            script.chmod(0o644)
     stock = runpy.run_path(str(stock_script))
     if (stock["STOCK_DIGEST"], stock["STOCK_SIZE"], stock["ARCHIVE_DIGEST"]) != (
         STOCK_DIGEST, STOCK_BYTES, STOCK_ARCHIVE_DIGEST,
@@ -357,7 +372,9 @@ def run_protected_stock(worker_script, uid, commit):
         outer.chmod(0o755)
         try:
             with protected_installation(installer, asset, STOCK_DIGEST):
-                run_stock_worker(stock_script, uid, area)
+                run_stock_worker(stock_script, uid, area, startup=startup)
+                if startup:
+                    require_absent(Path("/private/tmp") / f"codex-daemon-{uid}")
         except (Exception, KeyboardInterrupt):
             cleanup.pop_all()
             print("stock_cleanup=unconfirmed", flush=True)
@@ -388,7 +405,7 @@ def verified_fixture(commit):
     return script_path, script
 
 
-def manage_account(commit, folder, stock):
+def manage_account(commit, folder, stock, startup=False):
     script_path, _ = verified_fixture(commit)
     if folder.parent != Path("/private/tmp") or not folder.name.startswith("orkworks-2353-account-"):
         raise RuntimeError("manager scratch path is outside the fixture area")
@@ -417,7 +434,7 @@ def manage_account(commit, folder, stock):
     check_policy()
     run_worker(worker_script, uid)
     if stock:
-        run_protected_stock(worker_script, uid, commit)
+        run_protected_stock(worker_script, uid, commit, startup=startup)
     else:
         run_protected_marker(worker_script, uid)
     delete_account(archived, home, uid)
@@ -438,7 +455,7 @@ if os.getppid() != controller:
     raise RuntimeError("fixture controller is not the parent process")
 fixture = runpy.run_path(sys.argv[1])
 if sys.argv[2] == "--manage-account":
-    fixture["manage_account"](request[0], Path(request[1]), request[2])
+    fixture["manage_account"](request[0], Path(request[1]), request[2], request[3])
 elif sys.argv[2] == "--observe-target":
     print(" ".join(fixture["posix_lookup"](tuple(request))))
 elif sys.argv[2] == "--verify-removal":
@@ -455,9 +472,9 @@ else:
         raise RuntimeError(f"fixture phase {flag} did not complete") from None
 
 
-def qualify_account(script, commit, folder, *, stock=False):
+def qualify_account(script, commit, folder, *, stock=False, startup=False):
     # subprocess.run waits for the managing process to exit before returning.
-    managed = run_phase(script, "--manage-account", [commit, str(folder), stock], 360)
+    managed = run_phase(script, "--manage-account", [commit, str(folder), stock, startup], 360)
     print(f"account_manager_exit={managed.returncode}", flush=True)
     lines = managed.stdout.splitlines()
     stage_log = (
@@ -467,7 +484,7 @@ def qualify_account(script, commit, folder, *, stock=False):
         r"|marker_worker_exit=-?[0-9]+ marker_worker_proof=unconfirmed"
         rf"|{MARKER_WORKER_RECEIPT}|marker_cleanup=(?:confirmed|unconfirmed)"
         r"|stock_worker_exit=-?[0-9]+ stock_worker_proof=unconfirmed"
-        rf"|{STOCK_WORKER_RECEIPT}|stock_cleanup=(?:confirmed|unconfirmed)"
+        rf"|{STOCK_WORKER_RECEIPT}(?:{STARTUP_RECEIPT_SUFFIX})?|stock_cleanup=(?:confirmed|unconfirmed)"
         r"|stock_worker_verified_receipt_lines=[0-9]{1,2}"
         r"|predelete_identity=confirmed|delete_exit=-?[0-9]+"
     )
@@ -479,6 +496,8 @@ def qualify_account(script, commit, folder, *, stock=False):
         raise RuntimeError("account manager exit or deletion proof was unconfirmed")
     uid = int(receipt[1])
     receipt_pattern = STOCK_WORKER_RECEIPT if stock else MARKER_WORKER_RECEIPT
+    if startup:
+        receipt_pattern += STARTUP_RECEIPT_SUFFIX
     worker_receipt = re.fullmatch(receipt_pattern, lines[2]) if len(lines) > 2 else None
     cleanup_receipt = "stock_cleanup=confirmed" if stock else "marker_cleanup=confirmed"
     expected = [
@@ -507,7 +526,9 @@ def qualify_account(script, commit, folder, *, stock=False):
         raise RuntimeError("fresh verifier did not confirm account removal")
 
 
-def qualify(commit, *, stock=False):
+def qualify(commit, *, stock=False, startup=False):
+    if startup and not stock:
+        raise RuntimeError("startup requires stock fixture mode")
     script_path, script = verified_fixture(commit)
     print(f"fixture_commit={commit} fixture_sha256={hashlib.sha256(script).hexdigest()}", flush=True)
     for command in (["/usr/bin/sw_vers"], ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"]):
@@ -517,13 +538,15 @@ def qualify(commit, *, stock=False):
         folder = Path(tempfile.mkdtemp(prefix="orkworks-2353-account-", dir="/private/tmp"))
         scratch.callback(shutil.rmtree, folder)
         try:
-            qualify_account(script_path, commit, folder, stock=stock)
+            qualify_account(script_path, commit, folder, stock=stock, startup=startup)
         except (Exception, KeyboardInterrupt):
             scratch.pop_all()
             print("account cleanup unconfirmed; retained fixture scratch", flush=True)
             raise
 
-    if stock:
+    if startup:
+        print("PASS Standard worker stock Codex paired startup and confirmed removal", flush=True)
+    elif stock:
         print("PASS Standard worker stock Codex probes and confirmed removal", flush=True)
     else:
         print("PASS Standard worker protected marker, seven mutation denials, and confirmed removal", flush=True)
@@ -532,6 +555,8 @@ def qualify(commit, *, stock=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True, help="full approved fixture commit")
-    parser.add_argument("--stock", action="store_true", help="run the pinned stock Codex 0.160.0 probes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stock", action="store_true", help="run the pinned stock Codex 0.160.0 probes")
+    mode.add_argument("--startup", action="store_true", help="run the pinned stock startup isolation fixture")
     args = parser.parse_args()
-    qualify(args.commit, stock=args.stock)
+    qualify(args.commit, stock=args.stock or args.startup, startup=args.startup)

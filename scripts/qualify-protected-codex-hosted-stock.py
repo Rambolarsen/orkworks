@@ -266,7 +266,7 @@ def prepare_workspace(area, uid, gid):
     return home, workspace
 
 
-def worker(folder, uid, gid, area):
+def worker(folder, uid, gid, area, startup=False):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise Denied("worker-platform")
     runpy.run_path(str(folder / "standard_account.py"))["worker"](folder, uid, gid, None)
@@ -292,6 +292,12 @@ def worker(folder, uid, gid, area):
             raise Denied("isolation-option-not-advertised")
         del stdout, stderr, help_bytes
         print("PASS isolation advertisement=Advertised", flush=True)
+        if startup:
+            fixture = runpy.run_path(str(folder / "qualify-protected-codex-hosted-startup.py"))
+            fixture["run_startup"](
+                target, home, workspace,
+                lambda: verify_identity(target, fd, record, identity),
+            )
     finally:
         os.close(fd)
 
@@ -303,9 +309,11 @@ def worker(folder, uid, gid, area):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5 or sys.argv[1] != "--worker":
+    if (len(sys.argv) not in {5, 6} or sys.argv[1] != "--worker"
+            or (len(sys.argv) == 6 and sys.argv[5] != "--startup")):
         raise SystemExit("this fixture is dispatched by the hosted account manager")
     try:
-        worker(Path(__file__).resolve().parent, int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))
+        worker(Path(__file__).resolve().parent, int(sys.argv[2]), int(sys.argv[3]),
+               Path(sys.argv[4]), startup=len(sys.argv) == 6)
     except Denied as exc:
         raise SystemExit(f"UNAVAILABLE: {exc}") from None

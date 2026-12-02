@@ -42,8 +42,10 @@ also confirmed the bounded version and help observations for the in-limit
 0.160.0 artifact under a Standard worker. Native Stage 4A capture and
 status joins remain open. The [proposed native startup isolation check](../specs/2026-11-30-review-codex-protected-executable-design.md#proposed-native-startup-isolation-check)
 uses a live fixture-owned local server as its control and stops at the
-post-account sign-in screen. It awaits scoped approval before fixture
-implementation.
+post-account sign-in screen. The hosted account fixture exposes this check
+through its `--startup` mode. Its portable observer and receipt tests cover
+late accepts, lost endpoint identity and stale terminal rows. Native
+execution awaits approval of the exact fixture commit.
 
 The isolation fixture depends on the pinned stock transport and native
 PTY (3). Its blast radius is isolated (1) and its state is fixture-local
