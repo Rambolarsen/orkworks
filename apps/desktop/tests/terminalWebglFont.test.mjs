@@ -5,13 +5,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // regression kept 28px cells but silently rasterized glyphs at the 10px default.
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import('electron');
+  app.on('quit', (_event, code) => console.error(`[webgl-font] app quit: ${code}`));
+  process.on('exit', code => console.error(`[webgl-font] process exit: ${code}`));
   app.setPath('userData', process.env.ORKWORKS_FONT_PROFILE);
   app.commandLine.appendSwitch('force-device-scale-factor', '2');
   if (process.platform === 'linux') app.commandLine.appendSwitch('use-angle', 'swiftshader');
   app.whenReady().then(async () => {
     try {
+      console.error('[webgl-font] creating window');
       const win = new BrowserWindow({ show: false, width: 800, height: 600 });
       await win.loadFile(process.env.ORKWORKS_FONT_FIXTURE);
+      console.error('[webgl-font] waiting for glyph samples');
       const samples = await win.webContents.executeJavaScript(`new Promise(resolve => {
         const samples = [];
         const original = CanvasRenderingContext2D.prototype.fillText;
@@ -34,6 +38,7 @@ if (process.versions.electron) {
       for (const font of samples) assert.match(font, /28px monospace$/, `glyph font: ${font}`);
       assert.ok(samples.some(font => font.includes('bold')));
       assert.ok(samples.some(font => font.includes('italic')));
+      console.error('[webgl-font] assertions passed; exiting app: 0');
       app.exit(0);
     } catch (error) {
       console.error(error);
@@ -46,7 +51,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { createRequire } = await import('node:module');
-  const { spawn } = await import('node:child_process');
+  const { assertShellSubprocess, runShellSubprocess } = await import('./fixtures/shellSubprocess.mjs');
   const require = createRequire(import.meta.url);
   for (const format of ['js', 'mjs']) test(`WebGL ${format} glyphs use the requested Retina font for normal, bold and italic text`, {timeout:30000}, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-webgl-font-'));
@@ -67,18 +72,8 @@ if (process.versions.electron) {
         executable = 'xvfb-run';
         args.unshift('-a');
       }
-      const child = spawn(executable, args, {env, stdio:['ignore','pipe','pipe']});
-      let output = '';
-      child.stdout.on('data', data => { output += data; });
-      child.stderr.on('data', data => { output += data; });
-      const timer = setTimeout(() => child.kill('SIGKILL'), 25000);
-      try {
-        const code = await new Promise((resolve, reject) => {
-          child.once('error', reject);
-          child.once('exit', resolve);
-        });
-        assert.equal(code, 0, output);
-      } finally { clearTimeout(timer); }
+      const result = await runShellSubprocess(executable, args, { env, timeout: 25000, logDir: directory });
+      assertShellSubprocess(result);
     } finally { rmSync(directory, {recursive:true, force:true}); }
   });
 }
