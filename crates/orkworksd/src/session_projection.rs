@@ -97,7 +97,7 @@ impl SessionFileStamp {
 
 struct CachedSessionFile {
     stamp: SessionFileStamp,
-    metadata: metadata::SessionMetadata,
+    metadata: Arc<metadata::SessionMetadata>,
 }
 
 /// A fresh workspace may have no session directory. Once observed, its
@@ -2170,12 +2170,12 @@ fn read_remembered_sessions(
         {
             let stamp = SessionFileStamp::from_metadata(meta);
             if let Some(cached) = cache.get(id).filter(|cached| cached.stamp == stamp) {
-                sessions.push(cached.metadata.clone());
+                sessions.push(cached.metadata.as_ref().clone());
                 next_cache.insert(
                     id.to_owned(),
                     CachedSessionFile {
                         stamp,
-                        metadata: cached.metadata.clone(),
+                        metadata: Arc::clone(&cached.metadata),
                     },
                 );
                 continue;
@@ -2200,7 +2200,7 @@ fn read_remembered_sessions(
                         id.to_owned(),
                         CachedSessionFile {
                             stamp,
-                            metadata: record.metadata.clone(),
+                            metadata: Arc::new(record.metadata.clone()),
                         },
                     );
                 }
@@ -2778,6 +2778,140 @@ mod tests {
         let fresh = super::LocationInputs::capture(&state, id);
         assert!(fresh.is_some());
         assert_eq!(result.locations.get(id), Some(&fresh));
+    }
+
+    #[test]
+    fn remembered_cache_reuses_unchanged_metadata_allocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let id = "unchanged";
+        let metadata = test_session_metadata(
+            id,
+            "Original label",
+            dir.path().display().to_string(),
+            "ended",
+            "2026-11-19T10:00:00Z",
+            "2026-11-19T10:00:00Z",
+        );
+        store.write_session(&metadata);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(store.sessions_dir().join(format!("{id}.json")))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .unwrap();
+
+        let mut cache = std::collections::HashMap::new();
+        super::read_remembered_sessions(store, &mut cache, None).unwrap();
+        let original = cache[id].metadata.label.as_ptr();
+        let mut result = super::read_remembered_sessions(store, &mut cache, None).unwrap();
+        assert_eq!(cache[id].metadata.label.as_ptr(), original);
+        result[0].label = "Changed returned copy".into();
+        assert_eq!(cache[id].metadata.label, "Original label");
+
+        let invalid = store.sessions_dir().join("invalid.json");
+        std::fs::write(&invalid, "not JSON").unwrap();
+        assert!(super::read_remembered_sessions(store, &mut cache, None).is_err());
+        assert_eq!(cache[id].metadata.label.as_ptr(), original);
+        std::fs::remove_file(invalid).unwrap();
+        assert_eq!(
+            super::read_remembered_sessions(store, &mut cache, None).unwrap()[0].label,
+            "Original label"
+        );
+    }
+
+    #[test]
+    #[ignore = "manual populated remembered-session refresh benchmark"]
+    fn benchmark_unchanged_remembered_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let count = 833;
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            for i in 0..count {
+                let id = format!("history-{i}");
+                let mut metadata = test_session_metadata(
+                    &id,
+                    "Synthetic remembered session",
+                    dir.path().display().to_string(),
+                    "ended",
+                    "2026-11-19T10:00:00Z",
+                    "2026-11-19T10:00:00Z",
+                );
+                metadata.summary = Some("Synthetic session summary. ".repeat(16));
+                store.write_session(&metadata);
+                if i < 824 {
+                    store
+                        .organization
+                        .write(
+                            &id,
+                            "2026-11-19T10:00:00Z",
+                            crate::session_archive::SessionState::Archived,
+                        )
+                        .unwrap();
+                }
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(store.sessions_dir().join(format!("{id}.json")))
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                    .unwrap();
+            }
+        }
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut cache = std::collections::HashMap::new();
+            assert_eq!(
+                super::read_remembered_sessions(store, &mut cache, None)
+                    .unwrap()
+                    .len(),
+                count
+            );
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                for _ in 0..20 {
+                    std::hint::black_box(
+                        super::read_remembered_sessions(store, &mut cache, None).unwrap(),
+                    );
+                }
+                println!(
+                    "remembered_scan_ms={:.3}",
+                    start.elapsed().as_secs_f64() * 1000.0 / 20.0
+                );
+            }
+            assert_eq!(
+                super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get()),
+                0
+            );
+        }
+        let first = SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap();
+        assert_eq!(first.infos.len(), count);
+        super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(
+                    SessionProjection::new(state.clone())
+                        .stream_projection(false)
+                        .unwrap(),
+                );
+            }
+            println!(
+                "workspace_projection_ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0 / 20.0
+            );
+        }
+        assert_eq!(
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get()),
+            0
+        );
     }
 
     #[tokio::test]
