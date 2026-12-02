@@ -3183,10 +3183,14 @@ if (process.versions.electron) {
             assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".actions-source-summary > div")).map(el=>[el.querySelector("dt").textContent,el.querySelector("dd").textContent])'),[['Session attention',value],['Recommendations','0']]);
             assert.equal(await evaluate('document.activeElement.classList.contains("actions-overview")'),true,'source updates preserve focus');
           }
-          await evaluate('fixture.pauseRecommendations=true;fixture.setBackendStatus("unreachable")');
+          await evaluate('fixture.setSessionSourceStatus("partial");fixture.pauseRecommendations=true;fixture.setBackendStatus("unreachable")');
           await waitFor('document.querySelector(".actions-empty h3")?.textContent==="Actions unavailable"');
           await evaluate('fixture.setBackendStatus("connected")');
           await waitFor('fixture.pendingRecommendations.length===3');
+          await waitFor('document.querySelector(".actions-empty h3")?.textContent==="Loading actions"');
+          await evaluate('fixture.setSessionSourceStatus("unavailable")');
+          await waitFor('document.querySelector(".actions-empty h3")?.textContent==="Actions unavailable"');
+          await evaluate('fixture.setSessionSourceStatus("ready")');
           await waitFor('document.querySelector(".actions-empty h3")?.textContent==="Loading actions"');
           await evaluate('fixture.pendingRecommendations[2]({recommendations:[],diagnostics:[{code:"partial",message:"missing source"}]})');
           await waitFor('document.querySelector(".actions-empty h3")?.textContent==="No actions in available data"');
