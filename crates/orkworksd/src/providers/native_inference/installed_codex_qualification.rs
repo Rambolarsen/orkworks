@@ -7,7 +7,7 @@ use std::{
     io::{self, Read, Write},
     mem::size_of_val,
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
@@ -20,7 +20,8 @@ use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
     Storage::FileSystem::{
         FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
     System::Threading::QueryFullProcessImageNameW,
 };
@@ -46,6 +47,14 @@ unsafe extern "system" {
     ) -> u32;
     #[link_name = "GetSystemDirectoryW"]
     fn get_system_directory(path: *mut u16, capacity: u32) -> u32;
+}
+
+// The documented appmodel.h origin query is qualification-only. The Windows
+// SDK import library is OneCoreUAP; do not alter the frozen Cargo manifest.
+#[link(name = "OneCoreUAP")]
+unsafe extern "system" {
+    #[link_name = "GetStagedPackageOrigin"]
+    fn get_staged_package_origin(name: *const u16, origin: *mut i32) -> u32;
 }
 
 const MAX_PATH_UNITS: usize = 32_768;
@@ -104,6 +113,20 @@ struct Pin {
 
 impl Pin {
     fn open(root: &Path) -> io::Result<Self> {
+        Self::open_with(root, |_, resources| {
+            crate::workspace_runtime::pin_windows_directory_path(resources).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("complete ancestor pin unavailable: {error}"),
+                )
+            })
+        })
+    }
+
+    fn open_with(
+        root: &Path,
+        parents: impl FnOnce(&Path, &Path) -> io::Result<Vec<File>>,
+    ) -> io::Result<Self> {
         let app = root.join("app");
         let resources = app.join("resources");
         let member = resources.join("codex.exe");
@@ -117,13 +140,7 @@ impl Pin {
             .join("codex.exe");
         // Preserve the existing native pin primitive; do not inherit authority
         // to accept a reparse member just because cleanup supports aliases.
-        let parents =
-            crate::workspace_runtime::pin_windows_directory_path(&resources).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("complete ancestor pin unavailable: {error}"),
-                )
-            })?;
+        let parents = parents(root, &resources)?;
         for directory in [root, &app, &resources] {
             plain(directory, true)?;
         }
@@ -246,8 +263,45 @@ fn harmless_child(pin: &Pin, output: &Path) -> io::Result<OwnedChild> {
         .map(OwnedChild)
 }
 
+// Only use this beneath a separately verified package-store anchor. The fixture
+// does not establish the production trust anchor or confer admission authority.
+fn pin_package_members(root: &Path, resources: &Path) -> io::Result<Vec<File>> {
+    let canonical = fs::canonicalize(root)?;
+    let app = root.join("app");
+    let mut held = Vec::new();
+    for (path, expected) in [
+        (root, canonical.clone()),
+        (&app, canonical.join("app")),
+        (resources, canonical.join("app").join("resources")),
+    ] {
+        let directory = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let meta = directory.metadata()?;
+        if !meta.is_dir()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || final_path(&directory)? != expected
+        {
+            return Err(invalid("package directory identity changed"));
+        }
+        held.push(directory);
+    }
+    Ok(held)
+}
+
 #[test]
 fn retained_native_member_blocks_mutation_and_verifies_owned_child_before_input() {
+    qualify_synthetic_pin(Pin::open);
+}
+
+#[test]
+fn retained_members_below_anchor_block_mutation_and_verify_child() {
+    qualify_synthetic_pin(|root| Pin::open_with(root, pin_package_members));
+}
+
+fn qualify_synthetic_pin(open: impl Fn(&Path) -> io::Result<Pin>) {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("package");
     let resources = root.join("app/resources");
@@ -258,8 +312,8 @@ fn retained_native_member_blocks_mutation_and_verifies_owned_child_before_input(
     let other_root = outer.path().join("other");
     fs::create_dir_all(other_root.join("app/resources")).unwrap();
     fs::copy(&member, other_root.join("app/resources/codex.exe")).unwrap();
-    let pin = Pin::open(&root).unwrap();
-    let other = Pin::open(&other_root).unwrap();
+    let pin = open(&root).unwrap();
+    let other = open(&other_root).unwrap();
     assert_eq!(pin.digest().unwrap(), other.digest().unwrap());
     assert_ne!(
         pin.identity, other.identity,
@@ -328,7 +382,7 @@ fn package_app_junction_is_rejected_before_member_pin() {
         "junction fixture unavailable"
     );
     drop(child);
-    let rejected = Pin::open(&root).is_err();
+    let rejected = Pin::open(&root).is_err() && Pin::open_with(&root, pin_package_members).is_err();
     fs::remove_dir(root.join("app")).unwrap();
     assert!(rejected, "redirected package member must be rejected");
 }
@@ -428,4 +482,72 @@ fn registered_store_member_matches_reviewed_candidate_under_native_pin() {
     assert_eq!(current_registered_package(FAMILY).unwrap(), (name, root));
     // This fixture proves current registration, retained path/file identity and digest only.
     // It does not validate signer, establish a race-free package-update fence, or run Codex.
+}
+
+fn require_store_origin(name: &OsString) -> io::Result<()> {
+    let wide: Vec<u16> = name.encode_wide().chain([0]).collect();
+    let mut origin = 0i32;
+    // SAFETY: bounded NUL-terminated package name and writable PackageOrigin (i32).
+    let code = unsafe { get_staged_package_origin(wide.as_ptr(), &mut origin) };
+    if code != ERROR_SUCCESS || origin != 3 {
+        return Err(invalid("Store package origin unverified"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit version-only Store fixture with independently verified OS volume/signer inputs; no inference"]
+fn registered_protected_store_member_version_only_with_retained_identity() {
+    let expected =
+        std::env::var_os("ORKWORKS_INSTALLED_CODEX_PACKAGE_ID").expect("reviewed package identity");
+    let digest = std::env::var("ORKWORKS_INSTALLED_CODEX_SHA256").expect("reviewed signed digest");
+    let store = PathBuf::from(
+        std::env::var_os("ORKWORKS_INSTALLED_CODEX_STORE_ROOT")
+            .expect("independently verified OS system package volume"),
+    );
+    let expected_version =
+        std::env::var("ORKWORKS_INSTALLED_CODEX_VERSION").expect("reviewed CLI version");
+    let (name, root) = current_registered_package(FAMILY).unwrap();
+    assert_eq!(name, expected);
+    assert!(store.is_absolute() && root == store.join(&name));
+    require_store_origin(&name).unwrap();
+    let pin = Pin::open_with(&root, pin_package_members).unwrap();
+    assert_eq!(pin.digest().unwrap(), digest);
+    assert_eq!(
+        current_registered_package(FAMILY).unwrap(),
+        (name.clone(), root.clone())
+    );
+    require_store_origin(&name).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let output_path = scratch.path().join("version.txt");
+    // No stdin, no prompt, no workspace context, no model request. This is only
+    // the exact reviewed executable's version command in private scratch.
+    let mut child = OwnedChild(
+        Command::new(&pin.path)
+            .arg("--version")
+            .current_dir(scratch.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(File::create(&output_path).unwrap()))
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    pin.verify_child(&child.0).unwrap();
+    assert!(wait_bounded(&mut child.0).unwrap().success());
+    let mut bytes = Vec::new();
+    File::open(output_path)
+        .unwrap()
+        .take(4096)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(
+        std::str::from_utf8(&bytes).unwrap().trim(),
+        expected_version
+    );
+    assert_eq!(
+        current_registered_package(FAMILY).unwrap(),
+        (name.clone(), root)
+    );
+    require_store_origin(&name).unwrap();
+    assert_eq!(pin.digest().unwrap(), digest);
 }

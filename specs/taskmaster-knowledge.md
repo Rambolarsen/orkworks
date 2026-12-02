@@ -222,6 +222,18 @@ reason; previous scores/stored history are preserved. Managed policy remains
 authoritative, and the existing trust, context, lease, budget and approval gates
 are unchanged.
 
+For the owner-approved protected-store amendment, the verified native OS-managed
+online default system Store package volume is the trust anchor; retain the
+registered package root, every descendant and executable file with native
+identity and sharing exclusion. Verify current-user Store origin, exact direct
+package registration, OS volume, signature/digest and actual child image before
+context; revalidate before publication. Unverified, changed, mutable or
+non-Store sources remain unavailable; no permissions change, elevation, or
+ordinary-path ancestor exemption. The [design amendment](../docs/superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md#protected-windows-package-store-amendment-owner-approved-2026-12-02)
+records the approved conditional trust scope and point-in-time non-inference
+proof. Production native verification, update/currentness fixtures and functional
+trial remain required.
+
 Do not enable the packaged path until exact package/file/custody and functional
 compatibility are qualified using the separately authorized bounded synthetic
 trial. A prerelease exception requires reviewed specific executable/profile/model/

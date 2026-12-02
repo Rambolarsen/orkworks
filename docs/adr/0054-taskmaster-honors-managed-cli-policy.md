@@ -58,3 +58,16 @@ observations do not grant inference authority. No automatic install, PATH edit,
 wrapper acceptance or blanket prerelease support; no activation until separately
 reviewed qualification. The [knowledge specification](../../specs/taskmaster-knowledge.md)
 records the accepted but qualification-pending contract.
+
+
+### Protected Store package boundary (2026-12-02)
+
+After the approved complete ancestor pin failed at the OS-protected WindowsApps
+root, the owner approved the narrow protected-store alternative described in
+the [design amendment](../superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md#protected-windows-package-store-amendment-owner-approved-2026-12-02).
+Trust only verified current-user Store registration on the OS-managed online
+system/default package volume; retain every package-root descendant and exact
+signed executable identity, verify actual child before context and revalidate
+registration and identity before publication. Do not generalize this to ordinary
+paths or alter permissions. Production volume/signer/currentness and functional
+qualification gates remain pending; version-only evidence grants no inference.
