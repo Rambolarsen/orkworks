@@ -3184,10 +3184,19 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector("[data-draft-recovery]").textContent'), /\/tmp\/test/);
         if (scenario === 'app-creation-draft-recovery') {
           await setPrompt('Different text');
-          await evaluate('document.querySelector("[data-draft-recover]").click()');
+          await evaluate('document.querySelector("[data-draft-recover]").focus();document.querySelector("[data-draft-recover]").click()');
           await waitFor('document.querySelector("[data-draft-replace]")');
           assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Different text');
+          assert.equal(await evaluate('document.activeElement.matches("button") && document.activeElement.textContent === "Keep current draft"'), true);
+          await evaluate('document.activeElement.click()');
+          await waitFor('document.querySelector("[data-draft-recover]")');
+          assert.equal(await evaluate('document.activeElement.matches("[data-draft-recover]")'), true);
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Different text');
+          assert.equal(await evaluate('fixture.posts'), 1);
+          await evaluate('document.activeElement.click()');
+          await waitFor('document.querySelector("[data-draft-replace]")');
           await evaluate('document.querySelector("[data-draft-replace]").click()');
+          assert.equal(await evaluate('document.activeElement.id'), 'nsd-prompt');
         } else {
           await evaluate('document.querySelector("[data-draft-recover]").click()');
         }
