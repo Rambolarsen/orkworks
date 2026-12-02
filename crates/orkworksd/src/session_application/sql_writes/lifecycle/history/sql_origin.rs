@@ -302,4 +302,7 @@ pub(crate) fn hold_observation(
 }
 
 mod batch;
-pub(crate) use batch::{SqlCandidateResult, SqlEvidenceWrite};
+pub(crate) use batch::SqlEvidenceWrite;
+
+#[cfg(test)]
+pub(crate) use batch::SqlCandidateResult;

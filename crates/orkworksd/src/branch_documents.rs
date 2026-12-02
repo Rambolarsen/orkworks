@@ -133,6 +133,7 @@ pub(crate) fn validate_document(id: &Identity, doc: &Document) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     store: &crate::branch_documents_store::Store,
     root: &Path,
