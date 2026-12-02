@@ -1,5 +1,5 @@
 //! Dormant Windows installed-Codex custody qualification for #2769.
-//! No production provider selection or package trust grant; opt-in synthetic trials only.
+//! No production provider selection, package trust grant, or live inference.
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -495,37 +495,54 @@ fn require_store_origin(name: &OsString) -> io::Result<()> {
     Ok(())
 }
 
+const REVIEWED_PACKAGE_ID: &str = "OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0";
+const REVIEWED_DIGEST: &str = "4069acdd8d101830f63ea5e2775883bfecf8a152ae87ee1b0ef9f14204f850f9";
+const REVIEWED_SIGNER: [u8; 20] = [
+    0xe8, 0xb9, 0x26, 0xc6, 0xe5, 0x64, 0xcc, 0x8f, 0x90, 0x19, 0x43, 0x2d, 0x78, 0x77, 0x57, 0xe6,
+    0x19, 0x22, 0xd0, 0xb9,
+];
+const REVIEWED_VERSION: &str = "codex-cli 0.171.0-alpha.13";
+
+fn verify_reviewed_store_current(name: &OsString, root: &Path, pin: &Pin) -> io::Result<()> {
+    if name != REVIEWED_PACKAGE_ID
+        || current_registered_package(FAMILY)? != (name.clone(), root.to_owned())
+        || pin.digest()? != REVIEWED_DIGEST
+    {
+        return Err(invalid("reviewed package or member identity changed"));
+    }
+    require_store_origin(name)?;
+    volume::verify_registered_store_volume(name, root)?;
+    signature::verify_signer(&pin.file, &pin.path, &REVIEWED_SIGNER)
+}
+
+fn open_reviewed_store_pin() -> io::Result<(OsString, PathBuf, Pin)> {
+    let (name, root) = current_registered_package(FAMILY)?;
+    if name != REVIEWED_PACKAGE_ID {
+        return Err(invalid("reviewed package identity changed"));
+    }
+    require_store_origin(&name)?;
+    volume::verify_registered_store_volume(&name, &root)?;
+    let pin = Pin::open_with(&root, pin_package_members)?;
+    verify_reviewed_store_current(&name, &root, &pin)?;
+    Ok((name, root, pin))
+}
+
 #[test]
-#[ignore = "explicit version-only Store fixture with independently verified OS volume/signer inputs; no inference"]
+#[ignore = "explicit exact reviewed package version-only fixture with native volume and signer checks; no inference"]
 fn registered_protected_store_member_version_only_with_retained_identity() {
-    let expected =
-        std::env::var_os("ORKWORKS_INSTALLED_CODEX_PACKAGE_ID").expect("reviewed package identity");
-    let digest = std::env::var("ORKWORKS_INSTALLED_CODEX_SHA256").expect("reviewed signed digest");
-    let store = PathBuf::from(
-        std::env::var_os("ORKWORKS_INSTALLED_CODEX_STORE_ROOT")
-            .expect("independently verified OS system package volume"),
-    );
-    let expected_version =
-        std::env::var("ORKWORKS_INSTALLED_CODEX_VERSION").expect("reviewed CLI version");
-    let (name, root) = current_registered_package(FAMILY).unwrap();
-    assert_eq!(name, expected);
-    assert!(store.is_absolute() && root == store.join(&name));
-    require_store_origin(&name).unwrap();
-    let pin = Pin::open_with(&root, pin_package_members).unwrap();
-    assert_eq!(pin.digest().unwrap(), digest);
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root.clone())
-    );
-    require_store_origin(&name).unwrap();
+    use crate::process_job::ProcessJob;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    let (name, root, pin) = open_reviewed_store_pin().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let output_path = scratch.path().join("version.txt");
-    // No stdin, no prompt, no workspace context, no model request. This is only
-    // the exact reviewed executable's version command in private scratch.
+    let job = ProcessJob::new().unwrap();
     let mut child = OwnedChild(
         Command::new(&pin.path)
             .arg("--version")
             .current_dir(scratch.path())
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::from(File::create(&output_path).unwrap()))
             .stderr(Stdio::null())
@@ -533,7 +550,10 @@ fn registered_protected_store_member_version_only_with_retained_identity() {
             .unwrap(),
     );
     pin.verify_child(&child.0).unwrap();
+    verify_reviewed_store_current(&name, &root, &pin).unwrap();
+    job.attach_and_resume(&child.0).unwrap();
     assert!(wait_bounded(&mut child.0).unwrap().success());
+    drop(job);
     let mut bytes = Vec::new();
     File::open(output_path)
         .unwrap()
@@ -542,215 +562,80 @@ fn registered_protected_store_member_version_only_with_retained_identity() {
         .unwrap();
     assert_eq!(
         std::str::from_utf8(&bytes).unwrap().trim(),
-        expected_version
+        REVIEWED_VERSION
     );
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root)
-    );
-    require_store_origin(&name).unwrap();
-    assert_eq!(pin.digest().unwrap(), digest);
+    verify_reviewed_store_current(&name, &root, &pin).unwrap();
 }
 
-// Explicitly separate authorization from the version-only fixture. This is one
-// synthetic DiscoveryV1 attempt, not native production eligibility.
+// The separate eight-call trial is exhausted; its historical runner is at
+// cabe86c1. The current tests cannot start a provider process. Use fixture
+// preferences and an invented response event stream, never real login inputs.
+fn offline_profile(
+    shape: Option<super::NativeResponseShape>,
+    prompt: String,
+) -> crate::providers::inference::PreparedInference {
+    use super::NativeProfile;
+    let invocation = crate::providers::inference::prepare_with_response_shape(
+        &NativeProfile::Codex.definition(),
+        "gpt-6.2-sol",
+        None,
+        prompt.clone(),
+        shape,
+        true,
+    )
+    .unwrap();
+    assert_eq!(invocation.stdin, prompt);
+    let args: Vec<_> = invocation.command.get_args().collect();
+    assert_eq!(args.first().copied(), Some(std::ffi::OsStr::new("exec")));
+    assert!(args.contains(&std::ffi::OsStr::new("--model=gpt-6.2-sol")));
+    let schema = args.iter().position(|arg| *arg == "--output-schema");
+    assert_eq!(schema.is_some(), shape.is_some());
+    if let Some(index) = schema {
+        let path = Path::new(args[index + 1]);
+        assert_eq!(path.parent(), invocation.command.get_current_dir());
+        assert!(path.is_file());
+    }
+    invocation
+}
+
+fn verify_offline_response(
+    shape: Option<super::NativeResponseShape>,
+    prompt: String,
+    response: &str,
+) {
+    let invocation = offline_profile(shape, prompt);
+    let output = [
+        serde_json::json!({"type":"turn.started"}),
+        serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":response}}),
+        serde_json::json!({"type":"turn.completed"}),
+    ].map(|event| event.to_string()).join("\n");
+    assert_eq!(invocation.decode(&output).unwrap(), response);
+}
+
 #[test]
-#[ignore = "owner-authorized one-call synthetic installed Codex compatibility trial, no workspace input"]
-fn protected_store_synthetic_discovery_trial() {
+fn offline_synthetic_discovery_fixture() {
     use super::NativeResponseShape;
-    let prompt = serde_json::json!({"protocol":"taskmaster-discovery-v1","instruction":"This is an isolated synthetic compatibility probe. No repository facts, knowledge pages or catalog entries are supplied. Return exactly the no_candidate outcome, null candidate, empty citation and requested-file arrays, and a concise declarative lack-of-evidence reason. Do not claim checks were performed. Obey the response schema; all nullable keys must be present."}).to_string();
-    let Some(text) = synthetic_trial(
-        Some(NativeResponseShape::DiscoveryV1),
-        prompt,
-        "discovery-v1",
-    ) else {
-        return;
-    };
-    let parsed =
-        crate::taskmaster::assessment_discovery::parse_discovery_response(&text, &[], &[], 0)
-            .expect("synthetic response failed discovery validation");
+    let fixture = serde_json::json!({"version":1,"outcome":"no_candidate","candidate":null,"repositoryFactHashes":[],"knowledgePageIds":[],"requestedFileIds":[],"reason":"No synthetic evidence supplied."});
+    let parsed = crate::taskmaster::assessment_discovery::parse_discovery_response(
+        &fixture.to_string(),
+        &[],
+        &[],
+        0,
+    )
+    .unwrap();
     assert_eq!(
         parsed.outcome,
         crate::taskmaster::assessment_discovery::DiscoveryOutcome::NoCandidate
     );
-    println!("synthetic DiscoveryV1 no_candidate validated; no production admission");
-}
-
-fn synthetic_trial(
-    shape: Option<super::NativeResponseShape>,
-    prompt: String,
-    label: &str,
-) -> Option<String> {
-    use super::NativeProfile;
-    use crate::process_job::ProcessJob;
-    use crate::providers::inference::{native_cli_failure_summary, prepare_with_response_shape};
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-
-    let expected =
-        std::env::var_os("ORKWORKS_INSTALLED_CODEX_PACKAGE_ID").expect("reviewed package identity");
-    let digest = std::env::var("ORKWORKS_INSTALLED_CODEX_SHA256").expect("reviewed signed digest");
-    let store = PathBuf::from(
-        std::env::var_os("ORKWORKS_INSTALLED_CODEX_STORE_ROOT")
-            .expect("independently verified OS system package volume"),
+    verify_offline_response(
+        Some(NativeResponseShape::DiscoveryV1),
+        synthetic_clone_prompt(&fixture),
+        &fixture.to_string(),
     );
-    let receipt = PathBuf::from(
-        std::env::var_os("ORKWORKS_INSTALLED_CODEX_DISCOVERY_RECEIPT")
-            .expect("unique owner-authorized trial receipt"),
-    );
-    let (name, root) = current_registered_package(FAMILY).unwrap();
-    assert_eq!(name, expected);
-    assert!(store.is_absolute() && root == store.join(&name));
-    require_store_origin(&name).unwrap();
-    let pin = Pin::open_with(&root, pin_package_members).unwrap();
-    assert_eq!(pin.digest().unwrap(), digest);
-    assert!(prompt.len() < 16 * 1024);
-    println!(
-        "synthetic {label} prompt SHA-256 {:x}",
-        Sha256::digest(prompt.as_bytes())
-    );
-    let invocation = prepare_with_response_shape(
-        &NativeProfile::Codex.definition(),
-        "gpt-6.2-sol",
-        None,
-        prompt,
-        shape,
-        false,
-    )
-    .unwrap();
-    let prepared = &invocation.command;
-    let mut preference_identity = Sha256::new();
-    for arg in prepared.get_args().take_while(|arg| *arg != "exec") {
-        for unit in arg.encode_wide() {
-            preference_identity.update(unit.to_le_bytes());
-        }
-        preference_identity.update([0, 0]);
-    }
-    let preference_identity = format!("{:x}", preference_identity.finalize());
-    println!("synthetic trial selected model gpt-6.2-sol/provider-default; permitted login preferences SHA-256 {preference_identity}");
-    // Preview constructs the exact existing profile but never reserves or spawns.
-    if std::env::var_os("ORKWORKS_INSTALLED_CODEX_DISCOVERY_PREVIEW").is_some() {
-        return None;
-    }
-    assert_eq!(
-        std::env::var("ORKWORKS_INSTALLED_CODEX_DISCOVERY_PREFERENCES_SHA256")
-            .expect("frozen pre-dispatch permitted preference identity"),
-        preference_identity
-    );
-    // The caller removes only active session/thread/tool-call IDs from its
-    // process-local environment; managed policy and sandbox settings stay intact.
-    for key in ["CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID"] {
-        assert!(
-            std::env::var_os(key).is_none(),
-            "active session identifier present in trial environment"
-        );
-    }
-    let scratch = prepared
-        .get_current_dir()
-        .expect("private profile directory");
-    let stdout_path = scratch.join("trial-stdout.jsonl");
-    let stderr_path = scratch.join("trial-stderr.txt");
-    let mut command = Command::new(&pin.path);
-    command
-        .args(prepared.get_args())
-        .current_dir(scratch)
-        .env_clear();
-    for (key, value) in prepared.get_envs() {
-        if let Some(value) = value {
-            command.env(key, value);
-        } else {
-            command.env_remove(key);
-        }
-    }
-    command
-        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::from(File::create(&stdout_path).unwrap()))
-        .stderr(Stdio::from(File::create(&stderr_path).unwrap()));
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root.clone())
-    );
-    require_store_origin(&name).unwrap();
-    // Reserve this one attempt before spawn, even if spawn or verification fails.
-    assert!(receipt.is_absolute());
-    assert_eq!(
-        receipt.file_name().unwrap(),
-        std::ffi::OsStr::new(&format!("orkworks-2769-{label}-20261202.receipt"))
-    );
-    let mut ledger = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&receipt)
-        .expect("trial already consumed or receipt unavailable");
-    ledger
-        .write_all(format!("{label} attempt reserved; no retries\n").as_bytes())
-        .unwrap();
-    ledger.sync_all().unwrap();
-    let job = ProcessJob::new().unwrap();
-    let mut child = OwnedChild(command.spawn().unwrap());
-    pin.verify_child(&child.0).unwrap();
-    job.attach_and_resume(&child.0).unwrap();
-    pin.verify_child(&child.0).unwrap();
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root.clone())
-    );
-    require_store_origin(&name).unwrap();
-    let mut input = child.0.stdin.take().unwrap();
-    input.write_all(invocation.stdin.as_bytes()).unwrap();
-    drop(input);
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline
-            || fs::metadata(&stdout_path).unwrap().len() > 512 * 1024
-            || fs::metadata(&stderr_path).unwrap().len() > 128 * 1024
-        {
-            job.terminate().unwrap();
-            panic!("synthetic trial exceeded time or output bound");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    drop(job); // kill any remaining descendants before reading private output
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root)
-    );
-    require_store_origin(&name).unwrap();
-    assert_eq!(pin.digest().unwrap(), digest);
-    let read = |path: &Path, limit: u64| {
-        let mut bytes = Vec::new();
-        File::open(path)
-            .unwrap()
-            .take(limit + 1)
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert!(
-            bytes.len() as u64 <= limit,
-            "synthetic output limit exceeded"
-        );
-        String::from_utf8(bytes).expect("synthetic response is not UTF-8")
-    };
-    let stdout = read(&stdout_path, 512 * 1024);
-    let stderr = read(&stderr_path, 128 * 1024);
-    if !status.success() {
-        let (_, reason) = native_cli_failure_summary("codex", &stderr, &stdout, false);
-        panic!(
-            "synthetic {label} provider failed: {reason}; exit status: {:?}",
-            status.code()
-        );
-    }
-    let text = invocation
-        .decode(&stdout)
-        .expect("synthetic response failed strict native event decoding");
-    Some(text)
 }
 
 // These isolated expected responses contain invented fixture data only. Decode
-// them locally before any provider dispatch, then validate the returned shape
+// them locally without provider dispatch, then validate the synthetic event shape
 // through the same production parser; this is not assessment quality evidence.
 fn synthetic_readiness_fixture() -> (
     crate::taskmaster::readiness_rubric::ReadinessRubric,
@@ -780,29 +665,22 @@ fn synthetic_clone_prompt(value: &serde_json::Value) -> String {
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic readiness discovery trial"]
-fn protected_store_synthetic_readiness_discovery_trial() {
+fn offline_synthetic_readiness_discovery_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::readiness_model::decode_discovery;
     let fixture = serde_json::json!({"version":2,"preferredFileIds":[]});
     assert!(decode_discovery(&fixture.to_string(), 0)
         .unwrap()
         .is_empty());
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::ReadinessDiscoveryV2),
         synthetic_clone_prompt(&fixture),
-        "readiness-discovery-v2",
-    ) {
-        assert!(decode_discovery(&text, 0)
-            .expect("synthetic readiness discovery rejected")
-            .is_empty());
-        println!("synthetic ReadinessDiscoveryV2 validated; no production admission");
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic readiness scoring trial"]
-fn protected_store_synthetic_readiness_trial() {
+fn offline_synthetic_readiness_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::readiness_model::decode;
     let (rubric, fixture) = synthetic_readiness_fixture();
@@ -810,20 +688,15 @@ fn protected_store_synthetic_readiness_trial() {
         decode(&fixture.to_string(), 1, &rubric).unwrap().totals(),
         (14, Some(28), Some(50))
     );
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::ReadinessV1),
         synthetic_clone_prompt(&fixture),
-        "readiness-v1",
-    ) {
-        let response = decode(&text, 1, &rubric).expect("synthetic readiness response rejected");
-        assert_eq!(response.totals(), (14, Some(28), Some(50)));
-        println!("synthetic ReadinessV1 validated: deterministic fixture score 50/100; no real workspace score");
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic assessment trial"]
-fn protected_store_synthetic_assessment_trial() {
+fn offline_synthetic_assessment_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::assessment_model::{parse_assessment_response, AssessmentOutcome};
     use crate::taskmaster::{runtime::KnowledgePage, RepositoryEvidence};
@@ -849,45 +722,29 @@ fn protected_store_synthetic_assessment_trial() {
             .outcome,
         AssessmentOutcome::Proposed
     );
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::AssessmentV1),
         synthetic_clone_prompt(&fixture),
-        "assessment-v1",
-    ) {
-        assert_eq!(
-            parse_assessment_response(&text, &facts, &pages)
-                .expect("synthetic assessment response rejected")
-                .outcome,
-            AssessmentOutcome::Proposed
-        );
-        println!("synthetic AssessmentV1 proposed validated; no real workspace recommendation");
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic readiness investigation trial"]
-fn protected_store_synthetic_readiness_investigation_trial() {
+fn offline_synthetic_readiness_investigation_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::assessment_discovery::parse_readiness_investigation;
     let pages = ["synthetic/verification".to_owned()];
     let fixture = serde_json::json!({"version":1,"conceptPageIds":pages,"requestedFileIds":[]});
     assert!(parse_readiness_investigation(&fixture.to_string(), &pages, 0).is_ok());
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::ReadinessInvestigationV1),
         synthetic_clone_prompt(&fixture),
-        "readiness-investigation-v1",
-    ) {
-        let result = parse_readiness_investigation(&text, &pages, 0)
-            .expect("synthetic investigation rejected");
-        assert_eq!(result.concept_page_ids, pages);
-        assert!(result.requested_file_ids.is_empty());
-        println!("synthetic ReadinessInvestigationV1 validated; no evidence reads");
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic improvement evidence trial"]
-fn protected_store_synthetic_improvement_evidence_trial() {
+fn offline_synthetic_improvement_evidence_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::improvement::model::InvestigationStep;
     let fixture =
@@ -897,23 +754,15 @@ fn protected_store_synthetic_improvement_evidence_trial() {
             .unwrap()
             .finish
     );
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::ImprovementEvidenceV1),
         synthetic_clone_prompt(&fixture),
-        "improvement-evidence-v1",
-    ) {
-        assert!(
-            InvestigationStep::decode(&text, 0, &[])
-                .expect("synthetic evidence response rejected")
-                .finish
-        );
-        println!("synthetic ImprovementEvidenceV1 finish validated; no evidence reads");
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic combined improvement final trial"]
-fn protected_store_synthetic_improvement_final_trial() {
+fn offline_synthetic_improvement_final_fixture() {
     use super::NativeResponseShape;
     use crate::taskmaster::improvement::model::FinalResult;
     let (rubric, readiness) = synthetic_readiness_fixture();
@@ -944,29 +793,21 @@ fn protected_store_synthetic_improvement_final_trial() {
         assert_eq!(result.readiness().totals(), (14, Some(28), Some(50)));
     };
     validate(&fixture.to_string());
-    if let Some(text) = synthetic_trial(
+    verify_offline_response(
         Some(NativeResponseShape::ImprovementFinalV1),
         synthetic_clone_prompt(&fixture),
-        "improvement-final-v1",
-    ) {
-        validate(&text);
-        println!(
-            "synthetic ImprovementFinalV1 validated: fixture score and preferred opportunity only"
-        );
-    }
+        &fixture.to_string(),
+    );
 }
 
 #[test]
-#[ignore = "owner-authorized one-call synthetic ordinary no-schema trial"]
-fn protected_store_synthetic_no_schema_trial() {
-    let prompt = "Isolated synthetic compatibility probe. Reply with exactly these words and no other content: Synthetic compatibility confirmed. No tool actions.";
-    if let Some(text) = synthetic_trial(None, prompt.to_owned(), "no-schema") {
-        assert!(
-            text.trim() == "Synthetic compatibility confirmed.",
-            "synthetic no-schema response mismatch"
-        );
-        println!("synthetic no-schema response validated; no production admission");
-    }
+fn offline_synthetic_no_schema_fixture() {
+    // This only verifies the offline decoder. No-schema live qualification failed.
+    verify_offline_response(
+        None,
+        "Synthetic offline fixture".into(),
+        "Synthetic response",
+    );
 }
 
 #[path = "installed_codex_volume.rs"]
@@ -974,3 +815,14 @@ mod volume;
 
 #[path = "installed_codex_signature.rs"]
 mod signature;
+
+#[test]
+fn offline_profile_checks_response_shape_and_rejects_incomplete_or_unexpected_events() {
+    use super::NativeResponseShape;
+    let invocation = offline_profile(Some(NativeResponseShape::DiscoveryV1), "synthetic".into());
+    assert!(invocation.decode(r#"{"type":"turn.started"}"#).is_err());
+    assert!(invocation
+        .decode(r#"{"type":"item.completed","item":{"type":"command_execution"}}"#)
+        .is_err());
+    assert!(invocation.decode(r#"{"type":"turn.completed"}"#).is_err());
+}

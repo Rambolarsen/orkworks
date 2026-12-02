@@ -164,7 +164,7 @@ impl Drop for TrustState<'_> {
     }
 }
 
-fn verify_signer(file: &File, path: &Path, expected: &[u8; 20]) -> io::Result<()> {
+pub(super) fn verify_signer(file: &File, path: &Path, expected: &[u8; 20]) -> io::Result<()> {
     let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
     if !path.is_absolute() || units.contains(&0) || units.len() >= MAX_PATH_UNITS {
         return Err(invalid("invalid bound signature path"));
@@ -197,30 +197,12 @@ fn unsigned_fixture_has_no_trusted_signer() {
 #[test]
 #[ignore = "read-only Authenticode qualification of exact installed Codex member; no process or request"]
 fn registered_store_member_has_reviewed_authenticode_signer() {
-    let (name, root) = current_registered_package(FAMILY).unwrap();
-    assert_eq!(name, "OpenAI.Codex_26.1117.4957.0_x64__2p2nqsd0c76g0");
-    require_store_origin(&name).unwrap();
-    volume::verify_registered_store_volume(&name, &root).unwrap();
-    let pin = Pin::open_with(&root, pin_package_members).unwrap();
-    assert_eq!(
-        pin.digest().unwrap(),
-        "4069acdd8d101830f63ea5e2775883bfecf8a152ae87ee1b0ef9f14204f850f9"
-    );
-    let expected: [u8; 20] = hex::decode("E8B926C6E564CC8F9019432D787757E61922D0B9")
-        .unwrap()
-        .try_into()
-        .unwrap();
-    verify_signer(&pin.file, &pin.path, &expected).unwrap();
+    let (name, root, pin) = open_reviewed_store_pin().unwrap();
     assert_eq!(
         verify_signer(&pin.file, &pin.path, &[0; 20])
             .unwrap_err()
             .to_string(),
         "bound signer identity differs from reviewed identity"
     );
-    assert_eq!(
-        current_registered_package(FAMILY).unwrap(),
-        (name.clone(), root.clone())
-    );
-    require_store_origin(&name).unwrap();
-    volume::verify_registered_store_volume(&name, &root).unwrap();
+    verify_reviewed_store_current(&name, &root, &pin).unwrap();
 }
