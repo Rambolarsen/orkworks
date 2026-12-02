@@ -36,7 +36,26 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-model","codex-fast")');
       await wait('!!document.querySelector("#nsd-effort")');
       assert.equal(await evaluate('document.querySelector("#nsd-effort").value'),'');
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = "220px"');
+      const effortDisplay = await evaluate(`(() => {
+        const select = document.querySelector("#nsd-effort");
+        const bounds = select.getBoundingClientRect();
+        const phrase = select.closest(".new-session-phrase");
+        const sentence = select.closest(".new-session-introduction").getBoundingClientRect();
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          overflow: getComputedStyle(select).textOverflow,
+          label: select.title,
+          wholePhrase: phrase.textContent.trimStart().startsWith("with") && phrase.textContent.endsWith(".")
+            && phrase.getBoundingClientRect().height <= bounds.height + 2,
+        };
+      })()`);
+      assert.deepEqual(effortDisplay, {fits: true, overflow: "ellipsis", label: "tool default effort", wholePhrase: true});
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
+      await evaluate('fixture.choose("#nsd-effort","low")');
+      assert.equal(await evaluate('document.querySelector("#nsd-effort").title'),'low effort');
       await evaluate('fixture.choose("#nsd-effort","high")');
+      assert.equal(await evaluate('document.querySelector("#nsd-effort").title'),'high effort — Deep');
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted[0].reasoningEffort'),'high');
@@ -305,7 +324,7 @@ if (process.versions.electron) {
           getProviderModels:async id=>{
             if(id==='codex'){
               if(!fixture.finishInitialModels) await new Promise(resolve=>fixture.finishInitialModels=resolve);
-              return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:'Fast'},{id:'high',description:'Deep'}]}]};
+              return {models:['codex-fast','codex-review'],modelOptions:[{id:'codex-fast',reasoningEfforts:[{id:'low',description:''},{id:'high',description:'Deep'}]}]};
             }
             if(id==='claude-code') return {models:['fable','best','opus','sonnet','haiku','opusplan','opus[1m]','sonnet[1m]',${JSON.stringify(longModelId)}]};
             if(id==='other'){

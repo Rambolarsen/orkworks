@@ -82,8 +82,9 @@ Published installers may not include image attachments yet.
 
 
 With an explicit Codex model selected, **Reasoning effort** offers the values
-reported by that installed coding tool. **Tool default effort** keeps Codex's
-configured default. Changing the tool or model clears the effort selection.
+reported by that installed coding tool. Hover over **Reasoning effort** to see
+the selected effort's description when available. **Tool default effort** keeps
+Codex's configured default. Changing the tool or model clears the effort selection.
 This applies to the new interactive session, including image attachments, and
 is separate from background analysis settings. Other coding tools keep their
 own effort defaults. This describes current source builds; an older published

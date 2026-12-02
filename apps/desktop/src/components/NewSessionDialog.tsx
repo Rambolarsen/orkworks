@@ -122,7 +122,10 @@ export default function NewSessionDialog({
   const [reasoningEffort, setReasoningEffort] = useState("");
   const efforts = draft.harnessId === "codex"
     ? selectedCatalog?.modelOptions?.find((option) => option.id === selectedModel)?.reasoningEfforts ?? [] : [];
-  const selectedEffort = efforts.some((effort) => effort.id === reasoningEffort) ? reasoningEffort : "";
+  const selectedEffortOption = efforts.find((effort) => effort.id === reasoningEffort);
+  const selectedEffort = selectedEffortOption?.id ?? "";
+  const effortLabel = selectedEffort ? `${selectedEffort} effort` : "tool default effort";
+  const effortDescription = selectedEffortOption?.description?.trim();
   const modelPunctuation = !modelChoice.custom && efforts.length === 0
     ? branchCatalog?.eligible ? "," : "."
     : "";
@@ -468,17 +471,18 @@ export default function NewSessionDialog({
               value={draft.model}
               onChange={(e) => setDraft((current) => ({ ...current, model: e.target.value }))}
             /></>}</span>
-            {efforts.length > 0 && <span className="new-session-phrase"> with <span className="new-session-choice">
-              <select id="nsd-effort" className="new-session-select" aria-label="Reasoning effort"
+            {efforts.length > 0 && <>{" "}<span className="new-session-phrase new-session-joined-phrase">{"with\u00a0"}<span className="new-session-choice">
+              <select id="nsd-effort" className="new-session-select new-session-select--truncate" aria-label="Reasoning effort"
+                title={effortDescription ? `${effortLabel} — ${effortDescription}` : effortLabel}
                 disabled={confirmBusy} value={selectedEffort} onChange={(event) => setReasoningEffort(event.target.value)}>
                 <option value="">tool default effort</option>
                 {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id} effort</option>)}
               </select>
               <ChevronDown size={16} aria-hidden="true" />
-            </span></span>}
+            </span>{branchCatalog?.eligible ? "," : "."}</span></>}
             {branchCatalog?.eligible && (
               <>
-                {modelPunctuation === "," ? " " : ", "}
+                {modelPunctuation === "," || efforts.length > 0 ? " " : ", "}
                 <span className="new-session-phrase new-session-joined-phrase" data-worktree-controls>
                   {"working\u00a0in\u00a0"}<span className="new-session-choice">
                     <select
@@ -524,7 +528,7 @@ export default function NewSessionDialog({
                 )}
               </>
             )}
-            {modelPunctuation !== "." && !branchCatalog?.eligible && "."}
+            {modelPunctuation !== "." && efforts.length === 0 && !branchCatalog?.eligible && "."}
           </p>
           <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
