@@ -76,7 +76,8 @@ delivery exceeds the operating system's command-line limit.
 Paste a screenshot, drop image files
 into the composer, or choose **Attach images**. Review the thumbnails and use
 **Remove** before starting. PNG, JPEG, and WebP are supported, up to eight images,
-5 MiB each and 20 MiB total. An image-only start asks the agent to describe them.
+5 MiB each and 20 MiB total. The composer shows the attached count and total
+size. An image-only start asks the agent to describe them.
 Unsupported coding tools retain the draft and explain why Start is disabled.
 Published installers may not include image attachments yet.
 

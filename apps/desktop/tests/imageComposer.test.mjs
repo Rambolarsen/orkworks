@@ -253,11 +253,17 @@ if (process.versions.electron) {
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');
       await evaluate('fixture.submitted.pop();localStorage.removeItem("orkworks-new-session-model-custom");fixture.choose("#nsd-model","codex-fast")');
       // Drop, paste (including mixed text), and picker all use real browser File/Blob decoding.
+      const attachmentUsage = 'document.querySelector("#nsd-attachment-usage")';
+      assert.equal(await evaluate(attachmentUsage + '?.textContent'), "Up to 8 images · 20 MiB total");
+      assert.equal(await evaluate(attachmentUsage + '.getAttribute("role")'), "status");
+      const imageBytes = await evaluate('atob(fixture.png).length');
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      assert.equal(await evaluate(attachmentUsage + '.textContent'), `1 of 8 images · ${imageBytes} B / 20 MiB`);
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===1 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
       await evaluate('fixture.picker([fixture.file("focus-one.png"),fixture.file("focus-two.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
+      assert.equal(await evaluate(attachmentUsage + '.textContent'), `3 of 8 images · ${imageBytes * 3} B / 20 MiB`);
       for (const [filename, remaining, nextFocus] of [
         ["focus-one.png", 2, "Remove focus-two.png"],
         ["focus-two.png", 1, "Remove drop.png"],
@@ -270,6 +276,9 @@ if (process.versions.electron) {
           button.click();
         })()`);
         await wait(`document.querySelectorAll(".new-session-image-list li").length===${remaining}`);
+        assert.equal(await evaluate(attachmentUsage + '.textContent'), remaining
+          ? `${remaining} of 8 images · ${imageBytes * remaining} B / 20 MiB`
+          : "Up to 8 images · 20 MiB total");
         if (nextFocus) {
           assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), nextFocus);
         } else {

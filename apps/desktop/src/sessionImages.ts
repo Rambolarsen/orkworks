@@ -2,16 +2,24 @@ export const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
 export interface SessionImage { name: string; mimeType: string; dataBase64: string }
 export interface DraftImage extends SessionImage { id: string; previewUrl: string; bytes: number; pixels: number }
 const MiB = 1024 * 1024;
+export const IMAGE_LIMITS = { count: 8, fileMiB: 5, totalMiB: 20 } as const;
+
+export function formatImageBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < MiB) return `${Number((bytes / 1024).toFixed(1))} KiB`;
+  return `${Number((bytes / MiB).toFixed(1))} MiB`;
+}
+
 export function validateImageSelection(count: number, bytes: number, files: readonly { name: string; size: number }[]): void {
-  if (count + files.length > 8) throw new Error("Attach at most eight images.");
+  if (count + files.length > IMAGE_LIMITS.count) throw new Error("Attach at most eight images.");
   let total = bytes;
   for (const file of files) {
     if (!file.size) throw new Error(`${file.name}: image is empty.`);
     if (new TextEncoder().encode(file.name).length > 255) throw new Error(`${file.name}: image name is too long.`);
-    if (file.size > 5 * MiB) throw new Error(`${file.name}: maximum image size is 5 MiB.`);
+    if (file.size > IMAGE_LIMITS.fileMiB * MiB) throw new Error(`${file.name}: maximum image size is ${IMAGE_LIMITS.fileMiB} MiB.`);
     total += file.size;
   }
-  if (total > 20 * MiB) throw new Error("Images must total at most 20 MiB.");
+  if (total > IMAGE_LIMITS.totalMiB * MiB) throw new Error(`Images must total at most ${IMAGE_LIMITS.totalMiB} MiB.`);
 }
 export function validateImageDimensions(width: number, height: number, existingPixels: number): number {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) throw new Error("Invalid image dimensions.");
