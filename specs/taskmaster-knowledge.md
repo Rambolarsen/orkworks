@@ -192,6 +192,44 @@ No additional raw terminal replay is read. Background collection is read-only
 and never runs repository scripts or commands. Model output is schema-validated;
 it can only cite evidence and knowledge supplied in the request.
 
+### Verified installed Codex reuse (accepted design; qualification pending 2026-12-02)
+
+[#2769](https://github.com/Rambolarsen/orkworks/issues/2769) tracks the
+[owner-approved installed-Codex design](../docs/superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md)
+and [qualification plan](../docs/superpowers/plans/2026-12-02-taskmaster-installed-codex.md).
+Approval is for the concrete design and non-inference qualification, not current
+production activation or a model-call trial. Existing stable CLI admission and
+[ADR 0054](../docs/adr/0054-taskmaster-honors-managed-cli-policy.md) remain in force.
+
+For eligible, unmodified built-in Codex on Windows, resolve the existing native
+CLI explicitly, preserving verified inherited/registered PATH installations. Only
+a confirmed complete lookup miss permits selecting a single verified official
+current-user Windows Store package member. Indeterminate lookup, opaque wrappers
+or aliases, and found unsupported candidates do not permit fallback. Custom
+launch/inference overrides retain their existing exclusion and approval rules.
+No automatic installation, global PATH mutation, or process/extension-folder
+scanning is permitted. Ordinary interactive reuse is a separate consumer of the
+same eventual installed identity, not implicit inference admission.
+
+Bind platform-verified package provenance and executable identity, CLI/profile
+qualification, model, reasoning effort or provider default, and permitted login
+preference identity to the existing evaluation and cache identity. Require exact
+identity and native launch custody through version check, dispatch before input,
+and currentness before publication, including between combined assessment stages.
+Do not log raw provider output or credential/configuration contents. Unknown,
+changed, or unqualified identities fail closed with an actionable unavailable
+reason; previous scores/stored history are preserved. Managed policy remains
+authoritative, and the existing trust, context, lease, budget and approval gates
+are unchanged.
+
+Do not enable the packaged path until exact package/file/custody and functional
+compatibility are qualified using the separately authorized bounded synthetic
+trial. A prerelease exception requires reviewed specific executable/profile/model/
+effort/preference compatibility; no blanket prerelease admission. A changed
+identity or configuration invalidates the grant and cache; old snapshots remain
+historical under the readiness comparison contract. Registration, file signature
+and help inspection alone do not establish functional compatibility.
+
 ### Repository-led assessment extension (#931)
 
 Status: accepted 2026-10-18; concrete design, ADR 0086 and implementation plan approved at

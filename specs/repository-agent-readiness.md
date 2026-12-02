@@ -197,6 +197,18 @@ in-flight run. A bundle update changes provenance; it suppresses comparison only
 when the rubric or other supplied guidance hashes change, avoiding false
 progress from changed guidance and pointless resets for unrelated bundle pages.
 
+Under the [accepted, qualification-pending installed-Codex design](../docs/superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md),
+a packaged native CLI evaluation also binds exact executable/package and reviewed
+qualification identity plus selected model, reasoning effort and permitted login
+preference identity. Its stable comparison conditions include those identities,
+not transient generations. Legacy snapshots without the packaged identity remain
+viewable and retain legacy-to-legacy comparisons; comparing one to a packaged
+snapshot or comparing different packaged qualification identities suppresses
+deltas. A restored identity may compare only when all stable conditions match and
+it remains qualified. No historical score migration or retroactive qualification.
+This extension is not active until the approved native qualification and
+implementation gates pass.
+
 Capture canonical workspace path, current workspace instance, Git HEAD (nullable
 for unborn/non-Git workspaces), dirty state (`true`, `false`, or unknown), exact
 permitted evidence manifest, observation identity, rubric identity and bundle

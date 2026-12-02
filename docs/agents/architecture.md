@@ -379,7 +379,13 @@ Native catalog entries carry a closed code-owned Codex, Claude or Ollama profile
 and the inspected harness-document revision. Production Taskmaster invocation
 uses that bound profile's fixed definition, never a mutable Peon provider lookup;
 existing CLI policy, login handling, version probes and response decoders remain
-unchanged. Native profiles are not deserializable from user JSON. Binding,
+unchanged. Native profiles are not deserializable from user JSON. The accepted
+[installed-Codex design](../superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md)
+under #2769 proposes verified Windows Store package reuse only after a confirmed
+native lookup miss, with exact executable and qualification identity bound to
+native evaluations and readiness comparisons. Its package/file custody and
+functional trial gates remain pending; the existing bare-command and stable
+version behavior is unchanged in source until qualified activation. Binding,
 reservation, diagnostics and final commit reject changed revisions while holding
 the harness lease. This deliberately invalidates native evaluations even for
 unrelated document edits. Immediately before native dispatch, the sidecar also
