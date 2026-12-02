@@ -345,6 +345,7 @@ pub(crate) enum RuntimeCommand {
         cols: u16,
         accepted: Option<tokio::sync::oneshot::Sender<Result<TerminalSizePersistCompletion, ()>>>,
     },
+    #[cfg(test)]
     Kill,
 }
 
@@ -363,8 +364,9 @@ fn reject_runtime_command(command: RuntimeCommand) {
             let _ = accepted.send(Err(()));
         }
         RuntimeCommand::Input { accepted: None, .. }
-        | RuntimeCommand::Resize { accepted: None, .. }
-        | RuntimeCommand::Kill => {}
+        | RuntimeCommand::Resize { accepted: None, .. } => {}
+        #[cfg(test)]
+        RuntimeCommand::Kill => {}
     }
 }
 
@@ -1682,6 +1684,7 @@ pub(crate) fn close_runtime_generation(
     Some(captured.identity)
 }
 
+#[cfg(test)]
 pub(crate) async fn send_runtime_command(
     state: &Arc<AppState>,
     id: &str,
@@ -3616,6 +3619,7 @@ async fn run_session_runtime(
                             }
                             continue;
                         }
+                        #[cfg(test)]
                         RuntimeCommand::Kill => {
                             kill_requested = true;
                             revocation.close();
@@ -9978,7 +9982,6 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                     event @ RuntimeEvent::Error { .. } => {
                         panic!("replay fixture failed: {event:?}")
                     }
-                    _ => {}
                 }
             }
         })

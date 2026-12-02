@@ -248,7 +248,7 @@ mod tests {
                 ollama_base_url: None,
             })
         };
-        verify_peon_provider(State(state.clone()), Ok(request(5)))
+        let _ = verify_peon_provider(State(state.clone()), Ok(request(5)))
             .await
             .into_response();
         let stale = verify_peon_provider(State(state.clone()), Ok(request(4)))
