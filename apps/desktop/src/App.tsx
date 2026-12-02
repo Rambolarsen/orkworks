@@ -709,7 +709,7 @@ function App() {
   useEffect(() => {
     if (backendStatus !== "connected" || !sessionAdmissionEnabled || !activeSessionId) return;
     const sid = activeSessionId;
-    workspaceSessionController.submitActiveSession(sid).catch(() => {
+    workspaceSessionController.rememberActiveSession(sid).catch(() => {
       // Silent: backend may not be ready yet on first load; the next active-
       // session change will retry.
     });

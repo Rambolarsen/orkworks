@@ -791,6 +791,64 @@ test("active-session writes commit in renderer selection order", async () => {
   controller.dispose();
 });
 
+test("background active-session saves skip superseded queued selections without skipping explicit submissions", async () => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      setActiveWorkspaceSession: async (_baseUrl, id) => {
+        writes.push(id);
+        if (id === "one") {
+          started.resolve();
+          await release.promise;
+        }
+      },
+    }),
+  });
+
+  controller.selectSession("one");
+  const inFlight = controller.rememberActiveSession("one");
+  await started.promise;
+  controller.selectSession("two");
+  const obsolete = controller.rememberActiveSession("two");
+  const explicit = controller.submitActiveSession("handoff", controller.captureAdmission());
+  controller.selectSession("three");
+  const latest = controller.rememberActiveSession("three");
+  controller.selectSession("three"); // React selection ID is unchanged, so no new background effect.
+  assert.equal(await controller.rememberActiveSession("two"), false, "a stale effect cannot replace the current save");
+  assert.deepEqual(writes, ["one"]);
+  release.resolve();
+  assert.deepEqual(await Promise.all([inFlight, obsolete, explicit, latest]), [true, false, true, true]);
+  assert.deepEqual(writes, ["one", "handoff", "three"]);
+  controller.dispose();
+});
+
+test("background active-session saves recheck selection after backend lookup", async () => {
+  const lookupStarted = deferred<void>();
+  const backend = deferred<string>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      getBackendUrl: () => {
+        lookupStarted.resolve();
+        return backend.promise;
+      },
+      setActiveWorkspaceSession: async (_baseUrl, id) => { writes.push(id); },
+    }),
+  });
+
+  controller.selectSession("one");
+  const obsolete = controller.rememberActiveSession("one");
+  await lookupStarted.promise;
+  controller.selectSession("two");
+  const latest = controller.rememberActiveSession("two");
+  backend.resolve("http://127.0.0.1:1234");
+  assert.deepEqual(await Promise.all([obsolete, latest]), [false, true]);
+  assert.deepEqual(writes, ["two"]);
+  controller.dispose();
+});
+
 test("a failed active-session write releases the next selection", async () => {
   const started = deferred<void>();
   const blocked = deferred<void>();

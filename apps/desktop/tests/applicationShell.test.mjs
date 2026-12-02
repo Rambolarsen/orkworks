@@ -2736,6 +2736,31 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'),false);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'app-review-active-save-queue') {
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected && fixture.rememberedId==="created" && document.querySelectorAll("#sessions-list [data-session-id]").length===4');
+        const baseline = await evaluate('fixture.activeWriteIds.length');
+        await evaluate('document.getElementById("sessions-list").focus();fixture.holdNextActiveWrite=true');
+        const selected = [];
+        for (let index = 0; index < 3; index++) {
+          const target = await evaluate(`(() => {
+            const list = document.getElementById("sessions-list");
+            const rows = [...list.querySelectorAll("[data-session-id]")];
+            const next = rows[rows.indexOf(list.querySelector("[data-selected=true]")) + 1];
+            list.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
+            return next.dataset.sessionId;
+          })()`);
+          selected.push(target);
+          await waitFor('document.querySelector("#sessions-list [data-selected=true]").dataset.sessionId===' + JSON.stringify(target));
+          if (index === 0) await waitFor('!!fixture.releaseActiveWrite');
+        }
+        assert.equal(await evaluate('fixture.activeWriteIds.length'), baseline+1, "only the first save is in flight");
+        await evaluate('fixture.releaseActiveWrite()');
+        await waitFor('fixture.rememberedId===' + JSON.stringify(selected[2]));
+        assert.deepEqual(await evaluate('fixture.activeWriteIds.slice(' + baseline + ')'), [selected[0], selected[2]],
+          "obsolete queued background writes are skipped, and the final selection is saved");
+        assert.equal(await evaluate('document.activeElement.id'), "sessions-list");
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-review-native-focus') {
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
         await evaluate('fixture.runtime().terminal.focus();fixture.menu({action:"focus",panelId:"review"})');
@@ -5346,7 +5371,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -5560,6 +5585,10 @@ if (process.versions.electron) {
               fixture.sessionList[1] = {...fixture.sessionList[1], lifecycle:'dead', status:'ended'};
               fixture.sessionList.push(...['history-a','history-b'].map(id=>({...reviewSession(id),lifecycle:'dead',status:'ended'})));
             }
+            if (${javascriptLiteral(scenario)} === 'app-review-active-save-queue') {
+              fixture.activeWriteIds=[];
+              fixture.sessionList.push(...['history-a','history-b'].map(id=>({...reviewSession(id),lifecycle:'dead',status:'ended'})));
+            }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
               onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
@@ -5672,7 +5701,19 @@ if (process.versions.electron) {
               }
               if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
               if(path==='/providers')return response({providers:[],appliedRevision:null});
-              if(path==='/workspace/active-session'){fixture.activeWrites++;return response({})}
+              if(path==='/workspace/active-session'){
+                fixture.activeWrites++;
+                if (${javascriptLiteral(scenario)} === 'app-review-active-save-queue') {
+                  const id=JSON.parse(options.body).sessionId;
+                  fixture.activeWriteIds.push(id);
+                  if (fixture.holdNextActiveWrite) {
+                    fixture.holdNextActiveWrite=false;
+                    await new Promise(resolve=>fixture.releaseActiveWrite=resolve);
+                  }
+                  fixture.rememberedId=id;
+                }
+                return response({});
+              }
               throw new Error('Unexpected fixture request '+path);
             };
           }

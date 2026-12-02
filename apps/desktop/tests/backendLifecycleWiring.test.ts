@@ -28,7 +28,7 @@ test("App stops session polling unless the backend is connected", () => {
 
 test("App makes the coordinator lifecycle the renderer admission authority", () => {
   assert.match(appSource, /workspaceSessionController\.setAdmissionEnabled\(event\.state === "ready"\)/);
-  assert.match(appSource, /workspaceSessionController\.submitActiveSession\(sid\)/);
+  assert.match(appSource, /workspaceSessionController\.rememberActiveSession\(sid\)/);
   assert.match(appSource, /sessionAdmissionEnabled/);
   assert.match(appSource, /canFixWithAi:\s*sessionAdmissionEnabled && isSessionAlive\(activeSession\)/);
 });
