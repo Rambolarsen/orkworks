@@ -3,7 +3,7 @@ body:has(.workflow-preview) { margin: 0; background: var(--surface-0); }
 .workflow-overview *, .workflow-preview * { box-sizing: border-box; }
 .workflow-overview button, .workflow-preview select { font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border-default); border-radius: 6px; padding: .55rem .8rem; cursor: pointer; max-width: 100%; white-space: normal; }
 .workflow-overview button:disabled { opacity: .6; cursor: default; }
-.workflow-overview :focus-visible, .workflow-preview select:focus-visible { outline: 2px solid var(--state-info); outline-offset: 3px; }
+.workflow-overview :focus-visible, .workflow-preview select:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .workflow-header { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 1rem; padding: 1.5rem 0; }
 .workflow-header h1 { font-size: 1.65rem; line-height: 1.25; margin: .4rem 0; overflow-wrap: anywhere; }
 .workflow-header p { color: var(--text-muted); margin: .4rem 0; }
