@@ -57,8 +57,29 @@ if (process.versions.electron) {
       assert.match(await evaluate("fixture.confirmations[0]"), /\/tmp\/orkworks\/worktrees\/ws\/wt-session/);
       assert.match(await evaluate("fixture.confirmations[0]"), /uncommitted changes.*not be deleted/i);
 
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = "260px"');
+      const locationDisplay = () => evaluate(`(() => {
+        const select = document.querySelector("#nsd-location");
+        const bounds = select.getBoundingClientRect();
+        const sentence = select.closest(".new-session-introduction").getBoundingClientRect();
+        const phrase = select.closest("[data-worktree-controls]");
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          wholePhrase: phrase.getBoundingClientRect().height <= bounds.height + 2,
+          overflow: getComputedStyle(select).textOverflow,
+          endsWithPeriod: phrase.textContent.endsWith("."),
+          option: select.selectedOptions[0].textContent,
+        };
+      })()`);
+      assert.deepEqual(await locationDisplay(), {
+        fits: true, wholePhrase: true, overflow: "ellipsis", endsWithPeriod: true, option: "the current workspace",
+      });
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.deepEqual(await locationDisplay(), {
+        fits: true, wholePhrase: true, overflow: "ellipsis", endsWithPeriod: false, option: "a new worktree",
+      });
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       assert.equal(await evaluate(location + '.getAttribute("title")'), null);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
       await evaluate('fixture.choose("#nsd-location", "current")');

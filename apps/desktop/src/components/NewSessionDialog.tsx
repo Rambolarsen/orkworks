@@ -479,12 +479,12 @@ export default function NewSessionDialog({
             {branchCatalog?.eligible && (
               <>
                 {modelPunctuation === "," ? " " : ", "}
-                <span className="new-session-phrase" data-worktree-controls>
-                  working in <span className="new-session-choice">
+                <span className="new-session-phrase new-session-joined-phrase" data-worktree-controls>
+                  {"working\u00a0in\u00a0"}<span className="new-session-choice">
                     <select
                       id="nsd-location"
                       ref={locationChoice}
-                      className="new-session-select"
+                      className="new-session-select new-session-select--truncate"
                       aria-label="Location"
                       title={worktreeMode === "current" ? workspaceDisplayPath : undefined}
                       value={worktreeMode}
@@ -495,7 +495,7 @@ export default function NewSessionDialog({
                       <option value="new">a new worktree</option>
                     </select>
                     <ChevronDown size={16} aria-hidden="true" />
-                  </span>
+                  </span>{worktreeMode === "current" && "."}
                 </span>
                 {worktreeMode === "new" && (
                   <>
@@ -524,7 +524,7 @@ export default function NewSessionDialog({
                 )}
               </>
             )}
-            {modelPunctuation !== "." && (!branchCatalog?.eligible || worktreeMode !== "new") && "."}
+            {modelPunctuation !== "." && !branchCatalog?.eligible && "."}
           </p>
           <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
