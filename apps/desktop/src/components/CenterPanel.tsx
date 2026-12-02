@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, syncTerminalSurface } from "../terminalStore";
+import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, hideTerminal, showTerminal, syncTerminalSurface } from "../terminalStore";
 import { computeTerminalInteractivity } from "../terminalPresentation";
 import { attachTerminalAfterBackendReady } from "../terminalAttach";
 import { createTerminalPlanLinkProvider } from "../terminalLinks";
@@ -45,17 +45,15 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
     const handle = getTerminal(id);
     if (!container || !handle) return;
 
+    const previousId = activeIdRef.current;
+    if (previousId && previousId !== id) {
+      const previous = getTerminal(previousId);
+      if (previous) hideTerminal(previous);
+    }
     if (handle.wrapper.parentElement !== container) {
       container.appendChild(handle.wrapper);
     }
-    if (!handle.terminal.element) {
-      handle.terminal.open(handle.terminalHost);
-    }
-
-    for (const child of Array.from(container.children) as HTMLElement[]) {
-      if (!(child instanceof HTMLDivElement)) continue;
-      child.style.visibility = child === handle.wrapper ? "visible" : "hidden";
-    }
+    showTerminal(handle);
     syncTerminalSurface(handle);
 
     handle.resizeObserver.observe(handle.terminalHost);
@@ -99,10 +97,12 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
     }
     if (backendStatus !== "connected" || !sessionId) return;
     let cancelled = false;
+    let attachedHandle: ReturnType<typeof getTerminal>;
     let planLinks: { dispose(): void } | undefined;
     const attach = () => {
       const handle = getTerminal(sessionId);
       if (!handle) return;
+      attachedHandle = handle;
       planLinks = handle.terminal.registerLinkProvider(createTerminalPlanLinkProvider(handle.terminal,
         path => onSelectPlanRef.current?.(sessionId, path) ?? Promise.resolve()));
       attachTerminal(sessionId);
@@ -125,7 +125,7 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
     return () => {
       cancelled = true;
       planLinks?.dispose();
-      getTerminal(sessionId)?.resizeObserver.disconnect();
+      if (attachedHandle) hideTerminal(attachedHandle);
     };
   }, [backendStatus, sessionId, attachTerminal, onBackendUnavailable]);
 
@@ -140,6 +140,7 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
       if (fitRaf !== null) cancelAnimationFrame(fitRaf);
       fitRaf = requestAnimationFrame(() => {
         fitRaf = null;
+        if (!handle.terminalHost.isConnected || handle.terminalHost.clientWidth === 0 || handle.terminalHost.clientHeight === 0) return;
         try {
           handle.fitAddon.fit();
         } catch (err) {

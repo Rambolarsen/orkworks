@@ -32,6 +32,7 @@ export interface TerminalHandle {
   fitAddon: FitAddon;
   wrapper: HTMLDivElement;
   terminalHost: HTMLDivElement;
+  releaseWebgl?: () => void;
   terminalColorMode?: ResolvedTheme;
   ended: boolean;
   /** Set once the server reports the terminal transport itself can't be attached (distinct from `ended`, which means the session's process is gone). Keeps later effects from re-enabling stdin on a handle whose socket is already dead. */
@@ -57,6 +58,28 @@ subscribeAppearance((appearance) => {
     }
   }
 });
+
+export function showTerminal(handle: TerminalHandle): void {
+  handle.wrapper.style.display = "";
+  handle.wrapper.style.visibility = "visible";
+  if (!handle.terminal.element) {
+    handle.terminal.open(handle.terminalHost);
+  }
+  handle.releaseWebgl ??= attachWebglAddon(handle.terminal, () => new WebglAddon());
+}
+
+export function hideTerminal(handle: TerminalHandle): void {
+  if (handle.terminalColorMode && handle.wrapper.style.visibility === "visible") {
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-bg");
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-blue");
+  }
+  handle.wrapper.style.visibility = "hidden";
+  handle.wrapper.style.display = "none";
+  handle.resizeObserver.disconnect();
+  const release = handle.releaseWebgl;
+  handle.releaseWebgl = undefined;
+  release?.();
+}
 
 export function syncTerminalSurface(handle: TerminalHandle): void {
   const surface = handle.wrapper.parentElement?.style;
@@ -118,12 +141,11 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
 
-  attachWebglAddon(term, () => new WebglAddon());
-
   const wrapper = document.createElement("div");
   wrapper.dataset.sessionId = id;
   wrapper.className = "live-terminal";
   wrapper.style.visibility = "hidden";
+  wrapper.style.display = "none";
   const outputStatus = document.createElement("div");
   outputStatus.className = "terminal-output-gap";
   outputStatus.setAttribute("role", "status");
@@ -361,11 +383,7 @@ export function disposeTerminal(id: string): void {
 }
 
 function teardownHandle(handle: TerminalHandle): void {
-  if (handle.terminalColorMode && handle.wrapper.style.visibility === "visible") {
-    handle.wrapper.parentElement?.style.removeProperty("--live-term-bg");
-    handle.wrapper.parentElement?.style.removeProperty("--live-term-blue");
-  }
-  handle.resizeObserver.disconnect();
+  hideTerminal(handle);
   handle.disposeMouseGuards();
   try {
     handle.ws.close();
