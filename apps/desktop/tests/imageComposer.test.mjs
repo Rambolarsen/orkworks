@@ -256,6 +256,28 @@ if (process.versions.electron) {
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===1 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
+      await evaluate('fixture.picker([fixture.file("focus-one.png"),fixture.file("focus-two.png")])');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===3');
+      for (const [filename, remaining, nextFocus] of [
+        ["focus-one.png", 2, "Remove focus-two.png"],
+        ["focus-two.png", 1, "Remove drop.png"],
+        ["drop.png", 0, null],
+      ]) {
+        await evaluate(`(() => {
+          const button = Array.from(document.querySelectorAll(".new-session-image-list button"))
+            .find(button => button.getAttribute("aria-label") === ${JSON.stringify("Remove " + filename)});
+          button.focus();
+          button.click();
+        })()`);
+        await wait(`document.querySelectorAll(".new-session-image-list li").length===${remaining}`);
+        if (nextFocus) {
+          assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), nextFocus);
+        } else {
+          assert.equal(await evaluate('document.activeElement.matches(".new-session-attach")'), true);
+        }
+      }
+      await evaluate('fixture.drop([fixture.file("drop.png")])');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===1');
       await evaluate('fixture.paste(fixture.file("paste.png"),"inspect this")');
       await wait('document.querySelectorAll(".new-session-image-list li").length===2');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'inspect this');
@@ -272,8 +294,9 @@ if (process.versions.electron) {
       await wait('!!document.querySelector("[role=alert]")');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
       // Remove then reselect the same file; ensure URLs are released.
-      await evaluate('Array.from(document.querySelectorAll("button[aria-label]")).find(button=>button.getAttribute("aria-label")==="Remove picker.png").click()');
+      await evaluate('document.querySelector("#nsd-prompt").focus();Array.from(document.querySelectorAll("button[aria-label]")).find(button=>button.getAttribute("aria-label")==="Remove picker.png").click()');
       await wait('document.querySelectorAll(".new-session-image-list li").length===2');
+      assert.equal(await evaluate('document.activeElement.id'), "nsd-prompt");
       await evaluate('fixture.picker([fixture.file("picker.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       await evaluate('fixture.fail=true;document.querySelector(".new-session-confirm").click()');
