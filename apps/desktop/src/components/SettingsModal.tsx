@@ -1182,7 +1182,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; OrkWorks will not switch automatically.
                       </div>
                     )}
-                    {peonSelection.provider === "ollama" && <Input value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => {
+                    {peonSelection.provider === "ollama" && <Input aria-label="Peon Ollama base URL" value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => {
                       const next = { ...peonSelection, ollamaBaseUrl: event.target.value };
                       setPeonSelection(next);
                       setPeonLocallyApplied(false);
@@ -1205,7 +1205,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       </> : null;
                     })()}
                     <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => { setManualModelOverride(event.target.checked); setPeonLocallyApplied(false); if (!event.target.checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null }); }} /> Enter model manually</label>
-                    {manualModelOverride && <input className="provider-model-select" type="text" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); setPeonLocallyApplied(false); }} placeholder="Enter model name" />}
+                    {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); setPeonLocallyApplied(false); }} placeholder="Enter model name" />}
                     <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
                     <div className="provider-label">Applied Peon configuration</div>
                     <div role="status">{peonApplied ? `${peonApplied.provider} · ${peonApplied.model ?? "Codex default"}${peonApplied.reasoningEffort ? ` · ${peonApplied.reasoningEffort}` : ""}${peonApplied.ollamaBaseUrl ? ` · ${peonApplied.ollamaBaseUrl}` : ""}` : "No staged configuration applied."}</div>
