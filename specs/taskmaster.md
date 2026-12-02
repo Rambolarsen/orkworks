@@ -1325,6 +1325,26 @@ focus through same-list refresh and never restore presentation across a
 workspace transition. Ordinary shell navigation retains its existing focus
 contract.
 
+For inbox organization (#2761), the renderer projects problem areas from the
+existing structured metadata only. Target surfaces map to agent instructions
+(`instructions`), skills and workflow (`skill`), verification and testing
+(`test`), configuration and tooling (`tooling`), or context and documentation
+(`documentation`). Cited `missing_context` and `verification_gap` observation
+kinds add their matching areas. Cleanup maps to backlog maintenance. Unknown or
+unsupported metadata without a recognized mapping is Other / unknown. Do not
+interpret free-text problem names, titles, proposed changes, or new model
+claims as classifications; these are presentation labels, not validated causes.
+
+Filter by area in conjunction with the existing origin and visible lifecycle
+rules. Counts reflect matching cards within the selected origin, before
+focused or blocking exceptions; a card with several areas matches each and
+the Multiple areas filter. Optional grouping lists each visible card exactly
+once, under its single area or Multiple areas; retain original order within
+groups. Keep linked and blocking cards visible outside either filter. Clear
+filters restores all origins and areas, and existing navigation to analysis or
+cleanup results clears the area filter. Workspace transitions discard the
+presentation state. No new stored fields, inference, or action authority.
+
 ### Assessment contract
 
 Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md); runtime delivery remains tracked in #769.
