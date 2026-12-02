@@ -1794,6 +1794,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 @media (prefers-reduced-motion: no-preference) {
   .status-indicator-spin { animation: status-indicator-spin 1s linear infinite; }
+  /* Persistent working icons should not drive a frame for every refresh. */
+  .status-indicator[data-attention="working"] > .status-indicator-spin {
+    animation-timing-function: steps(8, end);
+  }
 }
 @keyframes status-indicator-spin { to { transform: rotate(360deg); } }
 
