@@ -4370,7 +4370,7 @@ mod tests {
                 &prepare_input_sensitivity(&state, id),
             );
             assert!(
-                !pending.3,
+                !pending.identity_reset_prepared,
                 "{case}: label reset must not arm native identity replacement"
             );
 
