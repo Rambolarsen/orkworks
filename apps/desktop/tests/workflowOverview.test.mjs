@@ -33,6 +33,29 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelectorAll("[role=tree]").length'), 1);
       assert.equal(await evaluate(`document.querySelectorAll('[role=treeitem][tabindex="0"]').length`), 1);
       assert.equal(await evaluate('document.querySelectorAll(".xterm").length'), 0);
+      // Force the rendered keyboard focus style without relying on window activation.
+      // High Contrast dark distinguishes the palette focus ring from status info.
+      await evaluate('document.documentElement.dataset.theme="dark";document.documentElement.dataset.palette="high-contrast"');
+      const debuggerSession = win.webContents.debugger;
+      debuggerSession.attach('1.3');
+      try {
+        await debuggerSession.sendCommand('DOM.enable');
+        await debuggerSession.sendCommand('CSS.enable');
+        const { root } = await debuggerSession.sendCommand('DOM.getDocument');
+        for (const [selector, offset] of [['[data-scenario]', '3px'], ['[role=treeitem]', '2px']]) {
+          const { nodeId } = await debuggerSession.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
+          await debuggerSession.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus-visible'] });
+          const focusStyle = await evaluate(`(() => {
+            const style = getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
+            return { color: style.outlineColor, width: style.outlineWidth, style: style.outlineStyle, offset: style.outlineOffset };
+          })()`);
+          assert.deepEqual(focusStyle, { color: 'rgb(255, 211, 61)', width: '2px', style: 'solid', offset }, selector);
+          await debuggerSession.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
+        }
+      } finally {
+        debuggerSession.detach();
+      }
+      await evaluate('delete document.documentElement.dataset.theme;delete document.documentElement.dataset.palette');
       await evaluate('document.querySelector("[role=treeitem]").focus()');
       await key('ArrowDown'); await key('ArrowDown');
       await wait('document.activeElement.dataset.kind === "task"');
