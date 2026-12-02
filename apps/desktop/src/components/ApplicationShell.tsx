@@ -759,6 +759,7 @@ export default function ApplicationShell(props: Props) {
       workspacePath={workspace.info?.workspaceIdentity ?? null}
       recommendationSource={recommendationSource}
       taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
+      knownSessionIds={sourcesReady && (sessions.sourceStatus === "ready" || sessions.sourceStatus === "partial") ? new Set(sessions.items.map(item => item.id)) : undefined}
       onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
       onOpenSettings={() => preferences.onOpenSettings("recommendations")}
       focusedRecommendationId={linkedRecommendationId} expandedRecommendationId={expandedRecommendationId}

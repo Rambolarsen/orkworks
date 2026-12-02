@@ -43,3 +43,18 @@ freshness. No destructive migration or new coding-tool confinement is introduced
 Legacy producers and records remain unchanged. Repository verification and review
 are necessary but do not establish usefulness. Activation and another paid trial
 remain separately gated.
+
+## Amendment - 2026-12-02: lifecycle inbox read
+
+For [#2760](https://github.com/Rambolarsen/orkworks/issues/2760), the owner
+approved a separate read-only lifecycle projection through the existing
+advice protocol 3 and privileged Electron transport. The original actionable
+recommendation list and exact-ID detail/mutation contracts remain unchanged.
+The new selected-view read uses the existing currentness/access projection,
+not raw store records, and requires the existing privileged desktop
+credential. It returns accessible lifecycle totals and a selected list;
+history is limited to the latest 50 accessible terminal records, with the
+existing response bound. Counts are not proof of completion, active work,
+retention completeness, or verification. No new protocol version, authority
+or storage format. See the
+[accepted plan](../superpowers/plans/2026-12-02-recommendation-lifecycle-inbox.md).

@@ -104,6 +104,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   requestAdviceAssessment: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("request-advice-assessment", workspacePath),
   cancelAdviceImprovement: (workspacePath: string, runId: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("cancel-advice-improvement", workspacePath, runId),
   getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendations", workspacePath, expectedBackendUrl),
+  getAdviceRecommendationInbox: (workspacePath: string, expectedBackendUrl: string, view: "to-review" | "in-progress" | "needs-attention" | "history"): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation-inbox", workspacePath, expectedBackendUrl, view),
   getAdviceRecommendation: (workspacePath: string, expectedBackendUrl: string, id: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation", workspacePath, expectedBackendUrl, id),
   runAdviceAudit: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("run-advice-audit", workspacePath, expectedBackendUrl),
   dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("dismiss-advice-recommendation", workspacePath, id, reason),

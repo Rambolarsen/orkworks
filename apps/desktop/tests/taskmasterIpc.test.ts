@@ -213,3 +213,27 @@ test('normalizeRecommendationAcceptOptions accepts cleanup payloads and validate
   assert.throws(() => normalizeRecommendationAcceptOptions({ evidenceFingerprint: 'bad' }), /Invalid completion packet evidence fingerprint/);
   assert.throws(() => normalizeRecommendationAcceptOptions({ idempotencyKey: 'has space' }), /Invalid completion packet idempotency key/);
 });
+
+
+test('lifecycle inbox uses one fixed authenticated GET and rejects arbitrary views', async () => {
+  const f = fixture();
+  await f.invoke('get-advice-recommendation-inbox', '/repo', 'http://127.0.0.1:1234', 'history');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:1234/taskmaster/recommendation-inbox/history');
+  assert.equal(f.calls[0].init?.method, 'GET');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('X-OrkWorks-Advice-Protocol'), '3');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/repo', 'http://127.0.0.1:1234', '../recommendations'), /Invalid inbox view/);
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/wrong', 'http://127.0.0.1:1234', 'history'), /Workspace changed/);
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/repo', 'http://outside.invalid', 'history'), /Workspace changed/);
+  assert.equal(f.calls.length, 1);
+});
+
+
+test('lifecycle inbox applies the existing bounded response ceiling and preserves 404', async () => {
+  const older=fixture(new Response(null,{status:404}));
+  assert.deepEqual(await older.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),{protocolVersion:3,requestError:{status:404}});
+  const huge=fixture({protocolVersion:3,oversized:'x'.repeat(8*1024*1024+128*1024)});
+  await assert.rejects(huge.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),/too large|limit|bound/i);
+  assert.equal(huge.calls.length,1);
+});

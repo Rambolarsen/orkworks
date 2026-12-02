@@ -1233,12 +1233,27 @@ impl SessionApplication {
         ),
         RecommendationQueryError,
     > {
+        self.list_recommendations_with_workspace()
+            .map(|(_, recommendations, diagnostics)| (recommendations, diagnostics))
+    }
+
+    pub(crate) fn list_recommendations_with_workspace(
+        &self,
+    ) -> Result<
+        (
+            String,
+            Vec<crate::taskmaster::Recommendation>,
+            Vec<crate::workflow_observations::ObservationDiagnostic>,
+        ),
+        RecommendationQueryError,
+    > {
         crate::taskmaster::assessment_access::with_recommendations(
             &self.state,
             false,
             RecommendationQueryError::Store,
             |workspace, recommendations| {
                 Ok((
+                    workspace.path.display().to_string(),
                     recommendations,
                     workspace.workflow_observations.diagnostics(),
                 ))

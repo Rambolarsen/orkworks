@@ -84,6 +84,17 @@ proven root causes. Linked and blocking recommendations remain visible even
 when they do not match. **Clear filters** restores all origins and areas.
 Older installers may not have these controls.
 
+Current source builds also separate **To review**, **In progress**, **Needs
+attention**, and **History**. In progress means the record is accepted or
+executing, not that OrkWorks proved a coding tool is running. Failed records
+need attention; completed, dismissed, superseded, and expired records appear
+in History. History loads up to 50 of the most recent accessible records;
+the loaded/total notice explains when older records are not loaded, and the
+origin and area counts apply to the loaded cards. Missing or inaccessible
+records are not reported as zero history. Selecting a view or a known
+handling/source session does not start an assessment or resume work.
+Older sidecars may only support the existing actionable list.
+
 Analysis recommendations judge what your workflow is missing; Observations
 recommendations target what already went wrong (and an Analysis rollup may
 bundle both angles). Both are suggestions you review and act on yourself.

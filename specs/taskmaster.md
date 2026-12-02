@@ -1345,6 +1345,32 @@ filters restores all origins and areas, and existing navigation to analysis or
 cleanup results clears the area filter. Workspace transitions discard the
 presentation state. No new stored fields, inference, or action authority.
 
+The lifecycle inbox (#2760, owner accepted 2026-12-02) separates **To review**
+(proposed), **In progress** (accepted/executing), **Needs attention** (failed),
+and **History** (completed/dismissed/superseded/expired). Rolled-up member
+records remain internal, accessible only through existing exact-ID links.
+The existing actionable projection for Actions is unchanged. Each selected
+view and its four unfiltered accessible-record totals comes from one existing
+currentness/access-guarded read. History loads the latest 50 accessible
+terminal records by reported update time, with stable ID ties and invalid
+times last; a loaded/total notice identifies older retained entries rather
+than silently implying a complete history. Origin and area filters apply to
+loaded cards. Linked/blocking exceptions remain visible without changing
+totals. Unknown or failed reads are unavailable, not empty. Recorded
+accepted/executing status is not proof of a running session or verified
+completion; an explicit handling-session link requires the exact current
+session identity.
+
+Use the privileged advice-protocol-3 GET
+`/taskmaster/recommendation-inbox/:view` with the closed selectors
+`to-review`, `in-progress`, `needs-attention`, and `history`. Keep the
+existing workspace/backend fences, unverified advice warning, response
+ceiling, and exact-ID detail route. Older sidecars retain the actionable
+list; history and other views are unavailable rather than invented.
+Selection, refresh and inspection grant no action, inference or new
+retention authority. See the
+[accepted lifecycle inbox plan](../docs/superpowers/plans/2026-12-02-recommendation-lifecycle-inbox.md).
+
 ### Assessment contract
 
 Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md); runtime delivery remains tracked in #769.

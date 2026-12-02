@@ -7,10 +7,11 @@ export interface RecommendationSnapshot {
   status: ActionsSourceStatus;
   error?: string;
   revision: number;
+  refreshing: boolean;
 }
 export function createRecommendationSource(options: { load(): Promise<RecommendationListResponse>; scheduler?: PollScheduler }) {
   const scheduler = options.scheduler ?? { set: (fn: () => void, ms: number) => setTimeout(fn,ms), clear: (id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>) };
-  let snapshot: RecommendationSnapshot = { response: { recommendations: [], diagnostics: [] }, status: "loading", revision: 0 };
+  let snapshot: RecommendationSnapshot = { response: { recommendations: [], diagnostics: [] }, status: "loading", revision: 0, refreshing: false };
   const listeners = new Set<() => void>();
   let healthy = false, active = false, dirty = false, generation = 0;
   let pending: Promise<RecommendationListResponse> | null = null;
@@ -36,12 +37,12 @@ export function createRecommendationSource(options: { load(): Promise<Recommenda
     // Establish the shared promise before notifying consumers that a refresh began.
     pending = Promise.resolve().then(options.load).then(response => {
       if (active && current === generation) {
-        snapshot = { response, revision: snapshot.revision, status: response.diagnostics.length ? "partial" : "ready" }; emit();
+        snapshot = { response, revision: snapshot.revision, refreshing: false, status: response.diagnostics.length ? "partial" : "ready" }; emit();
       }
       return response;
     }, (error: unknown) => {
       if (active && current === generation) {
-        snapshot = { ...snapshot, status: "unavailable", error: error instanceof Error ? error.message : "Couldn't load recommendations." }; emit();
+        snapshot = { ...snapshot, refreshing: false, status: "unavailable", error: error instanceof Error ? error.message : "Couldn't load recommendations." }; emit();
       }
       throw error;
     }).finally(() => {
@@ -49,7 +50,7 @@ export function createRecommendationSource(options: { load(): Promise<Recommenda
       pending = null;
       if (active && dirty) { dirty = false; void refresh().catch(() => {}); } else schedule();
     });
-    snapshot = { ...snapshot, revision: snapshot.revision + 1 }; emit();
+    snapshot = { ...snapshot, refreshing: true, revision: snapshot.revision + 1 }; emit();
     return pending;
   }
   return {
