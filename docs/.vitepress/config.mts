@@ -66,6 +66,23 @@ export default defineConfig({
   // reach docs/node_modules via Node resolution during the SSR build.
   // Pin vue imports to absolute paths instead.
   vite: {
+    plugins: [{
+      name: 'merge-vitepress-framework-theme',
+      apply: 'build',
+      outputOptions(options) {
+        const manualChunks = options.manualChunks
+        if (typeof manualChunks !== 'function') return
+        // VitePress's eager framework and theme chunks import each other.
+        // Preserve its assignments and theme name for default-theme font preloading.
+        return {
+          ...options,
+          manualChunks(id, context) {
+            const chunk = manualChunks(id, context)
+            return chunk === 'framework' ? 'theme' : chunk
+          },
+        }
+      },
+    }],
     resolve: {
       alias: [
         { find: /^vue$/, replacement: require.resolve('vue') },
