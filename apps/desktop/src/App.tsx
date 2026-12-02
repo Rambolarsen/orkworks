@@ -625,10 +625,7 @@ function App() {
     getTerminal(activeSessionId)?.terminal.focus();
   }, [activeSessionId]);
 
-  const [focusedRecommendationId, setFocusedRecommendationId] = useState<string | null>(null);
-
-  const handleOpenRecommendation = useCallback((id: string) => {
-    setFocusedRecommendationId(id);
+  const handleOpenRecommendation = useCallback(() => {
     requestShellCommand("recommendations", true);
   }, [requestShellCommand]);
 
@@ -913,7 +910,6 @@ function App() {
         recommendations={{
           canFixWithAi: sessionAdmissionEnabled && isSessionAlive(activeSession),
           taskmasterReady: sessionAdmissionEnabled,
-          focusedId: focusedRecommendationId,
           onOpen: handleOpenRecommendation,
           onFixWithAi: handleFixWithAi,
           onRunCleanup: handleRunCleanup,

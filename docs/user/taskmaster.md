@@ -23,6 +23,12 @@ adjacent **Other assessment options** arrow for **Review workflow** (suggest
 without scoring), **Check agent readiness** (score only), or **Run discovery**
 (the same analysis as background discovery).
 
+In current source builds, recommendation cards start collapsed. Scan the title,
+impact, confidence, status and any reported benefit; warnings stay visible.
+Choose **Show details** on a card to inspect its evidence, proposed change and
+available actions. Opening details is read-only. Only one card expands at a time,
+and its expansion is remembered while navigating within the current workspace.
+
 The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,
 evidence, confidence and model limits; **History** opens saved assessments and
