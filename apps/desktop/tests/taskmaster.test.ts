@@ -16,6 +16,9 @@ import {
   formatAuditCriterion,
   formatAuditSummary,
   recommendationOrigin,
+  recommendationProblemAreas,
+  recommendationProblemAreaGroup,
+  recommendationProblemAreaCounts,
   filterPanelRecommendations,
   panelEmptyMessage,
   sortedEvidence,
@@ -238,6 +241,52 @@ test("Cleanup origin maps to the cleanup chip and stays proposed-visible under A
   assert.deepEqual(visible("analysis"), []);
   assert.deepEqual(visible("observations"), []);
   assert.equal(panelEmptyMessage("cleanup"), "Check the recommendation backlog to review stale recommendations.");
+});
+
+test("Problem areas use only existing structured surfaces and observation kinds", () => {
+  const withSurface = (targetSurface: string, evidence: WorkflowRecommendation["evidence"] = []) => ({
+    ...recommendation,
+    evidence,
+    workflowImprovement: { ...recommendation.workflowImprovement, targetSurface: targetSurface as WorkflowRecommendation["workflowImprovement"]["targetSurface"] },
+  });
+  for (const [surface, area] of [
+    ["instructions", "instructions"], ["skill", "workflow"], ["test", "verification"],
+    ["tooling", "configuration"], ["documentation", "context"], ["future", "other"],
+  ]) assert.deepEqual(recommendationProblemAreas(withSurface(surface)), [area]);
+  assert.deepEqual(recommendationProblemAreas(withSurface(undefined as never)), ["other"]);
+  assert.equal(formatTargetSurface(undefined as never), "Unknown target");
+  const verification = { ...recommendation.evidence[0], kind: "verification_gap" as const };
+  const context = { ...verification, kind: "missing_context" as const };
+  const multi = withSurface("instructions", [verification, context, verification]);
+  assert.deepEqual(recommendationProblemAreas(multi), ["instructions", "verification", "context"]);
+  assert.equal(recommendationProblemAreaGroup(multi), "multiple");
+  assert.deepEqual(recommendationProblemAreas(withSurface("future", recommendation.evidence)), ["other"],
+    "free-text problem names and generic recurrence are not classifiers");
+  assert.deepEqual(recommendationProblemAreas({ ...multi, type: "cleanup" }), ["maintenance"]);
+  assert.deepEqual(recommendationProblemAreas({ ...multi, assessment: { improvementReference: { version: 99 } } as never }), ["other"]);
+});
+
+test("Area filter composes with origin and lifecycle with linked/blocking exceptions", () => {
+  const analysis = recommendationWithDedupeKey("proactive:v1:instructions:1", { evidence: [] });
+  const multi = recommendationWithDedupeKey("rollup:v1:2", {
+    evidence: [{ ...recommendation.evidence[0], kind: "verification_gap" }],
+    status: "executing", rollupMemberIds: ["a", "b"],
+  });
+  const observation = recommendationWithDedupeKey("improve_workflow:v1:test:3", {
+    workflowImprovement: { ...recommendation.workflowImprovement, targetSurface: "test" },
+  });
+  const cleanup = recommendationWithDedupeKey("cleanup:v1", { type: "cleanup" });
+  const history = recommendationWithDedupeKey("handoff", { status: "completed" });
+  const items = [analysis, multi, observation, cleanup, history];
+  assert.deepEqual(filterPanelRecommendations(items, "analysis", null, [], "verification"), [multi]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "multiple"), [multi]);
+  assert.deepEqual(filterPanelRecommendations(items, "analysis", history.id, [cleanup.id], "verification"), [multi, cleanup, history]);
+  const counts = recommendationProblemAreaCounts(filterPanelRecommendations(items, "analysis"));
+  assert.equal(counts.all, 2);
+  assert.equal(counts.instructions, 2);
+  assert.equal(counts.verification, 1);
+  assert.equal(counts.multiple, 1);
+  assert.equal(counts.maintenance, 0);
 });
 
 test("Empty state names the active origin filter, not just 'no recommendations yet'", () => {
@@ -960,7 +1009,7 @@ test("Filtered empty state renders even when observation diagnostics exist", () 
   // sentence plus a Run audit button) selected by a ternary; the Analysis/
   // Observations filters keep the bare filtered-out message.
   const filteredEmpty = panel.match(
-    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter !== "all" && \(\s*\n\s*originFilter === "cleanup" \? \([\s\S]{0,600}?panelEmptyMessage\("cleanup"\)[\s\S]{0,600}?\) : \(\s*\n\s*<p className="recommendations-filter-empty" role="status">\{panelEmptyMessage\(originFilter\)\}<\/p>\s*\n\s*\)\s*\n\s*\)\}/,
+    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter !== "all" && problemAreaFilter === "all" && \(\s*\n\s*originFilter === "cleanup" \? \([\s\S]{0,600}?panelEmptyMessage\("cleanup"\)[\s\S]{0,600}?\) : \(\s*\n\s*<p className="recommendations-filter-empty" role="status">\{panelEmptyMessage\(originFilter\)\}<\/p>\s*\n\s*\)\s*\n\s*\)\}/,
   );
   assert.ok(
     filteredEmpty,

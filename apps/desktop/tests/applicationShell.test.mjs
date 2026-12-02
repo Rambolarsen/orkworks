@@ -2411,6 +2411,32 @@ if (process.versions.electron) {
         assert.match(initial[2].text,/Completion packet: Findings Need Fix/);
         assert.match(initial[2].text,/Unsupported improvement intent/);
         assert.equal(await evaluate('fixture.recommendationMutations'),0);
+        const areaSelect = 'document.querySelector("#recommendation-problem-area")';
+        const titles = '[...document.querySelectorAll(".recommendation-card h3")].map(h=>h.textContent)';
+        const selectArea = value => evaluate(`(() => { const select=${areaSelect};select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+        await waitFor(areaSelect);
+        assert.equal(await evaluate(areaSelect+'.querySelector("option[value=verification]").textContent'),'Verification & testing (2)');
+        await selectArea('verification');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
+        assert.deepEqual(await evaluate(titles),['Recommendation 4','Recommendation 6']);
+        await evaluate('fixture.changeCardArea("skill")');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
+        assert.deepEqual(await evaluate(titles),['Recommendation 6']);
+        assert.equal(await evaluate(areaSelect+'.value'),'verification');
+        assert.equal(await evaluate(areaSelect+'.querySelector("option[value=verification]").textContent'),'Verification & testing (1)');
+        await evaluate('fixture.changeCardArea("test")');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
+        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Observations").click()');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
+        assert.deepEqual(await evaluate(titles),['Recommendation 4']);
+        await evaluate('document.querySelector(".recommendation-clear-filters").click()');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
+        await evaluate('document.querySelector("#recommendation-group-areas").click()');
+        await waitFor('document.querySelectorAll(".recommendation-area-heading").length===6');
+        assert.ok((await evaluate('[...document.querySelectorAll(".recommendation-area-heading")].map(h=>h.textContent)')).some(label=>label.includes('Multiple areas')));
+        assert.equal((await evaluate(titles)).length,20,'grouping never duplicates a rollup');
+        await evaluate('document.querySelector("#recommendation-group-areas").click()');
+        await waitFor('!document.querySelector(".recommendation-area-heading")');
         const card = index => `document.querySelectorAll(".recommendation-card")[${index}]`;
         await evaluate(card(0)+'.querySelector(".recommendation-expand").focus()');
         await waitFor('document.activeElement==='+card(0)+'.querySelector(".recommendation-expand")');
@@ -2438,6 +2464,7 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
         assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'true');
         assert.equal(await evaluate(card(1)+'.scrollWidth>'+card(1)+'.clientWidth+1'),false,'compact card fits its region');
+        assert.equal(await evaluate('document.querySelector(".recommendation-area-controls").scrollWidth>document.querySelector(".recommendation-area-controls").clientWidth+1'),false,'compact area controls fit their region');
         await evaluate('document.querySelector("[data-shell-return]").click()');
         await waitFor('!document.querySelector(".recommendation-card")');
         await evaluate('fixture.command("recommendations",true)');
@@ -2455,8 +2482,17 @@ if (process.versions.electron) {
         await waitFor('document.activeElement==='+card(3)+'.querySelector(".recommendation-expand")');
         assert.deepEqual(await evaluate('fixture.openedRecommendations'),['card-3']);
         assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'false');
+        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Analysis").click()');
+        await selectArea('other');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
+        assert.deepEqual(await evaluate(titles),['Recommendation 3','Recommendation 5'],'linked recommendation bypasses the area filter');
+        await evaluate('document.querySelector("#recommendation-group-areas").click()');
+        await waitFor('document.querySelector(".recommendation-area-heading")');
         await evaluate('fixture.advanceWorkspace()');
         await waitFor('fixture.workspaceGeneration===1 && document.querySelectorAll(".recommendation-card").length===20');
+        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]").textContent'),'All','new generation clears origin filter');
+        assert.equal(await evaluate(areaSelect+'.value'),'all','new generation clears area filter');
+        assert.equal(await evaluate('document.querySelector("#recommendation-group-areas").checked'),false,'new generation clears grouping');
         assert.equal(await evaluate('document.querySelectorAll(".recommendation-expand[aria-expanded=true]").length'),0,'new workspace generation never inherits expansion');
         assert.equal(await evaluate('document.querySelectorAll(".recommendation-card--focused").length'),0,'new workspace generation never inherits a linked highlight');
         await evaluate('fixture.removeLinkedCard()');
@@ -5795,6 +5831,20 @@ if (process.versions.electron) {
               audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rollupGeneration:null,rolledUpBy:null,
               proposedChange:i===0?{summary:'Change fixture',targets:[{path:'AGENTS.md',action:'edit',instruction:'Review fixture',sensitive:true}],verification:'Run fixture checks'}:null,
             }));
+            // Mixed target surfaces, explicit observation types and origins.
+            fixture.cardInbox[3].workflowImprovement.targetSurface='documentation';
+            fixture.cardInbox[4].workflowImprovement.targetSurface='test';
+            fixture.cardInbox[4].dedupeKey='improve_workflow:v1:test:fixture-4';
+            fixture.cardInbox[5].workflowImprovement.targetSurface='future';
+            fixture.cardInbox[6].dedupeKey='rollup:v1:fixture-6';
+            fixture.cardInbox[6].rollupMemberIds=['member-a','member-b'];
+            fixture.cardInbox[6].evidence=[{kind:'verification_gap',problemArea:'untrusted description'}];
+            fixture.cardInbox[7].type='cleanup';
+            fixture.cardInbox[7].dedupeKey='cleanup:v1';
+            fixture.changeCardArea=targetSurface=>{
+              fixture.cardInbox=fixture.cardInbox.map((item,i)=>i===4?{...item,workflowImprovement:{...item.workflowImprovement,targetSurface}}:item);
+              publishWorkspaceUpdateSignal('/tmp/test',true);
+            };
             fixture.refreshCardInbox=()=>{
               fixture.cardInbox=fixture.cardInbox.map((item,i)=>i===0?{...item,title:item.title+' refreshed'}:item);
               publishWorkspaceUpdateSignal('/tmp/test',true);

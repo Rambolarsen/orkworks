@@ -1,4 +1,4 @@
-import { requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
+import { adviceIsSupported, requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
 import { readImprovementReference } from "./improvement.ts";
 import type {
   CompletionPacket,
@@ -33,11 +33,63 @@ export function recommendationOrigin(dedupeKey: string): RecommendationOrigin | 
   return null;
 }
 
+export const problemAreaLabels = {
+  all: "All areas",
+  instructions: "Agent instructions",
+  workflow: "Skills & workflow",
+  verification: "Verification & testing",
+  context: "Context & documentation",
+  configuration: "Configuration & tooling",
+  maintenance: "Backlog maintenance",
+  multiple: "Multiple areas",
+  other: "Other / unknown",
+} as const;
+export type PanelProblemAreaFilter = keyof typeof problemAreaLabels;
+type ProblemArea = Exclude<PanelProblemAreaFilter, "all" | "multiple">;
+export const problemAreaFilters = Object.keys(problemAreaLabels) as PanelProblemAreaFilter[];
+
+const surfaceAreas = new Map<TargetSurface, ProblemArea>([
+  ["instructions", "instructions"], ["skill", "workflow"], ["test", "verification"],
+  ["tooling", "configuration"], ["documentation", "context"],
+]);
+
+export function recommendationProblemAreas(recommendation: WorkflowRecommendation): ProblemArea[] {
+  if (!adviceIsSupported(recommendation)) return ["other"];
+  if (recommendation.type === "cleanup") return ["maintenance"];
+  const areas = new Set<ProblemArea>();
+  const surface = surfaceAreas.get(recommendation.workflowImprovement?.targetSurface);
+  if (surface) areas.add(surface);
+  for (const observation of recommendation.evidence ?? []) {
+    if (observation.kind === "verification_gap") areas.add("verification");
+    if (observation.kind === "missing_context") areas.add("context");
+  }
+  // Only typed metadata is classified: a free-text title/problemArea is not a taxonomy.
+  return areas.size ? problemAreaFilters.filter((area): area is ProblemArea =>
+    area !== "all" && area !== "multiple" && areas.has(area)) : ["other"];
+}
+
+export function recommendationProblemAreaGroup(recommendation: WorkflowRecommendation): Exclude<PanelProblemAreaFilter, "all"> {
+  const areas = recommendationProblemAreas(recommendation);
+  return areas.length > 1 ? "multiple" : areas[0];
+}
+
+function matchesProblemArea(recommendation: WorkflowRecommendation, area: PanelProblemAreaFilter): boolean {
+  if (area === "all") return true;
+  const areas = recommendationProblemAreas(recommendation);
+  return area === "multiple" ? areas.length > 1 : areas.includes(area);
+}
+
+export function recommendationProblemAreaCounts(recommendations: WorkflowRecommendation[]): Record<PanelProblemAreaFilter, number> {
+  return Object.fromEntries(problemAreaFilters.map(area =>
+    [area, recommendations.filter(recommendation => matchesProblemArea(recommendation, area)).length])) as Record<PanelProblemAreaFilter, number>;
+}
+
 export function filterPanelRecommendations(
   recommendations: WorkflowRecommendation[],
   originFilter: PanelOriginFilter,
   focusedRecommendationId?: string | null,
   alwaysVisibleIds: string[] = [],
+  problemAreaFilter: PanelProblemAreaFilter = "all",
 ): WorkflowRecommendation[] {
   return recommendations.filter((recommendation) => {
     if (
@@ -49,8 +101,8 @@ export function filterPanelRecommendations(
     const visibleStatus = recommendation.status === "proposed"
       || (recommendation.status === "executing" && recommendation.rollupMemberIds.length > 0);
     if (!visibleStatus) return false;
-    if (originFilter === "all") return true;
-    return recommendationOrigin(recommendation.dedupeKey) === originFilter;
+    return (originFilter === "all" || recommendationOrigin(recommendation.dedupeKey) === originFilter)
+      && matchesProblemArea(recommendation, problemAreaFilter);
   });
 }
 
@@ -77,7 +129,7 @@ export function formatAuditSummary(recommendation: WorkflowRecommendation): stri
 }
 
 export function formatTargetSurface(surface: TargetSurface): string {
-  return surface[0].toUpperCase() + surface.slice(1);
+  return typeof surface === "string" && surface.length > 0 ? surface[0].toUpperCase() + surface.slice(1) : "Unknown target";
 }
 
 export function formatPacketReadiness(readiness: PacketReadiness): string {

@@ -72,6 +72,18 @@ a time.
   If a later audit finds that every recommendation is healthy, it retires the
   older cleanup proposal without dismissing its listed recommendations.
 
+In current source builds, use **Problem area** alongside the origin filter to
+find cards about agent instructions, skills and workflow, verification and
+testing, context and documentation, configuration and tooling, or backlog
+maintenance. The counts reflect the selected origin. **Group by area** organizes
+the visible list without duplicating cards; a recommendation spanning several
+areas appears under **Multiple areas** and matches each relevant area filter.
+**Other / unknown** means the existing structured metadata does not establish
+an area. These labels describe the reported target and observation types, not
+proven root causes. Linked and blocking recommendations remain visible even
+when they do not match. **Clear filters** restores all origins and areas.
+Older installers may not have these controls.
+
 Analysis recommendations judge what your workflow is missing; Observations
 recommendations target what already went wrong (and an Analysis rollup may
 bundle both angles). Both are suggestions you review and act on yourself.

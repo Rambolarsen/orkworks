@@ -25,6 +25,12 @@ import {
   filterPanelRecommendations,
   panelEmptyMessage,
   type PanelOriginFilter,
+  type PanelProblemAreaFilter,
+  problemAreaFilters,
+  problemAreaLabels,
+  recommendationProblemAreas,
+  recommendationProblemAreaGroup,
+  recommendationProblemAreaCounts,
 } from "../taskmaster.ts";
 import {
   formatTaskmasterAssessmentAction,
@@ -184,6 +190,7 @@ function RecommendationCard({
           {formatImpact(recommendation.priority)} impact
         </span>
       </header>
+      <p className="recommendation-area-note">Areas: {recommendationProblemAreas(recommendation).map(area => problemAreaLabels[area]).join(", ")}</p>
 
       <div className="recommendation-status-row">
         <span className={`recommendation-status recommendation-status--${recommendation.status}`}>
@@ -311,6 +318,13 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const refreshList = source.refresh;
   const [recommendations, setRecommendations] = useState<WorkflowRecommendation[]>([]);
   const [originFilter, setOriginFilter] = useState<PanelOriginFilter>("all");
+  const [problemAreaFilter, setProblemAreaFilter] = useState<PanelProblemAreaFilter>("all");
+  const [groupByArea, setGroupByArea] = useState(false);
+  useEffect(() => {
+    setOriginFilter("all");
+    setProblemAreaFilter("all");
+    setGroupByArea(false);
+  }, [source.scope]);
   const [diagnostics, setDiagnostics] = useState<ObservationDiagnostic[]>([]);
   const [error, setError] = useState<string>();
   const [dismissing, setDismissing] = useState<string>();
@@ -366,7 +380,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
               recommendation.status,
               surfacedAssessmentRecommendationIds.current,
             )
-          ) setOriginFilter("analysis");
+          ) {
+            setOriginFilter("analysis");
+            setProblemAreaFilter("all");
+          }
         }).catch(() => undefined);
       }
     }).catch((cause: unknown) => {
@@ -462,7 +479,6 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     setAuditNotice(undefined);
     setAuditError(undefined);
     setError(undefined);
-    setOriginFilter("all");
   }, [workspacePath]);
 
   useEffect(() => {
@@ -570,6 +586,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         // workspace's analysis holds the installation-wide lease, and no
         // recommendation would arrive here.
         setOriginFilter("analysis");
+        setProblemAreaFilter("all");
         setAnalysisRequestBaseline(baseline);
       }
       if (
@@ -603,6 +620,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
           ? current : [...current, recommendation]);
         surfacedAssessmentRecommendationIds.current.add(recommendation.id);
         setOriginFilter("analysis");
+        setProblemAreaFilter("all");
       }
       const messages = {
         scheduled: "Workflow assessment scheduled.",
@@ -633,6 +651,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       const result = await runTaskmasterAudit(baseUrl, workspacePath ?? "");
       if (!hasWorkspace || !taskmasterReady || generation !== workspaceGeneration.current) return;
       setOriginFilter("cleanup");
+      setProblemAreaFilter("all");
       setAuditNotice({
         recommendationId: result.recommendation?.id,
         message: result.recommendation
@@ -703,12 +722,17 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         originFilter,
         focusedRecommendationId,
         blockedRecommendationId ? [blockedRecommendationId] : [],
+        problemAreaFilter,
       )
     : [];
+  const areaCounts = recommendationProblemAreaCounts(
+    hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath
+      ? filterPanelRecommendations(recommendations, originFilter) : [],
+  );
 
   return (
     <section className="recommendations-panel">
-      <ReadinessPanel onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={workspacePath ?? 'none'} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} disabled={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) setOriginFilter("analysis"); }} renderActions={readinessActions => <>
+      <ReadinessPanel onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={workspacePath ?? 'none'} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} disabled={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) { setOriginFilter("analysis"); setProblemAreaFilter("all"); } }} renderActions={readinessActions => <>
       <div className="recommendations-panel-header">
         <div><h2>Recommendations</h2><p>Review what matters. Choose what happens next.</p></div>
         <div className="recommendations-panel-actions">
@@ -792,8 +816,28 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
           ))}
         </div>
       </div>
+      <div className="recommendation-area-controls">
+        <label htmlFor="recommendation-problem-area">Problem area
+          <select id="recommendation-problem-area" value={problemAreaFilter}
+            onChange={event => setProblemAreaFilter(event.target.value as PanelProblemAreaFilter)}>
+            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]} ({areaCounts[area]})</option>)}
+          </select>
+        </label>
+        <label htmlFor="recommendation-group-areas">
+          <input id="recommendation-group-areas" type="checkbox" checked={groupByArea}
+            onChange={event => setGroupByArea(event.target.checked)} /> Group by area
+        </label>
+        <button className="recommendation-clear-filters" type="button" disabled={originFilter === "all" && problemAreaFilter === "all"}
+          onClick={() => { setOriginFilter("all"); setProblemAreaFilter("all"); }}>Clear filters</button>
+      </div>
+      {visibleRecommendations.length > areaCounts[problemAreaFilter] && (
+        <p className="recommendation-area-note">Linked or blocking recommendations are also shown outside the filters.</p>
+      )}
+      {visibleRecommendations.length === 0 && !error && hasWorkspace && taskmasterReady && problemAreaFilter !== "all" && (
+        <p className="recommendations-filter-empty" role="status">No recommendations match this problem area and origin.</p>
+      )}
       {visibleRecommendations.length === 0 && !error
-        && hasWorkspace && taskmasterReady && originFilter !== "all" && (
+        && hasWorkspace && taskmasterReady && originFilter !== "all" && problemAreaFilter === "all" && (
         originFilter === "cleanup" ? (
           <div className="recommendations-filter-empty" role="status">
             <p>{panelEmptyMessage("cleanup")}</p>
@@ -806,33 +850,42 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         )
       )}
       {visibleRecommendations.length === 0 && !error
-        && hasWorkspace && taskmasterReady && originFilter === "all"
+        && hasWorkspace && taskmasterReady && originFilter === "all" && problemAreaFilter === "all"
         && diagnostics.length === 0 && !analysisMessage && !blockedRecommendation && (
         <EmptyState message={panelEmptyMessage("all")} />
       )}
-      {visibleRecommendations.length > 0 && visibleRecommendations.map((recommendation) => (
-        <RecommendationCard
-          key={recommendation.id}
-          recommendation={recommendation}
-          readinessSnapshots={readinessSnapshots}
-          onOpenReadiness={(snapshotId) => setReadinessSource({ snapshotId })}
-          onDismiss={dismiss}
-          onSelectSession={onSelectSession}
-          onFixWithAi={onFixWithAi}
-          onRunCleanup={runCleanup}
-          canFixWithAi={canFixWithAi}
-          dismissing={dismissing === recommendation.id}
-          cleanupRunning={cleanupRunning === recommendation.id}
-          error={dismissErrors[recommendation.id] || cleanupErrors[recommendation.id] || undefined}
-          focused={recommendation.id === focusedRecommendationId}
-          expanded={recommendation.id === expandedRecommendationId}
-          onToggle={() => onToggleRecommendation(recommendation.id)}
-          focusRequested={recommendation.id === focusRecommendationId}
-          onFocusHandled={() => onRecommendationFocusHandled(recommendation.id)}
-        />
-      ))}
+      {visibleRecommendations.length > 0 && (groupByArea
+        ? problemAreaFilters.filter(area => area !== "all").flatMap(area => {
+          const cards = visibleRecommendations.filter(recommendation => recommendationProblemAreaGroup(recommendation) === area);
+          return cards.length ? [<h4 key={`area-${area}`} className="recommendation-area-heading">{problemAreaLabels[area]} ({cards.length})</h4>, ...cards.map(renderCard)] : [];
+        })
+        : visibleRecommendations.map(renderCard))}
     </section>
   );
+
+  function renderCard(recommendation: WorkflowRecommendation) {
+    return (
+      <RecommendationCard
+        key={recommendation.id}
+        recommendation={recommendation}
+        readinessSnapshots={readinessSnapshots}
+        onOpenReadiness={(snapshotId) => setReadinessSource({ snapshotId })}
+        onDismiss={dismiss}
+        onSelectSession={onSelectSession}
+        onFixWithAi={onFixWithAi}
+        onRunCleanup={runCleanup}
+        canFixWithAi={canFixWithAi}
+        dismissing={dismissing === recommendation.id}
+        cleanupRunning={cleanupRunning === recommendation.id}
+        error={dismissErrors[recommendation.id] || cleanupErrors[recommendation.id] || undefined}
+        focused={recommendation.id === focusedRecommendationId}
+        expanded={recommendation.id === expandedRecommendationId}
+        onToggle={() => onToggleRecommendation(recommendation.id)}
+        focusRequested={recommendation.id === focusRecommendationId}
+        onFocusHandled={() => onRecommendationFocusHandled(recommendation.id)}
+      />
+    );
+  }
 }
 
 function ResurfacedLineage({ recommendation }: { recommendation: WorkflowRecommendation }) {
