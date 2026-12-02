@@ -211,28 +211,96 @@ if (process.versions.electron) {
       await evaluate('document.querySelector(".new-session-custom-model").focus()');
       assert.equal(await evaluate('document.activeElement.classList.contains("new-session-custom-model")'), true);
       await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
-      await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
-      // Apply the paint states explicitly in the hidden fixture window.
+      const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+      const outlineSelectors = ['#nsd-model', '.new-session-cancel', '.new-session-confirm'];
+      const borderSelectors = ['.new-session-body', '.new-session-custom-model'];
+      // Apply only the paint states explicitly in the hidden fixture window.
       win.webContents.debugger.attach('1.3');
       try {
         await win.webContents.debugger.sendCommand('DOM.enable');
         await win.webContents.debugger.sendCommand('CSS.enable');
         const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
-        for (const [selector, pseudoClass] of [['.new-session-body','focus-within'],['.new-session-custom-model','focus']]) {
+        for (const [selector, pseudoClass] of [
+          ...outlineSelectors.map(selector => [selector, 'focus-visible']),
+          [borderSelectors[0], 'focus-within'],
+          [borderSelectors[1], 'focus'],
+        ]) {
           const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+          assert.ok(nodeId, selector);
           await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[pseudoClass]});
-          const border=await evaluate(`(() => {
-            const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
-            return [style.borderTopColor,style.borderTopStyle,style.borderTopWidth];
-          })()`);
-          assert.deepEqual(border,['rgb(255, 211, 61)','solid','1px'],selector+' uses the palette focus color');
-          if (selector === '.new-session-custom-model') {
-            assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-custom-model")).textOverflow'), "clip");
+        }
+        const paletteComposer = await evaluate(`(() => {
+          const root = document.documentElement;
+          const probe = document.createElement('span');
+          probe.hidden = true;
+          document.body.append(probe);
+          const token = name => {
+            probe.style.color = 'var(--' + name + ')';
+            return getComputedStyle(probe).color;
+          };
+          const style = selector => getComputedStyle(document.querySelector(selector));
+          try {
+            const samples = [];
+            for (const palette of fixture.appearancePalettes) {
+              for (const mode of ['dark', 'light']) {
+                Object.assign(root.dataset, {theme: mode, palette});
+                const outlines = ${JSON.stringify(outlineSelectors)}.map(selector => {
+                  const s = style(selector);
+                  return [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset];
+                });
+                const borders = ${JSON.stringify(borderSelectors)}.map(selector => {
+                  const s = style(selector);
+                  return [s.borderTopColor, s.borderTopStyle, s.borderTopWidth];
+                });
+                samples.push({
+                  palette, mode, outlines, borders,
+                  focus: token('accent-focus'),
+                  colors: [
+                    style('#nsd-model').backgroundColor, style('#nsd-model').color,
+                    style('.new-session-body').backgroundColor,
+                    style('#nsd-prompt').color,
+                    style('.new-session-custom-model').color,
+                    style('.new-session-confirm').backgroundColor, style('.new-session-confirm').color,
+                  ],
+                  expectedColors: [
+                    token('accent-subtle'), token('text-primary'), token('surface-2'),
+                    token('text-primary'), token('text-primary'),
+                    token('accent-bg'), token('text-on-accent'),
+                  ],
+                  customTextOverflow: style('.new-session-custom-model').textOverflow,
+                });
+              }
+            }
+            return samples;
+          } finally {
+            probe.remove();
           }
+        })()`);
+        assert.equal(paletteComposer.length, 16);
+        for (const sample of paletteComposer) {
+          const context = sample.palette + ' ' + sample.mode;
+          if (sample.palette === 'high-contrast' && sample.mode === 'dark') {
+            assert.equal(sample.focus, 'rgb(255, 211, 61)', context + ' focus token');
+          }
+          for (const [index, selector] of outlineSelectors.entries()) {
+            assert.deepEqual(sample.outlines[index], [sample.focus, 'solid', '2px', '3px'], context + ' ' + selector);
+          }
+          for (const [index, selector] of borderSelectors.entries()) {
+            assert.deepEqual(sample.borders[index], [sample.focus, 'solid', '1px'], context + ' ' + selector);
+          }
+          assert.deepEqual(sample.colors, sample.expectedColors, context + ' composer colors');
+          assert.equal(sample.customTextOverflow, 'clip', context + ' custom model editing');
         }
       } finally {
         win.webContents.debugger.detach();
-        await evaluate('document.documentElement.removeAttribute("data-theme");document.documentElement.removeAttribute("data-palette")');
+        await evaluate(`(() => {
+          const root = document.documentElement;
+          const previous = ${JSON.stringify(appearance)};
+          for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+            if (previous[index] === null) root.removeAttribute(name);
+            else root.setAttribute(name, previous[index]);
+          }
+        })()`);
       }
       const pressEnter = (selector, options = {}) => evaluate(`(() => {
         const input = document.querySelector(${JSON.stringify(selector)});
@@ -400,9 +468,11 @@ if (process.versions.electron) {
     try {
       const bundle=await build({stdin:{resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'tsx',contents:`
         import React,{useState} from 'react';import{createRoot}from'react-dom/client';
+        import {APPEARANCE_PALETTE_OPTIONS} from './src/theme';
         import Composer from './src/components/NewSessionDialog';import './src/styles/tokens.css';import './src/App.css';
         window.fixture={png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',submitted:[],revoked:0,pickerClicks:0,errors:[]};
         const fixture=window.fixture;
+        fixture.appearancePalettes=APPEARANCE_PALETTE_OPTIONS.map(option=>option.id);
         const root=document.getElementById('root');
         new MutationObserver(records=>{
           if(records.some(record=>record.target.id==='nsd-model-status' || record.target.parentElement?.id==='nsd-model-status')){

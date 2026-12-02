@@ -662,8 +662,74 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content] img")'), null);
         assert.equal(await evaluate('document.querySelectorAll("[data-document-preview-content] .document-preview-inert-link").length'), 2);
         assert.equal(await evaluate('window.previewScriptRan || false'), false);
-        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading) [Punctuated](#a--b)\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## A & B\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
+        await evaluate('fixture.previewMarkup="# Design document\\n\\n[Jump](#target-heading) [Punctuated](#a--b) [Relative](../other.md) `inline code`\\n\\n"+Array(100).fill("Filler paragraph").join("\\n\\n")+"\\n\\n## Target heading\\n\\n## A & B\\n\\n## Sessions List";document.querySelector("[data-document-refresh]").click()');
         await waitFor('document.querySelector("[data-document-preview-content] [data-preview-anchor=target-heading]")');
+        const previewAppearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+        const previewSelectors = ['[data-document-preview-content]', '[data-document-preview-content] a'];
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('DOM.enable');
+          await win.webContents.debugger.sendCommand('CSS.enable');
+          const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
+          for (const selector of previewSelectors) {
+            const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            assert.ok(nodeId, selector);
+            await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
+          }
+          const previewPalettes = await evaluate(`(() => {
+            const root = document.documentElement;
+            const probe = document.createElement('span');
+            probe.hidden = true;
+            document.body.append(probe);
+            const token = name => {
+              probe.style.color = 'var(--' + name + ')';
+              return getComputedStyle(probe).color;
+            };
+            const region = document.querySelector('[data-document-preview-content]');
+            const style = selector => getComputedStyle(region.querySelector(selector));
+            try {
+              const samples = [];
+              for (const palette of fixture.appearancePalettes) {
+                for (const mode of ['dark', 'light']) {
+                  Object.assign(root.dataset, {theme: mode, palette});
+                  const content = getComputedStyle(region);
+                  const link = style('a');
+                  const inertLink = style('.document-preview-inert-link');
+                  const code = style('code');
+                  samples.push({
+                    palette, mode,
+                    colors: [content.color, style('h1').color, link.color, inertLink.color, code.color, code.backgroundColor],
+                    expectedColors: [token('text-primary'), token('text-primary'), token('accent'), token('text-muted'), token('text-primary'), token('surface-2')],
+                    outlines: [content, link].map(s => [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset]),
+                    focus: token('accent-focus'),
+                    cues: [region.getAttribute('aria-label'), region.tabIndex, region.querySelector('a').textContent,
+                      region.querySelector('.document-preview-inert-link').tagName, inertLink.textDecorationStyle],
+                  });
+                }
+              }
+              return samples;
+            } finally {
+              probe.remove();
+            }
+          })()`);
+          assert.equal(previewPalettes.length, 16);
+          for (const sample of previewPalettes) {
+            const context = sample.palette + ' ' + sample.mode;
+            assert.deepEqual(sample.colors, sample.expectedColors, context + ' preview text, links and code');
+            assert.deepEqual(sample.outlines, [[sample.focus, 'solid', '2px', '-2px'], [sample.focus, 'solid', '2px', '2px']], context + ' preview focus');
+            assert.deepEqual(sample.cues, ['Document preview', 0, 'Jump', 'SPAN', 'dotted'], context + ' accessible region and inert-link cue');
+          }
+        } finally {
+          win.webContents.debugger.detach();
+          await evaluate(`(() => {
+            const root = document.documentElement;
+            const previous = ${javascriptLiteral(previewAppearance)};
+            for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+              if (previous[index] === null) root.removeAttribute(name);
+              else root.setAttribute(name, previous[index]);
+            }
+          })()`);
+        }
         assert.equal(await evaluate('document.querySelectorAll("#sessions-list").length'), 1);
         await evaluate('document.querySelector("[data-document-preview-content] a").click()');
         assert.equal(await evaluate('document.querySelector("[data-document-preview-content]").scrollTop > 0'), true);
