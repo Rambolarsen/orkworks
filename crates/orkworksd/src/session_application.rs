@@ -7483,18 +7483,21 @@ async fn create_session_workflow(
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let (workspace_cwd, workspace_metadata_root) = state
-        .workspace
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|workspace| {
-            (
-                workspace.path.display().to_string(),
-                workspace.metadata.root_path(),
-            )
-        })
-        .unzip();
+    let (workspace_cwd, workspace_metadata_root, workspace_reader, workspace_lease) = {
+        let workspace = state.workspace.lock().unwrap();
+        match workspace.as_ref() {
+            Some(ws) => (
+                Some(ws.path.display().to_string()),
+                Some(ws.metadata.root_path()),
+                Some(ws.metadata.session_reader()),
+                ws.lease.clone(),
+            ),
+            None => (None, None, None, None),
+        }
+    };
+    if workspace_cwd.is_none() {
+        return Err(SessionError::Conflict);
+    }
     let wants_new_worktree = req.worktree_mode == Some(WorktreeMode::New);
     if !wants_new_worktree && req.base_ref.is_some() {
         return Err(SessionError::BadRequest(
@@ -8093,6 +8096,8 @@ async fn create_session_workflow(
         PathBuf::from(&info.cwd)
     };
     let mut meta_git_ctx = git_ctx;
+    let mut scanned_workspace_reader = workspace_reader;
+    let mut scanned_workspace_lease = workspace_lease;
     let created_at = info.created_at.clone();
     let mut startup_managed_rollback = None;
     let (workspace_conflict, persist_error): (bool, Option<&'static str>) = {
@@ -8100,6 +8105,16 @@ async fn create_session_workflow(
         let creation_workspace = loop {
             let next_cwd = {
                 let workspace = state.workspace.lock().unwrap();
+                let same_scan_owner = workspace.as_ref().is_some_and(|ws| {
+                    scanned_workspace_reader
+                        .as_ref()
+                        .is_some_and(|reader| Arc::ptr_eq(reader, &ws.metadata.session_reader()))
+                        && match (&scanned_workspace_lease, &ws.lease) {
+                            (None, None) => true,
+                            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                            _ => false,
+                        }
+                });
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 if let Some((_, lease)) = _image_namespace.as_ref() {
                     if workspace.as_ref().is_none_or(|ws| {
@@ -8112,13 +8127,26 @@ async fn create_session_workflow(
                     }
                 }
                 match workspace.as_ref() {
-                    Some(ws) if ws.path == metadata_git_cwd => break Some(workspace),
+                    Some(ws) if ws.path == metadata_git_cwd && same_scan_owner => {
+                        break Some(workspace);
+                    }
+                    Some(ws) if ws.path == metadata_git_cwd => {
+                        workspace_conflict = true;
+                        break None;
+                    }
                     _ if image_bundle.is_some() || provisioned_worktree.is_some() => {
                         workspace_conflict = true;
                         break None;
                     }
-                    Some(ws) => ws.path.clone(),
-                    None => break Some(workspace),
+                    Some(ws) => {
+                        scanned_workspace_reader = Some(ws.metadata.session_reader());
+                        scanned_workspace_lease = ws.lease.clone();
+                        ws.path.clone()
+                    }
+                    None => {
+                        workspace_conflict = true;
+                        break None;
+                    }
                 }
             };
             meta_git_ctx = scan_git(next_cwd.clone()).await?;
@@ -12993,6 +13021,62 @@ mod tests {
             .metadata
             .read_session(&info.id)
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn create_without_a_workspace_does_not_start_an_untracked_session() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        *state.workspace.lock().unwrap() = None;
+        let application = SessionApplication::new(state.clone());
+
+        assert!(matches!(
+            application
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("generic-shell".into()),
+                    ..Default::default()
+                })
+                .await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_aborts_if_workspace_closes_during_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let request = git_creation_request(&state);
+        let state_for_scan = state.clone();
+
+        let result = create_session_workflow(state.clone(), request, move |cwd| {
+            *state_for_scan.workspace.lock().unwrap() = None;
+            git::detect(cwd)
+        })
+        .await;
+
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_aborts_if_workspace_is_replaced_at_same_path_during_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let replacement = crate::test_support::test_app_state_with_workspace(root.path());
+        let request = git_creation_request(&state);
+        let state_for_scan = state.clone();
+        let replacement_for_scan = replacement.clone();
+
+        let result = create_session_workflow(state.clone(), request, move |cwd| {
+            *state_for_scan.workspace.lock().unwrap() =
+                replacement_for_scan.workspace.lock().unwrap().take();
+            git::detect(cwd)
+        })
+        .await;
+
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
