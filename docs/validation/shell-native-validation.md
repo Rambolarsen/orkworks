@@ -26,13 +26,13 @@ Each observation applies to its recorded build, platform and input method.
 | Release check | Recorded evidence | Still needed |
 | --- | --- | --- |
 | macOS native chrome | At measured 200% zoom, native automation exercised Close, Minimize and Finder restore, fullscreen, and green-control Zoom. The live Shell survived fullscreen and Zoom. [Close](#november-30-macos-native-close-at-200-zoom) · [Minimize and restore](#november-30-macos-native-minimize-and-restore-at-200-zoom) · [Fullscreen](#november-30-macos-native-green-button-fullscreen-at-200-zoom) · [Zoom and edge comparison](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) | Complete the manual narrow-window pass at 200%, including title dragging, pointer edge resizing, and the native controls. |
-| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. At measured 200%, a right-edge drag narrowed a live Shell window and preserved its terminal connection. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) · [Live Shell edge resize](#december-1-windows-live-shell-edge-resize-at-200) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
+| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. At measured 200%, a right-edge drag narrowed a live Shell window and native keyboard Move repositioned it, preserving its terminal connection in both samples. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) · [Live Shell edge resize](#december-1-windows-live-shell-edge-resize-at-200) · [Live Shell Move](#december-1-windows-live-shell-move-and-actual-size-at-200) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
 | Linux native chrome | The short Actions regression ran in a rendered fixture on Ubuntu x64 under WSL2. [Actions regression](https://github.com/Rambolarsen/orkworks/pull/2542) | Verify native Linux window controls, dragging and resizing at narrow width and measured 200%. |
 | Screen reader | The walkthroughs recorded accessible labels, pressed state, separator values and focus. The October VoiceOver attempt could not capture spoken output. [VoiceOver attempt](#october-22-continuation) · [Windows accessibility samples](#november-30-windows-shell-checks-at-measured-zoom) | Record reader and version, spoken navigation and selection, region headings, separator orientation and bounds, utility returns and focus announcements. |
 | Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [macOS wide and compact traversal](#december-1-macos-keyboard-traversal-in-wide-and-compact-layouts) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
 | Reduced motion | macOS system Reduce Motion stopped the live Working spinner and preserved sampled Actions navigation. The Windows renderer also responded to an emulated preference. [Live macOS sample](#october-22-continuation) · [macOS Actions](#november-30-actions-walkthrough-with-macos-reduce-motion) · [Windows renderer sample](#november-30-windows-shell-checks-at-measured-zoom) | Exercise the Windows system preference and remaining live attention transitions and status cues. |
-| Native zoom and narrow layout | macOS Zoom retained the same live Shell at measured 200% in compact mode. Windows View → Actual Size crossed to the wide layout and retained output from the simulated terminal connection. [macOS live Shell](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) · [Windows breakpoint transition](#november-30-windows-shell-checks-at-measured-zoom) | Verify a native narrow-to-wide transition with a live terminal, reachable controls and one central surface. Check retained output after hiding and returning. |
-| Defect follow-up | The Windows Alt-menu correction was retested at 200%. Rendered fixtures also reproduced and verified the short Actions outline correction. [Alt-menu retest](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Actions retest](https://github.com/Rambolarsen/orkworks/pull/2542) | Repeat affected walkthroughs on the release candidate after confirmed fixes. The focused Open in Escape report still needs physical-keyboard evidence. [#1961](https://github.com/Rambolarsen/orkworks/issues/1961) |
+| Native zoom and narrow layout | macOS Zoom retained the same live Shell at measured 200% in compact mode. Windows View → Actual Size crossed to the wide layout, retained output from a live Shell while Terminal was hidden, and preserved the Details heading focus. [macOS live Shell](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) · [Windows live breakpoint transition](#december-1-windows-live-shell-move-and-actual-size-at-200) | Complete the human cross-platform narrow-to-wide walkthrough, including reachable controls, one central surface and retained terminal output. |
+| Defect follow-up | The Windows Alt-menu correction was retested at 200%. Rendered fixtures also reproduced and verified the short Actions outline correction. A live Windows Shell retest verified the working-directory fix. [Alt-menu retest](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Actions retest](https://github.com/Rambolarsen/orkworks/pull/2542) · [Shell working-directory retest](#windows-shell-working-directory-follow-up) | Repeat affected walkthroughs on the release candidate after confirmed fixes. The focused Open in Escape report still needs physical-keyboard evidence. [#1961](https://github.com/Rambolarsen/orkworks/issues/1961) |
 
 ## Build and observation context
 
@@ -705,3 +705,49 @@ The native View menu's Zoom In command moved it to the compact layout.
 
 The physical-keyboard and spoken VoiceOver walkthroughs remain open under
 [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## December 1 Windows live Shell Move and Actual Size at 200%
+
+The desktop and sidecar came from [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300.9974 x64 with Electron 45.4.1. The runs used separate
+disposable profiles and workspaces, with the fixture-only sidecar home
+directory override from the edge resize sample. Each used a real Windows
+pseudoterminal and one terminal connection.
+
+- **Native keyboard Move.** At exactly 200%, Alt+Space, Move, Right twice,
+  Down and Enter moved the 1280 × 700 window 22 pixels right and 11 down.
+  Windows entered and exited the native move loop. The 640 × 350 CSS-pixel
+  viewport and 88 × 24 terminal size did not change. The same Shell session
+  and connection delivered a post-move marker. In a separate live run,
+  direct injected title-bar drags left the window in place, while a caption
+  right-click opened the Windows system menu.
+- **View → Actual Size.** At 200%, Details covered Terminal in the compact
+  layout. The Shell produced output while Terminal was hidden. Bare Alt
+  opened the production menu, and View → Actual Size restored 100% with
+  the native bounds unchanged. In the wide 1280 × 700 CSS-pixel viewport,
+  Details moved into the Inspector and kept heading focus. The original
+  Shell session became visible with the hidden marker and a post-reset
+  marker. Its single connection stayed active and its size changed from
+  88 × 24 to 144 × 33.
+
+Both disposable Shells and their sidecars exited cleanly. These samples
+establish native keyboard Move and zoom behavior for the recorded build;
+they do not complete the human pointer or spoken screen-reader walkthrough
+under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+### Windows Shell working-directory follow-up
+
+During the zoom run, the native command prompt rejected the canonical
+local-drive workspace path and started in `C:\Windows`.
+[#2627](https://github.com/Rambolarsen/orkworks/issues/2627) recorded the
+defect, and [#2629](https://github.com/Rambolarsen/orkworks/pull/2629)
+corrected the Windows command prompt launch path.
+
+For an independent retest, the exact landed Windows working-directory
+module from [b82f1af7](https://github.com/Rambolarsen/orkworks/commit/b82f1af774c858583d978e79520e236c83854884)
+replaced that module in the original a4e1ad59 sidecar fixture. This was
+not a full build of b82f1af7. With a disposable workspace name containing
+spaces and an ampersand, native `cd` output matched the selected workspace
+and the startup fallback warning was absent. Saved session metadata
+retained the canonical workspace and cwd paths. The Shell and sidecar
+exited cleanly.
