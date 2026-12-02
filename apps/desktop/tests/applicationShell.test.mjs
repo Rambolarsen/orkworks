@@ -172,6 +172,37 @@ if (process.versions.electron) {
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Session retention").click()');
         await waitFor('document.querySelector(".retention-row:last-child input")');
         await evaluate('document.querySelector(".retention-row:last-child input").focus()');
+        debuggerClient.attach('1.3');
+        try {
+          await debuggerClient.sendCommand('DOM.enable');
+          await debuggerClient.sendCommand('CSS.enable');
+          const { root } = await debuggerClient.sendCommand('DOM.getDocument');
+          const { nodeId } = await debuggerClient.sendCommand('DOM.querySelector', {
+            nodeId: root.nodeId, selector: '.retention-row:last-child input.ui-input',
+          });
+          assert.ok(nodeId, 'retention field uses the shared Input');
+          await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus'] });
+          const inputFocus = await evaluate(`(() => {
+            const root = document.documentElement;
+            const input = document.querySelector('.retention-row:last-child input.ui-input');
+            const previous = [root.getAttribute('data-theme'), root.getAttribute('data-palette')];
+            try {
+              Object.assign(root.dataset, { theme: 'dark', palette: 'high-contrast' });
+              const style = getComputedStyle(input);
+              return [style.borderTopColor, style.borderTopWidth, style.borderTopStyle];
+            } finally {
+              for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+                if (previous[index] === null) root.removeAttribute(name);
+                else root.setAttribute(name, previous[index]);
+              }
+            }
+          })()`);
+          assert.deepEqual(inputFocus, ['rgb(255, 211, 61)', '1px', 'solid'],
+            'focused shared input uses the High Contrast dark focus color without changing its border geometry');
+          await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
+        } finally {
+          debuggerClient.detach();
+        }
         tab();
         await waitFor(inSettings);
         tab(true);
