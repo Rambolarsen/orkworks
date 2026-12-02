@@ -968,3 +968,9 @@ fn protected_store_synthetic_no_schema_trial() {
         println!("synthetic no-schema response validated; no production admission");
     }
 }
+
+#[path = "installed_codex_volume.rs"]
+mod volume;
+
+#[path = "installed_codex_signature.rs"]
+mod signature;

@@ -242,6 +242,16 @@ identity or configuration invalidates the grant and cache; old snapshots remain
 historical under the readiness comparison contract. Registration, file signature
 and help inspection alone do not establish functional compatibility.
 
+The owner subsequently approved the narrower structured-only implementation
+after the bounded synthetic trial (seven structured shapes accepted; ordinary
+no-schema response mismatch). The code-owned grant must match the exact
+reviewed identity, profile, model, effort and permitted preferences recorded in
+the qualification plan and must require one of the seven verified response
+shapes. For this packaged source, an absent or unqualified shape is unavailable;
+do not substitute a provider or omit a schema. No ordinary interactive admission,
+real-workspace request or production activation follows from this approval alone.
+The existing native OS provenance, custody, currentness and review gates remain.
+
 ### Repository-led assessment extension (#931)
 
 Status: accepted 2026-10-18; concrete design, ADR 0086 and implementation plan approved at
