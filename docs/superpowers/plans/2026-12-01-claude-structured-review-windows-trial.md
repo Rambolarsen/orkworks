@@ -203,8 +203,9 @@ the fixed PowerShell topology and loopback probe and return a redacted
 boot and teardown receipt. Its media inventory would contain only
 Windows, the synthetic bootstrap, and the probe. The [hosted harmless
 fixture result](https://github.com/Rambolarsen/orkworks/pull/2653) is
-the input baseline. Pin the Python verifier and PowerShell probe to their
-contents at `51aaa1292f2ce8b85654ce42316af7d2a898ff0e`.
+the input baseline at `51aaa1292f2ce8b85654ce42316af7d2a898ff0e`.
+Pin the unchanged PowerShell probe to that baseline and the Python verifier
+to the reviewed qualification-profile revision in the actual run packet.
 
 ### Separate Windows provisioning from qualification
 
@@ -398,6 +399,34 @@ measured free space is not a capacity guarantee for actual provisioning.
 Recheck the exact final profile, derived media and variables on the
 authorized runner. Windows provisioning, qualification boot and native
 Claude execution remain separately gated.
+
+#### Qualification profile preparation
+
+The qualification candidate retains the 37-device multiset above. QEMU's
+`fw_cfg_io` supplies firmware configuration; `vmport` enables the emulated
+compatibility I/O interface used by `vmmouse`. Keep the observed implicit
+devices for this pinned candidate, with no explicit file-backed firmware
+configuration or added shared-device/backend arguments. The retained-process
+argument comparison and the live device/backend observations establish the
+candidate's configured boundaries, alongside the separate network witnesses.
+[QEMU 8.2.2 options](https://github.com/qemu/qemu/blob/v8.2.2/qemu-options.hx#L67-L69)
+? [Firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html)
+
+The offline verifier now constructs the measured qualification command
+with the explicit machine and secure-flash setting. It also compares the
+two secure flash observations, the four attached raw media, eight raw/file
+nodes and two character backends against that command at boot and teardown.
+The QMP serial observation identifies a file backend; the retained argv
+binds its path to the private COM1 sink. Generated flash node names may
+vary, and the attached raw node must have a corresponding named node.
+An unexpected attachment, access mode, backing chain, node identity or
+character backend yields unavailable even when device counts match.
+
+The device multiset remains an independently reviewed run-packet input.
+These local checks use fabricated QMP replies shaped from the paused
+receipt, so they prepare the qualification verifier. The exact
+provisioning profiles, disk-first inventory, installer derivative and
+installed base image still require evidence before the guest run.
 
 #### Qualification evidence
 
