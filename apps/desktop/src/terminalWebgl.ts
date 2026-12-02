@@ -4,20 +4,55 @@ export interface DisposableWebglAddon {
 }
 
 export function attachWebglAddon<T extends DisposableWebglAddon>(
-  host: { loadAddon(addon: NoInfer<T>): void },
+  host: { element?: HTMLElement; loadAddon(addon: NoInfer<T>): void },
   createAddon: () => T,
-): void {
+): () => void {
+  const existing = new Set(host.element?.querySelectorAll<HTMLCanvasElement>(".xterm-screen > canvas"));
+  let addon: T | undefined;
+  let contextLoss: WEBGL_lose_context | null | undefined;
+  let disposed = false;
+
+  const dispose = (releaseContext: boolean) => {
+    if (disposed) return;
+    disposed = true;
+    try {
+      addon?.dispose();
+    } catch {
+      // Ignore disposal errors when falling back to DOM/canvas rendering.
+    }
+    if (releaseContext) {
+      try { contextLoss?.loseContext(); } catch { /* context release is best effort */ }
+    }
+    addon = undefined;
+    contextLoss = undefined;
+  };
+
+  let loaded = false;
   try {
-    const webglAddon = createAddon();
-    webglAddon.onContextLoss(() => {
-      try {
-        webglAddon.dispose();
-      } catch {
-        // Ignore disposal errors when falling back to DOM/canvas rendering.
-      }
-    });
-    host.loadAddon(webglAddon);
+    addon = createAddon();
+    addon.onContextLoss(() => dispose(false));
+    host.loadAddon(addon);
+    loaded = true;
   } catch {
     // WebGL unavailable, canvas/DOM renderer fallback.
   }
+
+  // xterm installs a WebGL canvas and 2D overlays synchronously on an open
+  // terminal. Skip pre-existing canvases; the overlays already own 2D contexts.
+  // Losing the renderer context after disposal frees its backing allocation
+  // without waiting for Chromium's garbage collector.
+  try {
+    for (const canvas of host.element?.querySelectorAll<HTMLCanvasElement>(".xterm-screen > canvas") ?? []) {
+      if (existing.has(canvas)) continue;
+      const gl = canvas.getContext("webgl2");
+      if (gl) {
+        contextLoss = gl.getExtension("WEBGL_lose_context");
+        break;
+      }
+    }
+  } catch {
+    // Continue using the addon when explicit release is unavailable.
+  }
+  if (!loaded) dispose(true);
+  return () => dispose(true);
 }

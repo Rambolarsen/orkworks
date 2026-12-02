@@ -18,7 +18,7 @@ test("attachWebglAddon disposes the addon when WebGL context is lost", () => {
     },
   };
 
-  attachWebglAddon(
+  const release = attachWebglAddon(
     {
       loadAddon(candidate) {
         assert.equal(candidate, addon);
@@ -33,6 +33,7 @@ test("attachWebglAddon disposes the addon when WebGL context is lost", () => {
   assert.ok(contextLossHandler, "expected onContextLoss handler to be registered");
 
   contextLossHandler();
+  release();
   assert.equal(disposed, 1);
 });
 
@@ -52,4 +53,60 @@ test("attachWebglAddon tolerates addon construction or load failures", () => {
       }),
     );
   });
+});
+
+test("release disposes the addon then loses only its new WebGL context once", () => {
+  const events: string[] = [];
+  let loaded = false;
+  let contextLossHandler: (() => void) | undefined;
+  const existing = { getContext() { events.push("old canvas probed"); return null; } };
+  const overlay = { getContext() { return null; } };
+  const renderer = {
+    getContext(type: string) {
+      assert.equal(type, "webgl2");
+      return {
+        getExtension(name: string) {
+          assert.equal(name, "WEBGL_lose_context");
+          return { loseContext() { events.push("lose"); } };
+        },
+      };
+    },
+  };
+  const element = {
+    querySelectorAll() { return loaded ? [existing, overlay, renderer] : [existing]; },
+  } as unknown as HTMLElement;
+  const release = attachWebglAddon({
+    element,
+    loadAddon() { loaded = true; },
+  }, () => ({
+    onContextLoss(handler: () => void) { contextLossHandler = handler; },
+    dispose() { events.push("dispose"); },
+  }));
+
+  release();
+  release();
+  contextLossHandler?.();
+  assert.deepEqual(events, ["dispose", "lose"]);
+});
+
+test("an involuntary context loss retains the existing fallback without a second loss", () => {
+  let handler: (() => void) | undefined;
+  let loaded = false;
+  let disposed = 0;
+  let losses = 0;
+  const element = {
+    querySelectorAll() {
+      return loaded ? [{ getContext: () => ({ getExtension: () => ({ loseContext: () => losses++ }) }) }] : [];
+    },
+  } as unknown as HTMLElement;
+  const release = attachWebglAddon({ element, loadAddon() { loaded = true; } }, () => ({
+    onContextLoss(next: () => void) { handler = next; },
+    dispose() { disposed++; },
+  }));
+
+  assert.ok(handler);
+  handler();
+  release();
+  assert.equal(disposed, 1);
+  assert.equal(losses, 0);
 });

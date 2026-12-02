@@ -5158,6 +5158,54 @@ if (process.versions.electron) {
           await evaluate(`fixture.output(String.fromCharCode(27) + ']11;?' + String.fromCharCode(7))`);
           assert.equal(await evaluate('fixture.runtime().unavailable'), true);
           assert.equal(await evaluate('fixture.input.length'), inputBeforeOutOfOrder);
+        } else if (scenario === 'terminal-renderer-lifecycle') {
+          await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+          await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.originalRelease=fixture.originalRuntime.releaseWebgl;fixture.output(["before-hidden",...Array.from({length:80},(_,i)=>"history-"+i),""].join(String.fromCharCode(13,10)));void 0');
+          await waitFor('fixture.originalRuntime.terminal.buffer.active.getLine(80)?.translateToString(true)==="history-79" && fixture.originalRuntime.terminal.buffer.active.baseY>5');
+          await evaluate('fixture.originalRuntime.terminal.scrollToLine(5)');
+          await waitFor('fixture.originalRuntime.terminal.buffer.active.viewportY===5');
+          const nativeWebgl = process.env.ORKWORKS_SHELL_WEBGL === '1';
+          if (nativeWebgl) {
+            await evaluate('fixture.firstContext=[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).find(Boolean);void 0');
+            assert.equal(await evaluate('!!fixture.firstContext'), true, 'native WebGL renderer attached');
+          }
+          await evaluate('fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          assert.equal(await evaluate('fixture.originalRuntime.wrapper.style.display'), 'none');
+          assert.equal(await evaluate('fixture.originalRuntime.releaseWebgl===undefined'), true, 'inactive terminal releases its renderer');
+          if (nativeWebgl) await waitFor('fixture.firstContext.isContextLost()');
+          await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode("while-hidden"+String.fromCharCode(13,10)).buffer});void 0');
+          await waitFor('fixture.originalRuntime.terminal.buffer.active.getLine(81)?.translateToString(true)==="while-hidden"');
+          assert.deepEqual(await evaluate('[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows]'), await evaluate('fixture.originalGrid'));
+          await evaluate('fixture.select("coding")');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket'), true);
+          assert.equal(await evaluate('fixture.runtime().wrapper.style.display'), '');
+          assert.equal(await evaluate('typeof fixture.runtime().releaseWebgl==="function" && fixture.runtime().releaseWebgl!==fixture.originalRelease'), true);
+          assert.equal(await evaluate('fixture.socketCount'), 2, 'renderer switching never reconnects healthy terminal sockets');
+          assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'scrollback position survives renderer recreation');
+          if (nativeWebgl) assert.equal(await evaluate('[...fixture.runtime().terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && ctx!==fixture.firstContext && !ctx.isContextLost())'), true, 'return recreates WebGL');
+          await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(27)+"[?1049h"+"alternate-before").buffer});void 0');
+          await waitFor('fixture.runtime().terminal.buffer.active.type==="alternate"');
+          await evaluate('fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.originalRuntime.releaseWebgl===undefined');
+          await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(13,10)+"alternate-hidden").buffer});void 0');
+          await evaluate('fixture.select("coding")');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          await waitFor('fixture.runtime().terminal.buffer.active.type==="alternate" && Array.from({length:fixture.runtime().terminal.buffer.active.length},(_,i)=>fixture.runtime().terminal.buffer.active.getLine(i)?.translateToString(true)).includes("alternate-hidden")');
+          await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(27)+"[?1049l").buffer});void 0');
+          await waitFor('fixture.runtime().terminal.buffer.active.type==="normal" && fixture.runtime().terminal.buffer.active.getLine(81)?.translateToString(true)==="while-hidden"');
+          assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)'), 'before-hidden');
+          await win.setContentSize(1000,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="medium"');
+          await click('details');
+          await waitFor('document.querySelector("[data-shell-region=utility]")');
+          await waitFor('fixture.originalRuntime.releaseWebgl===undefined');
+          await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode("while-detached"+String.fromCharCode(13,10)).buffer});void 0');
+          await waitFor('fixture.originalRuntime.terminal.buffer.active.getLine(82)?.translateToString(true)==="while-detached"');
+          await click('terminal');
+          await waitFor('fixture.runtime()?.wrapper.style.visibility==="visible" && typeof fixture.runtime().releaseWebgl==="function"');
+          assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket && fixture.socketCount===2'), true);
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
           await win.setContentSize(1300,700);
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
@@ -5298,7 +5346,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
