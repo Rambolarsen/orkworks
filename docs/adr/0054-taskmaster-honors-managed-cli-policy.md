@@ -43,3 +43,18 @@ has no additional policy-driven effects. Disclose this in Settings and user docs
 Unexpected tool-action output is rejected, but post-run parsing cannot undo CLI
 side effects. Taskmaster still requests no coding actions and never automatically
 executes generated recommendations. Unsupported transports remain unavailable.
+
+## Amendment - 2026-12-02
+
+The owner approved the [installed-Codex reuse design](../superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md)
+for non-inference qualification under [#2769](https://github.com/Rambolarsen/orkworks/issues/2769).
+The existing decision stands: reuse authentication and honor managed policy using
+the fixed recommendation-only profile. Resolve that profile's native executable
+explicitly on Windows, permitting the verified official Store package after a
+confirmed existing CLI lookup miss only. Native package/file provenance and
+custody, exact profile/model/effort/preference qualification, and captured identity
+through dispatch and publication remain required. Detection and version/help
+observations do not grant inference authority. No automatic install, PATH edit,
+wrapper acceptance or blanket prerelease support; no activation until separately
+reviewed qualification. The [knowledge specification](../../specs/taskmaster-knowledge.md)
+records the accepted but qualification-pending contract.
