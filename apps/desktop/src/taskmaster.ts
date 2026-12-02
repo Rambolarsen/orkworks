@@ -1,5 +1,6 @@
 import { adviceIsSupported, requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
 import { readImprovementReference } from "./improvement.ts";
+import { recommendationInboxView } from "./adviceApi.ts";
 import type {
   CompletionPacket,
   AcceptRecommendationOptions,
@@ -7,6 +8,7 @@ import type {
   PacketReadiness,
   ProposedChange,
   TargetSurface,
+  RecommendationInboxView,
   WorkflowObservationEvidence,
   WorkflowRecommendation,
 } from "./api.ts";
@@ -90,6 +92,7 @@ export function filterPanelRecommendations(
   focusedRecommendationId?: string | null,
   alwaysVisibleIds: string[] = [],
   problemAreaFilter: PanelProblemAreaFilter = "all",
+  lifecycleView?: RecommendationInboxView,
 ): WorkflowRecommendation[] {
   return recommendations.filter((recommendation) => {
     if (
@@ -98,8 +101,8 @@ export function filterPanelRecommendations(
     ) {
       return true;
     }
-    const visibleStatus = recommendation.status === "proposed"
-      || (recommendation.status === "executing" && recommendation.rollupMemberIds.length > 0);
+    const visibleStatus = lifecycleView ? recommendationInboxView(recommendation.status) === lifecycleView
+      : recommendation.status === "proposed" || (recommendation.status === "executing" && recommendation.rollupMemberIds.length > 0);
     if (!visibleStatus) return false;
     return (originFilter === "all" || recommendationOrigin(recommendation.dedupeKey) === originFilter)
       && matchesProblemArea(recommendation, problemAreaFilter);

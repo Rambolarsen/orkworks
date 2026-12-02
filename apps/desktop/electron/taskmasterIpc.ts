@@ -168,6 +168,10 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   });
   deps.handle('get-advice-recommendations', (_event, workspace, expectedBackend) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendations'));
+  deps.handle('get-advice-recommendation-inbox', (_event, workspace, expectedBackend, view) => {
+    if (view !== 'to-review' && view !== 'in-progress' && view !== 'needs-attention' && view !== 'history') throw Error('Invalid inbox view');
+    return backendAdviceRequest(workspace, expectedBackend, `inbox-${view}`);
+  });
   deps.handle('get-advice-recommendation', (_event, workspace, expectedBackend, recordId) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendation', id(recordId)));
   deps.handle('run-advice-audit', (_event, workspace, expectedBackend) =>

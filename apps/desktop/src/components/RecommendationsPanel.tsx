@@ -1,10 +1,10 @@
 import { adviceIsSupported, isUnverifiedAdvice, unverifiedAdviceWarning } from '../advice.ts';
-import { getAdviceRunStatus, requestAdviceAnalysis, requestAdviceAssessment } from '../adviceApi.ts';
+import { getAdviceRunStatus, requestAdviceAnalysis, requestAdviceAssessment, getAdviceRecommendationInbox, inboxTotalKeys, recommendationInboxView } from '../adviceApi.ts';
 import ReadinessRecommendation from "./ReadinessRecommendation";
 import type { ReadinessSnapshot } from "../readiness";
 import ReadinessPanel from "./ReadinessPanel";
 import { useActionsRecommendations, type ActionsRecommendationSnapshot } from "../useActionsRecommendations";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   dismissTaskmasterRecommendation,
@@ -13,6 +13,8 @@ import {
   type ObservationDiagnostic,
   type ProposedChange,
   type WorkflowRecommendation,
+  type RecommendationInboxResponse,
+  type RecommendationInboxView,
 } from "../api.ts";
 import {
   formatImpact,
@@ -57,6 +59,7 @@ interface RecommendationsPanelProps {
   taskmasterReady: boolean;
   canFixWithAi: boolean;
   onSelectSession?: (id: string) => void;
+  knownSessionIds?: ReadonlySet<string>;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void | PromiseLike<unknown>;
   focusedRecommendationId?: string | null;
@@ -73,6 +76,12 @@ const originLabels: Record<PanelOriginFilter, string> = {
   observations: "Observations",
   cleanup: "Cleanup",
 };
+
+const lifecycleLabels: Record<RecommendationInboxView, string> = {
+  "to-review": "To review", "in-progress": "In progress",
+  "needs-attention": "Needs attention", history: "History",
+};
+const lifecycleViews = Object.keys(lifecycleLabels) as RecommendationInboxView[];
 
 function isActiveBrainRecommendation(recommendation: WorkflowRecommendation): boolean {
   return recommendationOrigin(recommendation.dedupeKey) === "analysis"
@@ -125,6 +134,7 @@ function RecommendationCard({
   onOpenReadiness,
   onDismiss,
   onSelectSession,
+  knownSessionIds,
   onFixWithAi,
   onRunCleanup,
   canFixWithAi,
@@ -138,6 +148,7 @@ function RecommendationCard({
   onOpenReadiness: (id: string) => void;
   onDismiss: (id: string) => void;
   onSelectSession?: (id: string) => void;
+  knownSessionIds?: ReadonlySet<string>;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void;
   canFixWithAi: boolean;
@@ -174,7 +185,7 @@ function RecommendationCard({
   const benefit = typeof improvement.expectedBenefit === "string" ? improvement.expectedBenefit.trim() : "";
   const sensitive = recommendation.proposedChange?.targets.some(target => target.sensitive);
   return (
-    <article className={`recommendation-card${focused ? " recommendation-card--focused" : ""}`}>
+    <article data-recommendation-id={recommendation.id} className={`recommendation-card${focused ? " recommendation-card--focused" : ""}`}>
       {isUnverifiedAdvice(recommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
       <header className="recommendation-card-header">
         <div>
@@ -197,8 +208,20 @@ function RecommendationCard({
           {recommendation.status}
         </span>
         <span>{confidence}</span>
-        <span className="recommendation-updated">Updated {recommendation.updatedAt}</span>
+        <span className="recommendation-updated">Updated {/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/.test(recommendation.updatedAt) && Number.isFinite(Date.parse(recommendation.updatedAt)) ? recommendation.updatedAt : "Unknown"}</span>
       </div>
+      {(recommendation.status === "accepted" || recommendation.status === "executing") && (
+        <div className="recommendation-handling-session">
+          <p>{recommendation.status === "accepted" ? "Approved / delivered; awaiting completion." : "Delivery reserved; completion not recorded."}</p>
+          {recommendation.targetSessionId && knownSessionIds?.has(recommendation.targetSessionId) && onSelectSession
+            ? <button type="button" onClick={() => onSelectSession(recommendation.targetSessionId!)}>Open handling session</button>
+            : <p>Handling session unavailable</p>}
+          {recommendation.sourceSessionIds.length > 0 && <div>Source sessions: {recommendation.sourceSessionIds.map(id =>
+            knownSessionIds?.has(id) && onSelectSession
+              ? <button key={id} type="button" onClick={() => onSelectSession(id)}>Open source {id}</button>
+              : <span key={id}>{id} (unavailable) </span>)}</div>}
+        </div>
+      )}
       {intent === "investigation" && <p className="recommendation-card-warning">Investigation only. Use Investigate with AI to report findings; do not implement changes.</p>}
       {(benefit || !isCleanup) && <p className={`recommendation-benefit${expanded ? " recommendation-benefit--expanded" : ""}`}>Expected benefit: {benefit || "Not reported"}</p>}
       {sensitive && <p className="recommendation-card-warning">Sensitive proposed changes · review before approval.</p>}
@@ -312,11 +335,50 @@ function WorkflowEvidenceBlocks({
   );
 }
 
-function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePath, taskmasterReady, canFixWithAi, onSelectSession, onFixWithAi, onRunCleanup, focusedRecommendationId, expandedRecommendationId, onToggleRecommendation, focusRecommendationId, onRecommendationFocusHandled, onOpenSettings }: RecommendationsPanelProps) {
+function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePath, taskmasterReady, canFixWithAi, onSelectSession, knownSessionIds, onFixWithAi, onRunCleanup, focusedRecommendationId, expandedRecommendationId, onToggleRecommendation, focusRecommendationId, onRecommendationFocusHandled, onOpenSettings }: RecommendationsPanelProps) {
   const ownSource = useActionsRecommendations(workspacePath ?? "", !recommendationSource && hasWorkspace && taskmasterReady, workspacePath ?? "");
   const source = recommendationSource ?? ownSource;
   const refreshList = source.refresh;
+  const [selection, setSelection] = useState<{ scope: string; view: RecommendationInboxView }>({ scope: source.scope, view: "to-review" });
+  const lifecycleView = selection.scope === source.scope ? selection.view : "to-review";
+  const [actionResult, setActionResult] = useState<{ scope: string; id: string } | null>(null);
+  const actionResultId = actionResult?.scope === source.scope ? actionResult.id : null;
+  const [actionResultUnavailable, setActionResultUnavailable] = useState(false);
+  const selectLifecycle = (view: RecommendationInboxView) => {
+    setSelection({ scope: source.scope, view });
+    setActionResult(null);
+    setActionResultUnavailable(false);
+  };
+  const viewKey = useMemo(() => ({ scope: source.scope, view: lifecycleView, enabled: hasWorkspace && taskmasterReady }), [source.scope, lifecycleView, hasWorkspace, taskmasterReady]);
+  const currentViewKey = useRef(viewKey);
+  currentViewKey.current = viewKey;
+  const [loadedViewKey, setLoadedViewKey] = useState<typeof viewKey | null>(null);
+  const loadedViewRef = useRef(loadedViewKey);
+  loadedViewRef.current = loadedViewKey;
+  const [inboxMeta, setInboxMeta] = useState<RecommendationInboxResponse | null>(null);
+  const [legacyInbox, setLegacyInbox] = useState(false);
+  const pendingInbox = useRef<{ key: typeof viewKey; promise: Promise<RecommendationInboxResponse>; queued?: Promise<RecommendationInboxResponse> } | undefined>(undefined);
+  const pendingFocus = useRef<{ key: typeof viewKey; id: string } | undefined>(undefined);
+  const mounted = useRef(true);
+  const [refreshFocusId, setRefreshFocusId] = useState<string | null>(null);
+  const lifecycleControls = useRef<HTMLDivElement>(null);
+  const readInbox = useCallback((key: typeof viewKey, baseUrl: string, path: string, afterPending: boolean) => {
+    function start(): Promise<RecommendationInboxResponse> {
+      if (!mounted.current || currentViewKey.current !== key) return Promise.reject(Error("Recommendation view changed"));
+      const promise = getAdviceRecommendationInbox(baseUrl, path, key.view);
+      const entry = { key, promise };
+      pendingInbox.current = entry;
+      void promise.finally(() => { if (pendingInbox.current === entry) pendingInbox.current = undefined; }).catch(() => {});
+      return promise;
+    }
+    const pending = pendingInbox.current;
+    if (pending?.key !== key) return start();
+    if (!afterPending) return pending.queued ?? pending.promise;
+    return pending.queued ??= pending.promise.then(start, start);
+  }, []);
+
   const [recommendations, setRecommendations] = useState<WorkflowRecommendation[]>([]);
+  const [baseRecommendations, setBaseRecommendations] = useState<WorkflowRecommendation[]>([]);
   const [originFilter, setOriginFilter] = useState<PanelOriginFilter>("all");
   const [problemAreaFilter, setProblemAreaFilter] = useState<PanelProblemAreaFilter>("all");
   const [groupByArea, setGroupByArea] = useState(false);
@@ -325,6 +387,13 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     setProblemAreaFilter("all");
     setGroupByArea(false);
   }, [source.scope]);
+  useEffect(() => {
+    if (!focusRecommendationId) return;
+    setSelection({ scope: source.scope, view: "to-review" });
+    setOriginFilter("all");
+    setProblemAreaFilter("all");
+    setActionResult(null);
+  }, [focusRecommendationId, source.scope]);
   const [diagnostics, setDiagnostics] = useState<ObservationDiagnostic[]>([]);
   const [error, setError] = useState<string>();
   const [dismissing, setDismissing] = useState<string>();
@@ -339,7 +408,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const [readinessBusy, setReadinessBusy] = useState(false);
   const [readinessSnapshots, setReadinessSnapshots] = useState<ReadinessSnapshot[]>([]);
   const [readinessSource, setReadinessSource] = useState<{ snapshotId: string }>();
-  useEffect(() => { setReadinessSnapshots([]); setReadinessSource(undefined); }, [workspacePath]);
+  useEffect(() => { setReadinessSnapshots([]); setReadinessSource(undefined); }, [source.scope]);
   const [assessmentMessage, setAssessmentMessage] = useState<string>();
   const [assessmentError, setAssessmentError] = useState<string>();
   const [auditBusy, setAuditBusy] = useState(false);
@@ -355,14 +424,18 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const surfacedAssessmentRecommendationIds = useRef(new Set<string>());
   const workspacePathRef = useRef(workspacePath);
   const trackedWorkspacePath = useRef(workspacePath);
+  const trackedWorkspaceScope = useRef(source.scope);
+  const workspaceScopeRef = useRef(source.scope);
+  workspaceScopeRef.current = source.scope;
   const [loadedWorkspacePath, setLoadedWorkspacePath] = useState<string | null>(null);
   workspacePathRef.current = workspacePath;
 
   const runStatusGeneration = useRef(0);
   const refreshRunStatus = useCallback((baseUrl: string) => {
     const generation = ++runStatusGeneration.current;
+    const scope = source.scope;
     void getAdviceRunStatus(workspacePath ?? "").then((status) => {
-      if (generation !== runStatusGeneration.current || workspacePathRef.current !== workspacePath) return;
+      if (generation !== runStatusGeneration.current || workspacePathRef.current !== workspacePath || workspaceScopeRef.current !== scope) return;
       if (status.workspacePath !== workspacePath) { setRunStatus(null); setRunStatusError(undefined); return; }
       setRunStatus(status);
       setRunStatusError(undefined);
@@ -370,11 +443,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       const recommendationId = status.assessment?.report?.recommendationId;
       if (recommendationId) {
         void getTaskmasterRecommendation(baseUrl, recommendationId, workspacePath ?? "").then((recommendation) => {
-          if (generation !== runStatusGeneration.current || workspacePathRef.current !== workspacePath) return;
-          setRecommendations((current) => current.some((item) => item.id === recommendation.id)
-            ? current : [...current, recommendation]);
+          if (generation !== runStatusGeneration.current || workspacePathRef.current !== workspacePath || workspaceScopeRef.current !== scope) return;
+          // The selected lifecycle read, not the report, owns list membership.
           if (
-            isActiveBrainRecommendation(recommendation)
+            currentViewKey.current.view === "to-review" && isActiveBrainRecommendation(recommendation)
             && shouldFocusAssessmentRecommendation(
               recommendation.id,
               recommendation.status,
@@ -387,9 +459,9 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         }).catch(() => undefined);
       }
     }).catch((cause: unknown) => {
-      if (generation === runStatusGeneration.current && workspacePathRef.current === workspacePath) { setRunStatus(null); setRunStatusError(cause instanceof Error ? cause.message : "Couldn't load analysis status."); }
+      if (generation === runStatusGeneration.current && workspacePathRef.current === workspacePath && workspaceScopeRef.current === scope) { setRunStatus(null); setRunStatusError(cause instanceof Error ? cause.message : "Couldn't load analysis status."); }
     });
-  }, [workspacePath]);
+  }, [workspacePath, source.scope]);
 
   useEffect(() => {
     if (!hasWorkspace || !taskmasterReady) { ++runStatusGeneration.current; return; }
@@ -400,21 +472,58 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     return () => { cancelled = true; ++runStatusGeneration.current; };
   }, [hasWorkspace, taskmasterReady, workspacePath, refreshRunStatus, source.revision]);
 
-  const refresh = useCallback(async ({ provided, afterPending = false }: { provided?: Awaited<ReturnType<typeof refreshList>>; afterPending?: boolean } = {}) => {
+  const refresh = useCallback(async ({ provided, afterPending = false, fromSource = false, legacyError }: {
+    provided?: Awaited<ReturnType<typeof refreshList>>;
+    afterPending?: boolean;
+    fromSource?: boolean;
+    legacyError?: string;
+  } = {}) => {
     if (!hasWorkspace || !taskmasterReady) return;
     const generation = ++refreshGeneration.current;
+    const key = viewKey;
+    const isCurrent = () => generation === refreshGeneration.current && currentViewKey.current === key
+      && workspacePathRef.current === workspacePath;
+    const focusedId = document.activeElement?.closest("[data-recommendation-id]")?.getAttribute("data-recommendation-id");
+    if (focusedId && loadedViewRef.current === key) pendingFocus.current = { key, id: focusedId };
+    else if (pendingFocus.current?.key !== key) pendingFocus.current = undefined;
+    setLoadedWorkspacePath(null);
+    setInboxMeta(null);
+    setDiagnostics([]);
+    setRefreshFocusId(null);
+    setActionResultUnavailable(false);
+    setError(undefined);
     try {
       const baseUrl = await window.orkworks.getBackendUrl();
-      if (!hasWorkspace || !taskmasterReady || generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
-      if (!provided) refreshRunStatus(baseUrl);
-      const response = provided ?? await refreshList(afterPending);
+      if (!isCurrent()) return;
+      // Actions keeps its existing source. Its failure does not prevent a
+      // separate bounded lifecycle read; only older-sidecar fallback needs it.
+      const legacyRefresh = fromSource ? undefined : refreshList(afterPending);
+      if (legacyRefresh) {
+        void legacyRefresh.catch(() => {});
+        refreshRunStatus(baseUrl);
+      }
+      let response: Awaited<ReturnType<typeof refreshList>>;
+      let inbox: RecommendationInboxResponse | null = null;
+      try {
+        inbox = await readInbox(key, baseUrl, workspacePath ?? "", afterPending);
+        response = inbox;
+      } catch (cause) {
+        const missingRoute = cause instanceof ApiError && (cause.status === 404 || cause.status === 426);
+        if (!missingRoute || key.view !== "to-review") throw cause;
+        if (!isCurrent()) return;
+        if (legacyError) throw Error(legacyError);
+        if (fromSource && !provided) return; // shared source will notify on settlement
+        response = provided ?? await legacyRefresh!;
+      }
+      if (!isCurrent()) return;
       let nextRecommendations = response.recommendations;
       if (blockedRecommendationId) {
         try {
           const blocked = await getTaskmasterRecommendation(baseUrl, blockedRecommendationId, workspacePath ?? "");
-          if (generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
+          if (!isCurrent()) return;
           if (isActiveBrainRecommendation(blocked)) {
             setBlockedRecommendation(blocked);
+            if (!nextRecommendations.some(item => item.id === blocked.id)) nextRecommendations = [...nextRecommendations, blocked];
           } else {
             setBlockedRecommendation(undefined);
             setBlockedRecommendationId(undefined);
@@ -422,12 +531,14 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
             setAnalysisMessage(undefined);
           }
         } catch (cause) {
+          if (!isCurrent()) return;
+          setBlockedRecommendation(undefined);
+          setBlockedRecommendationRecoveryAllowed(false);
           if (cause instanceof ApiError && cause.status === 404) {
-            if (generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
-            setBlockedRecommendation(undefined);
             setBlockedRecommendationId(undefined);
-            setBlockedRecommendationRecoveryAllowed(false);
             setAnalysisMessage(undefined);
+          } else {
+            setAnalysisMessage("Blocking recommendation unavailable. Refresh to check its current status.");
           }
         }
       }
@@ -437,30 +548,59 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       ) {
         try {
           const detail = await getTaskmasterRecommendation(baseUrl, focusedRecommendationId, workspacePath ?? "");
-          if (generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
+          if (!isCurrent()) return;
           nextRecommendations = [...nextRecommendations, detail];
         } catch {
           // A stale history link should not make the actionable list fail.
         }
       }
-      if (generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
+      if (!isCurrent()) return;
+      if (inbox && actionResultId && !nextRecommendations.some(item => item.id === actionResultId)) {
+        try {
+          const detail = await getTaskmasterRecommendation(baseUrl, actionResultId, workspacePath ?? "");
+          if (!isCurrent()) return;
+          nextRecommendations = [...nextRecommendations, detail];
+        } catch {
+          if (!isCurrent()) return;
+          setActionResultUnavailable(true);
+        }
+      }
+      if (!isCurrent()) return;
+      setBaseRecommendations(response.recommendations);
       setRecommendations(nextRecommendations);
       setLoadedWorkspacePath(workspacePath);
+      setLoadedViewKey(key);
+      setInboxMeta(inbox);
+      setLegacyInbox(inbox === null);
+      if (pendingFocus.current?.key === key) {
+        setRefreshFocusId(pendingFocus.current.id);
+        pendingFocus.current = undefined;
+      }
       setDiagnostics(response.diagnostics);
       setError(undefined);
     } catch (cause) {
-      if (generation !== refreshGeneration.current || workspacePathRef.current !== workspacePath) return;
-      setError(cause instanceof Error ? cause.message : "Couldn't load recommendations.");
+      if (!isCurrent()) return;
+      setLoadedViewKey(null);
+      setInboxMeta(null);
+      setError(cause instanceof ApiError && (cause.status === 404 || cause.status === 426) ? "This sidecar does not expose lifecycle history. To review is still available." : cause instanceof Error ? cause.message : "Couldn't load recommendations.");
     }
-  }, [blockedRecommendationId, focusedRecommendationId, hasWorkspace, taskmasterReady, workspacePath, refreshList, refreshRunStatus]);
+  }, [blockedRecommendationId, focusedRecommendationId, hasWorkspace, taskmasterReady, workspacePath, refreshList, refreshRunStatus, viewKey, readInbox, actionResultId]);
 
   useEffect(() => {
-    if (trackedWorkspacePath.current === workspacePath) return;
+    if (trackedWorkspacePath.current === workspacePath && trackedWorkspaceScope.current === source.scope) return;
     trackedWorkspacePath.current = workspacePath;
+    trackedWorkspaceScope.current = source.scope;
     ++refreshGeneration.current;
     ++workspaceGeneration.current;
     surfacedAssessmentRecommendationIds.current.clear();
     setLoadedWorkspacePath(null);
+    setLoadedViewKey(null);
+    setInboxMeta(null);
+    setLegacyInbox(false);
+    setActionResult(null);
+    setActionResultUnavailable(false);
+    setBaseRecommendations([]);
+    setRefreshFocusId(null);
     setRecommendations([]);
     setDiagnostics([]);
     setRunStatus(null);
@@ -479,7 +619,14 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     setAuditNotice(undefined);
     setAuditError(undefined);
     setError(undefined);
-  }, [workspacePath]);
+  }, [workspacePath, source.scope]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; ++refreshGeneration.current; ++workspaceGeneration.current; ++runStatusGeneration.current; };
+  }, []);
+
+  const lastSourceRevision = useRef({ scope: "", revision: -1 });
 
   useEffect(() => {
     // The panel mounts as part of the default layout, before the sidecar's
@@ -538,9 +685,14 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       setError(undefined);
       return;
     }
-    if (source.status === "ready" || source.status === "partial") void refresh({ provided: source.response });
-    else if (source.status === "unavailable") setError(source.error ?? "Couldn't load recommendations.");
-  }, [refresh, hasWorkspace, taskmasterReady, source.response, source.status, source.error]);
+    const sourceChanged = lastSourceRevision.current.scope !== source.scope || lastSourceRevision.current.revision !== source.revision;
+    lastSourceRevision.current = { scope: source.scope, revision: source.revision };
+    // Reuse the shared source's invalidation, never its success as admission.
+    // Only the tolerant legacy fallback needs its settled actionable list.
+    const provided = !source.refreshing && (source.status === "ready" || source.status === "partial") ? source.response : undefined;
+    void refresh({ provided, fromSource: true, afterPending: sourceChanged,
+      legacyError: source.status === "unavailable" ? source.error ?? "Couldn't load recommendations." : undefined });
+  }, [refresh, hasWorkspace, taskmasterReady, source.scope, source.revision, source.refreshing, source.response, source.status, source.error]);
 
   useEffect(() => {
     setDismissing(undefined);
@@ -551,7 +703,8 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
 
   function captureWorkspaceGuard() {
     const generation = workspaceGeneration.current;
-    return () => generation === workspaceGeneration.current && workspacePathRef.current === workspacePath;
+    const scope = source.scope;
+    return () => generation === workspaceGeneration.current && workspacePathRef.current === workspacePath && workspaceScopeRef.current === scope;
   }
 
   async function analyzeNow() {
@@ -585,6 +738,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         // already_running is deliberately excluded: it can mean another
         // workspace's analysis holds the installation-wide lease, and no
         // recommendation would arrive here.
+        selectLifecycle("to-review");
         setOriginFilter("analysis");
         setProblemAreaFilter("all");
         setAnalysisRequestBaseline(baseline);
@@ -616,8 +770,9 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         if (!isCurrent()) return;
         const recommendation = await getTaskmasterRecommendation(baseUrl, result.recommendation.id, workspacePath ?? "");
         if (!isCurrent()) return;
-        setRecommendations((current) => current.some((item) => item.id === recommendation.id)
-          ? current : [...current, recommendation]);
+        setBlockedRecommendation(recommendation);
+        setBlockedRecommendationId(recommendation.id);
+        selectLifecycle(recommendationInboxView(recommendation.status) ?? "to-review");
         surfacedAssessmentRecommendationIds.current.add(recommendation.id);
         setOriginFilter("analysis");
         setProblemAreaFilter("all");
@@ -641,15 +796,16 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
 
   async function runAudit() {
     if (!hasWorkspace || !taskmasterReady || auditBusy) return;
-    const generation = workspaceGeneration.current;
+    const isCurrent = captureWorkspaceGuard();
     setAuditBusy(true);
     setAuditError(undefined);
     setAuditNotice(undefined);
     try {
       const baseUrl = await window.orkworks.getBackendUrl();
-      if (!hasWorkspace || !taskmasterReady || generation !== workspaceGeneration.current) return;
+      if (!hasWorkspace || !taskmasterReady || !isCurrent()) return;
       const result = await runTaskmasterAudit(baseUrl, workspacePath ?? "");
-      if (!hasWorkspace || !taskmasterReady || generation !== workspaceGeneration.current) return;
+      if (!hasWorkspace || !taskmasterReady || !isCurrent()) return;
+      selectLifecycle("to-review");
       setOriginFilter("cleanup");
       setProblemAreaFilter("all");
       setAuditNotice({
@@ -660,22 +816,24 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       });
       await refresh();
     } catch (cause) {
-      if (generation !== workspaceGeneration.current) return;
+      if (!isCurrent()) return;
       setAuditError(cause instanceof Error ? cause.message : "Couldn't run the audit.");
     } finally {
-      if (generation === workspaceGeneration.current) setAuditBusy(false);
+      if (isCurrent()) setAuditBusy(false);
     }
   }
 
   async function dismiss(id: string) {
     if (!hasWorkspace || !taskmasterReady) return;
     const isCurrent = captureWorkspaceGuard();
+    const actionView = currentViewKey.current;
     setDismissing(id);
     setDismissErrors((current) => ({ ...current, [id]: "" }));
     try {
       await dismissTaskmasterRecommendation(id, undefined, workspacePath ?? "");
       if (!isCurrent()) return;
       setAuditNotice((current) => current?.recommendationId === id ? undefined : current);
+      if (currentViewKey.current === actionView) setActionResult({ scope: source.scope, id });
       await refresh({ afterPending: true });
     } catch (cause) {
       if (!isCurrent()) return;
@@ -691,6 +849,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   async function runCleanup(recommendation: WorkflowRecommendation) {
     if (!hasWorkspace || !taskmasterReady || cleanupRunning) return;
     const isCurrent = captureWorkspaceGuard();
+    const actionView = currentViewKey.current;
     const { id } = recommendation;
     setCleanupRunning(id);
     setCleanupErrors((current) => ({ ...current, [id]: "" }));
@@ -698,6 +857,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       await onRunCleanup?.(recommendation);
       if (!isCurrent()) return;
       setAuditNotice((current) => current?.recommendationId === id ? undefined : current);
+      if (currentViewKey.current === actionView) setActionResult({ scope: source.scope, id });
       await refresh({ afterPending: true });
     } catch (cause) {
       if (!isCurrent()) return;
@@ -716,23 +876,31 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const assessmentRequestBusy = readinessBusy || taskmasterAssessmentRequestBusy(currentRunStatus, analysisBusy, assessmentBusy);
   const analysisPending = Boolean(analysisRequestBaseline
     && !analysisStatusAdvanced(currentRunStatus, analysisRequestBaseline));
-  const visibleRecommendations = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath
+  const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error;
+  const visibleRecommendations = viewReady
     ? filterPanelRecommendations(
         recommendations,
         originFilter,
         focusedRecommendationId,
-        blockedRecommendationId ? [blockedRecommendationId] : [],
+        [blockedRecommendationId, legacyInbox ? null : actionResultId].filter((id): id is string => Boolean(id)),
         problemAreaFilter,
+        legacyInbox ? undefined : lifecycleView,
       )
     : [];
   const areaCounts = recommendationProblemAreaCounts(
-    hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath
-      ? filterPanelRecommendations(recommendations, originFilter) : [],
+    viewReady
+      ? filterPanelRecommendations(baseRecommendations, originFilter, null, [], "all", legacyInbox ? undefined : lifecycleView) : [],
   );
+
+  useEffect(() => {
+    if (!viewReady || !refreshFocusId || visibleRecommendations.some(item => item.id === refreshFocusId)) return;
+    if (document.activeElement === document.body) lifecycleControls.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    setRefreshFocusId(null);
+  }, [viewReady, refreshFocusId, visibleRecommendations]);
 
   return (
     <section className="recommendations-panel">
-      <ReadinessPanel onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={workspacePath ?? 'none'} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} disabled={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) { setOriginFilter("analysis"); setProblemAreaFilter("all"); } }} renderActions={readinessActions => <>
+      <ReadinessPanel onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={source.scope} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} disabled={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) { selectLifecycle("to-review"); setOriginFilter("analysis"); setProblemAreaFilter("all"); } }} renderActions={readinessActions => <>
       <div className="recommendations-panel-header">
         <div><h2>Recommendations</h2><p>Review what matters. Choose what happens next.</p></div>
         <div className="recommendations-panel-actions">
@@ -785,10 +953,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         error={runStatusError}
       /></details>}
       {analysisMessage && <div className="recommendation-analysis-status" role="status">
-        {isUnverifiedAdvice(blockedRecommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
-        {blockedRecommendation && <strong>{blockedRecommendation.title}</strong>}
+        {viewReady && isUnverifiedAdvice(blockedRecommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
+        {viewReady && blockedRecommendation && <strong>{blockedRecommendation.title}</strong>}
         <p>{analysisMessage}</p>
-        {blockedRecommendation?.status === "executing" && blockedRecommendationRecoveryAllowed && <button
+        {viewReady && blockedRecommendation?.status === "executing" && blockedRecommendationRecoveryAllowed && <button
           type="button"
           disabled={dismissing === blockedRecommendation.id}
           onClick={() => void dismiss(blockedRecommendation.id)}
@@ -806,8 +974,23 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       {auditError && <p className="recommendation-error" role="alert">{auditError}</p>}
       {error && <p className="recommendation-error" role="alert">{error}</p>}
       <DiagnosticList diagnostics={diagnostics} />
+      <div ref={lifecycleControls} className="recommendation-lifecycle-controls" role="group" aria-label="Filter by lifecycle">
+        {lifecycleViews.map(view => (
+          <button key={view} type="button" data-recommendation-view={view} aria-pressed={lifecycleView === view}
+            onClick={() => selectLifecycle(view)}>
+            {lifecycleLabels[view]}{viewReady && inboxMeta ? " (" + inboxMeta.totals[inboxTotalKeys[view]] + ")" : ""}
+          </button>
+        ))}
+      </div>
+      {viewReady && inboxMeta && <p className="recommendation-area-note">Lifecycle totals include all origins and areas available in this snapshot.</p>}
+      {viewReady && inboxMeta?.historyWindow && <p className="recommendation-history-window">
+        History: {inboxMeta.recommendations.length} of {inboxMeta.totals.history} available records.
+        {inboxMeta.historyWindow.hasOlder ? " Older records are not loaded." : ""} Filters apply to loaded cards.
+      </p>}
+      {viewReady && legacyInbox && <p className="recommendation-area-note">Lifecycle views unavailable on this sidecar. Showing the existing actionable list.</p>}
+      {!viewReady && !error && hasWorkspace && taskmasterReady && <p role="status">Loading recommendations...</p>}
       <div className="recommendations-list-heading">
-        <h3>To review <span>{visibleRecommendations.length}</span></h3>
+        <h3>{lifecycleLabels[lifecycleView]} {viewReady && <span>{areaCounts[problemAreaFilter]}</span>}</h3>
         <div className="recommendation-origin-filter" role="group" aria-label="Filter by origin">
           {(["all", "analysis", "observations", "cleanup"] as const).map((value) => (
             <button key={value} type="button" className={`recommendation-origin-filter-option${originFilter === value ? " recommendation-origin-filter-option--active" : ""}`} aria-pressed={originFilter === value} onClick={() => setOriginFilter(value)}>
@@ -820,7 +1003,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <label htmlFor="recommendation-problem-area">Problem area
           <select id="recommendation-problem-area" value={problemAreaFilter}
             onChange={event => setProblemAreaFilter(event.target.value as PanelProblemAreaFilter)}>
-            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]} ({areaCounts[area]})</option>)}
+            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]}{viewReady ? " (" + areaCounts[area] + ")" : ""}</option>)}
           </select>
         </label>
         <label htmlFor="recommendation-group-areas">
@@ -830,15 +1013,16 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <button className="recommendation-clear-filters" type="button" disabled={originFilter === "all" && problemAreaFilter === "all"}
           onClick={() => { setOriginFilter("all"); setProblemAreaFilter("all"); }}>Clear filters</button>
       </div>
+      {viewReady && actionResultUnavailable && <p role="status" className="recommendation-area-note">The recorded action result is unavailable. No completion is inferred.</p>}
       {visibleRecommendations.length > areaCounts[problemAreaFilter] && (
-        <p className="recommendation-area-note">Linked or blocking recommendations are also shown outside the filters.</p>
+        <p className="recommendation-area-note">Linked, blocking, or latest action-result recommendations are also shown outside the filters.</p>
       )}
-      {visibleRecommendations.length === 0 && !error && hasWorkspace && taskmasterReady && problemAreaFilter !== "all" && (
+      {visibleRecommendations.length === 0 && viewReady && problemAreaFilter !== "all" && (
         <p className="recommendations-filter-empty" role="status">No recommendations match this problem area and origin.</p>
       )}
-      {visibleRecommendations.length === 0 && !error
-        && hasWorkspace && taskmasterReady && originFilter !== "all" && problemAreaFilter === "all" && (
-        originFilter === "cleanup" ? (
+      {visibleRecommendations.length === 0 && viewReady
+        && originFilter !== "all" && problemAreaFilter === "all" && (
+        originFilter === "cleanup" && lifecycleView === "to-review" ? (
           <div className="recommendations-filter-empty" role="status">
             <p>{panelEmptyMessage("cleanup")}</p>
             <button type="button" disabled={auditBusy} onClick={() => void runAudit()}>
@@ -846,13 +1030,13 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
             </button>
           </div>
         ) : (
-          <p className="recommendations-filter-empty" role="status">{panelEmptyMessage(originFilter)}</p>
+          <p className="recommendations-filter-empty" role="status">{lifecycleView === "to-review" ? panelEmptyMessage(originFilter) : "No recommendations match this filter in the loaded view."}</p>
         )
       )}
-      {visibleRecommendations.length === 0 && !error
-        && hasWorkspace && taskmasterReady && originFilter === "all" && problemAreaFilter === "all"
+      {visibleRecommendations.length === 0 && viewReady
+        && originFilter === "all" && problemAreaFilter === "all"
         && diagnostics.length === 0 && !analysisMessage && !blockedRecommendation && (
-        <EmptyState message={panelEmptyMessage("all")} />
+        <EmptyState message={lifecycleView === "to-review" ? panelEmptyMessage("all") : "No recommendations in this view."} />
       )}
       {visibleRecommendations.length > 0 && (groupByArea
         ? problemAreaFilters.filter(area => area !== "all").flatMap(area => {
@@ -872,6 +1056,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         onOpenReadiness={(snapshotId) => setReadinessSource({ snapshotId })}
         onDismiss={dismiss}
         onSelectSession={onSelectSession}
+        knownSessionIds={knownSessionIds}
         onFixWithAi={onFixWithAi}
         onRunCleanup={runCleanup}
         canFixWithAi={canFixWithAi}
@@ -881,8 +1066,11 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         focused={recommendation.id === focusedRecommendationId}
         expanded={recommendation.id === expandedRecommendationId}
         onToggle={() => onToggleRecommendation(recommendation.id)}
-        focusRequested={recommendation.id === focusRecommendationId}
-        onFocusHandled={() => onRecommendationFocusHandled(recommendation.id)}
+        focusRequested={recommendation.id === focusRecommendationId || recommendation.id === refreshFocusId}
+        onFocusHandled={() => {
+          if (recommendation.id === refreshFocusId) setRefreshFocusId(null);
+          if (recommendation.id === focusRecommendationId) onRecommendationFocusHandled(recommendation.id);
+        }}
       />
     );
   }

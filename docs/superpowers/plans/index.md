@@ -455,3 +455,5 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Windows NTFS repository identity qualification](2026-11-30-windows-repository-identity-qualification.md) — Accepted evidence-first plan for the dormant Windows adapter; power-loss durability gates implementation.
 
 - [Recover interrupted ordinary text session drafts](2026-12-02-session-creation-draft-recovery.md) — Accepted bounded renderer recovery plan for #1009.
+
+- [Lifecycle-aware Recommendations inbox](2026-12-02-recommendation-lifecycle-inbox.md) - Accepted scoped recommendation lifecycle read, bounded history and renderer delivery plan for #2760.

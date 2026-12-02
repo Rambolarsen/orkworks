@@ -289,6 +289,16 @@ test("Area filter composes with origin and lifecycle with linked/blocking except
   assert.equal(counts.maintenance, 0);
 });
 
+test("Lifecycle view filters use explicit stored statuses while Actions keeps old eligibility", () => {
+  const items = (["proposed","accepted","executing","completed","dismissed","rolled_up","superseded","expired","failed"] as const).map(status =>
+    recommendationWithDedupeKey("improve_workflow:v1:instructions:"+status, {status}));
+  assert.deepEqual(filterPanelRecommendations(items, "all").map(item => item.status), ["proposed"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "in-progress").map(item => item.status), ["accepted","executing"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "history").map(item => item.status), ["completed","dismissed","superseded","expired"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "needs-attention").map(item => item.status), ["failed"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", items[5].id, [items[1].id], "all", "history").map(item => item.status), ["accepted","completed","dismissed","rolled_up","superseded","expired"]);
+});
+
 test("Empty state names the active origin filter, not just 'no recommendations yet'", () => {
   assert.equal(panelEmptyMessage("all"), "No workflow recommendations yet.");
   assert.equal(
@@ -801,7 +811,9 @@ test("a successful audit lands the user on Cleanup and reports the outcome", () 
   assert.match(handler, /setAuditError/);
   // Re-entry is guarded by the busy flag and the workspace generation.
   assert.match(handler, /auditBusy\) return/);
-  assert.match(handler, /generation !== workspaceGeneration\.current\) return/);
+  assert.match(handler, /const isCurrent = captureWorkspaceGuard\(\)/);
+  assert.match(handler, /!isCurrent\(\)\) return/);
+  assert.match(panel, /workspaceScopeRef.current === scope/);
 });
 
 test("the Cleanup filter's empty state can check the backlog directly", () => {
@@ -937,7 +949,8 @@ test("Recommendations panel ignores out-of-order focused detail refresh response
   assert.match(source, /const refreshGeneration = useRef\(0\)/);
   assert.match(source, /const generation = \+\+refreshGeneration\.current/);
   const detailFetchIndex = source.indexOf("await getTaskmasterRecommendation");
-  const staleGuardIndex = source.indexOf("generation !== refreshGeneration.current", detailFetchIndex);
+  assert.match(source, /generation === refreshGeneration.current && currentViewKey.current === key/);
+  const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", detailFetchIndex);
   const recommendationsUpdateIndex = source.indexOf("setRecommendations", detailFetchIndex);
   assert.ok(detailFetchIndex >= 0, "expected focused detail fetch");
   assert.ok(staleGuardIndex > detailFetchIndex, "expected a stale-response guard after detail fetch");
@@ -951,13 +964,14 @@ test("Recommendations panel ignores a stale 404 while refreshing the blocked rec
   );
 
   const blockedFetchIndex = source.indexOf('await getTaskmasterRecommendation(baseUrl, blockedRecommendationId, workspacePath ?? "")');
-  const notFoundIndex = source.indexOf("cause.status === 404", blockedFetchIndex);
-  const staleGuardIndex = source.indexOf("generation !== refreshGeneration.current", notFoundIndex);
-  const clearStateIndex = source.indexOf("setBlockedRecommendation(undefined)", notFoundIndex);
+  const catchIndex = source.indexOf("catch (cause)", blockedFetchIndex);
+  const notFoundIndex = source.indexOf("cause.status === 404", catchIndex);
+  const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", catchIndex);
+  const clearStateIndex = source.indexOf("setBlockedRecommendation(undefined)", catchIndex);
   assert.ok(blockedFetchIndex >= 0, "expected blocked recommendation detail fetch");
-  assert.ok(notFoundIndex > blockedFetchIndex, "expected a 404 recovery branch");
-  assert.ok(staleGuardIndex > notFoundIndex && staleGuardIndex < clearStateIndex,
-    "expected stale 404 responses to be ignored before clearing the current workspace blocker");
+  assert.ok(notFoundIndex > catchIndex && catchIndex > blockedFetchIndex, "expected a 404 recovery branch");
+  assert.ok(staleGuardIndex > catchIndex && staleGuardIndex < clearStateIndex,
+    "expected stale failures to be ignored before clearing the current workspace blocker");
 });
 
 test("Recommendations panel treats readiness as explicit Taskmaster admission", () => {
@@ -1008,21 +1022,15 @@ test("Filtered empty state renders even when observation diagnostics exist", () 
   // #811: the Cleanup filter's empty state is now an actionable form (a
   // sentence plus a Run audit button) selected by a ternary; the Analysis/
   // Observations filters keep the bare filtered-out message.
-  const filteredEmpty = panel.match(
-    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter !== "all" && problemAreaFilter === "all" && \(\s*\n\s*originFilter === "cleanup" \? \([\s\S]{0,600}?panelEmptyMessage\("cleanup"\)[\s\S]{0,600}?\) : \(\s*\n\s*<p className="recommendations-filter-empty" role="status">\{panelEmptyMessage\(originFilter\)\}<\/p>\s*\n\s*\)\s*\n\s*\)\}/,
-  );
-  assert.ok(
-    filteredEmpty,
-    "filtered empty state must be gated on workspace/taskmaster readiness and render independent of diagnostics",
-  );
-
-  const emptyStateBlock = panel.match(
-    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter === "all"[\s\S]*?<EmptyState message=\{panelEmptyMessage\("all"\)\} \/>/,
-  );
-  assert.ok(
-    emptyStateBlock,
-    "all-filter empty state must be gated on workspace/taskmaster readiness",
-  );
+  assert.match(panel, /const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error/);
+  const start = panel.search(/visibleRecommendations\.length === 0 && viewReady\s*&& originFilter !== "all"/);
+  const end = panel.search(/visibleRecommendations\.length === 0 && viewReady\s*&& originFilter === "all"/);
+  assert.ok(start >= 0 && end > start, "filtered messages require a settled current view");
+  const filteredEmpty = panel.slice(start, end);
+  assert.match(filteredEmpty, /panelEmptyMessage\("cleanup"\)/);
+  assert.match(filteredEmpty, /panelEmptyMessage\(originFilter\)/);
+  assert.doesNotMatch(filteredEmpty, /diagnostics\.length/);
+  assert.match(panel.slice(end), /<EmptyState message=/);
 });
 
 test("A scheduled analysis lands the user on the Analysis filter view", () => {

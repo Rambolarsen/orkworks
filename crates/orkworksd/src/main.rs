@@ -85,8 +85,8 @@ use crate::http::session_handlers::{
 };
 use crate::http::taskmaster_handlers::{
     accept_recommendation, analyze_taskmaster, assess_workflow, complete_recommendation,
-    dismiss_recommendation, get_recommendation, list_recommendations, report_completion_packet,
-    run_recommendation_audit,
+    dismiss_recommendation, get_recommendation, list_recommendations, recommendation_inbox,
+    report_completion_packet, run_recommendation_audit,
 };
 use crate::http::taskmaster_settings_handlers::{
     get_taskmaster_run_status, get_taskmaster_settings, post_taskmaster_knowledge,
@@ -655,6 +655,10 @@ pub(crate) fn build_router_with_access(
             post(run_recommendation_audit),
         )
         .route("/taskmaster/recommendations", get(list_recommendations))
+        .route(
+            "/taskmaster/recommendation-inbox/:view",
+            get(recommendation_inbox),
+        )
         .route("/taskmaster/recommendations/:id", get(get_recommendation))
         .route(
             "/taskmaster/recommendations/:id/dismiss",

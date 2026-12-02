@@ -48,7 +48,7 @@ async function boundedResponseText(response: Response, limit: number, assertCurr
   }
 }
 
-type TaskmasterResource = "settings" | "knowledge" | "inference" | "models" | "run-status" | "assess-workflow" | "readiness" | "assess-readiness" | "assess-and-suggest" | "improvement" | "start-improvement" | "cancel-improvement" | "recommendations" | "recommendation" | "dismiss-recommendation" | "accept-recommendation" | "audit-recommendations" | "analyze";
+type TaskmasterResource = "settings" | "knowledge" | "inference" | "models" | "run-status" | "assess-workflow" | "readiness" | "assess-readiness" | "assess-and-suggest" | "improvement" | "start-improvement" | "cancel-improvement" | "recommendations" | "inbox-to-review" | "inbox-in-progress" | "inbox-needs-attention" | "inbox-history" | "recommendation" | "dismiss-recommendation" | "accept-recommendation" | "audit-recommendations" | "analyze";
 type AdviceResource = Exclude<TaskmasterResource, "settings" | "knowledge" | "inference" | "models">;
 
 export class TaskmasterHttpError extends Error {
@@ -65,7 +65,7 @@ export async function taskmasterAdviceRequest(
   const advice = {protocol:3 as const,recommendationId};
   // Old sidecars ignore unknown headers. Negotiate through a read before any
   // POST so an unsupported server cannot act and only then report failure.
-  if (!["run-status", "readiness", "improvement", "recommendations", "recommendation"].includes(resource)) {
+  if (!resource.startsWith("inbox-") && !["run-status", "readiness", "improvement", "recommendations", "recommendation"].includes(resource)) {
     const support = await taskmasterRequest(port, token, "improvement", undefined, fetcher, assertCurrent, requestSignal, advice);
     if (support.protocolVersion !== 3) throw Error("Advice protocol upgrade required");
   }
@@ -87,11 +87,12 @@ export async function taskmasterRequest(
   if ((resource === "assess-workflow" || resource === "assess-readiness" || resource === "assess-and-suggest" || resource === "readiness" || resource === "improvement" || resource === "start-improvement") && payload !== undefined) throw new Error("Workflow assessment does not accept a request body");
   const recordResource = resource === "recommendation" || resource === "dismiss-recommendation" || resource === "accept-recommendation";
   if (recordResource && (typeof advice?.recommendationId !== "string" || !advice.recommendationId || advice.recommendationId.length > 512)) throw Error("Invalid recommendation ID");
-  if ((resource === "recommendation" || resource === "recommendations" || resource === "audit-recommendations" || resource === "analyze") && payload !== undefined) throw Error("Advice operation does not accept a request body");
+  if ((resource.startsWith("inbox-") || resource === "recommendation" || resource === "recommendations" || resource === "audit-recommendations" || resource === "analyze") && payload !== undefined) throw Error("Advice operation does not accept a request body");
   const body = payload === undefined ? undefined : JSON.stringify(payload);
   const limit = resource === "knowledge" ? 6 * 1024 * 1024 : resource === "inference" ? 8 * 1024 : 64 * 1024;
   if (body && Buffer.byteLength(body) > limit) throw new Error("Taskmaster request too large");
-  const path = resource === "recommendations" ? "/taskmaster/recommendations"
+  const path = resource.startsWith("inbox-") ? `/taskmaster/recommendation-inbox/${resource.slice(6)}`
+    : resource === "recommendations" ? "/taskmaster/recommendations"
     : resource === "recommendation" ? `/taskmaster/recommendations/${encodeURIComponent(advice!.recommendationId!)}`
     : resource === "dismiss-recommendation" ? `/taskmaster/recommendations/${encodeURIComponent(advice!.recommendationId!)}/dismiss`
     : resource === "accept-recommendation" ? `/taskmaster/recommendations/${encodeURIComponent(advice!.recommendationId!)}/accept`
@@ -113,7 +114,7 @@ export async function taskmasterRequest(
     body, signal: requestSignal ? AbortSignal.any([requestSignal, AbortSignal.timeout(resource === "models" ? 45_000 : 15_000)]) : AbortSignal.timeout(resource === "models" ? 45_000 : 15_000),
   });
   assertCurrent();
-  const responseLimit = resource === "readiness" || resource === "recommendations" ? 8 * 1024 * 1024 + 128 * 1024
+  const responseLimit = resource === "readiness" || resource === "recommendations" || resource.startsWith("inbox-") ? 8 * 1024 * 1024 + 128 * 1024
     : resource === "knowledge" ? 2 * 1024 * 1024
     : resource === "models" ? 256 * 1024
       : resource === "run-status" || resource === "improvement" || recordResource || resource === "audit-recommendations" ? 256 * 1024 : 64 * 1024;

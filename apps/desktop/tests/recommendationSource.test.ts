@@ -11,7 +11,9 @@ test("two consumers share one in-flight list and fallback timer", async () => {
   const source = createRecommendationSource({ load: () => { loads++; return pending.promise; }, scheduler: { set: fn => { timers.set(++id,fn);return id; }, clear: id => { timers.delete(id); } } });
   const offA = source.subscribe(() => {}), offB = source.subscribe(() => {});
   const refresh = source.refresh(); await Promise.resolve(); assert.equal(loads,1);
+  assert.equal(source.getSnapshot().refreshing,true);
   pending.resolve(response); await refresh;
+  assert.equal(source.getSnapshot().refreshing,false);
   assert.equal(timers.size,1); offA(); assert.equal(timers.size,1); offB(); assert.equal(timers.size,0);
 });
 

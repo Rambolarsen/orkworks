@@ -1,6 +1,6 @@
 export { ApiError } from './requestError.ts';
 import { acceptAdviceRecommendation, dismissAdviceRecommendation } from './adviceApi.ts';
-export { getAdviceRecommendations, getAdviceRecommendation, runAdviceAudit } from './adviceApi.ts';
+export { getAdviceRecommendations, getAdviceRecommendation, getAdviceRecommendationInbox, runAdviceAudit } from './adviceApi.ts';
 import type {
   HarnessConfig,
   HarnessConfigEntry,
@@ -1035,6 +1035,20 @@ export interface ObservationDiagnostic {
 export interface RecommendationListResponse {
   recommendations: WorkflowRecommendation[];
   diagnostics: ObservationDiagnostic[];
+}
+
+export type RecommendationInboxView = "to-review" | "in-progress" | "needs-attention" | "history";
+export interface RecommendationInboxTotals {
+  toReview: number;
+  inProgress: number;
+  needsAttention: number;
+  history: number;
+}
+export interface RecommendationInboxResponse extends RecommendationListResponse {
+  workspaceId: string;
+  view: RecommendationInboxView;
+  totals: RecommendationInboxTotals;
+  historyWindow: { limit: 50; hasOlder: boolean } | null;
 }
 
 export interface ManualTaskmasterAnalysisResponse {
