@@ -1,11 +1,10 @@
 //! Dormant Windows installed-Codex custody qualification for #2769.
 //! No production provider selection, package trust grant, or live inference.
-use sha2::{Digest, Sha256};
+use super::windows_executable_pin::{final_path, ExecutablePin as Pin};
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    mem::size_of_val,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
@@ -19,11 +18,9 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
     Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
-    System::Threading::QueryFullProcessImageNameW,
 };
 
 // These three test-only Kernel32 calls use the exact appmodel.h / system-directory
@@ -75,42 +72,6 @@ fn plain(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
-    let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: an open file handle and a correctly sized writable FILE_ID_INFO.
-    if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            (&mut id as *mut FILE_ID_INFO).cast(),
-            size_of_val(&id) as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
-}
-
-fn final_path(file: &File) -> io::Result<PathBuf> {
-    let mut buf = vec![0u16; MAX_PATH_UNITS];
-    // SAFETY: open handle, writable buffer of the stated capacity.
-    let len = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
-    } as usize;
-    if len == 0 || len >= buf.len() {
-        return Err(invalid("file handle path unavailable"));
-    }
-    Ok(PathBuf::from(OsString::from_wide(&buf[..len])))
-}
-
-struct Pin {
-    path: PathBuf,
-    file: File,
-    _parents: Vec<File>,
-    identity: (u64, [u8; 16]),
-}
-
 impl Pin {
     fn open(root: &Path) -> io::Result<Self> {
         Self::open_with(root, |_, resources| {
@@ -145,61 +106,11 @@ impl Pin {
             plain(directory, true)?;
         }
         plain(&member, false)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&expected)?;
-        let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || final_path(&file)? != expected
-            || fs::canonicalize(&member)? != expected
-        {
+        let pin = Pin::open_exact(expected, parents)?;
+        if fs::canonicalize(&member)? != pin.path {
             return Err(invalid("bound member does not match package path"));
         }
-        let identity = file_identity(&file)?;
-        Ok(Self {
-            path: expected,
-            file,
-            _parents: parents,
-            identity,
-        })
-    }
-
-    fn verify_child(&self, child: &Child) -> io::Result<()> {
-        let mut buf = vec![0u16; MAX_PATH_UNITS];
-        let mut len = buf.len() as u32;
-        // SAFETY: owned child handle, writable initialized path buffer and length.
-        if unsafe {
-            QueryFullProcessImageNameW(child.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
-        } == 0
-            || len == 0
-            || len as usize >= buf.len()
-        {
-            return Err(invalid("child image cannot be verified"));
-        }
-        let actual = fs::canonicalize(PathBuf::from(OsString::from_wide(&buf[..len as usize])))?;
-        if actual != self.path || file_identity(&File::open(&actual)?)? != self.identity {
-            return Err(invalid("child image does not match bound member"));
-        }
-        Ok(())
-    }
-
-    fn digest(&self) -> io::Result<String> {
-        let mut file = &self.file;
-        use std::io::Seek;
-        file.rewind()?;
-        let mut digest = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            digest.update(&buf[..n]);
-        }
-        Ok(format!("{:x}", digest.finalize()))
+        Ok(pin)
     }
 }
 

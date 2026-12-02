@@ -1,0 +1,367 @@
+//! Exact Windows executable custody. Binding is not permission to execute.
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek},
+    mem::size_of_val,
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Component, Path, PathBuf, Prefix},
+    process::Child,
+};
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
+    },
+    System::Threading::QueryFullProcessImageNameW,
+};
+
+const MAX_PATH_UNITS: usize = 32_768;
+const MAX_EXECUTABLE_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::other(message)
+}
+
+fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: an open file handle and a correctly sized writable FILE_ID_INFO.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of_val(&id) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((id.VolumeSerialNumber, id.FileId.Identifier))
+}
+
+pub(super) fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut buf = vec![0u16; MAX_PATH_UNITS];
+    // SAFETY: open handle, writable buffer of the stated capacity.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+    } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err(invalid("file handle path unavailable"));
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buf[..len])))
+}
+
+pub(super) struct ExecutablePin {
+    pub(super) path: PathBuf,
+    pub(super) file: File,
+    _parents: Vec<File>,
+    pub(super) identity: (u64, [u8; 16]),
+}
+
+impl ExecutablePin {
+    /// The caller must retain every required ancestor (or a separately
+    /// verified protected package anchor) before opening the exact member.
+    pub(super) fn open_exact(expected: PathBuf, parents: Vec<File>) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&expected)?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || final_path(&file)? != expected
+            || fs::canonicalize(&expected)? != expected
+        {
+            return Err(invalid("bound member does not match executable path"));
+        }
+        let identity = file_identity(&file)?;
+        Ok(Self {
+            path: expected,
+            file,
+            _parents: parents,
+            identity,
+        })
+    }
+
+    pub(super) fn verify_child(&self, child: &Child) -> io::Result<()> {
+        let mut buf = vec![0u16; MAX_PATH_UNITS];
+        let mut len = buf.len() as u32;
+        // SAFETY: owned child handle, writable initialized path buffer and length.
+        if unsafe {
+            QueryFullProcessImageNameW(child.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
+        } == 0
+            || len == 0
+            || len as usize >= buf.len()
+        {
+            return Err(invalid("child image cannot be verified"));
+        }
+        let actual = fs::canonicalize(PathBuf::from(OsString::from_wide(&buf[..len as usize])))?;
+        if actual != self.path || file_identity(&File::open(&actual)?)? != self.identity {
+            return Err(invalid("child image does not match bound member"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn digest(&self) -> io::Result<String> {
+        let mut file = &self.file;
+        if file.metadata()?.len() > MAX_EXECUTABLE_BYTES {
+            return Err(invalid("bound executable exceeds the size limit"));
+        }
+        file.rewind()?;
+        let mut digest = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+}
+
+fn local_exe(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
+fn open_symbolic_source(path: &Path) -> io::Result<File> {
+    let link = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = link.metadata()?;
+    if !meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    {
+        return Err(invalid(
+            "registered executable is not a transparent symbolic link",
+        ));
+    }
+    Ok(link)
+}
+
+fn direct_local_link_target(source: &Path) -> io::Result<PathBuf> {
+    let target = fs::read_link(source)?;
+    if !local_exe(&target) {
+        return Err(invalid(
+            "registered symbolic link target must be a direct local absolute exe",
+        ));
+    }
+    let meta = fs::symlink_metadata(&target)?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid("intermediate executable links are not supported"));
+    }
+    Ok(target)
+}
+
+struct SymbolicSource {
+    identity: (u64, [u8; 16]),
+    direct_target: PathBuf,
+}
+
+/// A registered PATH entry can be a transparent direct file symlink (such as
+/// WinGet's official link). Pin both namespaces and the resolved local
+/// executable. Other reparse points, directories and wrappers stay unavailable.
+/// This is a file-identity primitive, not a stable-version or signer admission.
+pub(super) struct RegisteredExecutablePin {
+    source: PathBuf,
+    link: Option<SymbolicSource>,
+    pub(super) target: ExecutablePin,
+}
+
+impl RegisteredExecutablePin {
+    pub(super) fn open(source: &Path) -> io::Result<Self> {
+        if !local_exe(source) {
+            return Err(invalid(
+                "registered executable must be a local absolute exe",
+            ));
+        }
+        let source_parent = source
+            .parent()
+            .ok_or_else(|| invalid("registered source parent missing"))?;
+        let mut parents = crate::workspace_runtime::pin_windows_directory_path(source_parent)?;
+        let source_meta = fs::symlink_metadata(source)?;
+        let link = if source_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            if !source_meta.file_type().is_symlink() {
+                return Err(invalid("opaque registered executable source"));
+            }
+            let handle = open_symbolic_source(source)?;
+            let identity = file_identity(&handle)?;
+            parents.push(handle);
+            let direct_target = direct_local_link_target(source)?;
+            let target_parent = direct_target
+                .parent()
+                .ok_or_else(|| invalid("registered link target parent missing"))?;
+            // Retain the direct target namespace, not just its canonical path.
+            parents.extend(crate::workspace_runtime::pin_windows_directory_path(
+                target_parent,
+            )?);
+            if direct_local_link_target(source)? != direct_target {
+                return Err(invalid("registered direct link changed"));
+            }
+            Some(SymbolicSource {
+                identity,
+                direct_target,
+            })
+        } else if source_meta.is_file() {
+            None
+        } else {
+            return Err(invalid("registered executable is not a file"));
+        };
+        let expected = fs::canonicalize(link.as_ref().map_or(source, |link| &link.direct_target))?;
+        if !local_exe(&expected) {
+            return Err(invalid(
+                "registered executable target must be a local absolute exe",
+            ));
+        }
+        let target_parent = expected
+            .parent()
+            .ok_or_else(|| invalid("registered target parent missing"))?;
+        parents.extend(crate::workspace_runtime::pin_windows_directory_path(
+            target_parent,
+        )?);
+        let target = ExecutablePin::open_exact(expected, parents)?;
+        let binding = Self {
+            source: source.to_owned(),
+            link,
+            target,
+        };
+        binding.verify_source()?;
+        Ok(binding)
+    }
+
+    pub(super) fn verify_source(&self) -> io::Result<()> {
+        let meta = fs::symlink_metadata(&self.source)?;
+        match &self.link {
+            Some(link) if meta.file_type().is_symlink() => {
+                if file_identity(&open_symbolic_source(&self.source)?)? != link.identity
+                    || direct_local_link_target(&self.source)? != link.direct_target
+                {
+                    return Err(invalid("registered link identity changed"));
+                }
+            }
+            None if meta.is_file()
+                && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+            _ => return Err(invalid("registered executable source changed")),
+        }
+        if fs::canonicalize(&self.source)? != self.target.path
+            || file_identity(&File::open(&self.target.path)?)? != self.target.identity
+        {
+            return Err(invalid("registered executable target changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_current_registered(&self) -> bool {
+        use crate::harness::detect::{strict_windows_codex_lookup, WindowsCodexLookup};
+        matches!(strict_windows_codex_lookup(), WindowsCodexLookup::Registered(path) if path == self.source)
+            && self.verify_source().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn registered_native_candidate_requires_a_regular_local_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("codex.cmd");
+        fs::write(&wrapper, b"not native").unwrap();
+        assert!(RegisteredExecutablePin::open(&wrapper).is_err());
+        let directory = dir.path().join("codex.exe");
+        fs::create_dir(&directory).unwrap();
+        assert!(RegisteredExecutablePin::open(&directory).is_err());
+        assert!(RegisteredExecutablePin::open(Path::new("codex.exe")).is_err());
+    }
+
+    #[test]
+    fn registered_pin_holds_target_and_ancestors_until_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("bin");
+        fs::create_dir(&parent).unwrap();
+        let source = parent.join("codex.exe");
+        fs::write(&source, b"synthetic executable identity").unwrap();
+        let pin = RegisteredExecutablePin::open(&source).unwrap();
+        assert_eq!(pin.target.path, source.canonicalize().unwrap());
+        assert!(pin.verify_source().is_ok());
+        assert!(OpenOptions::new().write(true).open(&source).is_err());
+        assert!(fs::rename(&source, parent.join("renamed.exe")).is_err());
+        assert!(fs::rename(&parent, dir.path().join("other")).is_err());
+        drop(pin);
+        OpenOptions::new().write(true).open(&source).unwrap();
+        fs::rename(&source, parent.join("renamed.exe")).unwrap();
+        fs::rename(&parent, dir.path().join("other")).unwrap();
+    }
+
+    #[test]
+    #[ignore = "read-only qualification of current registered stable Codex; no process launch or request"]
+    fn actual_registered_stable_candidate_can_be_pinned() {
+        let crate::harness::detect::WindowsCodexLookup::Registered(path) =
+            crate::harness::detect::strict_windows_codex_lookup()
+        else {
+            panic!("expected the reviewed registered-path candidate")
+        };
+        let pin = RegisteredExecutablePin::open(&path).unwrap();
+        assert_eq!(
+            pin.target.digest().unwrap(),
+            "3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6"
+        );
+        assert!(pin.verify_source().is_ok());
+        assert!(pin.is_current_registered());
+        println!(
+            "actual stable registered Codex link and target pinned; no process or model request"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "explicit local NTFS symlink fixture; no installed executable mutation"]
+fn transparent_registered_link_is_direct_and_held_until_release() {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.exe");
+    let other = dir.path().join("other.exe");
+    let source = dir.path().join("codex.exe");
+    let chain = dir.path().join("chain.exe");
+    fs::write(&target, b"synthetic first").unwrap();
+    fs::write(&other, b"synthetic other").unwrap();
+    symlink_file(&target, &source).unwrap();
+    symlink_file(&source, &chain).unwrap();
+    assert!(
+        RegisteredExecutablePin::open(&chain).is_err(),
+        "intermediate file link must not be admitted"
+    );
+    let pin = RegisteredExecutablePin::open(&source).unwrap();
+    assert_eq!(pin.target.path, target.canonicalize().unwrap());
+    assert!(fs::rename(&source, dir.path().join("renamed.exe")).is_err());
+    assert!(fs::remove_file(&source).is_err());
+    assert!(OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&source)
+        .is_err());
+    assert!(OpenOptions::new().write(true).open(&target).is_err());
+    drop(pin);
+    fs::remove_file(&source).unwrap();
+    symlink_file(&other, &source).unwrap();
+    assert_eq!(
+        source.canonicalize().unwrap(),
+        other.canonicalize().unwrap()
+    );
+}
