@@ -121,6 +121,9 @@ impl NativeProfile {
     }
 }
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod installed_codex_qualification;
+
 #[cfg(test)]
 mod tests {
     use super::*;
