@@ -1281,8 +1281,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
                 <div className="retention-list">
                   <div className="retention-row">
-                    <div className="retention-label">{retentionDayRows[0].label}</div>
+                    <label className="retention-label" htmlFor="retention-auto-archive-days">{retentionDayRows[0].label}</label>
                     <Input
+                      id="retention-auto-archive-days"
+                      aria-describedby="retention-auto-archive-hint"
                       type="number"
                       min={0}
                       max={999}
@@ -1311,7 +1313,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         });
                       }}
                     />
-                    <span className="retention-hint">{retentionDayRows[0].hint}</span>
+                    <span className="retention-hint" id="retention-auto-archive-hint">{retentionDayRows[0].hint}</span>
                   </div>
 
                   <div className="retention-row retention-row--toggle">
@@ -1335,8 +1337,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   </div>
 
                   <div className="retention-row">
-                    <div className="retention-label">{retentionDayRows[1].label}</div>
+                    <label className="retention-label" htmlFor="retention-delete-archived-days">{retentionDayRows[1].label}</label>
                     <Input
+                      id="retention-delete-archived-days"
+                      aria-describedby="retention-delete-archived-hint"
                       type="number"
                       min={0}
                       max={999}
@@ -1365,7 +1369,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         });
                       }}
                     />
-                    <span className="retention-hint">{retentionDayRows[1].hint}</span>
+                    <span className="retention-hint" id="retention-delete-archived-hint">{retentionDayRows[1].hint}</span>
                   </div>
                 </div>
 
