@@ -185,7 +185,32 @@ if (process.versions.electron) {
       // A typed custom model id reaches the launch request, not the stale pre-edit choice.
       await evaluate('fixture.choose("#nsd-model","__custom__")');
       await wait('!!document.querySelector("input[aria-label=\\"Custom model id\\"]")');
-      await evaluate('(()=>{const input=document.querySelector("input[aria-label=\\"Custom model id\\"]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"  my-custom-model ");input.dispatchEvent(new Event("input",{bubbles:true}))})()');
+      await wait('document.activeElement?.classList.contains("new-session-custom-model")');
+      const customModelId = "my-custom-model-with-a-very-long-provider-specific-version-identifier";
+      await evaluate(`(() => {
+        const input = document.querySelector(".new-session-custom-model");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,${JSON.stringify("  " + customModelId + " ")});
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        document.querySelector(".new-session-composer-card").style.maxWidth = "260px";
+        document.querySelector("#nsd-prompt").focus();
+      })()`);
+      const customModelDisplay = await evaluate(`(() => {
+        const input = document.querySelector(".new-session-custom-model");
+        const bounds = input.getBoundingClientRect();
+        const sentence = input.closest(".new-session-introduction").getBoundingClientRect();
+        const phrase = input.closest(".new-session-phrase");
+        return {
+          fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
+          wholePhrase: phrase.getBoundingClientRect().right <= sentence.right + 1
+            && phrase.textContent.endsWith(".") && phrase.getBoundingClientRect().height <= bounds.height + 2,
+          overflow: getComputedStyle(input).textOverflow,
+          label: input.title,
+        };
+      })()`);
+      assert.deepEqual(customModelDisplay, {fits: true, wholePhrase: true, overflow: "ellipsis", label: customModelId});
+      await evaluate('document.querySelector(".new-session-custom-model").focus()');
+      assert.equal(await evaluate('document.activeElement.classList.contains("new-session-custom-model")'), true);
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
       // Apply the paint states explicitly in the hidden fixture window.
       win.webContents.debugger.attach('1.3');
@@ -201,6 +226,9 @@ if (process.versions.electron) {
             return [style.borderTopColor,style.borderTopStyle,style.borderTopWidth];
           })()`);
           assert.deepEqual(border,['rgb(255, 211, 61)','solid','1px'],selector+' uses the palette focus color');
+          if (selector === '.new-session-custom-model') {
+            assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-custom-model")).textOverflow'), "clip");
+          }
         }
       } finally {
         win.webContents.debugger.detach();
@@ -221,7 +249,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('fixture.submitted.length'), 0);
       assert.equal(await pressEnter('#nsd-prompt'), false, 'Plain Enter in the prompt starts the session');
       await wait('fixture.submitted.length===1');
-      assert.equal(await evaluate('fixture.submitted[0].model'),'my-custom-model');
+      assert.equal(await evaluate('fixture.submitted[0].model'),customModelId);
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');
       await evaluate('fixture.submitted.pop();localStorage.removeItem("orkworks-new-session-model-custom");fixture.choose("#nsd-model","codex-fast")');
       // Drop, paste (including mixed text), and picker all use real browser File/Blob decoding.
