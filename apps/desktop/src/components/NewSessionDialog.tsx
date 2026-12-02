@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
 import type { HarnessConfig, CreateSessionOptions, IntegrationStatusResult } from "../harnessTypes";
 import type { ProviderModelsResponse } from "../providerTypes";
+import type { CreationDraftOutcome, CreationDraftRecoveryControls } from "../creationDraftRecovery";
 import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
 import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
@@ -14,9 +15,17 @@ interface NewSessionDialogProps {
   workspaceDisplayPath?: string;
   harnesses: HarnessConfig[];
   providerRuntime: ProviderRuntimeResponse | null;
-  onConfirm: (opts: CreateSessionOptions) => Promise<void>;
+  recovery?: CreationDraftRecoveryControls;
+  onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
 }
+
+const recoveryOutcomeMessage: Record<CreationDraftOutcome, string> = {
+  "not-submitted": "Not submitted. Start will run the current availability checks.",
+  "workspace-unavailable": "Workspace unavailable. The earlier attempt was rejected.",
+  unconfirmed: "Start outcome unconfirmed. Check Sessions for an existing launch before starting again.",
+  accepted: "The previous start was accepted. Starting again will create another session.",
+};
 
 function harnessLabel(name: string, state: string | undefined, resetHint: string | null | undefined): string {
   if (state === "capped") {
@@ -65,6 +74,7 @@ export default function NewSessionDialog({
   workspaceDisplayPath,
   harnesses,
   providerRuntime,
+  recovery,
   onConfirm,
   onCancel,
 }: NewSessionDialogProps) {
@@ -130,6 +140,18 @@ export default function NewSessionDialog({
   const selectionPunctuation = branchCatalog?.eligible ? "," : ".";
   const modelPunctuation = !modelChoice.custom && efforts.length === 0 ? selectionPunctuation : "";
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const confirmBusyRef = useRef(false);
+  const selectionEdited = useRef(false);
+  const [reviewRecoveredSelection, setReviewRecoveredSelection] = useState(false);
+  const recoveredSelectionRef = useRef(false);
+  const [replaceRecoveryId, setReplaceRecoveryId] = useState<number | null>(null);
+  const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
+  const [acknowledgedOutcome, setAcknowledgedOutcome] = useState<{ id: number; outcome: CreationDraftOutcome } | null>(null);
+  const restored = recovery?.restored;
+  const requiresAcknowledgment = restored?.outcome === "unconfirmed" || restored?.outcome === "accepted";
+  const acknowledged = restored?.id === acknowledgedOutcome?.id && restored?.outcome === acknowledgedOutcome?.outcome;
+  const restoredModelUnavailable = reviewRecoveredSelection && !!draft.model && modelChoice.model !== draft.model;
+  const restoredEffortUnavailable = reviewRecoveredSelection && !!reasoningEffort && selectedEffort !== reasoningEffort;
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
@@ -150,6 +172,9 @@ export default function NewSessionDialog({
   }
   if (toolOptions.length === 0) {
     toolOptions.push({ id: "", label: "Default shell", disabled: false });
+  }
+  if (reviewRecoveredSelection && !toolOptions.some(option => option.id === draft.harnessId)) {
+    toolOptions.unshift({ id: draft.harnessId, label: `${draft.harnessId || "Previous default shell"} (unavailable)`, disabled: true });
   }
   const selectedTool = toolOptions.find((option) => option.id === draft.harnessId) ?? toolOptions[0];
 
@@ -242,6 +267,8 @@ export default function NewSessionDialog({
     ? `${images.length} of ${IMAGE_LIMITS.count} images · ${formatImageBytes(imageBytes)} / ${IMAGE_LIMITS.totalMiB} MiB`
     : `Up to ${IMAGE_LIMITS.count} images · ${IMAGE_LIMITS.totalMiB} MiB total`;
   const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
+    && (!requiresAcknowledgment || acknowledged)
+    && !restoredModelUnavailable && !restoredEffortUnavailable
     && canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
 
   useEffect(() => {
@@ -281,11 +308,11 @@ export default function NewSessionDialog({
   }, []);
 
   useEffect(() => {
-    if (!detectionComplete) return;
-    setDraft((current) => selectable.length === 0
+    if (!detectionComplete || recoveredSelectionRef.current) return;
+    setDraft((current) => recoveredSelectionRef.current ? current : selectable.length === 0
       ? { harnessId: "", model: "" }
       : syncDraftWithHarnesses(current, selectable, getSavedDraft()));
-  }, [detectionComplete, selectable]);
+  }, [detectionComplete, selectable, reviewRecoveredSelection]);
 
   useEffect(() => {
     const { harnessId } = draft;
@@ -309,6 +336,9 @@ export default function NewSessionDialog({
   }, [draft.harnessId]);
 
   function handleHarnessChange(id: string) {
+    selectionEdited.current = true;
+    recoveredSelectionRef.current = false;
+    setReviewRecoveredSelection(false);
     setMoreModels(false);
     setReasoningEffort("");
     setCustomModelRequested(false);
@@ -319,9 +349,52 @@ export default function NewSessionDialog({
     });
   }
 
-  const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent) => {
-    if (!canConfirm || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
+  function recoverDraft(id: number, replace = false) {
+    if (!recovery || confirmBusyRef.current || imageBusyRef.current) return;
+    if (!replace && (initialPrompt || imagesRef.current.length || selectionEdited.current || worktreeMode !== "current")) {
+      setReplaceRecoveryId(id);
+      return;
+    }
+    const snapshot = recovery.restore(id);
+    if (!snapshot) return;
+    releaseImages(imagesRef.current);
+    imagesRef.current = [];
+    setImages([]);
+    setImageError("");
+    setLaunchError("");
+    recoveredSelectionRef.current = true;
+    setReviewRecoveredSelection(true);
+    setInitialPrompt(snapshot.prompt);
+    setDraft({ harnessId: snapshot.harnessId, model: snapshot.model });
+    setCustomModelRequested(snapshot.customModel);
+    setReasoningEffort(snapshot.reasoningEffort);
+    setMoreModels(false);
+    setWorktreeMode("current");
+    selectionEdited.current = false;
+    setReplaceRecoveryId(null);
+    setRecoveryUnavailable(false);
+    setAcknowledgedOutcome(null);
+    promptRef.current?.focus();
+  }
+
+  const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false) => {
+    if (!canConfirm || confirmBusyRef.current || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
     keyEvent?.preventDefault();
+    const reservation = recovery?.begin(startInWorktree || imagesRef.current.length ? null : {
+      prompt: initialPrompt,
+      harnessId: draft.harnessId,
+      model: modelChoice.model ?? "",
+      reasoningEffort: selectedEffort,
+      customModel: modelChoice.custom,
+    }, withoutRecovery, acknowledgedOutcome);
+    if (reservation?.kind === "stale" || reservation?.kind === "acknowledgment-required") return;
+    if (reservation?.kind === "unavailable") {
+      setRecoveryUnavailable(true);
+      return;
+    }
+    const attemptId = reservation?.kind === "reserved" ? reservation.id : undefined;
+    setRecoveryUnavailable(false);
+    confirmBusyRef.current = true;
     const selectedHarness = selectable.find((harness) => harness.id === draft.harnessId);
     const generation = confirmationGeneration.current;
     launchInvoker.current = document.activeElement === invoker ? invoker : null;
@@ -373,13 +446,14 @@ export default function NewSessionDialog({
           }
           : {}),
         ...(imagesRef.current.length ? { imageWorkspacePath: workspacePath, initialImages: imagesRef.current.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 })) } : {}),
-      });
+      }, attemptId);
     } catch (error) {
       if (generation === confirmationGeneration.current) setLaunchError(error instanceof Error ? error.message : "Could not start this session.");
     } finally {
+      confirmBusyRef.current = false;
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef]);
+  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef, recovery, acknowledgedOutcome]);
 
   useLayoutEffect(() => {
     if (confirmBusy) return;
@@ -432,7 +506,7 @@ export default function NewSessionDialog({
                 title={selectedTool.label}
                 value={draft.harnessId}
                 onChange={(e) => handleHarnessChange(e.target.value)}
-                disabled={confirmBusy || (selectable.length === 0 && !pendingHarness)}
+                disabled={confirmBusy || (selectable.length === 0 && !pendingHarness && !(reviewRecoveredSelection && draft.harnessId))}
               >
                 {toolOptions.map(({ id, label, disabled }) => (
                   <option key={id} value={id} disabled={disabled}>{label}</option>
@@ -455,6 +529,7 @@ export default function NewSessionDialog({
                         setMoreModels(true);
                         return;
                       }
+                      selectionEdited.current = true;
                       setReasoningEffort("");
                       if (e.target.value === CUSTOM_MODEL_VALUE) {
                         setCustomModelRequested(true);
@@ -485,12 +560,12 @@ export default function NewSessionDialog({
               autoComplete="off"
               disabled={confirmBusy}
               value={draft.model}
-              onChange={(e) => setDraft((current) => ({ ...current, model: e.target.value }))}
+              onChange={(e) => { selectionEdited.current = true; setDraft((current) => ({ ...current, model: e.target.value })); }}
             />{efforts.length === 0 && selectionPunctuation}</span></>}</span>
             {efforts.length > 0 && <>{" "}<span className="new-session-phrase new-session-joined-phrase">{"with\u00a0"}<span className="new-session-choice">
               <select id="nsd-effort" className="new-session-select new-session-select--truncate" aria-label="Reasoning effort"
                 title={effortDescription ? `${effortLabel} — ${effortDescription}` : effortLabel}
-                disabled={confirmBusy} value={selectedEffort} onChange={(event) => setReasoningEffort(event.target.value)}>
+                disabled={confirmBusy} value={selectedEffort} onChange={(event) => { selectionEdited.current = true; setReasoningEffort(event.target.value); }}>
                 <option value="">tool default effort</option>
                 {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id} effort</option>)}
               </select>
@@ -509,7 +584,7 @@ export default function NewSessionDialog({
                       title={worktreeMode === "current" ? workspaceDisplayPath : undefined}
                       value={worktreeMode}
                       disabled={confirmBusy}
-                      onChange={(event) => setWorktreeMode(event.target.value === "new" ? "new" : "current")}
+                      onChange={(event) => { selectionEdited.current = true; setWorktreeMode(event.target.value === "new" ? "new" : "current"); }}
                     >
                       <option value="current">the current workspace</option>
                       <option value="new">a new worktree</option>
@@ -555,6 +630,46 @@ export default function NewSessionDialog({
         </header>
 
         <div className="new-session-body">
+          {recovery?.entry && (
+            <section data-draft-recovery className="new-session-draft-recovery" aria-label="Recover interrupted draft">
+              <p>Recover an interrupted draft for {workspacePath}</p>
+              <p role="status">{recoveryOutcomeMessage[recovery.entry.outcome]}</p>
+              <div className="new-session-recovery-actions">
+                {replaceRecoveryId === recovery.entry.id ? <>
+                  <span>Replace the current text and selections?</span>
+                  <button type="button" data-draft-replace className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => recoverDraft(recovery.entry!.id, true)}>Replace current draft</button>
+                  <button type="button" className="ui-button ui-button--secondary" onClick={() => setReplaceRecoveryId(null)}>Keep current draft</button>
+                </> : <>
+                  <button type="button" data-draft-recover className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => recoverDraft(recovery.entry!.id)}>Recover draft</button>
+                  <button type="button" data-draft-discard className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => { recovery.discard(recovery.entry!.id); setReplaceRecoveryId(null); promptRef.current?.focus(); }}>Discard draft</button>
+                </>}
+              </div>
+            </section>
+          )}
+          {restored && (
+            <section data-draft-outcome className="new-session-draft-recovery" aria-label="Previous start outcome">
+              <p role="status">{recoveryOutcomeMessage[restored.outcome]}</p>
+              {requiresAcknowledgment && <label>
+                <input type="checkbox" data-draft-acknowledge checked={acknowledged} disabled={confirmBusy}
+                  onChange={event => setAcknowledgedOutcome(event.target.checked ? { id: restored.id, outcome: restored.outcome } : null)} />
+                {restored.outcome === "accepted" ? "I want to start another session" : "I have checked Sessions and want to start again"}
+              </label>}
+            </section>
+          )}
+          {reviewRecoveredSelection && detectionComplete && !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds) && (
+            <p role="status" className="new-session-draft-recovery">The recovered coding tool is unavailable. Choose an available coding tool before starting.</p>
+          )}
+          {reviewRecoveredSelection && (restoredModelUnavailable || restoredEffortUnavailable) && (
+            <section className="new-session-draft-recovery" role="status">
+              <p>The recovered model or effort is unavailable. Select an available model and effort, or use the tool defaults.</p>
+              <button type="button" className="ui-button ui-button--secondary" disabled={confirmBusy} onClick={() => {
+                selectionEdited.current = true;
+                setDraft(current => ({ ...current, model: "" }));
+                setCustomModelRequested(false);
+                setReasoningEffort("");
+              }}>Use tool defaults</button>
+            </section>
+          )}
           {(branchLookup === "failed" || retryingBranches) && (
             <div className="new-session-worktree-recovery">
               <p className="new-session-worktree-hint" role="status">
@@ -612,6 +727,10 @@ export default function NewSessionDialog({
 
           <footer className="new-session-footer">
             {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
+            {recoveryUnavailable && <div className="new-session-draft-recovery">
+              <p role="status">Draft recovery is unavailable for this attempt. Copy your text before starting, or proceed without recovery.</p>
+              <button type="button" className="ui-button ui-button--secondary" disabled={!canConfirm} onClick={event => void handleConfirm(event.currentTarget, undefined, true)}>Start without recovery</button>
+            </div>}
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">
               A prompt is optional.{canConfirm && " Enter to start · Shift+Enter for a new line"}
             </span>

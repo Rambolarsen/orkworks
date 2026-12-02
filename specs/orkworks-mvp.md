@@ -936,6 +936,10 @@ The first useful MVP should include:
   composer. Cancel returns to previous content; Start opens the created terminal
   only after successful creation. Existing sessions continue running. Creation
   drafts are workspace-scoped presentation state and never restored as actions.
+  Explicitly attempted ordinary text-only drafts may be retained in renderer memory
+  on a workspace transition and recovered only for their original workspace under
+  the [interrupted creation draft recovery contract](../docs/superpowers/specs/2026-12-02-session-creation-draft-recovery-design.md).
+  A fresh Start remains explicit; uncertain outcomes require acknowledgment.
 - central context shows Terminal, the reusable Review surface, transient Recommendations or Skills, or Workflow when
   a validated and separately gated orchestration projection is available
 - no user-arranged panels, drag-and-drop docking, movable floating panels, or

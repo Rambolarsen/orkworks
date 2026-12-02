@@ -230,7 +230,14 @@ export interface BranchDocuments {
   notice?: string | null;
 }
 
-export class CreateSessionError extends Error {}
+export class CreateSessionError extends Error {
+  readonly reason?: "workspace-conflict";
+
+  constructor(message: string, reason?: "workspace-conflict") {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 export async function createSession(
   baseUrl: string,
@@ -245,7 +252,7 @@ export async function createSession(
   });
   if (!resp.ok) {
     if (resp.status === 409) {
-      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.");
+      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.", "workspace-conflict");
     }
     if (resp.status === 400 && opts?.reasoningEffort) {
       throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
