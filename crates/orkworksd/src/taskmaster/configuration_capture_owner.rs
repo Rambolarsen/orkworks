@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use super::codex_capture_producer::EvidenceOwnerToken;
+
 #[cfg(not(target_os = "macos"))]
 use sha2::{Digest, Sha256};
 
@@ -103,6 +105,9 @@ pub(crate) enum CaptureUnavailable {
     IncompleteRecoveryProof,
     PublicationCapacityExceeded,
     NotPublished,
+    NativeAttemptBusy,
+    NativeAttemptChanged,
+    NativeRegistrationChanged,
 }
 
 pub(crate) const MAX_PUBLISHED_CAPTURES: usize = 4;
@@ -134,6 +139,84 @@ impl QualifiedRecoveryProof {
     }
 }
 
+// The fence retains identity tokens only. The qualification owner must dispose
+// of its executable and confirm process cleanup outside this leaf lock.
+#[derive(Clone, Debug)]
+pub(super) struct NativeCustodyPair {
+    pub(super) evidence: EvidenceOwnerToken,
+    pub(super) executable: EvidenceOwnerToken,
+}
+
+impl NativeCustodyPair {
+    fn matches(&self, other: &Self) -> bool {
+        self.evidence.ptr_eq(&other.evidence) && self.executable.ptr_eq(&other.executable)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NativeCustodyAttempt {
+    id: uuid::Uuid,
+    pub(super) snapshot: CaptureFenceSnapshot,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NativeCustodyRegistration {
+    pub(super) snapshot: CaptureFenceSnapshot,
+    pub(super) pair: NativeCustodyPair,
+}
+
+impl NativeCustodyRegistration {
+    fn matches(&self, snapshot: &CaptureFenceSnapshot, pair: &NativeCustodyPair) -> bool {
+        &self.snapshot == snapshot && self.pair.matches(pair)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct NativeCustodyReservation {
+    pub(super) attempt: NativeCustodyAttempt,
+    pub(super) withdrawn: Option<NativeCustodyRegistration>,
+}
+
+#[allow(dead_code)] // The dormant qualification operation will own these transitions.
+enum NativeCustodyFence {
+    Idle,
+    Reserved {
+        attempt: NativeCustodyAttempt,
+        pending_disposal: Option<NativeCustodyRegistration>,
+    },
+    Registered(NativeCustodyRegistration),
+    Draining(NativeCustodyRegistration),
+}
+
+impl NativeCustodyFence {
+    fn check_attempt(&self, expected: &NativeCustodyAttempt) -> Result<(), CaptureUnavailable> {
+        match self {
+            Self::Reserved {
+                attempt,
+                pending_disposal,
+            } if attempt == expected => {
+                if pending_disposal.is_some() {
+                    Err(CaptureUnavailable::NativeAttemptBusy)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(CaptureUnavailable::NativeAttemptChanged),
+        }
+    }
+
+    fn check_registration(
+        &self,
+        expected: &CaptureFenceSnapshot,
+        pair: &NativeCustodyPair,
+    ) -> Result<(), CaptureUnavailable> {
+        match self {
+            Self::Registered(current) if current.matches(expected, pair) => Ok(()),
+            _ => Err(CaptureUnavailable::NativeRegistrationChanged),
+        }
+    }
+}
+
 struct CaptureOwnerState {
     epoch: u64,
     workspace_generation: u64,
@@ -141,6 +224,7 @@ struct CaptureOwnerState {
     uncertain: Option<UncertaintyReason>,
     exhausted: bool,
     published_captures: HashMap<uuid::Uuid, CaptureFenceSnapshot>,
+    native_custody: NativeCustodyFence,
 }
 
 impl CaptureOwnerState {
@@ -172,6 +256,17 @@ impl CaptureOwnerState {
         }
         Ok(())
     }
+
+    fn check_snapshot(&self, snapshot: &CaptureFenceSnapshot) -> Result<(), CaptureUnavailable> {
+        self.check_available()?;
+        if self.epoch != snapshot.epoch {
+            return Err(CaptureUnavailable::EpochChanged);
+        }
+        if self.workspace_generation != snapshot.workspace_generation {
+            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct ConfigurationCaptureOwner {
@@ -196,6 +291,7 @@ impl ConfigurationCaptureOwner {
                     .then_some(UncertaintyReason::StartupInvalidHarnessDocument),
                 exhausted: false,
                 published_captures: HashMap::new(),
+                native_custody: NativeCustodyFence::Idle,
             }),
         })
     }
@@ -271,8 +367,7 @@ impl ConfigurationCaptureOwner {
         self.snapshot_if_available()
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn verify_publication(
+    fn check_identity(
         &self,
         snapshot: &CaptureFenceSnapshot,
         live_env: &StartupEnvironmentIdentity,
@@ -283,21 +378,198 @@ impl ConfigurationCaptureOwner {
         if live_env != &self.startup_env {
             return Err(CaptureUnavailable::EnvironmentReplaced);
         }
-        let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
-        state.check_available()?;
-        if state.epoch != snapshot.epoch {
-            return Err(CaptureUnavailable::EpochChanged);
-        }
-        if state.workspace_generation != snapshot.workspace_generation {
-            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
-        }
         Ok(())
     }
 
-    /// Atomically verifies `snapshot` + `live_env` and registers `preview_id`
-    /// under `fence` so no controlled writer can enter between final check and
-    /// publication. Strictly preserves the out-degree-0 leaf-lock invariant
-    /// (pure in-memory bounded map insertion; zero closures, I/O, or nested locks).
+    #[allow(dead_code)]
+    pub(crate) fn verify_publication(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(snapshot, live_env)?;
+        let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.check_snapshot(snapshot)
+    }
+
+    /// Reserve an explicit qualification against the current owner and workspace.
+    /// If replacing a registration, return its identity and require confirmed
+    /// disposal before the new attempt can proceed.
+    #[allow(dead_code)]
+    pub(super) fn reserve_native_attempt(
+        &self,
+        expected: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+    ) -> Result<NativeCustodyReservation, CaptureUnavailable> {
+        self.check_identity(expected, live_env)?;
+        let id = uuid::Uuid::new_v4();
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.check_snapshot(expected)?;
+        if state.workspace_generation == 0 {
+            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        }
+        let withdrawn = match &state.native_custody {
+            NativeCustodyFence::Idle => None,
+            NativeCustodyFence::Registered(registration) => Some(registration.clone()),
+            NativeCustodyFence::Reserved { .. } | NativeCustodyFence::Draining(_) => {
+                return Err(CaptureUnavailable::NativeAttemptBusy);
+            }
+        };
+        // Do not withdraw anything if no valid epoch remains for admission.
+        if state.epoch == u64::MAX || (withdrawn.is_some() && state.epoch == u64::MAX - 1) {
+            return Err(CaptureUnavailable::EpochExhausted);
+        }
+        if withdrawn.is_some() {
+            state.bump_epoch();
+        }
+        let attempt = NativeCustodyAttempt {
+            id,
+            snapshot: CaptureFenceSnapshot {
+                owner_id: self.owner_id,
+                epoch: state.epoch,
+                workspace_generation: state.workspace_generation,
+            },
+        };
+        state.native_custody = NativeCustodyFence::Reserved {
+            attempt,
+            pending_disposal: withdrawn.clone(),
+        };
+        Ok(NativeCustodyReservation { attempt, withdrawn })
+    }
+
+    /// Confirm disposal of the exact withdrawn registration outside the fence.
+    #[allow(dead_code)]
+    pub(super) fn confirm_native_replacement(
+        &self,
+        expected: &NativeCustodyAttempt,
+        withdrawn: &NativeCustodyRegistration,
+    ) -> bool {
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        let NativeCustodyFence::Reserved {
+            attempt,
+            pending_disposal,
+        } = &mut state.native_custody
+        else {
+            return false;
+        };
+        if attempt != expected
+            || !pending_disposal
+                .as_ref()
+                .is_some_and(|current| current.matches(&withdrawn.snapshot, &withdrawn.pair))
+        {
+            return false;
+        }
+        *pending_disposal = None;
+        true
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn verify_native_attempt(
+        &self,
+        attempt: &NativeCustodyAttempt,
+        live_env: &StartupEnvironmentIdentity,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(&attempt.snapshot, live_env)?;
+        let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.native_custody.check_attempt(attempt)?;
+        state.check_snapshot(&attempt.snapshot)
+    }
+
+    /// Publish tokens only after the qualification owner has completed its
+    /// probes, confirmed cleanup, and established live executable custody.
+    #[allow(dead_code)]
+    pub(super) fn register_native_attempt(
+        &self,
+        attempt: &NativeCustodyAttempt,
+        live_env: &StartupEnvironmentIdentity,
+        pair: &NativeCustodyPair,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(&attempt.snapshot, live_env)?;
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.native_custody.check_attempt(attempt)?;
+        state.check_snapshot(&attempt.snapshot)?;
+        state.native_custody = NativeCustodyFence::Registered(NativeCustodyRegistration {
+            snapshot: attempt.snapshot,
+            pair: pair.clone(),
+        });
+        Ok(())
+    }
+
+    /// The caller invokes this only after confirmed child/descriptor cleanup.
+    /// A failed or cancelled attempt with uncertain cleanup remains reserved.
+    #[allow(dead_code)]
+    pub(super) fn settle_native_failure(&self, attempt: &NativeCustodyAttempt) -> bool {
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        if state.native_custody.check_attempt(attempt).is_err() {
+            return false;
+        }
+        state.native_custody = NativeCustodyFence::Idle;
+        true
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn verify_native_registration(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        pair: &NativeCustodyPair,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(snapshot, live_env)?;
+        let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        state.check_snapshot(snapshot)?;
+        state.native_custody.check_registration(snapshot, pair)
+    }
+
+    /// Revoke an observed mismatch before disposing of the custody. Stale
+    /// observations cannot withdraw a replacement or bump its epoch.
+    #[allow(dead_code)]
+    pub(super) fn withdraw_native_registration(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        pair: &NativeCustodyPair,
+    ) -> bool {
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        if snapshot.owner_id != self.owner_id
+            || state
+                .native_custody
+                .check_registration(snapshot, pair)
+                .is_err()
+        {
+            return false;
+        }
+        state.native_custody = NativeCustodyFence::Draining(NativeCustodyRegistration {
+            snapshot: *snapshot,
+            pair: pair.clone(),
+        });
+        // A controlled change already invalidated previews at an old epoch.
+        if state.epoch == snapshot.epoch
+            && state.workspace_generation == snapshot.workspace_generation
+        {
+            state.bump_epoch();
+        }
+        true
+    }
+
+    /// Keep other attempts out until the withdrawn descriptor is disposed.
+    #[allow(dead_code)]
+    pub(super) fn settle_native_withdrawal(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        pair: &NativeCustodyPair,
+    ) -> bool {
+        let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(
+            &state.native_custody,
+            NativeCustodyFence::Draining(current) if current.matches(snapshot, pair)
+        ) {
+            return false;
+        }
+        state.native_custody = NativeCustodyFence::Idle;
+        true
+    }
+
+    /// Atomically verifies the snapshot and registers a preview under the
+    /// leaf fence. Stage 4A adds the registered native pair to this join.
     #[allow(dead_code)]
     pub(crate) fn publish_if_current(
         &self,
@@ -305,19 +577,32 @@ impl ConfigurationCaptureOwner {
         live_env: &StartupEnvironmentIdentity,
         preview_id: uuid::Uuid,
     ) -> Result<(), CaptureUnavailable> {
-        if snapshot.owner_id != self.owner_id {
-            return Err(CaptureUnavailable::OwnerReplaced);
-        }
-        if live_env != &self.startup_env {
-            return Err(CaptureUnavailable::EnvironmentReplaced);
-        }
+        self.publish_current(snapshot, live_env, preview_id, None)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn publish_native_if_current(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        preview_id: uuid::Uuid,
+        pair: &NativeCustodyPair,
+    ) -> Result<(), CaptureUnavailable> {
+        self.publish_current(snapshot, live_env, preview_id, Some(pair))
+    }
+
+    fn publish_current(
+        &self,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        preview_id: uuid::Uuid,
+        pair: Option<&NativeCustodyPair>,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(snapshot, live_env)?;
         let mut state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
-        state.check_available()?;
-        if state.epoch != snapshot.epoch {
-            return Err(CaptureUnavailable::EpochChanged);
-        }
-        if state.workspace_generation != snapshot.workspace_generation {
-            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        state.check_snapshot(snapshot)?;
+        if let Some(pair) = pair {
+            state.native_custody.check_registration(snapshot, pair)?;
         }
         if state.published_captures.contains_key(&preview_id)
             || state.published_captures.len() >= MAX_PUBLISHED_CAPTURES
@@ -328,9 +613,7 @@ impl ConfigurationCaptureOwner {
         Ok(())
     }
 
-    /// Verifies that `preview_id` remains atomically published at `snapshot`
-    /// under `fence` and that no controlled mutation, replacement, or explicit
-    /// unpublish has occurred.
+    /// Verify that a preview remains published at its original snapshot.
     #[allow(dead_code)]
     pub(crate) fn verify_published(
         &self,
@@ -338,19 +621,32 @@ impl ConfigurationCaptureOwner {
         snapshot: &CaptureFenceSnapshot,
         live_env: &StartupEnvironmentIdentity,
     ) -> Result<(), CaptureUnavailable> {
-        if snapshot.owner_id != self.owner_id {
-            return Err(CaptureUnavailable::OwnerReplaced);
-        }
-        if live_env != &self.startup_env {
-            return Err(CaptureUnavailable::EnvironmentReplaced);
-        }
+        self.verify_current(preview_id, snapshot, live_env, None)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn verify_native_published(
+        &self,
+        preview_id: uuid::Uuid,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        pair: &NativeCustodyPair,
+    ) -> Result<(), CaptureUnavailable> {
+        self.verify_current(preview_id, snapshot, live_env, Some(pair))
+    }
+
+    fn verify_current(
+        &self,
+        preview_id: uuid::Uuid,
+        snapshot: &CaptureFenceSnapshot,
+        live_env: &StartupEnvironmentIdentity,
+        pair: Option<&NativeCustodyPair>,
+    ) -> Result<(), CaptureUnavailable> {
+        self.check_identity(snapshot, live_env)?;
         let state = self.fence.lock().unwrap_or_else(|e| e.into_inner());
-        state.check_available()?;
-        if state.epoch != snapshot.epoch {
-            return Err(CaptureUnavailable::EpochChanged);
-        }
-        if state.workspace_generation != snapshot.workspace_generation {
-            return Err(CaptureUnavailable::WorkspaceGenerationChanged);
+        state.check_snapshot(snapshot)?;
+        if let Some(pair) = pair {
+            state.native_custody.check_registration(snapshot, pair)?;
         }
         match state.published_captures.get(&preview_id) {
             Some(recorded) if recorded == snapshot => Ok(()),
@@ -791,6 +1087,290 @@ mod tests {
         );
         token.commit_clean();
         assert!(owner.recover_qualified(complete_proof()).is_ok());
+    }
+
+    fn native_pair() -> NativeCustodyPair {
+        NativeCustodyPair {
+            evidence: super::super::codex_capture_producer::EvidenceOwnerToken::new(),
+            executable: super::super::codex_capture_producer::EvidenceOwnerToken::new(),
+        }
+    }
+
+    fn adopted_owner(env: &StartupEnvironmentIdentity) -> Arc<ConfigurationCaptureOwner> {
+        let owner = ConfigurationCaptureOwner::new_startup(env.clone(), false);
+        owner
+            .begin_mutation(MutationKind::WorkspaceOpenOrReplace)
+            .commit_workspace_adopted();
+        owner
+    }
+
+    #[test]
+    fn native_attempt_replacement_and_stale_results_preserve_new_registration() {
+        let env = test_env();
+        let owner = adopted_owner(&env);
+        let initial = owner.snapshot_if_available().unwrap();
+        let first = owner.reserve_native_attempt(&initial, &env).unwrap();
+        assert!(first.withdrawn.is_none());
+        let attempt = first.attempt;
+        assert_eq!(attempt.snapshot, initial);
+        assert_eq!(owner.verify_native_attempt(&attempt, &env), Ok(()));
+        assert_eq!(
+            owner.reserve_native_attempt(&initial, &env).unwrap_err(),
+            CaptureUnavailable::NativeAttemptBusy
+        );
+
+        let pair = native_pair();
+        owner
+            .register_native_attempt(&attempt, &env, &pair)
+            .unwrap();
+        let preview = uuid::Uuid::new_v4();
+        owner
+            .publish_native_if_current(&initial, &env, preview, &pair)
+            .unwrap();
+        assert_eq!(
+            owner.verify_native_published(preview, &initial, &env, &pair),
+            Ok(())
+        );
+
+        let replacement = owner.reserve_native_attempt(&initial, &env).unwrap();
+        let next = replacement.attempt;
+        let withdrawn = replacement.withdrawn.unwrap();
+        assert!(withdrawn.matches(&initial, &pair));
+        assert_eq!(next.snapshot.epoch, initial.epoch + 1);
+        assert_eq!(
+            owner.verify_native_attempt(&next, &env),
+            Err(CaptureUnavailable::NativeAttemptBusy)
+        );
+        assert_eq!(
+            owner.register_native_attempt(&next, &env, &native_pair()),
+            Err(CaptureUnavailable::NativeAttemptBusy)
+        );
+        assert!(!owner.settle_native_failure(&next));
+        assert!(!owner.confirm_native_replacement(&attempt, &withdrawn));
+        assert!(owner.confirm_native_replacement(&next, &withdrawn));
+        assert_eq!(owner.verify_native_attempt(&next, &env), Ok(()));
+        assert_eq!(owner.published_capture_count(), 0);
+        assert!(!owner.settle_native_failure(&attempt));
+        assert_eq!(
+            owner.register_native_attempt(&attempt, &env, &pair),
+            Err(CaptureUnavailable::NativeAttemptChanged)
+        );
+        assert_eq!(
+            owner.publish_native_if_current(&next.snapshot, &env, preview, &pair),
+            Err(CaptureUnavailable::NativeRegistrationChanged)
+        );
+
+        let next_pair = native_pair();
+        owner
+            .register_native_attempt(&next, &env, &next_pair)
+            .unwrap();
+        owner
+            .publish_native_if_current(&next.snapshot, &env, preview, &next_pair)
+            .unwrap();
+        assert!(!owner.withdraw_native_registration(&initial, &pair));
+        assert!(!owner.settle_native_failure(&attempt));
+        assert_eq!(
+            owner.verify_native_published(preview, &next.snapshot, &env, &next_pair),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn native_attempt_remains_busy_until_matching_confirmed_settlement() {
+        let env = test_env();
+        let owner = adopted_owner(&env);
+        let start = owner.snapshot_if_available().unwrap();
+        let attempt = owner.reserve_native_attempt(&start, &env).unwrap().attempt;
+        owner
+            .begin_mutation(MutationKind::WorkspaceOpenOrReplace)
+            .commit_workspace_adopted();
+        let current = owner.snapshot_if_available().unwrap();
+        assert_eq!(
+            owner.verify_native_attempt(&attempt, &env),
+            Err(CaptureUnavailable::EpochChanged)
+        );
+        assert_eq!(
+            owner.register_native_attempt(&attempt, &env, &native_pair()),
+            Err(CaptureUnavailable::EpochChanged)
+        );
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &env).unwrap_err(),
+            CaptureUnavailable::NativeAttemptBusy
+        );
+        assert!(owner.settle_native_failure(&attempt));
+        let next = owner
+            .reserve_native_attempt(&current, &env)
+            .unwrap()
+            .attempt;
+        assert!(!owner.settle_native_failure(&attempt));
+        assert!(owner.settle_native_failure(&next));
+    }
+
+    #[test]
+    fn native_registration_requires_both_live_tokens_and_withdrawal_invalidates_previews() {
+        let env = test_env();
+        let owner = adopted_owner(&env);
+        let snapshot = owner.snapshot_if_available().unwrap();
+        let preview = uuid::Uuid::new_v4();
+        let pair = native_pair();
+        assert_eq!(
+            owner.publish_native_if_current(&snapshot, &env, preview, &pair),
+            Err(CaptureUnavailable::NativeRegistrationChanged)
+        );
+        let attempt = owner
+            .reserve_native_attempt(&snapshot, &env)
+            .unwrap()
+            .attempt;
+        owner
+            .register_native_attempt(&attempt, &env, &pair)
+            .unwrap();
+        let mixed_pair = NativeCustodyPair {
+            evidence: pair.evidence.clone(),
+            executable: native_pair().executable,
+        };
+        assert_eq!(
+            owner.publish_native_if_current(&snapshot, &env, preview, &mixed_pair),
+            Err(CaptureUnavailable::NativeRegistrationChanged)
+        );
+        owner
+            .publish_native_if_current(&snapshot, &env, preview, &pair)
+            .unwrap();
+        assert_eq!(
+            owner.verify_native_published(preview, &snapshot, &env, &mixed_pair),
+            Err(CaptureUnavailable::NativeRegistrationChanged)
+        );
+        assert!(!owner.withdraw_native_registration(&snapshot, &mixed_pair));
+        assert!(owner.withdraw_native_registration(&snapshot, &pair));
+        assert!(!owner.withdraw_native_registration(&snapshot, &pair));
+        assert_eq!(owner.current_epoch(), snapshot.epoch + 1);
+        assert_eq!(owner.published_capture_count(), 0);
+        let current = owner.snapshot_if_available().unwrap();
+        assert_eq!(
+            owner.publish_native_if_current(&current, &env, preview, &pair),
+            Err(CaptureUnavailable::NativeRegistrationChanged)
+        );
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &env).unwrap_err(),
+            CaptureUnavailable::NativeAttemptBusy
+        );
+        assert!(!owner.settle_native_withdrawal(&snapshot, &mixed_pair));
+        assert!(owner.settle_native_withdrawal(&snapshot, &pair));
+        let next = owner
+            .reserve_native_attempt(&current, &env)
+            .unwrap()
+            .attempt;
+        assert!(!owner.settle_native_withdrawal(&snapshot, &pair));
+        assert!(owner.settle_native_failure(&next));
+    }
+
+    #[test]
+    fn native_registration_invalidated_by_controlled_mutation_can_drain() {
+        let env = test_env();
+        let owner = adopted_owner(&env);
+        let old = owner.snapshot_if_available().unwrap();
+        let attempt = owner.reserve_native_attempt(&old, &env).unwrap().attempt;
+        let pair = native_pair();
+        owner
+            .register_native_attempt(&attempt, &env, &pair)
+            .unwrap();
+        owner
+            .begin_mutation(MutationKind::HarnessStore)
+            .commit_clean();
+        let current = owner.snapshot_if_available().unwrap();
+        assert!(owner.withdraw_native_registration(&old, &pair));
+        assert_eq!(owner.current_epoch(), current.epoch);
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &env).unwrap_err(),
+            CaptureUnavailable::NativeAttemptBusy
+        );
+        assert!(owner.settle_native_withdrawal(&old, &pair));
+        let next = owner
+            .reserve_native_attempt(&current, &env)
+            .unwrap()
+            .attempt;
+        let next_pair = native_pair();
+        owner
+            .register_native_attempt(&next, &env, &next_pair)
+            .unwrap();
+        assert!(!owner.withdraw_native_registration(&old, &pair));
+        assert_eq!(
+            owner.verify_native_registration(&current, &env, &next_pair),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn native_replacement_epoch_exhaustion_keeps_unwithdrawn_registration() {
+        let env = test_env();
+        let owner = adopted_owner(&env);
+        owner.set_epoch_for_test(u64::MAX - 1);
+        let snapshot = owner.snapshot_if_available().unwrap();
+        let attempt = owner
+            .reserve_native_attempt(&snapshot, &env)
+            .unwrap()
+            .attempt;
+        let pair = native_pair();
+        owner
+            .register_native_attempt(&attempt, &env, &pair)
+            .unwrap();
+        let preview = uuid::Uuid::new_v4();
+        owner
+            .publish_native_if_current(&snapshot, &env, preview, &pair)
+            .unwrap();
+        assert_eq!(
+            owner.reserve_native_attempt(&snapshot, &env).unwrap_err(),
+            CaptureUnavailable::EpochExhausted
+        );
+        assert_eq!(
+            owner.verify_native_published(preview, &snapshot, &env, &pair),
+            Ok(())
+        );
+        assert!(owner.withdraw_native_registration(&snapshot, &pair));
+        assert!(owner.settle_native_withdrawal(&snapshot, &pair));
+        assert_eq!(owner.current_epoch(), u64::MAX);
+    }
+
+    #[test]
+    fn native_admission_requires_current_owner_environment_workspace_and_epoch() {
+        let env = test_env();
+        let owner = ConfigurationCaptureOwner::new_startup(env.clone(), false);
+        let start = owner.snapshot_if_available().unwrap();
+        assert_eq!(
+            owner.reserve_native_attempt(&start, &env).unwrap_err(),
+            CaptureUnavailable::WorkspaceGenerationChanged
+        );
+
+        let owner = adopted_owner(&env);
+        let current = owner.snapshot_if_available().unwrap();
+        let foreign = adopted_owner(&env).snapshot_if_available().unwrap();
+        assert_eq!(
+            owner.reserve_native_attempt(&foreign, &env).unwrap_err(),
+            CaptureUnavailable::OwnerReplaced
+        );
+        let drift = StartupEnvironmentIdentity {
+            build_identity: [0xA5; 32],
+            ..env.clone()
+        };
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &drift).unwrap_err(),
+            CaptureUnavailable::EnvironmentReplaced
+        );
+        let writer = owner.begin_mutation(MutationKind::HarnessStore);
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &env).unwrap_err(),
+            CaptureUnavailable::WriterInFlight
+        );
+        writer.commit_clean();
+        assert_eq!(
+            owner.reserve_native_attempt(&current, &env).unwrap_err(),
+            CaptureUnavailable::EpochChanged
+        );
+        owner.set_epoch_for_test(u64::MAX);
+        let exhausted = owner.snapshot_if_available().unwrap();
+        assert_eq!(
+            owner.reserve_native_attempt(&exhausted, &env).unwrap_err(),
+            CaptureUnavailable::EpochExhausted
+        );
     }
 
     #[test]

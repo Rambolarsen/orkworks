@@ -35,7 +35,8 @@ use super::codex_capture_leaves::{
     MAX_MODEL_ID_BYTES, RESOLVER_POLICY_STOCK_V1, USER_DOCUMENT_STATE_ABSENT,
 };
 use super::configuration_capture_owner::{
-    CaptureFenceSnapshot, CaptureUnavailable, ConfigurationCaptureOwner, StartupEnvironmentIdentity,
+    CaptureFenceSnapshot, CaptureUnavailable, ConfigurationCaptureOwner, NativeCustodyPair,
+    StartupEnvironmentIdentity,
 };
 use crate::harness::definition::{BuiltinDocument, HarnessUserDocument, EMBEDDED_BUILTINS};
 use crate::harness::integrations::codex_fragment::expected_standard_posix_codex_fingerprint;
@@ -735,6 +736,10 @@ impl<H: Send> PublishedCodexCapture<H> {
         {
             return panic_guard.finalize_invalid(StatusInvalidationReason::EvidenceOwnerChanged);
         }
+        let native_pair = NativeCustodyPair {
+            evidence: native_evidence_owner.clone(),
+            executable: executable_custody_owner.clone(),
+        };
         if live_env.codex_home_override.is_some()
             || live_env.env_home.as_deref() != live_env.startup_env.home_dir.as_deref()
         {
@@ -754,7 +759,12 @@ impl<H: Send> PublishedCodexCapture<H> {
         }
         if state
             .capture_owner
-            .verify_published(self.preview_id, &self.snapshot, &live_env.startup_env)
+            .verify_native_published(
+                self.preview_id,
+                &self.snapshot,
+                &live_env.startup_env,
+                &native_pair,
+            )
             .is_err()
         {
             return panic_guard.finalize_invalid(StatusInvalidationReason::OwnerChanged);
@@ -831,7 +841,12 @@ impl<H: Send> PublishedCodexCapture<H> {
         }
         if state
             .capture_owner
-            .verify_published(self.preview_id, &self.snapshot, &live_env.startup_env)
+            .verify_native_published(
+                self.preview_id,
+                &self.snapshot,
+                &live_env.startup_env,
+                &native_pair,
+            )
             .is_err()
         {
             return panic_guard.finalize_invalid(StatusInvalidationReason::OwnerChanged);
@@ -1074,6 +1089,19 @@ fn capture_codex_configuration_inner<O: CaptureObserver>(
         || native_ev.capability_evidence_revision == 0
         || validate_opaque_id(&native_ev.capability_evidence_id).is_err()
         || validate_absolute_path(&native_ev.canonical_executable, request.platform).is_err()
+    {
+        return Err(CaptureError::Unavailable(
+            UnavailableReason::NativeIsolationEvidenceMismatch,
+        ));
+    }
+    let native_pair = NativeCustodyPair {
+        evidence: native_ev.evidence_owner.clone(),
+        executable: native_ev.executable_custody.clone(),
+    };
+    if state
+        .capture_owner
+        .verify_native_registration(&snapshot, &request.live_env.startup_env, &native_pair)
+        .is_err()
     {
         return Err(CaptureError::Unavailable(
             UnavailableReason::NativeIsolationEvidenceMismatch,
@@ -1412,11 +1440,12 @@ fn capture_codex_configuration_inner<O: CaptureObserver>(
     }
 
     let preview_id = uuid::Uuid::new_v4();
-    if let Err(err) =
-        state
-            .capture_owner
-            .publish_if_current(&snapshot, &request.live_env.startup_env, preview_id)
-    {
+    if let Err(err) = state.capture_owner.publish_native_if_current(
+        &snapshot,
+        &request.live_env.startup_env,
+        preview_id,
+        &native_pair,
+    ) {
         return Err(match err {
             CaptureUnavailable::EpochChanged
             | CaptureUnavailable::WorkspaceGenerationChanged

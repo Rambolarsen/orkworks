@@ -439,7 +439,25 @@ impl Stage3Fixture {
     }
 
     fn native_evidence(&self, model_id: &str) -> PrequalifiedNativeIsolationEvidence {
-        let snap = self.state.capture_owner.snapshot_if_available().unwrap();
+        let owner = &self.state.capture_owner;
+        let env = &self.live_env.startup_env;
+        let mut snap = owner.snapshot_if_available().unwrap();
+        let pair = NativeCustodyPair {
+            evidence: self.native_owner.clone(),
+            executable: self.executable_owner.clone(),
+        };
+        // Stage 3 policy fixtures supply synthetic token registration. The
+        // native qualification fixture must replace this with real custody.
+        if owner.verify_native_registration(&snap, env, &pair).is_err() {
+            let reservation = owner.reserve_native_attempt(&snap, env).unwrap();
+            if let Some(withdrawn) = reservation.withdrawn {
+                assert!(owner.confirm_native_replacement(&reservation.attempt, &withdrawn));
+            }
+            owner
+                .register_native_attempt(&reservation.attempt, env, &pair)
+                .unwrap();
+            snap = reservation.attempt.snapshot;
+        }
         let (base, final_cmd) = self.stock_commands(model_id);
         PrequalifiedNativeIsolationEvidence {
             evidence_owner: self.native_owner.clone(),
@@ -858,6 +876,21 @@ fn pre_capture_denials_cover_metadata_hooks_env_catalog_owner_and_evidence_gates
         )
         .unwrap_err(),
         CaptureError::Unavailable(UnavailableReason::MissingSessionStartContextEvidence)
+    );
+
+    let mut unregistered = valid_native.clone();
+    unregistered.executable_custody = EvidenceOwnerToken::new();
+    assert_eq!(
+        capture_codex_configuration(
+            &fx.state,
+            &CodexCaptureRequest {
+                native_isolation: Some(&unregistered),
+                ..base_req
+            },
+            &observer,
+        )
+        .unwrap_err(),
+        CaptureError::Unavailable(UnavailableReason::NativeIsolationEvidenceMismatch)
     );
 
     let mut not_adv = valid_native.clone();
