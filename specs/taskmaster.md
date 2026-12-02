@@ -1313,6 +1313,18 @@ does not apply cleanup. Preserve explicit Fix with AI and cleanup approval,
 report provenance, workspace isolation, keyboard focus and responsive fixed-shell
 navigation. The presentation adds no model calls, session starts or authority.
 
+For scanning a large inbox, each supported recommendation has a compact
+summary with title, impact, confidence, current status and reported benefit
+where applicable. Warnings, unsupported intent, packet readiness and pending
+or failed actions remain visible without expanding. Expand one card explicitly
+to read its existing detail, evidence and action controls; neither expansion
+nor a saved source link approves work. Keep expansion scoped to the current
+workspace generation in memory across list refresh and shell navigation, and
+expand the exact card for an explicit recommendation link. Preserve keyboard
+focus through same-list refresh and never restore presentation across a
+workspace transition. Ordinary shell navigation retains its existing focus
+contract.
+
 ### Assessment contract
 
 Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md); runtime delivery remains tracked in #769.

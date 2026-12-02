@@ -159,7 +159,6 @@ export interface ShellComposerProps {
 export interface ShellRecommendationsProps {
   canFixWithAi: boolean;
   taskmasterReady: boolean;
-  focusedId: string | null;
   onOpen: (id: string) => void;
   onFixWithAi: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup: (recommendation: WorkflowRecommendation) => void;
@@ -278,6 +277,19 @@ export default function ApplicationShell(props: Props) {
   const [actionFocusRequest, setActionFocusRequest] = useState<{ scope: string; sequence: number }>({ scope: "", sequence: 0 });
   const [actionInspection, setActionInspection] = useState<{ scope: string; row: ActionRow | null }>({ scope: "", row: null });
   const actionsScope = `${workspace.info?.workspaceIdentity || workspace.info?.path || ""}:${workspaceGeneration}`;
+  const [recommendationExpansion, setRecommendationExpansion] = useState<{ scope: string; id: string | null; linkedId: string | null; focusPending: boolean }>({ scope: "", id: null, linkedId: null, focusPending: false });
+  const expandedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.id : null;
+  const linkedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.linkedId : null;
+  const toggleRecommendation = (id: string) => setRecommendationExpansion(previous => ({
+    scope: actionsScope,
+    id: previous.scope === actionsScope && previous.id === id ? null : id,
+    linkedId: previous.scope === actionsScope ? previous.linkedId : null,
+    focusPending: false,
+  }));
+  const openRecommendation = (id: string) => {
+    setRecommendationExpansion({ scope: actionsScope, id, linkedId: id, focusPending: true });
+    recommendations.onOpen(id);
+  };
   const sourcesReady = !!workspace.info && !isSwitchingWorkspace && backendStatus === "connected";
   const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.path ?? "");
   const actionsModel = useMemo(() => buildActionsOverview(
@@ -287,6 +299,14 @@ export default function ApplicationShell(props: Props) {
     recommendationSource.status,
   ), [sourcesReady, sessions.items, sessions.sourceStatus, recommendationSource.items, recommendationSource.status]);
   const recommendationsPage = inspector === "recommendations";
+  useEffect(() => {
+    if (!recommendationsPage) setRecommendationExpansion(previous => previous.focusPending
+      ? { ...previous, focusPending: false } : previous);
+  }, [recommendationsPage]);
+  const handleRecommendationFocus = (id: string) => setRecommendationExpansion(previous =>
+    previous.scope === actionsScope && previous.id === id && previous.focusPending
+      ? { ...previous, focusPending: false } : previous);
+
   const skillsPage = inspector === "skills";
   const changesPage = inspector === "changes";
   const centralUtility = recommendationsPage || skillsPage || changesPage;
@@ -722,7 +742,7 @@ export default function ApplicationShell(props: Props) {
       actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
       onSessionAction={sessions.onAction}
       onRemoveManagedWorktree={sessions.onRemoveManagedWorktree}
-      onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={recommendations.onOpen}
+      onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={openRecommendation}
       showDebugMetadata={preferences.debugSettings.showSessionIds} />;
     if (inspector === "actions") return <ActionsOverview key={actionsScope} model={actionsModel} focusRequest={actionFocusRequest.scope === actionsScope ? actionFocusRequest.sequence : 0}
       inspected={actionInspection.scope === actionsScope ? actionInspection.row : null}
@@ -734,14 +754,17 @@ export default function ApplicationShell(props: Props) {
         navigation.onInspect(null);
         setSessionsPage(false);
         requestFocus("terminal");
-      }} onOpenRecommendation={recommendations.onOpen} />;
+      }} onOpenRecommendation={openRecommendation} />;
     return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
       workspacePath={workspace.info?.path ?? null}
       recommendationSource={recommendationSource}
       taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
       onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
       onOpenSettings={() => preferences.onOpenSettings("recommendations")}
-      focusedRecommendationId={recommendations.focusedId} />;
+      focusedRecommendationId={linkedRecommendationId} expandedRecommendationId={expandedRecommendationId}
+      onToggleRecommendation={toggleRecommendation}
+      focusRecommendationId={recommendationExpansion.focusPending ? expandedRecommendationId : null}
+      onRecommendationFocusHandled={handleRecommendationFocus} />;
   };
   const utilityHeader = (temporary: boolean) => <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
     <h2 data-shell-page-heading tabIndex={-1}>{inspector === "document" && preview.state.target

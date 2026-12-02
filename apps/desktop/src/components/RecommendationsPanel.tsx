@@ -4,7 +4,7 @@ import ReadinessRecommendation from "./ReadinessRecommendation";
 import type { ReadinessSnapshot } from "../readiness";
 import ReadinessPanel from "./ReadinessPanel";
 import { useActionsRecommendations, type ActionsRecommendationSnapshot } from "../useActionsRecommendations";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ApiError,
   dismissTaskmasterRecommendation,
@@ -54,6 +54,10 @@ interface RecommendationsPanelProps {
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void | PromiseLike<unknown>;
   focusedRecommendationId?: string | null;
+  expandedRecommendationId: string | null;
+  onToggleRecommendation: (id: string) => void;
+  focusRecommendationId: string | null;
+  onRecommendationFocusHandled: (id: string) => void;
   onOpenSettings?: () => void;
 }
 
@@ -121,7 +125,7 @@ function RecommendationCard({
   dismissing,
   cleanupRunning,
   error,
-  focused,
+  focused, expanded, onToggle, focusRequested, onFocusHandled,
 }: {
   recommendation: WorkflowRecommendation;
   readinessSnapshots: ReadinessSnapshot[];
@@ -135,13 +139,34 @@ function RecommendationCard({
   cleanupRunning: boolean;
   error?: string;
   focused?: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  focusRequested: boolean;
+  onFocusHandled: () => void;
 }) {
+  const detailId = useId();
+  const disclosure = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!focusRequested) return;
+    const active = document.activeElement;
+    // Do not steal focus if the user moved to another control while the
+    // requested record was being loaded.
+    if (disclosure.current && (active === document.body || active?.matches("[data-shell-page-heading]"))) {
+      disclosure.current.focus({ preventScroll: true });
+      disclosure.current.scrollIntoView({ block: "nearest" });
+    }
+    onFocusHandled();
+  }, [focusRequested, onFocusHandled]);
   if (!adviceIsSupported(recommendation)) return <article className="recommendation-card"><p role="alert">This recommendation requires an updated advice protocol.</p></article>;
   const improvement = recommendation.workflowImprovement;
   const intent = readImprovementIntent(recommendation.assessment);
   const unsupportedIntent = intent === null || ([2,3].includes(readImprovementReference(recommendation.assessment)?.version ?? 0) && Boolean(recommendation.completionPacket));
   const origin = recommendationOrigin(recommendation.dedupeKey);
   const isCleanup = recommendation.type === "cleanup";
+  const confidence = ["low", "medium", "high"].includes(recommendation.confidence)
+    ? `${formatImpact(recommendation.confidence)} confidence` : "Unknown confidence";
+  const benefit = typeof improvement.expectedBenefit === "string" ? improvement.expectedBenefit.trim() : "";
+  const sensitive = recommendation.proposedChange?.targets.some(target => target.sensitive);
   return (
     <article className={`recommendation-card${focused ? " recommendation-card--focused" : ""}`}>
       {isUnverifiedAdvice(recommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
@@ -159,57 +184,72 @@ function RecommendationCard({
           {formatImpact(recommendation.priority)} impact
         </span>
       </header>
-      <ReadinessRecommendation recommendation={recommendation} snapshots={readinessSnapshots} onOpen={onOpenReadiness} />
+
       <div className="recommendation-status-row">
         <span className={`recommendation-status recommendation-status--${recommendation.status}`}>
           {recommendation.status}
         </span>
+        <span>{confidence}</span>
         <span className="recommendation-updated">Updated {recommendation.updatedAt}</span>
       </div>
-      {intent === "investigation" ? (
-        <>
-          <p className="recommendation-proposal">Investigation only. Use Investigate with AI to report findings; do not implement changes.</p>
-          <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} />
-        </>
-      ) : <>
-      <p className="recommendation-proposal">{improvement.proposedImprovement}</p>
-      <p className="recommendation-reason">{recommendation.reason.join(" ")}</p>
-      {isCleanup
-        ? <CleanupAuditBlock recommendation={recommendation} />
-        : <WorkflowEvidenceBlocks
-            recommendation={recommendation}
-            improvement={improvement}
-            onSelectSession={onSelectSession}
-           />}
-      </>}
+      {intent === "investigation" && <p className="recommendation-card-warning">Investigation only. Use Investigate with AI to report findings; do not implement changes.</p>}
+      {(benefit || !isCleanup) && <p className={`recommendation-benefit${expanded ? " recommendation-benefit--expanded" : ""}`}>Expected benefit: {benefit || "Not reported"}</p>}
+      {sensitive && <p className="recommendation-card-warning">Sensitive proposed changes · review before approval.</p>}
+      {recommendation.completionPacket && <p className="recommendation-card-warning">
+        Completion packet: {formatPacketReadiness(recommendation.completionPacket.readiness)}
+      </p>}
+      {!isCleanup && unsupportedIntent && <p className="recommendation-card-warning" role="alert">Unsupported improvement intent. This recommendation cannot be approved.</p>}
       {error && <p className="recommendation-error" role="alert">{error}</p>}
-      {recommendation.status === "proposed" && (
-        <div className="recommendation-actions">
-          {isCleanup ? (
-            <button
-              className="recommendation-fix"
-              type="button"
-              disabled={dismissing || cleanupRunning}
-              onClick={() => onRunCleanup?.(recommendation)}
-            >
-              {cleanupRunning ? "Running…" : "Run cleanup"}
-            </button>
-          ) : (
-            <button
-              className="recommendation-fix"
-              type="button"
-              disabled={dismissing || !canFixWithAi || unsupportedIntent}
-              title={unsupportedIntent ? "This recommendation uses an unsupported improvement intent" : canFixWithAi ? undefined : "Open a session to send this fix to"}
-              onClick={() => onFixWithAi?.(recommendation)}
-            >
-              {unsupportedIntent ? "Unsupported recommendation" : improvementHandoffLabel(intent ?? undefined)}
-            </button>
+      {(dismissing || cleanupRunning) && <p role="status">{dismissing ? "Dismissing…" : "Running cleanup…"}</p>}
+      <button ref={disclosure} className="recommendation-expand" type="button" aria-expanded={expanded} aria-controls={detailId}
+        aria-label={`${expanded ? "Hide" : "Show"} details for ${recommendation.title}`} onClick={onToggle}>
+        {expanded ? "Hide details" : "Show details"}
+      </button>
+      <div id={detailId} hidden={!expanded}>
+        {expanded && <>
+          <ReadinessRecommendation recommendation={recommendation} snapshots={readinessSnapshots} onOpen={onOpenReadiness} />
+          {intent === "investigation" ? (
+            <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} />
+          ) : <>
+            <p className="recommendation-proposal">{improvement.proposedImprovement}</p>
+            <p className="recommendation-reason">{recommendation.reason.join(" ")}</p>
+            {isCleanup
+              ? <CleanupAuditBlock recommendation={recommendation} />
+              : <WorkflowEvidenceBlocks
+                  recommendation={recommendation}
+                  improvement={improvement}
+                  onSelectSession={onSelectSession}
+                />}
+          </>}
+          {recommendation.status === "proposed" && (
+            <div className="recommendation-actions">
+              {isCleanup ? (
+                <button
+                  className="recommendation-fix"
+                  type="button"
+                  disabled={dismissing || cleanupRunning}
+                  onClick={() => onRunCleanup?.(recommendation)}
+                >
+                  {cleanupRunning ? "Running…" : "Run cleanup"}
+                </button>
+              ) : (
+                <button
+                  className="recommendation-fix"
+                  type="button"
+                  disabled={dismissing || !canFixWithAi || unsupportedIntent}
+                  title={unsupportedIntent ? "This recommendation uses an unsupported improvement intent" : canFixWithAi ? undefined : "Open a session to send this fix to"}
+                  onClick={() => onFixWithAi?.(recommendation)}
+                >
+                  {unsupportedIntent ? "Unsupported recommendation" : improvementHandoffLabel(intent ?? undefined)}
+                </button>
+              )}
+              <button className="recommendation-dismiss" type="button" disabled={dismissing || cleanupRunning} onClick={() => onDismiss(recommendation.id)}>
+                {dismissing ? "Dismissing…" : "Dismiss"}
+              </button>
+            </div>
           )}
-          <button className="recommendation-dismiss" type="button" disabled={dismissing || cleanupRunning} onClick={() => onDismiss(recommendation.id)}>
-            {dismissing ? "Dismissing…" : "Dismiss"}
-          </button>
-        </div>
-      )}
+        </>}
+      </div>
     </article>
   );
 }
@@ -234,9 +274,7 @@ function WorkflowEvidenceBlocks({
       )}
       {recommendation.proposedChange && <ProposedChangeBlock change={recommendation.proposedChange} />}
       <dl className="recommendation-facts">
-        <div><dt>Confidence</dt><dd>{formatImpact(recommendation.confidence)}</dd></div>
         <div><dt>{recommendation.rollupMemberIds.length > 0 ? "Combined evidence" : "Evidence origin"}</dt><dd>{recommendation.evidence.length ? formatRecurrence(recommendation) : "Repository discovery"}</dd></div>
-        <div><dt>Expected benefit</dt><dd>{improvement.expectedBenefit}</dd></div>
       </dl>
       {recommendation.completionPacket && (
         <section className="completion-packet" aria-label="Completion packet">
@@ -267,7 +305,7 @@ function WorkflowEvidenceBlocks({
   );
 }
 
-function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePath, taskmasterReady, canFixWithAi, onSelectSession, onFixWithAi, onRunCleanup, focusedRecommendationId, onOpenSettings }: RecommendationsPanelProps) {
+function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePath, taskmasterReady, canFixWithAi, onSelectSession, onFixWithAi, onRunCleanup, focusedRecommendationId, expandedRecommendationId, onToggleRecommendation, focusRecommendationId, onRecommendationFocusHandled, onOpenSettings }: RecommendationsPanelProps) {
   const ownSource = useActionsRecommendations(workspacePath ?? "", !recommendationSource && hasWorkspace && taskmasterReady, workspacePath ?? "");
   const source = recommendationSource ?? ownSource;
   const refreshList = source.refresh;
@@ -787,6 +825,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
           cleanupRunning={cleanupRunning === recommendation.id}
           error={dismissErrors[recommendation.id] || cleanupErrors[recommendation.id] || undefined}
           focused={recommendation.id === focusedRecommendationId}
+          expanded={recommendation.id === expandedRecommendationId}
+          onToggle={() => onToggleRecommendation(recommendation.id)}
+          focusRequested={recommendation.id === focusRecommendationId}
+          onFocusHandled={() => onRecommendationFocusHandled(recommendation.id)}
         />
       ))}
     </section>
