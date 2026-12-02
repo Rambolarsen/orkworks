@@ -6655,7 +6655,7 @@ pub(crate) fn try_install_claimed_resume_handle(
     {
         return Err(());
     }
-    let mut sessions = state.sessions.lock().unwrap();
+    let sessions = state.sessions.lock().unwrap();
     let current_generation = sessions
         .get(id)
         .map(|handle| handle.runtime.run_generation());
