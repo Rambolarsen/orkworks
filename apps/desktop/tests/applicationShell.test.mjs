@@ -201,6 +201,21 @@ if (process.versions.electron) {
             nodeId: root.nodeId, selector: '.retention-row:last-child input.ui-input',
           });
           assert.ok(nodeId, 'retention field uses the shared Input');
+          const { nodeIds } = await debuggerClient.sendCommand('DOM.querySelectorAll', {
+            nodeId: root.nodeId, selector: '.retention-row input.ui-input[type="number"]',
+          });
+          const retentionFields = [];
+          for (const fieldId of nodeIds) {
+            const { nodes } = await debuggerClient.sendCommand('Accessibility.getPartialAXTree', {
+              nodeId: fieldId, fetchRelatives: false,
+            });
+            const field = nodes.find(node => !node.ignored && node.role.value === 'spinbutton');
+            retentionFields.push([field?.name?.value, field?.description?.value]);
+          }
+          assert.deepEqual(retentionFields, [
+            ['Auto-archive inactive sessions after (days)', '0 = off (default: 7)'],
+            ['Delete archived sessions after (days)', '0 = off (default: 30)'],
+          ], 'retention number inputs expose their visible labels and hints');
           await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus'] });
           const inputFocus = await evaluate(`(() => {
             const root = document.documentElement;
