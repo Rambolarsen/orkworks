@@ -18,16 +18,35 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
-    Storage::{
-        FileSystem::{
-            FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-            FILE_SHARE_READ,
-        },
-        Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily},
+    Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
     },
-    System::{SystemInformation::GetSystemDirectoryW, Threading::QueryFullProcessImageNameW},
+    System::Threading::QueryFullProcessImageNameW,
 };
+
+// These three test-only Kernel32 calls use the exact appmodel.h / system-directory
+// ABI (also checked against windows-sys 0.61.2). Do not enable extra production
+// dependency features: Cargo.toml is part of an existing frozen evidence corpus.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "GetPackagesByPackageFamily"]
+    fn get_packages_by_package_family(
+        family: *const u16,
+        count: *mut u32,
+        names: *mut *mut u16,
+        buffer_length: *mut u32,
+        buffer: *mut u16,
+    ) -> u32;
+    #[link_name = "GetPackagePathByFullName"]
+    fn get_package_path_by_full_name(
+        name: *const u16,
+        path_length: *mut u32,
+        path: *mut u16,
+    ) -> u32;
+    #[link_name = "GetSystemDirectoryW"]
+    fn get_system_directory(path: *mut u16, capacity: u32) -> u32;
+}
 
 const MAX_PATH_UNITS: usize = 32_768;
 const FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
@@ -170,7 +189,7 @@ impl Pin {
 fn system_cmd() -> io::Result<PathBuf> {
     let mut path = vec![0u16; MAX_PATH_UNITS];
     // SAFETY: writable buffer with declared capacity; no environment-selected executable.
-    let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+    let len = unsafe { get_system_directory(path.as_mut_ptr(), path.len() as u32) } as usize;
     if len == 0 || len >= path.len() {
         return Err(invalid("system directory unavailable"));
     }
@@ -340,7 +359,7 @@ fn current_registered_package(family: &str) -> io::Result<(OsString, PathBuf)> {
     let (mut count, mut units) = (0u32, 0u32);
     // SAFETY: NUL-terminated family and valid output pointers; null buffers query sizes.
     let code = unsafe {
-        GetPackagesByPackageFamily(
+        get_packages_by_package_family(
             family.as_ptr(),
             &mut count,
             null_mut(),
@@ -359,7 +378,7 @@ fn current_registered_package(family: &str) -> io::Result<(OsString, PathBuf)> {
     let mut names = [null_mut()];
     // SAFETY: buffers match the queried sizes; changes are rejected, not retried.
     let code = unsafe {
-        GetPackagesByPackageFamily(
+        get_packages_by_package_family(
             family.as_ptr(),
             &mut count,
             names.as_mut_ptr(),
@@ -377,13 +396,14 @@ fn current_registered_package(family: &str) -> io::Result<(OsString, PathBuf)> {
     let name = exact_terminated_string(&buf, units)?;
     let mut path_len = 0u32;
     // SAFETY: the package name is NUL-terminated in the retained buffer.
-    let code = unsafe { GetPackagePathByFullName(buf.as_ptr(), &mut path_len, null_mut()) };
+    let code = unsafe { get_package_path_by_full_name(buf.as_ptr(), &mut path_len, null_mut()) };
     if code != ERROR_INSUFFICIENT_BUFFER || path_len == 0 || path_len as usize > MAX_PATH_UNITS {
         return Err(invalid("registered package path unavailable"));
     }
     let mut path = vec![0u16; path_len as usize];
     // SAFETY: valid name and allocated path buffer of the declared length.
-    let code = unsafe { GetPackagePathByFullName(buf.as_ptr(), &mut path_len, path.as_mut_ptr()) };
+    let code =
+        unsafe { get_package_path_by_full_name(buf.as_ptr(), &mut path_len, path.as_mut_ptr()) };
     if code != ERROR_SUCCESS || path_len as usize > path.len() {
         return Err(invalid("package path lookup failed"));
     }
