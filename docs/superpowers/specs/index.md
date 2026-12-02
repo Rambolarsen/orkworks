@@ -425,3 +425,5 @@ Dated design records; these do not establish current product behavior.
 - [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Accepted narrow Windows x64 identity, alias, lock and durability profile for #2376; native qualification remains required.
 
 - [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
+
+- [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Proposed workspace-scoped memory-only recovery after an interrupted Start; owner acceptance required.
