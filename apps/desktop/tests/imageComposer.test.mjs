@@ -253,12 +253,33 @@ if (process.versions.electron) {
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');
       await evaluate('fixture.submitted.pop();localStorage.removeItem("orkworks-new-session-model-custom");fixture.choose("#nsd-model","codex-fast")');
       // Drop, paste (including mixed text), and picker all use real browser File/Blob decoding.
+      const drag = (type, selector, file = true) => evaluate(`(() => {
+        const data = new DataTransfer();
+        if (${file}) data.items.add(fixture.file("drag.png"));
+        else data.setData("text/plain", "dragged text");
+        document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new DragEvent(${JSON.stringify(type)}, {
+          bubbles: true, cancelable: true, dataTransfer: data,
+        }));
+      })()`);
+      const dropActive = 'document.querySelector(".new-session-composer").hasAttribute("data-image-drop-active")';
+      await drag("dragenter", ".new-session-composer", false);
+      assert.equal(await evaluate(dropActive), false);
+      await drag("dragenter", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), true);
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-body")).outlineStyle'), "solid");
+      await drag("dragenter", "#nsd-prompt");
+      await drag("dragleave", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), true, "moving into a child keeps the drop highlight");
+      await drag("dragleave", "#nsd-prompt");
+      assert.equal(await evaluate(dropActive), false);
+      await drag("dragenter", ".new-session-composer");
       const attachmentUsage = 'document.querySelector("#nsd-attachment-usage")';
       assert.equal(await evaluate(attachmentUsage + '?.textContent'), "Up to 8 images · 20 MiB total");
       assert.equal(await evaluate(attachmentUsage + '.getAttribute("role")'), "status");
       const imageBytes = await evaluate('atob(fixture.png).length');
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      assert.equal(await evaluate(dropActive), false, "drop clears the highlight");
       assert.equal(await evaluate(attachmentUsage + '.textContent'), `1 of 8 images · ${imageBytes} B / 20 MiB`);
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===1 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
       await evaluate('fixture.picker([fixture.file("focus-one.png"),fixture.file("focus-two.png")])');
@@ -352,6 +373,9 @@ if (process.versions.electron) {
       await wait('!!document.querySelector(".new-session-composer")');
       await evaluate('fixture.delayedDrop()');
       await wait('document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      await drag("dragenter", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), false, "busy ingestion does not advertise a drop target");
+      await drag("dragleave", ".new-session-composer");
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
       assert.equal(await pressEnter('#nsd-prompt'),true,'Preparing images leaves native Enter enabled');
       assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);

@@ -73,8 +73,8 @@ startup capability check on either platform. Antigravity image attachments
 require the standard launch arguments, which allow an optional model selection.
 On Windows, shorten the prompt or remove attachments if Antigravity image
 delivery exceeds the operating system's command-line limit.
-Paste a screenshot, drop image files
-into the composer, or choose **Attach images**. Review the thumbnails and use
+Paste a screenshot, drop image files onto the highlighted composer, or choose
+**Attach images**. Review the thumbnails and use
 **Remove** before starting. PNG, JPEG, and WebP are supported, up to eight images,
 5 MiB each and 20 MiB total. The composer shows the attached count and total
 size. An image-only start asks the agent to describe them.

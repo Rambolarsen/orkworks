@@ -3415,6 +3415,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer .new-session-header h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 500; line-height: 1.25; letter-spacing: -0.025em; }
 .new-session-composer .new-session-body { padding: 0; gap: 0; background: var(--surface-2); border: 1px solid var(--border-default); border-radius: 16px; }
 .new-session-composer .new-session-body:focus-within { border-color: var(--accent-focus); }
+.new-session-composer[data-image-drop-active] .new-session-body {
+  border-color: var(--accent-focus);
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
+}
 .new-session-composer .new-session-row { min-width: 0; flex-direction: column; align-items: stretch; }
 .new-session-composer .new-session-textarea {
   min-width: 0; width: 100%; min-height: 180px; box-sizing: border-box; padding: 20px;
