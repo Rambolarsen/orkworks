@@ -9334,6 +9334,79 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .expect("applied live resize should persist asynchronously");
     }
 
+    #[cfg(windows)]
+    fn windows_startup_fixture(cwd: &std::path::Path, test: &str) -> harness::CommandSpec {
+        harness::CommandSpec {
+            program: std::env::current_exe()
+                .expect("locate runtime test executable")
+                .to_str()
+                .expect("runtime test executable path")
+                .to_owned(),
+            args: vec![
+                "--ignored".into(),
+                "--exact".into(),
+                format!("runtime::session_runtime::tests::{test}"),
+            ],
+            cwd: cwd.display().to_string(),
+        }
+    }
+
+    #[cfg(windows)]
+    const STARTUP_FIXTURE_RELEASE: &str = "startup-fixture-release";
+
+    #[cfg(windows)]
+    fn wait_for_startup_fixture_release() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !std::path::Path::new(STARTUP_FIXTURE_RELEASE).exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup fixture parent did not release child"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native runtime startup test"]
+    fn windows_startup_size_fixture_child() {
+        // The locked dependency graph already enables Win32_System_Console.
+        // Keep the qualification-pinned Cargo manifest unchanged.
+        use windows_sys::Win32::System::Console::{
+            GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
+        };
+
+        let mut screen = CONSOLE_SCREEN_BUFFER_INFO::default();
+        // SAFETY: Read the fixture's inherited console handle into a valid
+        // writable structure. Neither call changes or takes ownership of it.
+        assert_ne!(
+            unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut screen) },
+            0,
+            "read initial console size"
+        );
+        let rows = screen.srWindow.Bottom - screen.srWindow.Top + 1;
+        let cols = screen.srWindow.Right - screen.srWindow.Left + 1;
+        std::fs::write("pty-size.tmp", format!("{rows} {cols}")).unwrap();
+        std::fs::rename("pty-size.tmp", "pty-size.txt").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native runtime startup test"]
+    fn windows_startup_cwd_fixture_child() {
+        wait_for_startup_fixture_release();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native runtime startup test"]
+    fn windows_startup_report_token_fixture_child() {
+        let token = std::env::var("ORKWORKS_REPORT_TOKEN").expect("fixture report token");
+        std::fs::write("report-token.tmp", token).unwrap();
+        std::fs::rename("report-token.tmp", "report-token.txt").unwrap();
+        wait_for_startup_fixture_release();
+    }
+
     #[tokio::test]
     async fn early_resize_after_start_sets_initial_pty_size_before_spawn() {
         let dir = tempfile::tempdir().unwrap();
@@ -9346,6 +9419,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         let control_tx = runtime.control_tx.clone();
 
+        #[cfg(windows)]
+        let command = windows_startup_fixture(dir.path(), "windows_startup_size_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -9419,6 +9495,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
 
+        #[cfg(windows)]
+        let command = windows_startup_fixture(dir.path(), "windows_startup_cwd_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "sleep 0.3".into()],
@@ -9477,11 +9556,17 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         );
 
         runtime_task.await.unwrap().unwrap();
+        #[cfg(windows)]
+        std::fs::write(dir.path().join(STARTUP_FIXTURE_RELEASE), []).unwrap();
 
         // start_session_runtime's own future resolves once initial setup
         // succeeds, not once the child has exited (matches the established
         // pattern in early_resize_after_start_sets_initial_pty_size_before_spawn
         // above); poll for the async exit-driven cleanup to land.
+        wait_for_startup_fixture_exit(&state, session_id).await;
+    }
+
+    async fn wait_for_startup_fixture_exit(state: &Arc<crate::AppState>, session_id: &str) {
         let mut still_tracked = true;
         for _ in 0..100 {
             if !state.session_pids.lock().unwrap().contains_key(session_id) {
@@ -9507,6 +9592,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
 
+        #[cfg(windows)]
+        let command =
+            windows_startup_fixture(dir.path(), "windows_startup_report_token_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -9568,6 +9657,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             ),
             "the token the child actually received must match the registered capability"
         );
+        #[cfg(windows)]
+        std::fs::write(dir.path().join(STARTUP_FIXTURE_RELEASE), []).unwrap();
+        #[cfg(windows)]
+        wait_for_startup_fixture_exit(&state, session_id).await;
     }
 
     // Note: "regenerate on resume" is deliberately verified at the
