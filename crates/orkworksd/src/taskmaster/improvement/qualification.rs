@@ -804,6 +804,7 @@ impl Ledger {
                 Some("provider_unsupported") => "provider_unsupported",
                 Some("provider_request") => "provider_request",
                 Some("provider_unavailable") => "provider_unavailable",
+                Some("provider_cli_unavailable") => "provider_cli_unavailable",
                 Some("inputs_changed") => "inputs_changed",
                 Some("cancelled") => "cancelled",
                 _ => "unclassified",

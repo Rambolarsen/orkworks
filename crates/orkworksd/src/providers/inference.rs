@@ -569,6 +569,12 @@ impl PreparedInference {
             runner.run_prepared(id, &mut probe, "", 5, None)
         };
         if !result.success {
+            if result.launch_failure {
+                return Err(ProviderOperationError {
+                    code: ProviderOperationErrorCode::ProviderFailure,
+                    message: "CLI unavailable; check the installed coding tool".into(),
+                });
+            }
             let exit_detail = result
                 .exit_code
                 .filter(|code| *code != 0)
@@ -700,6 +706,23 @@ mod tests {
             .check_version_controlled(&ProcessRunner, "codex", Some(&control))
             .is_err());
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn missing_version_probe_executable_reports_fixed_diagnostic() {
+        let directory = tempfile::tempdir().unwrap();
+        let prepared = PreparedInference {
+            command: Command::new(directory.path().join("missing-coding-tool")),
+            stdin: String::new(),
+            profile: Profile::Codex,
+            _directory: directory,
+        };
+        let error = prepared.check_version(&ProcessRunner, "codex").unwrap_err();
+        assert_eq!(error.code, ProviderOperationErrorCode::ProviderFailure);
+        assert_eq!(
+            error.message,
+            "CLI unavailable; check the installed coding tool"
+        );
     }
 
     // Pure command construction tests never inspect the developer's CLI config.

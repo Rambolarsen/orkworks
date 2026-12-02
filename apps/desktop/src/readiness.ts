@@ -331,6 +331,7 @@ export function readinessFailureMessage(code:string|null|undefined):string {
   provider_unsupported:'the provider does not support the assessment request. Check the coding tool version and Taskmaster settings.',
   provider_request:'the provider rejected the request. Check the model ID and reasoning effort in Taskmaster settings.',
   provider_unavailable:'the model provider could not complete the request. Check its availability.',
+  provider_cli_unavailable:'the coding tool executable could not be found. Install a supported command-line version and ensure it is available on PATH.',
   invalid_response:'the model returned an invalid assessment response. No score was saved.',
   invalid_citations:'the model cited evidence outside the supplied assessment context. No score was saved.',
   invalid_prose:'the model response failed assessment text validation. No score was saved.',
@@ -354,7 +355,9 @@ export function readinessFailureRecovery(code: string | null | undefined): strin
   case 'prompt_limit': return 'The assessment context was too large. Review context access and exclusions in Taskmaster settings before retrying.';
   case 'provider_authentication': return 'Sign in to the model provider, then try again.';
   case 'provider_model': case 'provider_request': case 'provider_unsupported': return 'Review the model and coding tool configuration in Taskmaster settings before retrying.';
-  case 'provider_timeout': case 'provider_unavailable': return 'Try again when the model provider is available and analysis is idle.';
+  case 'provider_cli_unavailable': return 'Install a supported coding tool CLI, make sure its executable is on PATH, and restart OrkWorks before retrying.';
+  case 'provider_unavailable': return 'Check Taskmaster provider availability, including whether a CLI-based coding tool is installed and available on PATH, before retrying.';
+  case 'provider_timeout': return 'Try again when the model provider is available and analysis is idle.';
   case 'inputs_changed': return 'Assess again once the workspace and settings are stable.';
   case 'evidence_unavailable': return 'Check repository access and excluded paths before retrying.';
   case 'metadata_unavailable': return 'Check local storage access before retrying.';
