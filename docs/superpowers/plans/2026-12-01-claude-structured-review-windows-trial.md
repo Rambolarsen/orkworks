@@ -330,6 +330,75 @@ disks while vCPUs stay paused. Review the two profiles' device and backend
 inventories before a Windows boot. A machine alias or a newly observed
 device list alone cannot establish the approved profile.
 
+#### Observed paused device inventories — 2026-12-02
+
+The owner authorized only the synthetic paused inventory check following
+[#2696](https://github.com/Rambolarsen/orkworks/pull/2696).
+One [Ubuntu 24.04 x64 inventory job](https://github.com/Rambolarsen/orkworks/actions/runs/46822795558/job/143260401860)
+completed successfully using the [one-shot diagnostic revision](https://github.com/Rambolarsen/orkworks/blob/61ec0bd96386eed0d1c304b8508caf33ddedf935/.github/workflows/claude-paused-inventory.yml).
+It matched the QEMU and OVMF package versions and the executable, Secure Boot
+code and Microsoft-enrolled variables hashes above before launch. Runner
+image `20261122.23.1`, kernel `7.0.0-1020-azure`, four host CPUs,
+16,367,496 KiB RAM and 90,890,719,232 free bytes were observed. The
+non-root controller opened KVM under the effective `kvm` group.
+
+Two sequential instances used `pc-q35-8.2,smm=on`,
+`cfi.pflash01.secure=on`, KVM, host CPU, 8 GiB RAM and four vCPUs.
+The effective arguments read from each retained process matched its
+constructed arguments, including `-S -nodefaults -nic none -display none
+-monitor none -no-reboot`. Each used a private Unix QMP socket and file
+COM1 sink. Each boot disk was a zero-filled sparse 64 MiB raw file; CD
+images were zero-filled 2 MiB placeholders, not bootable ISOs. Both used
+fresh copies of the pinned stock variables template, not provisioned
+variables.
+
+| Observed storage | Initial provisioning | Qualification |
+| --- | --- | --- |
+| Read-only firmware code | pflash0 | pflash0 |
+| Private writable variables | pflash1 | pflash1 |
+| Writable synthetic boot disk | ide.0, bootindex 2 | ide.0, bootindex 1 |
+| Read-only synthetic installer | ide.1, bootindex 1 | absent |
+| Read-only synthetic answer | ide.2, no explicit bootindex | absent |
+| Read-only synthetic probe | absent | ide.1, no explicit bootindex |
+
+QMP `query-block` matched all expected paths and access modes, with no
+backing files. `query-named-block-nodes` showed ten and eight nodes
+respectively, one raw and one file node per attached image. Both flash
+devices reported `secure = true` in `info qtree`. The only character
+backends were `compat_monitor0` (private QMP) and `serial0` (file).
+Both `info network` replies were empty. Independent recounting of the
+raw device rows reproduced the following complete multiset; the sole
+difference was the extra provisioning CD drive.
+
+| Device types (each has the indicated count) | Initial provisioning | Qualification |
+| --- | ---: | ---: |
+| ICH9-LPC, ICH9-SMB, VGA, fw_cfg_io, hpet, i8042, ich9-ahci, ide-hd, isa-pcspk, isa-serial | 1 each | 1 each |
+| kvm-ioapic, kvm-pit, kvmclock, kvmvapic, mc146818rtc, mch, port92, ps2-kbd, ps2-mouse, q35-pcihost, vmmouse, vmport | 1 each | 1 each |
+| cfi.pflash01, i8257, kvm-i8259 | 2 each | 2 each |
+| smbus-eeprom | 8 | 8 |
+| ide-cd | 2 | 1 |
+| Total | 38 | 37 |
+
+KVM reported present and enabled. Before and after enumeration, both
+`query-status` replies were `prelaunch` with `running: false`. The
+controller sent only observational QMP requests after negotiation, then
+`quit` without releasing vCPUs. Both original processes exited with code
+zero; the synthetic disks and variables retained their original SHA-256
+digests and COM1 stayed empty. The job removed its scratch directory.
+
+**Result — paused observation passed; profile approval pending.** No NIC,
+network backend, vsock or host-share device was observed. Review the full
+inventory and backend configuration, including the machine's implicit
+`fw_cfg_io`, `vmport` and `vmmouse` interfaces, before adopting an
+allowlist. The observation must not approve itself. The disk-first
+provisioning restart phase was not sampled separately. The check did not
+run firmware instructions, verify Secure Boot enforcement, derive an
+installer, provision Windows, run a guest canary, or launch Claude. The
+measured free space is not a capacity guarantee for actual provisioning.
+Recheck the exact final profile, derived media and variables on the
+authorized runner. Windows provisioning, qualification boot and native
+Claude execution remain separately gated.
+
 #### Qualification evidence
 
 The qualification controller would start one guest with the merged
@@ -359,8 +428,9 @@ teardown, with no reruns.
 **Disposition — Investigate.** The ISO bytes and source image are pinned.
 A host-only run measured runner capacity, KVM access, and toolchain
 fingerprints. The machine, variables template, and installer boot image
-are proposed for review. The installed image, device inventories, and
-capacity recheck on the selected runner remain pending. Dependencies **4**
+are proposed for review. The initial paused inventories are observed;
+their approval, the installed image, and capacity recheck on the selected
+provisioning runner remain pending. Dependencies **4**
 and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
