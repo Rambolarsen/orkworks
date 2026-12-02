@@ -99,6 +99,17 @@ fixtures on Linux. The Windows workspace reporting job runs the same fixtures
 under Git Bash. These checks require no desktop dependency installation or
 native rebuild.
 
+#### When Cargo waits for the build directory
+
+Cargo reports `Blocking waiting for file lock on build directory` when it
+cannot yet acquire the build-directory lock. Treat the invocation as pending
+until Cargo exits. Check the effective target directory, including any
+`CARGO_TARGET_DIR` or `--target-dir` override, and allow an active build
+using that directory to finish. Reuse the running invocation when it can
+provide the intended verification. Independent concurrent work can use
+separate target directories at the cost of separate build artifacts.
+Preserve other tasks' running processes and lock files.
+
 #### When a test exits without useful output
 
 Recover the exact command, working directory, test filter and exit status
