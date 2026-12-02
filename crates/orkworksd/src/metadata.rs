@@ -1537,10 +1537,12 @@ impl MetadataStore {
         self.root.join("workspace.json")
     }
 
+    #[cfg(test)]
     pub fn codex_hook_observation_path(&self) -> PathBuf {
         self.root.join("codex-hook-observation.json")
     }
 
+    #[cfg(test)]
     pub fn read_codex_hook_observation(&self) -> Option<CodexHookObservation> {
         self.hook_observations.read()
     }
@@ -1553,12 +1555,14 @@ impl MetadataStore {
         self.hook_observations.stamp()
     }
 
+    #[cfg(test)]
     pub fn write_codex_hook_observation(&self, observation: &CodexHookObservation) {
         if let Err(error) = self.hook_observations.write(observation) {
             warn!(%error, "failed to write Codex hook observation");
         }
     }
 
+    #[cfg(test)]
     pub fn clear_codex_hook_observation(&self) {
         if let Err(error) = self.hook_observations.clear() {
             warn!(%error, "failed to clear Codex hook observation");
@@ -1598,6 +1602,7 @@ impl MetadataStore {
         .map_err(|_| StrictMetadataReadError::InvalidJson)
     }
 
+    #[cfg(test)]
     pub fn write_workspace_memory(&self, memory: &WorkspaceMemory) {
         if let Err(e) = self.try_write_workspace_memory(memory) {
             warn!("failed to write workspace memory: {e}");
@@ -1613,6 +1618,7 @@ impl MetadataStore {
         self.workspace_memory.edit()
     }
 
+    #[cfg(test)]
     fn try_write_workspace_memory(&self, memory: &WorkspaceMemory) -> std::io::Result<()> {
         self.edit_workspace_memory()?.write(memory)
     }
