@@ -141,7 +141,7 @@ function RecommendationCard({
   dismissing,
   cleanupRunning,
   error,
-  focused, expanded, onToggle, focusRequested, onFocusHandled,
+  focused, expanded, onToggle, focusRequested, onFocusHandled, refreshing,
 }: {
   recommendation: WorkflowRecommendation;
   readinessSnapshots: ReadinessSnapshot[];
@@ -156,6 +156,7 @@ function RecommendationCard({
   cleanupRunning: boolean;
   error?: string;
   focused?: boolean;
+  refreshing: boolean;
   expanded: boolean;
   onToggle: () => void;
   focusRequested: boolean;
@@ -185,7 +186,7 @@ function RecommendationCard({
   const benefit = typeof improvement.expectedBenefit === "string" ? improvement.expectedBenefit.trim() : "";
   const sensitive = recommendation.proposedChange?.targets.some(target => target.sensitive);
   return (
-    <article data-recommendation-id={recommendation.id} className={`recommendation-card${focused ? " recommendation-card--focused" : ""}`}>
+    <article data-recommendation-id={recommendation.id} aria-busy={refreshing} className={`recommendation-card${focused ? " recommendation-card--focused" : ""}${refreshing ? " recommendation-card--refreshing" : ""}`}>
       {isUnverifiedAdvice(recommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
       <header className="recommendation-card-header">
         <div>
@@ -232,7 +233,7 @@ function RecommendationCard({
       {error && <p className="recommendation-error" role="alert">{error}</p>}
       {(dismissing || cleanupRunning) && <p role="status">{dismissing ? "Dismissing…" : "Running cleanup…"}</p>}
       <button ref={disclosure} className="recommendation-expand" type="button" aria-expanded={expanded} aria-controls={detailId}
-        aria-label={`${expanded ? "Hide" : "Show"} details for ${recommendation.title}`} onClick={onToggle}>
+        aria-label={refreshing ? `${expanded ? "Hide" : "Show"} details` : `${expanded ? "Hide" : "Show"} details for ${recommendation.title}`} onClick={onToggle}>
         {expanded ? "Hide details" : "Show details"}
       </button>
       <div id={detailId} hidden={!expanded}>
@@ -257,7 +258,7 @@ function RecommendationCard({
                 <button
                   className="recommendation-fix"
                   type="button"
-                  disabled={dismissing || cleanupRunning}
+                  disabled={refreshing || dismissing || cleanupRunning}
                   onClick={() => onRunCleanup?.(recommendation)}
                 >
                   {cleanupRunning ? "Running…" : "Run cleanup"}
@@ -266,14 +267,14 @@ function RecommendationCard({
                 <button
                   className="recommendation-fix"
                   type="button"
-                  disabled={dismissing || !canFixWithAi || unsupportedIntent}
+                  disabled={refreshing || dismissing || !canFixWithAi || unsupportedIntent}
                   title={unsupportedIntent ? "This recommendation uses an unsupported improvement intent" : canFixWithAi ? undefined : "Open a session to send this fix to"}
                   onClick={() => onFixWithAi?.(recommendation)}
                 >
                   {unsupportedIntent ? "Unsupported recommendation" : improvementHandoffLabel(intent ?? undefined)}
                 </button>
               )}
-              <button className="recommendation-dismiss" type="button" disabled={dismissing || cleanupRunning} onClick={() => onDismiss(recommendation.id)}>
+              <button className="recommendation-dismiss" type="button" disabled={refreshing || dismissing || cleanupRunning} onClick={() => onDismiss(recommendation.id)}>
                 {dismissing ? "Dismissing…" : "Dismiss"}
               </button>
             </div>
@@ -353,6 +354,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const currentViewKey = useRef(viewKey);
   currentViewKey.current = viewKey;
   const [loadedViewKey, setLoadedViewKey] = useState<typeof viewKey | null>(null);
+  const [pendingViewKey, setPendingViewKey] = useState<typeof viewKey | null>(null);
   const loadedViewRef = useRef(loadedViewKey);
   loadedViewRef.current = loadedViewKey;
   const [inboxMeta, setInboxMeta] = useState<RecommendationInboxResponse | null>(null);
@@ -486,11 +488,16 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     const focusedId = document.activeElement?.closest("[data-recommendation-id]")?.getAttribute("data-recommendation-id");
     if (focusedId && loadedViewRef.current === key) pendingFocus.current = { key, id: focusedId };
     else if (pendingFocus.current?.key !== key) pendingFocus.current = undefined;
-    setLoadedWorkspacePath(null);
-    setInboxMeta(null);
-    setDiagnostics([]);
+    setPendingViewKey(key);
+    // Retain same-view card geometry/focus during background invalidation.
+    // The view/workspace key still fences switches, and a failed read hides it.
+    if (!fromSource || loadedViewRef.current !== key) {
+      setLoadedWorkspacePath(null);
+      setInboxMeta(null);
+      setDiagnostics([]);
+      setActionResultUnavailable(false);
+    }
     setRefreshFocusId(null);
-    setActionResultUnavailable(false);
     setError(undefined);
     try {
       const baseUrl = await window.orkworks.getBackendUrl();
@@ -555,6 +562,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         }
       }
       if (!isCurrent()) return;
+      let nextActionResultUnavailable = false;
       if (inbox && actionResultId && !nextRecommendations.some(item => item.id === actionResultId)) {
         try {
           const detail = await getTaskmasterRecommendation(baseUrl, actionResultId, workspacePath ?? "");
@@ -562,14 +570,16 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
           nextRecommendations = [...nextRecommendations, detail];
         } catch {
           if (!isCurrent()) return;
-          setActionResultUnavailable(true);
+          nextActionResultUnavailable = true;
         }
       }
       if (!isCurrent()) return;
+      setActionResultUnavailable(nextActionResultUnavailable);
       setBaseRecommendations(response.recommendations);
       setRecommendations(nextRecommendations);
       setLoadedWorkspacePath(workspacePath);
       setLoadedViewKey(key);
+      setPendingViewKey(null);
       setInboxMeta(inbox);
       setLegacyInbox(inbox === null);
       if (pendingFocus.current?.key === key) {
@@ -581,6 +591,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     } catch (cause) {
       if (!isCurrent()) return;
       setLoadedViewKey(null);
+      setPendingViewKey(null);
       setInboxMeta(null);
       setError(cause instanceof ApiError && (cause.status === 404 || cause.status === 426) ? "This sidecar does not expose lifecycle history. To review is still available." : cause instanceof Error ? cause.message : "Couldn't load recommendations.");
     }
@@ -877,6 +888,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const analysisPending = Boolean(analysisRequestBaseline
     && !analysisStatusAdvanced(currentRunStatus, analysisRequestBaseline));
   const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error;
+  const viewCurrent = viewReady && pendingViewKey !== viewKey;
   const visibleRecommendations = viewReady
     ? filterPanelRecommendations(
         recommendations,
@@ -953,10 +965,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         error={runStatusError}
       /></details>}
       {analysisMessage && <div className="recommendation-analysis-status" role="status">
-        {viewReady && isUnverifiedAdvice(blockedRecommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
-        {viewReady && blockedRecommendation && <strong>{blockedRecommendation.title}</strong>}
+        {viewCurrent && isUnverifiedAdvice(blockedRecommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
+        {viewCurrent && blockedRecommendation && <strong>{blockedRecommendation.title}</strong>}
         <p>{analysisMessage}</p>
-        {viewReady && blockedRecommendation?.status === "executing" && blockedRecommendationRecoveryAllowed && <button
+        {viewCurrent && blockedRecommendation?.status === "executing" && blockedRecommendationRecoveryAllowed && <button
           type="button"
           disabled={dismissing === blockedRecommendation.id}
           onClick={() => void dismiss(blockedRecommendation.id)}
@@ -973,24 +985,24 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       {auditNotice && <div className="recommendation-analysis-status" role="status"><p>{auditNotice.message}</p></div>}
       {auditError && <p className="recommendation-error" role="alert">{auditError}</p>}
       {error && <p className="recommendation-error" role="alert">{error}</p>}
-      <DiagnosticList diagnostics={diagnostics} />
+      <DiagnosticList diagnostics={viewCurrent ? diagnostics : []} />
       <div ref={lifecycleControls} className="recommendation-lifecycle-controls" role="group" aria-label="Filter by lifecycle">
         {lifecycleViews.map(view => (
           <button key={view} type="button" data-recommendation-view={view} aria-pressed={lifecycleView === view}
             onClick={() => selectLifecycle(view)}>
-            {lifecycleLabels[view]}{viewReady && inboxMeta ? " (" + inboxMeta.totals[inboxTotalKeys[view]] + ")" : ""}
+            {lifecycleLabels[view]}{viewCurrent && inboxMeta ? " (" + inboxMeta.totals[inboxTotalKeys[view]] + ")" : ""}
           </button>
         ))}
       </div>
-      {viewReady && inboxMeta && <p className="recommendation-area-note">Lifecycle totals include all origins and areas available in this snapshot.</p>}
-      {viewReady && inboxMeta?.historyWindow && <p className="recommendation-history-window">
+      {viewCurrent && inboxMeta && <p className="recommendation-area-note">Lifecycle totals include all origins and areas available in this snapshot.</p>}
+      {viewCurrent && inboxMeta?.historyWindow && <p className="recommendation-history-window">
         History: {inboxMeta.recommendations.length} of {inboxMeta.totals.history} available records.
         {inboxMeta.historyWindow.hasOlder ? " Older records are not loaded." : ""} Filters apply to loaded cards.
       </p>}
-      {viewReady && legacyInbox && <p className="recommendation-area-note">Lifecycle views unavailable on this sidecar. Showing the existing actionable list.</p>}
-      {!viewReady && !error && hasWorkspace && taskmasterReady && <p role="status">Loading recommendations...</p>}
+      {viewCurrent && legacyInbox && <p className="recommendation-area-note">Lifecycle views unavailable on this sidecar. Showing the existing actionable list.</p>}
+      {!viewCurrent && !error && hasWorkspace && taskmasterReady && <p role="status">{viewReady ? "Refreshing recommendations..." : "Loading recommendations..."}</p>}
       <div className="recommendations-list-heading">
-        <h3>{lifecycleLabels[lifecycleView]} {viewReady && <span>{areaCounts[problemAreaFilter]}</span>}</h3>
+        <h3>{lifecycleLabels[lifecycleView]} {viewCurrent && <span>{areaCounts[problemAreaFilter]}</span>}</h3>
         <div className="recommendation-origin-filter" role="group" aria-label="Filter by origin">
           {(["all", "analysis", "observations", "cleanup"] as const).map((value) => (
             <button key={value} type="button" className={`recommendation-origin-filter-option${originFilter === value ? " recommendation-origin-filter-option--active" : ""}`} aria-pressed={originFilter === value} onClick={() => setOriginFilter(value)}>
@@ -1003,7 +1015,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <label htmlFor="recommendation-problem-area">Problem area
           <select id="recommendation-problem-area" value={problemAreaFilter}
             onChange={event => setProblemAreaFilter(event.target.value as PanelProblemAreaFilter)}>
-            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]}{viewReady ? " (" + areaCounts[area] + ")" : ""}</option>)}
+            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]}{viewCurrent ? " (" + areaCounts[area] + ")" : ""}</option>)}
           </select>
         </label>
         <label htmlFor="recommendation-group-areas">
@@ -1013,14 +1025,14 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <button className="recommendation-clear-filters" type="button" disabled={originFilter === "all" && problemAreaFilter === "all"}
           onClick={() => { setOriginFilter("all"); setProblemAreaFilter("all"); }}>Clear filters</button>
       </div>
-      {viewReady && actionResultUnavailable && <p role="status" className="recommendation-area-note">The recorded action result is unavailable. No completion is inferred.</p>}
-      {visibleRecommendations.length > areaCounts[problemAreaFilter] && (
+      {viewCurrent && actionResultUnavailable && <p role="status" className="recommendation-area-note">The recorded action result is unavailable. No completion is inferred.</p>}
+      {viewCurrent && visibleRecommendations.length > areaCounts[problemAreaFilter] && (
         <p className="recommendation-area-note">Linked, blocking, or latest action-result recommendations are also shown outside the filters.</p>
       )}
-      {visibleRecommendations.length === 0 && viewReady && problemAreaFilter !== "all" && (
+      {visibleRecommendations.length === 0 && viewCurrent && problemAreaFilter !== "all" && (
         <p className="recommendations-filter-empty" role="status">No recommendations match this problem area and origin.</p>
       )}
-      {visibleRecommendations.length === 0 && viewReady
+      {visibleRecommendations.length === 0 && viewCurrent
         && originFilter !== "all" && problemAreaFilter === "all" && (
         originFilter === "cleanup" && lifecycleView === "to-review" ? (
           <div className="recommendations-filter-empty" role="status">
@@ -1033,7 +1045,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
           <p className="recommendations-filter-empty" role="status">{lifecycleView === "to-review" ? panelEmptyMessage(originFilter) : "No recommendations match this filter in the loaded view."}</p>
         )
       )}
-      {visibleRecommendations.length === 0 && viewReady
+      {visibleRecommendations.length === 0 && viewCurrent
         && originFilter === "all" && problemAreaFilter === "all"
         && diagnostics.length === 0 && !analysisMessage && !blockedRecommendation && (
         <EmptyState message={lifecycleView === "to-review" ? panelEmptyMessage("all") : "No recommendations in this view."} />
@@ -1041,7 +1053,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       {visibleRecommendations.length > 0 && (groupByArea
         ? problemAreaFilters.filter(area => area !== "all").flatMap(area => {
           const cards = visibleRecommendations.filter(recommendation => recommendationProblemAreaGroup(recommendation) === area);
-          return cards.length ? [<h4 key={`area-${area}`} className="recommendation-area-heading">{problemAreaLabels[area]} ({cards.length})</h4>, ...cards.map(renderCard)] : [];
+          return cards.length ? [<h4 key={`area-${area}`} className="recommendation-area-heading">{viewCurrent ? `${problemAreaLabels[area]} (${cards.length})` : "Refreshing recommendations"}</h4>, ...cards.map(renderCard)] : [];
         })
         : visibleRecommendations.map(renderCard))}
     </section>
@@ -1063,6 +1075,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         dismissing={dismissing === recommendation.id}
         cleanupRunning={cleanupRunning === recommendation.id}
         error={dismissErrors[recommendation.id] || cleanupErrors[recommendation.id] || undefined}
+        refreshing={!viewCurrent}
         focused={recommendation.id === focusedRecommendationId}
         expanded={recommendation.id === expandedRecommendationId}
         onToggle={() => onToggleRecommendation(recommendation.id)}

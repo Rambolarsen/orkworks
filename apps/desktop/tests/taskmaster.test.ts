@@ -1023,8 +1023,8 @@ test("Filtered empty state renders even when observation diagnostics exist", () 
   // sentence plus a Run audit button) selected by a ternary; the Analysis/
   // Observations filters keep the bare filtered-out message.
   assert.match(panel, /const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error/);
-  const start = panel.search(/visibleRecommendations\.length === 0 && viewReady\s*&& originFilter !== "all"/);
-  const end = panel.search(/visibleRecommendations\.length === 0 && viewReady\s*&& originFilter === "all"/);
+  const start = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter !== "all"/);
+  const end = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter === "all"/);
   assert.ok(start >= 0 && end > start, "filtered messages require a settled current view");
   const filteredEmpty = panel.slice(start, end);
   assert.match(filteredEmpty, /panelEmptyMessage\("cleanup"\)/);

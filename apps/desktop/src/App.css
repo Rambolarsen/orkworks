@@ -3079,6 +3079,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-status-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-2); font-size: 0.75rem; }
 .recommendation-status { padding: 0.15rem 0.4rem; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-muted); text-transform: capitalize; }
 .recommendation-status--completed { color: var(--state-ok); }
+/* Keep card layout and the disclosure control while a guarded read is pending;
+   conceal old evidence and controls without unmounting a focused card. */
+.recommendation-card--refreshing > :not(.recommendation-expand) { visibility: hidden; }
 .recommendation-card--focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .recommendation-updated { color: var(--text-muted); }
 .recommendation-target, .recommendation-impact, .recommendation-evidence-row span { font-size: var(--text-sm); color: var(--text-muted); }

@@ -2438,7 +2438,15 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector(".recommendation-history-window").textContent'),/50 of 53/);
         assert.match(await evaluate('document.querySelector(".recommendation-history-window").textContent'),/older/i);
         assert.match(await evaluate('document.querySelector(".recommendation-card .recommendation-updated").textContent'),/Unknown/);
-        await evaluate('fixture.failLegacyList()');
+        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click()');
+        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").focus(); fixture.holdHistory=true; fixture.failLegacyList()');
+        await waitFor('fixture.releaseHistory');
+        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),50,'same-view background refresh retains the loaded list');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-expanded")'),'true','background refresh retains the expanded card and keyboard focus');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card h3").checkVisibility({checkVisibilityCSS:true})'),false,'pending guarded reads conceal the old card evidence');
+        assert.equal(await evaluate(lifecycle('history')+'.textContent'),'History','pending read does not present stale totals');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card").getAttribute("aria-busy")'),'true');
+        await evaluate('fixture.releaseHistory(); fixture.releaseHistory=null');
         await waitFor('fixture.legacyFailed && fixture.inboxReads>fixture.legacyFailureReadCount && document.querySelectorAll(".recommendation-card").length===50 && !document.querySelector(".recommendation-error")');
         await evaluate('fixture.restoreLegacyList()');
         await evaluate(lifecycle('to-review')+'.click()');
@@ -2466,6 +2474,13 @@ if (process.versions.electron) {
         await evaluate(lifecycle('to-review')+'.click()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===20');
 
+        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click(); fixture.holdToReview=true; fixture.restoreLegacyList()');
+        await waitFor('fixture.releaseToReview');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-dismiss").disabled'),true,'pending proposed snapshot cannot authorize a mutation');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-fix").disabled'),true,'pending proposed snapshot cannot authorize a handoff');
+        await evaluate('fixture.releaseToReview()');
+        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
+        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click()');
         assert.equal(await evaluate('fixture.recommendationMutations'),0,'view reads cannot run actions');
         const areaSelect = 'document.querySelector("#recommendation-problem-area")';
         const titles = '[...document.querySelectorAll(".recommendation-card h3")].map(h=>h.textContent)';
@@ -5932,6 +5947,7 @@ if (process.versions.electron) {
                 recommendations:view==='history'?byView.history.slice(0,50):byView[view],diagnostics:[],
                 historyWindow:view==='history'?{limit:50,hasOlder:byView.history.length>50}:null};
               if(view==='history'&&fixture.holdHistory){fixture.holdHistory=false;await new Promise(resolve=>{fixture.releaseHistory=resolve});}
+              if(view==='to-review'&&fixture.holdToReview){fixture.holdToReview=false;await new Promise(resolve=>{fixture.releaseToReview=resolve});}
               return result;
             };
             fixture.changeCardArea=targetSurface=>{
