@@ -5726,9 +5726,9 @@ if (process.versions.electron) {
           if (${javascriptLiteral(scenario)}==='recommendations-inbox') {
             fixture.assessmentCalls=[];fixture.auditCalls=0;fixture.cleanupCalls=0;fixture.settingsSections=[];
             const ids=['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'];
-            const snapshot={id:'readiness-one',startedAt:'2026-11-01T10:00:00Z',completedAt:'2026-11-01T10:01:00Z',redacted:false,data:{workspacePath:'/tmp/test',inputFingerprint:'a'.repeat(64),comparisonFingerprint:'b'.repeat(64),rubricDigest:'c'.repeat(64),summary:'Saved assessment',concepts:ids.map(conceptId=>({conceptId,maturity:2,confidence:'medium',repositoryFactHashes:['d'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented guidance',limits:[],nextTransition:'Check evidence',unassessedReason:null})),repositoryEvidence:[],knowledgeEvidence:[],coverage:14,rawTotal:28,overallScore:50,git:{headOid:null,dirty:null},inferenceIdentity:{},knowledgeIdentity:{}}};
-            window.orkworks.getAdviceReadinessStatus=async()=>({protocolVersion:3,workspacePath:'/tmp/test',run:{id:'failed-readiness',state:'failed',phase:null,startedAt:'2026-11-02T10:00:00Z',completedAt:'2026-11-02T10:01:00Z',errorCode:'evidence_evidence_limit'},snapshots:[snapshot],freshness:'unknown',retentionLimit:100,reasonCode:null});
-            window.orkworks.getAdviceRunStatus=async()=>({protocolVersion:3,workspacePath:'/tmp/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}});
+            const snapshot={id:'readiness-one',startedAt:'2026-11-01T10:00:00Z',completedAt:'2026-11-01T10:01:00Z',redacted:false,data:{workspacePath:'/real/test',inputFingerprint:'a'.repeat(64),comparisonFingerprint:'b'.repeat(64),rubricDigest:'c'.repeat(64),summary:'Saved assessment',concepts:ids.map(conceptId=>({conceptId,maturity:2,confidence:'medium',repositoryFactHashes:['d'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented guidance',limits:[],nextTransition:'Check evidence',unassessedReason:null})),repositoryEvidence:[],knowledgeEvidence:[],coverage:14,rawTotal:28,overallScore:50,git:{headOid:null,dirty:null},inferenceIdentity:{},knowledgeIdentity:{}}};
+            window.orkworks.getAdviceReadinessStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',run:{id:'failed-readiness',state:'failed',phase:null,startedAt:'2026-11-02T10:00:00Z',completedAt:'2026-11-02T10:01:00Z',errorCode:'evidence_evidence_limit'},snapshots:[snapshot],freshness:'unknown',retentionLimit:100,reasonCode:null});
+            window.orkworks.getAdviceRunStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}});
             window.orkworks.requestAdviceReadinessSuggestion=async()=>{fixture.assessmentCalls.push('combined');return {protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null}};
             window.orkworks.requestAdviceReadinessAssessment=async()=>{fixture.assessmentCalls.push('readiness');return {protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null}};
             window.orkworks.requestAdviceAssessment=async()=>{fixture.assessmentCalls.push('workflow');return {protocolVersion:3,status:'unavailable'}};
@@ -5747,7 +5747,7 @@ if (process.versions.electron) {
           }
           if (${javascriptLiteral(scenario)}==='actions-sources') {
             fixture.openedRecommendations=[];fixture.pendingRecommendations=[];
-            fixture.recommendation=id=>({workspaceId:'/tmp/test',id,title:id,summary:'Summary '+id,status:'proposed',updatedAt:'2026-10-14',rollupMemberIds:[]});
+            fixture.recommendation=id=>({workspaceId:'/real/test',id,title:id,summary:'Summary '+id,status:'proposed',updatedAt:'2026-10-14',rollupMemberIds:[]});
             window.fetch=async url=>{
               if(new URL(url).pathname!=='/taskmaster/recommendations')throw new Error('Unexpected Actions request');
               const body=fixture.pauseRecommendations ? await new Promise(resolve=>fixture.pendingRecommendations.push(resolve)) : {recommendations:fixture.emptyRecommendations?[]:[fixture.recommendation('r2'),fixture.recommendation('r1')],diagnostics:fixture.partial?[{code:'partial',message:'missing source'}]:[]};
@@ -5852,7 +5852,7 @@ if (process.versions.electron) {
             }, [empty, extraActionCount, sessionState, sessionOverrides, keepOtherLive]);
             return <ApplicationShell
               workspace={{
-                info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
+                info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main','recommendations-inbox','actions-sources'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
                 control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={path=>{fixture.workspaceOpens++;fixture.openedWorkspacePath=path;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{fixture.workspaceFolderOpens=(fixture.workspaceFolderOpens??0)+1}} onError={message=>{fixture.workspaceHistoryError=message}}/></div>,
                 generation,
                 isSwitching:false,

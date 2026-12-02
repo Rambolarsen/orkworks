@@ -291,7 +291,7 @@ export default function ApplicationShell(props: Props) {
     recommendations.onOpen(id);
   };
   const sourcesReady = !!workspace.info && !isSwitchingWorkspace && backendStatus === "connected";
-  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.path ?? "");
+  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.workspaceIdentity ?? "");
   const actionsModel = useMemo(() => buildActionsOverview(
     sourcesReady ? sessions.items : [],
     sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
@@ -756,7 +756,7 @@ export default function ApplicationShell(props: Props) {
         requestFocus("terminal");
       }} onOpenRecommendation={openRecommendation} />;
     return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
-      workspacePath={workspace.info?.path ?? null}
+      workspacePath={workspace.info?.workspaceIdentity ?? null}
       recommendationSource={recommendationSource}
       taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
       onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}

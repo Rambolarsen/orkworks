@@ -14,7 +14,7 @@ export type TaskmasterAcceptOptions = {
 export type TaskmasterIpcDependencies = {
   handle(name: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>): void;
   withReady<T>(operation: (port: number, token: string, signal: AbortSignal) => Promise<T>): Promise<T>;
-  workspacePath(): string | null;
+  workspaceIdentity(): string | null;
   getGeneration(): number;
   getReadiness(): Promise<number>;
   getToken(): string;
@@ -81,7 +81,7 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     expectedBackend?: unknown,
   ) => {
     const current = () => {
-      if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspacePath()) {
+      if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspaceIdentity()) {
         throw Error('Workspace changed; reload Recommendations');
       }
     };

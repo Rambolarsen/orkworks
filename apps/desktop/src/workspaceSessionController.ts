@@ -318,7 +318,7 @@ export function createWorkspaceSessionController(
       synchronizationEpoch++; sourceGeneration++;
       streamHealthy = false;
       const old = stream; stream = null; old?.dispose();
-      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.path, false);
+      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.workspaceIdentity, false);
       stopFallback();
       return;
     }
@@ -335,7 +335,7 @@ export function createWorkspaceSessionController(
           streamHealthy = healthy;
           if (healthy) { sourceGeneration++; stopFallback(); }
           else startFallback(undefined, reconnectingWithRows);
-          publishWorkspaceUpdateSignal(selected.path, healthy);
+          publishWorkspaceUpdateSignal(selected.workspaceIdentity, healthy);
         },
         onSessions(list) {
           if (!current() || !streamHealthy) return;
@@ -344,7 +344,7 @@ export function createWorkspaceSessionController(
           sourceGeneration++;
           acceptSessionList(list);
         },
-        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.path); },
+        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.workspaceIdentity); },
       });
     }
   }
