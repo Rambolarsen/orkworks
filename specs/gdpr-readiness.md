@@ -1,6 +1,6 @@
 # GDPR readiness for the local-first desktop release
 
-Status: proposed for owner review. Approval is required before implementing new privacy defaults, provider controls, or deletion behavior. The inventory and synthetic verification can start independently.
+Status: readiness plan accepted for the local-first desktop release. The owner accepted the scope and proposed control direction on 2026-12-02. Specific provider controls, retention defaults, and deletion behavior require scoped approval before implementation. The inventory and synthetic verification can start independently.
 
 ## Outcome and scope
 
@@ -44,7 +44,7 @@ A release can claim the specific controls verified for its named build and confi
 
 Start the inventory and synthetic fixtures. Use its findings to confirm the release scope and propose specific retention defaults and permitted provider inputs. After owner approval, deliver provider controls and data lifecycle work in parallel where their boundaries allow it. Use both to finalize rights procedures and the notice, then qualify the packaged release. The tracking issue records dependencies and acceptance evidence.
 
-Planning review disposition: ready for owner review and inventory. Dependencies 4/5 (providers and pending platform/storage qualification). Blast radius 4/5 (shared inference and session lifecycle). State change 4/5 (new expiry can delete user data). Reversibility is unknown until deletion, backup restore and upgrade behavior are verified. Uncertainty 4/5 (provider terms, packaged behavior and actual operator processes require evidence). Block dependent rollout on the corresponding evidence and approval. A documentation-only approach would leave runtime guarantees unverified. A hosted service would add responsibilities outside this release.
+Planning review disposition: readiness plan accepted; start the inventory. Dependencies 4/5 (providers and pending platform/storage qualification). Blast radius 4/5 (shared inference and session lifecycle). State change 4/5 (new expiry can delete user data). Reversibility is unknown until deletion, backup restore and upgrade behavior are verified. Uncertainty 4/5 (provider terms, packaged behavior and actual operator processes require evidence). Block dependent rollout on the corresponding evidence and approval. A documentation-only approach would leave runtime guarantees unverified. A hosted service would add responsibilities outside this release.
 
 ## References
 
