@@ -529,6 +529,59 @@ test("controller fences late hydration, opening navigation, and native-menu comm
   assert.deepEqual(nativeRace.savedSurfaces, []);
 });
 
+test("navigation saves notify only when their visible diagnostic changes", async () => {
+  const writes: LastCentralSurface[] = [];
+  const requests: Array<ReturnType<typeof deferred<ShellMemoryResult>>> = [];
+  const { controller } = createControllerFixture({
+    completeWorkspaceNavigation: (surface) => {
+      writes.push(surface);
+      const request = deferred<ShellMemoryResult>();
+      requests.push(request);
+      return request.promise;
+    },
+  });
+  const first = makeSession();
+  const second = makeSession({ id: "session-b" });
+  controller.handleLifecycleTransition(1, "ready");
+  controller.handleOwnerActiveSession(first.id);
+  controller.syncRuntime({ backendConnected: true, admissionEnabled: true, workspace: makeWorkspace(), sessions: [first, second] });
+  await flushMicrotasks();
+
+  let notifications = 0;
+  const unsubscribe = controller.subscribe(() => notifications++);
+  controller.selectSession(second.id);
+  assert.equal(controller.getSnapshot().navigation.activeSessionId, second.id);
+  assert.deepEqual(writes, ["terminal"]);
+  assert.equal(notifications, 1, "selection publishes immediately");
+  const selected = controller.getSnapshot();
+  requests[0].resolve({ ok: true });
+  await flushMicrotasks();
+  assert.equal(notifications, 1, "unchanged successful save does not publish");
+  assert.equal(controller.getSnapshot(), selected);
+
+  const fail = controller.saveNavigation("terminal");
+  requests[1].resolve({ ok: false, diagnostic: "write_failed" });
+  await fail;
+  assert.equal(controller.getSnapshot().navigationDiagnostic, "write_failed");
+  assert.equal(notifications, 2);
+  const failed = controller.getSnapshot();
+
+  const repeat = controller.saveNavigation("terminal");
+  requests[2].reject(new Error("write failed"));
+  await repeat;
+  assert.equal(controller.getSnapshot(), failed);
+  assert.equal(notifications, 2, "unchanged failure does not publish");
+
+  const recovery = controller.saveNavigation("terminal");
+  requests[3].resolve({ ok: true });
+  await recovery;
+  assert.equal(controller.getSnapshot().navigationDiagnostic, null);
+  assert.equal(notifications, 3, "recovery publishes");
+  assert.deepEqual(writes, ["terminal", "terminal", "terminal", "terminal"], "every save still executes");
+  unsubscribe();
+  controller.dispose();
+});
+
 test("controller navigation rebuild recovery ignores concurrent and delayed stale diagnostics", async () => {
   // 1. Empty workspace rebuild clears corrupt diagnostic without reading plans; cancel preserves diagnostic.
   let cancel = true;
