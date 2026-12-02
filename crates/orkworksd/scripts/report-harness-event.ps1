@@ -653,14 +653,23 @@ if ($sessionSource -eq "codex_hook" -and $HOME) {
 }
 
 # The host hook delivers context; worktree reporting runs in the agent tool context.
+# Native Windows installs expose python.exe; a zero-length WindowsApps alias
+# is not an interpreter and can trigger an interactive app picker.
+if (($sessionSource -in @("codex_hook", "claude_hook") -and $Event -eq "SessionStart") -or
+    ($sessionSource -eq "copilot_hook" -and $Event -eq "sessionStart")) {
+    $python = Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { (Get-Item -LiteralPath $_.Source -ErrorAction SilentlyContinue).Length -gt 0 } |
+        Select-Object -First 1
+    if (-not $python) { return }
+}
 if ($sessionSource -eq "codex_hook" -and $Event -eq "SessionStart") {
     $instructionMode = if ($env:ORKWORKS_SESSION_METADATA_API_VERSION -ceq "1" -or (Test-Path Env:ORKWORKS_SESSION_STORAGE_PROTOCOL)) { "instructions" } else { "worktree-instructions" }
-    & python3 (Join-Path $PSScriptRoot "session-metadata.py") $instructionMode
+    & $python.Source (Join-Path $PSScriptRoot "session-metadata.py") $instructionMode
 } elseif ($sessionSource -eq "claude_hook" -and $Event -eq "SessionStart") {
-    & python3 (Join-Path $PSScriptRoot "session-metadata.py") "worktree-instructions"
+    & $python.Source (Join-Path $PSScriptRoot "session-metadata.py") "worktree-instructions"
 } elseif ($sessionSource -eq "copilot_hook" -and $Event -eq "sessionStart") {
     # Copilot consumes additionalContext at the root; do not grant general metadata instructions.
-    $worktreeContext = & python3 (Join-Path $PSScriptRoot "session-metadata.py") "worktree-instructions"
+    $worktreeContext = & $python.Source (Join-Path $PSScriptRoot "session-metadata.py") "worktree-instructions"
     if ($worktreeContext) {
         $context = $worktreeContext | ConvertFrom-Json
         @{ additionalContext = $context.hookSpecificOutput.additionalContext } | ConvertTo-Json -Compress

@@ -235,29 +235,39 @@ class ProducerTests(unittest.TestCase):
     def test_powershell_session_start_uses_each_native_context_envelope(self):
         for harness, event in (("codex", "SessionStart"), ("claude-code", "SessionStart"),
                                ("copilot", "sessionStart")):
-            for capability in (True, False):
-                with self.subTest(harness=harness, capability=capability), tempfile.TemporaryDirectory() as folder:
+            cases = [(True, True, False), (False, True, False), (True, False, False), (True, True, True)]
+            for capability, interpreter_available, general_metadata in cases:
+                with self.subTest(harness=harness, capability=capability, interpreter_available=interpreter_available, general_metadata=general_metadata), tempfile.TemporaryDirectory() as folder:
                     wrapper = Path(folder) / "run reporter.ps1"
-                    wrapper.write_text("function python3 { & $env:ORKWORKS_FIXTURE_PYTHON @args }\n"
+                    # A nonworking zero-length execution alias precedes real Python.
+                    (Path(folder) / "python.exe").touch()
+                    wrapper.write_text("function python3 { throw 'unexpected POSIX Python launcher' }\n"
+                        "function Invoke-RestMethod { param($Method, $Uri, $Headers, $ContentType, $Body, $TimeoutSec)\n"
+                        "  Add-Content -LiteralPath $env:ORKWORKS_FIXTURE_CAPTURE -Value $Body }\n"
                         "& $env:ORKWORKS_FIXTURE_REPORTER -Marker $env:ORKWORKS_FIXTURE_MARKER -Event $env:ORKWORKS_FIXTURE_EVENT\n")
                     env = {key: value for key, value in os.environ.items()
                            if not key.startswith("ORKWORKS_")}
                     env.update(HOME=folder, USERPROFILE=folder,
-                        ORKWORKS_FIXTURE_PYTHON=sys.executable,
+                        PATH=os.pathsep.join([folder] + ([str(Path(sys.executable).parent)] if interpreter_available else [])),
                         ORKWORKS_FIXTURE_REPORTER=str(SCRIPT.with_name("report-harness-event.ps1")),
+                        ORKWORKS_FIXTURE_CAPTURE=str(Path(folder) / "posts.jsonl"),
                         ORKWORKS_FIXTURE_MARKER="orkworks:harness-integration:v2:" + harness,
                         ORKWORKS_FIXTURE_EVENT=event)
                     if capability:
                         env.update(ORKWORKS_SESSION_ID="fixture-session", ORKWORKS_PORT="1",
-                                   ORKWORKS_REPORT_TOKEN=TOKEN)
-                        if harness != "codex":
+                                   ORKWORKS_REPORT_TOKEN=TOKEN, ORKWORKS_PROMPT_HOOK_GENERATION="fixture-generation")
+                        if general_metadata:
                             env["ORKWORKS_SESSION_METADATA_API_VERSION"] = "1"
-                    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
-                        "-File", str(wrapper)], input="{}", text=True, capture_output=True,
-                        env=env, timeout=20)
+                    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive",
+                        "-File", str(wrapper)], input=json.dumps({"session_id": "native-id", "sessionId": "native-id"}),
+                        text=True, capture_output=True, env=env, timeout=20)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertNotIn(TOKEN, result.stdout + result.stderr)
-                    if not capability:
+                    if capability:
+                        posts = [json.loads(line) for line in Path(env["ORKWORKS_FIXTURE_CAPTURE"]).read_text().splitlines()]
+                        self.assertTrue(any(post.get("harnessSessionId") == "native-id" for post in posts))
+                    if not capability or not interpreter_available:
                         self.assertEqual(result.stdout.strip(), "")
                         continue
                     self.assertTrue(result.stdout.strip(), "SessionStart must deliver worktree context")
@@ -269,7 +279,10 @@ class ProducerTests(unittest.TestCase):
                         self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "SessionStart")
                         context = output["hookSpecificOutput"]["additionalContext"]
                     self.assertIn("worktree ABSOLUTE_PATH", context)
-                    self.assertNotIn("bootstrap", context)
+                    if harness == "codex" and general_metadata:
+                        self.assertIn("bootstrap", context)
+                    else:
+                        self.assertNotIn("bootstrap", context)
 
     def test_worktree_command_without_general_marker_sends_only_narrow_patch(self):
         for proxy in (False, True):
