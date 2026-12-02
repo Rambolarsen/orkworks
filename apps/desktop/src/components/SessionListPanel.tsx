@@ -306,6 +306,10 @@ function SessionListPanel({
 
   const filtered = useMemo(() => filterSessionsForList(sessions, filter), [sessions, filter]);
   const grouped = useMemo(() => groupSessionList(filtered, now), [filtered, now]);
+  const activityTimes = useMemo(
+    () => new Map(filtered.map(session => [session, lastActivity(session, now)])),
+    [filtered, now],
+  );
   const dismissMenu = useCallback(() => {
     const current = menuRef.current;
     menuRef.current = null;
@@ -437,7 +441,7 @@ function SessionListPanel({
                 return <SessionListRow key={s.id} session={s} selected={s.id === activeSessionId}
                   isUnread={unreadIds.has(s.id)} acknowledged={acknowledgedIds.has(s.id)}
                   pendingAction={pending.get(s.id)} resuming={!!resumingSessionIds?.has(s.id)}
-                  menuOpen={menu?.session.id === s.id} harnesses={harnesses} activityTime={lastActivity(s, now)}
+                  menuOpen={menu?.session.id === s.id} harnesses={harnesses} activityTime={activityTimes.get(s)!}
                   archiveCountdown={archiveCountdown}
                   itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />;
               })}

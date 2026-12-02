@@ -132,15 +132,6 @@ impl RingBuffer {
             .back()
             .is_some_and(|(line_revision, _)| *line_revision > revision)
     }
-
-    pub fn last_n(&self, n: usize) -> Vec<String> {
-        self.lines
-            .iter()
-            .rev()
-            .take(n)
-            .map(|(_, line)| line.to_string())
-            .collect()
-    }
 }
 
 /// References are newest-first; classification never holds an application lock.
@@ -395,6 +386,7 @@ pub(crate) fn capacity_line_evidence(
     (matched, hint)
 }
 
+#[cfg(test)]
 pub fn detect_usage_limit<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
@@ -410,7 +402,7 @@ pub fn detect_usage_limit<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> bo
 }
 
 /// Returns true if recent terminal output looks like it prompted for a password or passphrase.
-/// Used to suppress raw input from being stored as the session label.
+#[cfg(test)]
 pub fn looks_like_password_prompt(recent_lines: &[String]) -> bool {
     recent_lines
         .iter()
@@ -1020,6 +1012,7 @@ fn suffix_anchor_chars(suffix_lower: &str) -> Option<usize> {
 }
 
 /// Detects usage limit in a raw text blob (for TUI apps that use cursor positioning, not newlines).
+#[cfg(test)]
 pub fn detect_usage_limit_raw<S: AsRef<str>>(patterns: &[S], text: &str) -> bool {
     if patterns.is_empty() {
         return false;
@@ -1069,6 +1062,7 @@ fn extract_reset_hint(plain: &str, lower: &str) -> Option<String> {
 /// The blob is matched per newline/CR segment: the hint comes from a row that
 /// itself carries a banner-shaped pattern match, anchored just after that
 /// match — never from an unrelated row elsewhere in the blob.
+#[cfg(test)]
 pub fn detect_usage_limit_hint_raw<S: AsRef<str>>(patterns: &[S], text: &str) -> Option<String> {
     if patterns.is_empty() {
         return None;
@@ -1085,6 +1079,7 @@ pub fn detect_usage_limit_hint_raw<S: AsRef<str>>(patterns: &[S], text: &str) ->
 /// Only rows that carry a banner-shaped pattern match contribute a hint, and
 /// the hint must sit just after the match — prose elsewhere on the row is
 /// ignored.
+#[cfg(test)]
 pub fn detect_usage_limit_hint<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> Option<String> {
     if patterns.is_empty() {
         return None;

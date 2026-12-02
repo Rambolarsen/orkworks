@@ -79,6 +79,22 @@ if (process.versions.electron) {
             'a clock tick must not rebuild a history row whose displayed age is unchanged');
           assert.equal(await evaluate('Object.entries(fixture.reads).filter(([id])=>id!=="live").reduce((sum,[,reads])=>sum+reads,0)'), 0,
             'unchanged age labels must retain all history row contents');
+        } else if (scenario === 'row-selection') {
+          await wait('document.querySelectorAll("#sessions-list [data-session-id]").length===709');
+          await evaluate('document.getElementById("sessions-list").focus()');
+          const readsBefore = await evaluate('fixture.activityReads');
+          assert.ok(readsBefore >= 709, 'initial age calculation read the fixture timestamps');
+          const key = async direction => evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' + javascriptLiteral(direction) + ',bubbles:true}))');
+          await key('ArrowDown');
+          await wait('document.querySelector("[data-session-id=closed]").dataset.selected==="true"');
+          await key('ArrowUp');
+          await wait('document.querySelector("[data-session-id=live]").dataset.selected==="true"');
+          assert.deepEqual(await evaluate('fixture.selections'), ['closed','live']);
+          assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+          assert.equal(await evaluate('fixture.activityReads'), readsBefore,
+            'selection-only renders must reuse activity labels for the unchanged session data');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z"}:r))');
+          await wait('document.querySelector("[data-session-id=history-706] .session-row-time").textContent==="1d ago"');
         } else if (scenario === 'row-rendering') {
           await wait('document.querySelector("[data-session-id=closed] .session-row-tool")');
           await evaluate('fixture.reads={};fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,label:"updated live session"}:r))');
@@ -282,7 +298,7 @@ if (process.versions.electron) {
   const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const require = createRequire(import.meta.url);
-  for (const scenario of ['', 'menu-tab', 'row-rendering', 'row-clock', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
+  for (const scenario of ['', 'menu-tab', 'row-rendering', 'row-clock', 'row-selection', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-archive-'));
     try {
       const { build } = await import('esbuild');
@@ -294,11 +310,12 @@ if (process.versions.electron) {
         window.addEventListener('error',e=>fixture.errors.push(e.message));
         window.confirm=message=>{fixture.confirmations.push(message);return false};
         const clockCase=${javascriptLiteral(scenario)}==='row-clock';
-        if(clockCase){const RealDate=Date;let clock=RealDate.parse('2026-10-31T12:00:00Z');window.Date=class extends RealDate{constructor(...args){if(args.length)super(...args);else super(clock)}static now(){return clock}};fixture.advanceClock=ms=>{clock+=ms}}
+        const selectionCase=${javascriptLiteral(scenario)}==='row-selection';
+        if(clockCase||selectionCase){const RealDate=Date;let clock=RealDate.parse('2026-10-31T12:00:00Z');window.Date=class extends RealDate{constructor(...args){if(args.length)super(...args);else super(clock)}static now(){return clock}};fixture.advanceClock=ms=>{clock+=ms}}
         const row=(id,state)=>({id,label:id,sessionState:state,sessionActionToken:'token-'+id,lifecycle:state==='active'?'alive':'dead',lifecyclePhase:state==='active'?'active':'ended',status:state==='active'?'running':'ended',created_at:'2026-10-18T10:00:00Z',...(clockCase&&id==='live'?{lastOutputAt:'2026-10-31T11:59:52Z'}:{}),cwd:'/tmp',memoryState:'remembered',resumeStrategy:'none'});
         const harnesses=[];
-        const trackedRow=(id,state)=>{const value=row(id,state);Object.defineProperty(value,'harness',{enumerable:true,get(){fixture.reads[id]=(fixture.reads[id]??0)+1;return 'codex'}});return value};
-        function Harness(){const[workspace,setWorkspace]=useState({path:'/tmp',workspaceIdentity:'test'});fixture.setWorkspace=setWorkspace;const[rows,setRows]=useState(()=>[trackedRow('live','active'),trackedRow('closed','closed'),trackedRow('saved','archived'),...(['row-rendering','row-clock'].includes(${javascriptLiteral(scenario)})?Array.from({length:707},(_,i)=>trackedRow('history-'+i,'closed')):[])]);const[selected,setSelected]=useState('live');const[acknowledged,setAcknowledged]=useState(new Set());fixture.setAcknowledged=setAcknowledged;const[enabled,setEnabled]=useState(true);const[generation,setGeneration]=useState(0);fixture.nextGeneration=()=>setGeneration(g=>g+1);fixture.setRows=setRows;fixture.setActionsEnabled=setEnabled;fixture.selectHidden=()=>setSelected('saved');fixture.selectLive=()=>setSelected('live');const select=useCallback(id=>{fixture.selections.push(id);fixture.selected=id;setSelected(id)},[]);
+        const trackedRow=(id,state)=>{const value=row(id,state);Object.defineProperty(value,'harness',{enumerable:true,get(){fixture.reads[id]=(fixture.reads[id]??0)+1;return 'codex'}});if(selectionCase){const timestamp=value.lastOutputAt;Object.defineProperty(value,'lastOutputAt',{enumerable:true,get(){fixture.activityReads=(fixture.activityReads??0)+1;return timestamp}})}return value};
+        function Harness(){const[workspace,setWorkspace]=useState({path:'/tmp',workspaceIdentity:'test'});fixture.setWorkspace=setWorkspace;const[rows,setRows]=useState(()=>[trackedRow('live','active'),trackedRow('closed','closed'),trackedRow('saved','archived'),...(['row-rendering','row-clock','row-selection'].includes(${javascriptLiteral(scenario)})?Array.from({length:707},(_,i)=>trackedRow('history-'+i,'closed')):[])]);const[selected,setSelected]=useState('live');const[acknowledged,setAcknowledged]=useState(new Set());fixture.setAcknowledged=setAcknowledged;const[enabled,setEnabled]=useState(true);const[generation,setGeneration]=useState(0);fixture.nextGeneration=()=>setGeneration(g=>g+1);fixture.setRows=setRows;fixture.setActionsEnabled=setEnabled;fixture.selectHidden=()=>setSelected('saved');fixture.selectLive=()=>setSelected('live');const select=useCallback(id=>{fixture.selections.push(id);fixture.selected=id;setSelected(id)},[]);
           return <><SessionListPanel workspaceGeneration={generation} workspace={workspace} sessions={rows} activeSessionId={selected} unreadIds={new Set(['saved'])} acknowledgedIds={acknowledged} harnesses={harnesses}
             actionsEnabled={enabled} onSelectSession={select} onFocusTerminal={()=>{}} onOpenWorkspace={()=>{}}
             onSessionAction={async(id,action,token)=>{fixture.calls.push([id,action,token]);if(fixture.pauseAction)await new Promise(resolve=>fixture.finishAction=resolve);if(fixture.failAction)throw new Error("Close failed");setRows(rows=>action==='delete'?rows.filter(r=>r.id!==id):rows.map(r=>r.id===id?(action==='favorite'||action==='unfavorite'?{...r,favorited:action==='favorite',autoArchiveWarning:action==='favorite'?null:r.autoArchiveWarning,sessionActionToken:r.sessionActionToken+'-next'}:{...r,sessionState:action==='archive'?'archived':'closed',sessionActionToken:r.sessionActionToken+'-next',lifecycle:'dead',lifecyclePhase:'ended'}):r))}}/>{${javascriptLiteral(scenario)}==='menu-tab' && <button id="after-sessions">After Sessions</button>}</>}

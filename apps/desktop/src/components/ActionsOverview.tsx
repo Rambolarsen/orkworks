@@ -13,6 +13,7 @@ interface Props {
   onOpenRecommendation: (id: string) => void;
 }
 
+const EMPTY_STATE_PRIORITY = ["unavailable", "loading", "partial"] as const;
 const EMPTY_STATES = {
   ready: { title: "No current actions", detail: "There are no session items or workspace recommendations to inspect." },
   loading: { title: "Loading actions", detail: "Waiting for the remaining source information." },
@@ -28,9 +29,9 @@ export default function ActionsOverview({
     ? model.rows.find(row => row.key === inspected.key && row.revision === inspected.revision && !row.unavailable)
     : undefined;
   const lastFocusRequest = useRef(0);
-  const statuses = [model.sessionsStatus, model.recommendationsStatus];
-  const emptyState = EMPTY_STATES[statuses.includes("unavailable") ? "unavailable"
-    : statuses.includes("loading") ? "loading" : statuses.includes("partial") ? "partial" : "ready"];
+  const emptyStatus = EMPTY_STATE_PRIORITY.find(status =>
+    status === model.sessionsStatus || status === model.recommendationsStatus) ?? "ready";
+  const emptyState = EMPTY_STATES[emptyStatus];
 
   useLayoutEffect(() => {
     if (!focusRequest || lastFocusRequest.current === focusRequest) return;

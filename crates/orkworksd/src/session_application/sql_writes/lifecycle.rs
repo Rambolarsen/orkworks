@@ -343,12 +343,12 @@ impl SessionWrites {
 
 mod history;
 
-#[cfg(test)]
-pub(crate) use history::CandidateResult;
 pub(crate) use history::{
-    CapturedEnding, CapturedEndingEvidence, CapturedSqlObservation, EvidenceWrite, Finalization,
-    MetadataResult, ProviderWrite, SqlCandidateResult, SqlEvidenceWrite,
+    CapturedEnding, CapturedSqlObservation, Finalization, ProviderWrite, SqlEvidenceWrite,
 };
 
 #[cfg(test)]
-pub(crate) use history::{hold_observation, ObservationStage};
+pub(crate) use history::{
+    hold_observation, CandidateResult, CapturedEndingEvidence, MetadataResult, ObservationStage,
+    SqlCandidateResult,
+};

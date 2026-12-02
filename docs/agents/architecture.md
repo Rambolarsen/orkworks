@@ -785,6 +785,15 @@ that path for the mailbox's whole lifetime, so it is leaked instead. The
 report token is not written into mailbox files, and the mailbox path is
 stripped from every other child's forwarded environment so it cannot leak
 across sessions.
+On Windows, one shared nonrecursive directory watcher coalesces report-file
+notifications into owning-driver wake hints. Quiet healthy mailboxes reconcile
+every 250 ms; retries, retained scan pages and reported watch failures
+(including registration errors) use 100 ms polling. Missed notifications and
+silent native watch losses are covered by reconciliation rather than detected
+as failures. Notifications never validate or apply reports. The owning driver
+keeps the initial reconciliation, bounded serial consumption and final exit
+drain. Unix scheduling is unchanged.
+
 Child processes inherit the mailbox capability, so it does not prove process
 identity. See [ADR 0069](../adr/0069-codex-session-id-hook-report-mailbox.md).
 

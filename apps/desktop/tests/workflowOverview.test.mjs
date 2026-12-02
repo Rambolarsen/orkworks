@@ -33,29 +33,49 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelectorAll("[role=tree]").length'), 1);
       assert.equal(await evaluate(`document.querySelectorAll('[role=treeitem][tabindex="0"]').length`), 1);
       assert.equal(await evaluate('document.querySelectorAll(".xterm").length'), 0);
-      // Force the rendered keyboard focus style without relying on window activation.
-      // High Contrast dark distinguishes the palette focus ring from status info.
-      await evaluate('document.documentElement.dataset.theme="dark";document.documentElement.dataset.palette="high-contrast"');
-      const debuggerSession = win.webContents.debugger;
-      debuggerSession.attach('1.3');
+      // Apply only the paint state in the hidden Electron window. The keyboard
+      // interaction assertions below independently exercise focus and selection.
+      win.webContents.debugger.attach('1.3');
       try {
-        await debuggerSession.sendCommand('DOM.enable');
-        await debuggerSession.sendCommand('CSS.enable');
-        const { root } = await debuggerSession.sendCommand('DOM.getDocument');
-        for (const [selector, offset] of [['[data-scenario]', '3px'], ['[role=treeitem]', '2px']]) {
-          const { nodeId } = await debuggerSession.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
-          await debuggerSession.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus-visible'] });
-          const focusStyle = await evaluate(`(() => {
-            const style = getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
-            return { color: style.outlineColor, width: style.outlineWidth, style: style.outlineStyle, offset: style.outlineOffset };
-          })()`);
-          assert.deepEqual(focusStyle, { color: 'rgb(255, 211, 61)', width: '2px', style: 'solid', offset }, selector);
-          await debuggerSession.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
+        await win.webContents.debugger.sendCommand('DOM.enable');
+        await win.webContents.debugger.sendCommand('CSS.enable');
+        const { root } = await win.webContents.debugger.sendCommand('DOM.getDocument');
+        const targets = [
+          ['[data-scenario]', '3px'],
+          ['.workflow-view-switch button', '3px'],
+          ['[role=treeitem]', '2px'],
+        ];
+        for (const [selector] of targets) {
+          const { nodeId } = await win.webContents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
+          await win.webContents.debugger.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus-visible'] });
+        }
+        for (const theme of ['dark', 'light']) {
+          for (const palette of ['phosphor', 'primer', 'tokyo-night', 'nord', 'gruvbox', 'catppuccin', 'dracula', 'high-contrast']) {
+            await evaluate(`void Object.assign(document.documentElement.dataset, {theme:${javascriptLiteral(theme)},palette:${javascriptLiteral(palette)}})`);
+            const focusColor = await evaluate(`(() => {
+              const probe = document.createElement('span');
+              probe.style.color = 'var(--accent-focus)';
+              document.body.append(probe);
+              const color = getComputedStyle(probe).color;
+              probe.remove();
+              return color;
+            })()`);
+            if (theme === 'dark' && palette === 'high-contrast') {
+              assert.equal(focusColor, 'rgb(255, 211, 61)', 'High Contrast Dark uses the reviewed gold focus color');
+            }
+            for (const [selector, offset] of targets) {
+              const outline = await evaluate(`(() => {
+                const style = getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
+                return [style.outlineColor, style.outlineStyle, style.outlineWidth, style.outlineOffset];
+              })()`);
+              assert.deepEqual(outline, [focusColor, 'solid', '2px', offset], `${theme}/${palette}: ${selector} uses the palette focus color and existing offset`);
+            }
+          }
         }
       } finally {
-        debuggerSession.detach();
+        win.webContents.debugger.detach();
+        await evaluate('delete document.documentElement.dataset.theme; delete document.documentElement.dataset.palette');
       }
-      await evaluate('delete document.documentElement.dataset.theme;delete document.documentElement.dataset.palette');
       await evaluate('document.querySelector("[role=treeitem]").focus()');
       await key('ArrowDown'); await key('ArrowDown');
       await wait('document.activeElement.dataset.kind === "task"');

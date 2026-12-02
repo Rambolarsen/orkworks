@@ -3406,4 +3406,4 @@ pub(crate) mod sql_origin;
 mod owner_tests;
 
 mod operation;
-pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner, SqlWriter};
+pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};

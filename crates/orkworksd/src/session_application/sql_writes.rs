@@ -401,6 +401,7 @@ pub(crate) mod testing {
 
 pub(crate) use native::identity::{NativeIdentityReport, SqlIdentityOutcome};
 
+#[cfg(test)]
 pub(crate) use native::label::{NativeLabelRefresh, SqlLabelOutcome};
 
 pub(crate) mod lifecycle;
