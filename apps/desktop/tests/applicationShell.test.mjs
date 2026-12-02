@@ -4467,9 +4467,14 @@ if (process.versions.electron) {
                 const color = [pixels[i+2],pixels[i+1],pixels[i]].join(',');
                 frequencies.set(color, (frequencies.get(color)??0)+1);
               }
-              const colors = [...frequencies].sort((a,b)=>b[1]-a[1]).map(([color])=>color.split(',').map(Number));
-              const bg = colors[0];
-              const ink = colors.find(color=>color.some((n,i)=>Math.abs(n-bg[i])>15));
+              const colors = [...frequencies].sort((a,b)=>b[1]-a[1]);
+              const bg = colors[0][0].split(',').map(Number);
+              // Subpixel antialiasing can make a blended edge color more frequent
+              // than solid glyph pixels. Require repeated ink rather than an isolated
+              // artifact, then measure the strongest observed interior contrast.
+              const ink = colors.slice(1).filter(([,count])=>count>=4)
+                .map(([color])=>color.split(',').map(Number))
+                .sort((a,b)=>contrast(bg,b)-contrast(bg,a))[0];
               return { bg, ink, matchesBackground: bg.every((n,i)=>Math.abs(n-expectedBg[i])<=8), ratio: ink ? contrast(bg,ink) : 0 };
             });
           };
