@@ -872,7 +872,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .provider-model-select:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--accent-focus);
 }
 
 

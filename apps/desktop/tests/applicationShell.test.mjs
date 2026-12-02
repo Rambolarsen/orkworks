@@ -133,6 +133,26 @@ if (process.versions.electron) {
             names.push(nodes.find(node => !node.ignored && node.role.value === 'combobox')?.name?.value);
           }
           assert.deepEqual(names, ['Peon provider', 'Peon model', 'Reasoning effort']);
+          await debuggerClient.sendCommand('DOM.enable');
+          await debuggerClient.sendCommand('CSS.enable');
+          await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId: nodeIds[0], forcedPseudoClasses: ['focus'] });
+          const providerFocus = await evaluate(`(() => {
+            const root = document.documentElement;
+            const previous = [root.getAttribute('data-theme'), root.getAttribute('data-palette')];
+            try {
+              Object.assign(root.dataset, { theme: 'dark', palette: 'high-contrast' });
+              const style = getComputedStyle(document.querySelector('#peon-provider'));
+              return [style.borderTopColor, style.borderTopWidth, style.borderTopStyle];
+            } finally {
+              for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+                if (previous[index] === null) root.removeAttribute(name);
+                else root.setAttribute(name, previous[index]);
+              }
+            }
+          })()`);
+          assert.deepEqual(providerFocus, ['rgb(255, 211, 61)', '1px', 'solid'],
+            'focused provider selector uses the High Contrast dark focus color without changing its border geometry');
+          await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId: nodeIds[0], forcedPseudoClasses: [] });
         } finally {
           debuggerClient.detach();
         }
