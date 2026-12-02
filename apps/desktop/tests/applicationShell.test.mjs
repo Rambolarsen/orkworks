@@ -153,6 +153,23 @@ if (process.versions.electron) {
           assert.deepEqual(providerFocus, ['rgb(255, 211, 61)', '1px', 'solid'],
             'focused provider selector uses the High Contrast dark focus color without changing its border geometry');
           await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId: nodeIds[0], forcedPseudoClasses: [] });
+          const textFieldName = async selector => {
+            await waitFor('document.querySelector(' + javascriptLiteral(selector) + ')');
+            const { nodeId } = await debuggerClient.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
+            const { nodes } = await debuggerClient.sendCommand('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+            return nodes.find(node => !node.ignored && node.role.value === 'textbox')?.name?.value;
+          };
+          await evaluate('document.querySelector(".provider-card input[type=checkbox]").click()');
+          const manualName = await textFieldName('.provider-card input.provider-model-select[type=text]');
+          await evaluate('document.querySelector(".provider-card input[type=checkbox]").click()');
+          await evaluate(`(() => {
+            const provider = document.querySelector('#peon-provider');
+            provider.value = 'ollama';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+          })()`);
+          const ollamaName = await textFieldName('.provider-card input.ui-input');
+          assert.deepEqual([manualName, ollamaName], ['Peon model name', 'Peon Ollama base URL'],
+            'conditional Peon inputs expose explicit purpose rather than placeholder text');
         } finally {
           debuggerClient.detach();
         }
@@ -5443,7 +5460,7 @@ if (process.versions.electron) {
                 hotkeys:{},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
                 providers:{
-                  version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:[],
+                  version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:${scenario === 'app-settings-keyboard' ? '[{id:"codex",model:"fixture-model",enabled:true,fallbackOrder:0,defaultState:"unknown",overrideState:null},{id:"ollama",model:"fixture-model",enabled:true,fallbackOrder:1,defaultState:"unknown",overrideState:null}]' : '[]'},
                   peonSelection:${scenario === 'app-settings-keyboard' ? '{ provider:"codex", model:"fixture-model" }' : 'null'},
                 }
               });
