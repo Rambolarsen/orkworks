@@ -109,6 +109,7 @@ export default function NewSessionDialog({
   const [baseRef, setBaseRef] = useState("");
   const baseBranch = branchCatalog?.refs.find((branch) => (branch.fullRef ?? branch.name) === baseRef);
   const [images, setImages] = useState<DraftImage[]>([]);
+  const [fileDragDepth, setFileDragDepth] = useState(0);
   const imagesRef = useRef<DraftImage[]>([]);
   const [imageBusy, setImageBusy] = useState(false);
   const imageBusyRef = useRef(false);
@@ -480,8 +481,26 @@ export default function NewSessionDialog({
 
   return (
     <section className="new-session-composer" aria-labelledby="new-session-title" onKeyDown={handleKeyDown}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
-      onDrop={(event) => { event.preventDefault(); if (confirmBusy || imageBusyRef.current) return; const files = Array.from(event.dataTransfer.files); if (files.length) void addImages(files); else setImageError("Drop PNG, JPEG, or WebP image files."); }}
+      data-image-drop-active={fileDragDepth > 0 && !confirmBusy && !imageBusy || undefined}
+      onDragEnter={(event) => {
+        if (event.dataTransfer.types.includes("Files")) setFileDragDepth((depth) => depth + 1);
+      }}
+      onDragLeave={() => setFileDragDepth((depth) => Math.max(0, depth - 1))}
+      onDragEnd={() => setFileDragDepth(0)}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = confirmBusyRef.current || imageBusyRef.current ? "none" : "copy";
+        }
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setFileDragDepth(0);
+        if (confirmBusy || imageBusyRef.current) return;
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length) void addImages(files);
+        else setImageError("Drop PNG, JPEG, or WebP image files.");
+      }}
       onPaste={(event) => {
         const files = Array.from(event.clipboardData.items).filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter((file): file is File => file !== null);
         if (!files.length) return;
