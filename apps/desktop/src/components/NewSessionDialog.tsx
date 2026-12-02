@@ -146,6 +146,9 @@ export default function NewSessionDialog({
   const [reviewRecoveredSelection, setReviewRecoveredSelection] = useState(false);
   const recoveredSelectionRef = useRef(false);
   const [replaceRecoveryId, setReplaceRecoveryId] = useState<number | null>(null);
+  const recoverDraftButton = useRef<HTMLButtonElement>(null);
+  const keepDraftButton = useRef<HTMLButtonElement>(null);
+  const recoveryFocusTarget = useRef<"keep" | "recover" | null>(null);
   const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
   const [acknowledgedOutcome, setAcknowledgedOutcome] = useState<{ id: number; outcome: CreationDraftOutcome } | null>(null);
   const restored = recovery?.restored;
@@ -157,6 +160,14 @@ export default function NewSessionDialog({
   const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
   const launchInvoker = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const requested = recoveryFocusTarget.current;
+    recoveryFocusTarget.current = null;
+    if (!requested) return;
+    const button = requested === "keep" ? keepDraftButton.current : recoverDraftButton.current;
+    const target = button && !button.disabled ? button : confirmBusy ? cancelButton.current : promptRef.current;
+    target?.focus();
+  }, [replaceRecoveryId, confirmBusy]);
   const handleCancel = useCallback(() => {
     confirmationGeneration.current += 1;
     onCancel();
@@ -353,6 +364,7 @@ export default function NewSessionDialog({
   function recoverDraft(id: number, replace = false) {
     if (!recovery || confirmBusyRef.current || imageBusyRef.current) return;
     if (!replace && (initialPrompt || imagesRef.current.length || selectionEdited.current || worktreeMode !== "current")) {
+      recoveryFocusTarget.current = "keep";
       setReplaceRecoveryId(id);
       return;
     }
@@ -657,9 +669,12 @@ export default function NewSessionDialog({
                 {replaceRecoveryId === recovery.entry.id ? <>
                   <span>Replace the current text and selections?</span>
                   <button type="button" data-draft-replace className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => recoverDraft(recovery.entry!.id, true)}>Replace current draft</button>
-                  <button type="button" className="ui-button ui-button--secondary" onClick={() => setReplaceRecoveryId(null)}>Keep current draft</button>
+                  <button type="button" ref={keepDraftButton} className="ui-button ui-button--secondary" onClick={() => {
+                    recoveryFocusTarget.current = "recover";
+                    setReplaceRecoveryId(null);
+                  }}>Keep current draft</button>
                 </> : <>
-                  <button type="button" data-draft-recover className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => recoverDraft(recovery.entry!.id)}>Recover draft</button>
+                  <button type="button" ref={recoverDraftButton} data-draft-recover className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => recoverDraft(recovery.entry!.id)}>Recover draft</button>
                   <button type="button" data-draft-discard className="ui-button ui-button--secondary" disabled={confirmBusy || imageBusy} onClick={() => { recovery.discard(recovery.entry!.id); setReplaceRecoveryId(null); promptRef.current?.focus(); }}>Discard draft</button>
                 </>}
               </div>
