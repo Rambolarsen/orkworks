@@ -75,6 +75,7 @@ export interface WorkspaceSessionController {
   createSession(options: CreateSessionOptions, shouldSelect?: () => boolean, observeReceipt?: (outcome: CreationReceiptOutcome) => void): Promise<boolean>;
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
+  rememberActiveSession(id: string): Promise<boolean>;
   selectSession(id: string): boolean;
   sessionAction(id: string, action: SessionAction, token: string): Promise<PreservedWorktreeNotice | void>;
   removeManagedWorktree(id: string, token: string): Promise<ManagedWorktreeRemoveResult | void>;
@@ -120,6 +121,7 @@ export function createWorkspaceSessionController(
     result: Promise<readonly SessionInfo[] | null>;
   } | null = null;
   let workspaceGeneration = 0;
+  let rememberVersion = 0;
   let activeSessionWrites = {
     admission: admissionGeneration,
     workspace: workspaceGeneration,
@@ -510,7 +512,13 @@ export function createWorkspaceSessionController(
     }
   }
 
-  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null): Promise<boolean> {
+  function rememberActiveSession(id: string): Promise<boolean> {
+    if (activeSessionId !== id) return Promise.resolve(false);
+    const version = ++rememberVersion;
+    return submitActiveSession(id, undefined, () => activeSessionId === id && version === rememberVersion);
+  }
+
+  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null, shouldSubmit = () => true): Promise<boolean> {
     if (expectedAdmissionToken === null) return false;
     const admissionToken = expectedAdmissionToken ?? requireAdmission();
     const workspaceToken = workspaceGeneration;
@@ -520,11 +528,12 @@ export function createWorkspaceSessionController(
       activeSessionWrites = { admission: admissionToken, workspace: workspaceToken, tail: Promise.resolve() };
     }
 
-    // The sidecar remembers the last write it receives. Keep it in selection order.
+    // The sidecar remembers the last write it receives. Serialize dispatched writes;
+    // only background selection saves may be skipped before dispatch.
     const result = activeSessionWrites.tail.then(async () => {
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       const baseUrl = await deps.getBackendUrl();
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       await deps.setActiveWorkspaceSession(baseUrl, id);
       return current();
     });
@@ -652,6 +661,7 @@ export function createWorkspaceSessionController(
     createSession,
     resumeSession,
     submitActiveSession,
+    rememberActiveSession,
     selectSession,
     sessionAction,
     removeManagedWorktree,
