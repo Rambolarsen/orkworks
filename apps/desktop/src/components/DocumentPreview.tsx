@@ -32,10 +32,19 @@ function PreviewLink({ href, children, onAnchor }: ComponentProps<"a"> & { onAnc
   return <span className="document-preview-inert-link" title="This link cannot open in the preview">{children}</span>;
 }
 
+function previewStatus(preview: PreviewState): { role?: "alert" | "status"; text: string } | null {
+  if (preview.disconnected) return { role: "alert", text: "The backend is disconnected. The document will reload when it reconnects." };
+  if (preview.loading) return { role: "status", text: "Loading document…" };
+  if (preview.error === "unavailable") return { role: "alert", text: "This document is unavailable. Refresh to try again." };
+  if (preview.error === "unexpected") return { role: "alert", text: "The document could not be loaded. Refresh to try again." };
+  return preview.document ? null : { text: "No document selected." };
+}
+
 export default function DocumentPreview({ preview, position, onRefresh, onOpenReview }: Props) {
   const contentRef = useRef<HTMLDivElement>(null);
   const target = preview.target;
   const document = preview.document;
+  const status = previewStatus(preview);
   const key = target ? `${target.generation}:${target.sessionId}:${target.branch ?? ""}:${target.kind}:${target.selectionId}` : "";
 
   useLayoutEffect(() => {
@@ -77,12 +86,8 @@ export default function DocumentPreview({ preview, position, onRefresh, onOpenRe
       <button type="button" data-document-refresh disabled={!target || preview.loading || preview.disconnected} onClick={onRefresh}>Refresh</button>
       <button type="button" data-document-open-review disabled={!document || preview.loading} onClick={onOpenReview}>Open in Review</button>
     </div>
-    {preview.disconnected ? <p role="alert" className="document-preview-status">The backend is disconnected. The document will reload when it reconnects.</p>
-      : preview.loading ? <p role="status" className="document-preview-status">Loading document…</p>
-      : preview.error === "unavailable" ? <p role="alert" className="document-preview-status">This document is unavailable. Refresh to try again.</p>
-      : preview.error === "unexpected" ? <p role="alert" className="document-preview-status">The document could not be loaded. Refresh to try again.</p>
-      : !document ? <p className="document-preview-status">No document selected.</p>
-      : <>
+    {status ? <p role={status.role} className="document-preview-status">{status.text}</p>
+      : document && <>
         <p className="document-preview-note">Relative links and images cannot open in this preview.</p>
         <div ref={contentRef} className="review-plan-content document-preview-content" data-document-preview-content
           tabIndex={0} role="region" aria-label="Document preview"
