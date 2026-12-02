@@ -3991,6 +3991,60 @@ if (process.versions.electron) {
           await evaluate('fixture.setExtraActionCount(80);fixture.setSessionOverrides(Object.fromEntries([["extra-0",{attention:"needs_you"}],...Array.from({length:79},(_,i)=>["extra-"+(i+1),{lifecycle:"dead",status:"ended",sessionState:"closed"}])]))');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===82 && document.querySelector("[data-actions-source=sessions] strong")?.textContent==="1"');
           const key = async name => evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(name) + ',bubbles:true}))');
+          const paletteRows = await evaluate(`(() => {
+            const root = document.documentElement;
+            const previous = [root.getAttribute('data-theme'), root.getAttribute('data-palette')];
+            const probe = document.createElement('span');
+            probe.hidden = true;
+            document.body.append(probe);
+            const tokenColor = token => {
+              probe.style.color = 'var(--' + token + ')';
+              return getComputedStyle(probe).color;
+            };
+            try {
+              const samples = [];
+              for (const palette of fixture.appearancePalettes) {
+                for (const mode of ['dark', 'light']) {
+                  Object.assign(root.dataset, {theme: mode, palette});
+                  const selected = document.querySelector('[data-session-id=coding]');
+                  const attention = document.querySelector('[data-session-id=extra-0]');
+                  const remembered = document.querySelector('[data-session-id=extra-1]');
+                  const indicator = attention.querySelector('.status-indicator');
+                  const label = attention.querySelector('.session-row-attention');
+                  const selectedStyle = getComputedStyle(selected);
+                  probe.style.boxShadow = 'inset 0 0 0 1px var(--border-default)';
+                  samples.push({
+                    palette, mode,
+                    selection: [selectedStyle.backgroundColor, selectedStyle.boxShadow],
+                    expectedSelection: [tokenColor('surface-3'), getComputedStyle(probe).boxShadow],
+                    attention: [getComputedStyle(indicator).color, getComputedStyle(label).color],
+                    expectedAttention: tokenColor('attention-needs-you'),
+                    states: [
+                      selected.querySelector('.session-row-select').getAttribute('aria-pressed'),
+                      attention.querySelector('.session-row-select').getAttribute('aria-pressed'),
+                      indicator.getAttribute('aria-label'), label.textContent,
+                      remembered.classList.contains('session-row--remembered'),
+                      getComputedStyle(remembered).opacity,
+                    ],
+                  });
+                }
+              }
+              return samples;
+            } finally {
+              probe.remove();
+              for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+                if (previous[index] === null) root.removeAttribute(name);
+                else root.setAttribute(name, previous[index]);
+              }
+            }
+          })()`);
+          assert.equal(paletteRows.length, 16);
+          for (const sample of paletteRows) {
+            const context = sample.palette + ' ' + sample.mode;
+            assert.deepEqual(sample.selection, sample.expectedSelection, context + ' selected row');
+            assert.deepEqual(sample.attention, [sample.expectedAttention, sample.expectedAttention], context + ' attention indicator and text');
+            assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '0.62'], context + ' accessible row state');
+          }
           const readsBeforeBrowsing = await evaluate('fixture.summaryReads');
           assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
           const historyReadsBeforeBrowsing = await evaluate('fixture.historyTimestampReads');
@@ -4742,7 +4796,7 @@ if (process.versions.electron) {
           import './src/styles/tokens.css';
           import './src/App.css';
           import {getTerminal, getLiveTerminalCount} from './src/terminalStore';
-          import {applyAppearance} from './src/theme';
+          import {APPEARANCE_PALETTE_OPTIONS, applyAppearance} from './src/theme';
           import {Terminal as FixtureTerminal} from '@xterm/xterm';
           const fixture = window.fixture = {selections:0,prompts:0,settingsOpened:0,sessionsCreated:0,errors:[],ready:true};
           if (${javascriptLiteral(scenario)} === 'app-review-terminal-links') {
@@ -4800,6 +4854,7 @@ if (process.versions.electron) {
           fixture.output=text=>fixture.socket.onmessage({data:new TextEncoder().encode(text).buffer});
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
           fixture.appearance=(mode,palette='phosphor',terminalFollowsLightMode=true)=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode});
+          fixture.appearancePalettes=APPEARANCE_PALETTE_OPTIONS.map(option=>option.id);
           fixture.runtimeCount=()=>getLiveTerminalCount();
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
