@@ -1,5 +1,5 @@
 import { isHistoricalSession } from "../sessionRuntimeState";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
 import type { SessionAction, SessionInfo, WorkspaceInfo } from "../api";
 import { formatAutoArchiveRemaining, nextAutoArchiveCountdownRefreshMs } from "../autoArchiveWarning";
@@ -358,6 +358,20 @@ function SessionListPanel({
     listRef.current?.focus();
   }, [onSelectSession]);
 
+  // Keep the default elements stable across selection and attention updates.
+  const renderedGroups = useMemo(() => grouped.map(group => ({
+    key: group.key,
+    label: group.label,
+    rows: group.items.map(session => ({
+      session,
+      historical: isHistoricalSession(session),
+      element: <SessionListRow key={session.id} session={session} selected={false}
+        isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
+        menuOpen={false} harnesses={harnesses} activityTime={activityTimes.get(session)!}
+        archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
+    })),
+  })), [grouped, activityTimes, harnesses, handleSelect, openMenu]);
+
   if (!workspace) {
     return (
       <div className="panel-content">
@@ -426,24 +440,28 @@ function SessionListPanel({
           tabIndex={0}
           onKeyDown={handleKeyDown}
         >
-          {grouped.map((group) => (
+          {renderedGroups.map((group) => (
             <Fragment key={group.key}>
               <li className="session-group-header" aria-hidden="true">
                 {group.label}
               </li>
-              {group.items.map((s) => {
+              {group.rows.map(({ session: s, historical, element }) => {
                 const archiveCountdown = s.sessionState === "active" && !s.favorited && s.autoArchiveWarning
                   ? formatAutoArchiveRemaining(
                     s.autoArchiveWarning.scheduledAt,
                     new Date(Math.max(now.getTime(), Date.now())),
                   )
                   : null;
-                return <SessionListRow key={s.id} session={s} selected={s.id === activeSessionId}
-                  isUnread={unreadIds.has(s.id)} acknowledged={acknowledgedIds.has(s.id)}
-                  pendingAction={pending.get(s.id)} resuming={!!resumingSessionIds?.has(s.id)}
-                  menuOpen={menu?.session.id === s.id} harnesses={harnesses} activityTime={activityTimes.get(s)!}
-                  archiveCountdown={archiveCountdown}
-                  itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />;
+                const selected = s.id === activeSessionId;
+                const isUnread = !historical && unreadIds.has(s.id);
+                const acknowledged = !historical && acknowledgedIds.has(s.id);
+                const pendingAction = pending.get(s.id);
+                const resuming = !!resumingSessionIds?.has(s.id);
+                const menuOpen = menu?.session.id === s.id;
+                if (!selected && !isUnread && !acknowledged && !pendingAction && !resuming && !menuOpen && archiveCountdown === null) {
+                  return element;
+                }
+                return cloneElement(element, { selected, isUnread, acknowledged, pendingAction, resuming, menuOpen, archiveCountdown });
               })}
             </Fragment>
           ))}
