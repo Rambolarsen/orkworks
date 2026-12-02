@@ -2880,6 +2880,12 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.creationRequest.initialPrompt'),'My initial task');
         assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'My initial task','failed creation retains the prompt');
         assert.equal(await evaluate('document.querySelector(".new-session-composer [role=alert]")?.textContent'), "Couldn't start a new session.");
+        await evaluate('fixture.creationStatus=409;document.querySelector(".new-session-confirm").click()');
+        await waitFor('fixture.posts===2&&!document.querySelector(".new-session-confirm").disabled');
+        assert.equal(await evaluate('document.querySelector(".new-session-composer [role=alert]")?.textContent'), "Couldn't start a new session. Check that the intended workspace is open and try again.");
+        assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'My initial task', 'workspace conflict retains the current draft');
+        assert.equal(await evaluate('fixture.creationRequest.initialPrompt'), 'My initial task');
+        assert.equal(await evaluate('document.querySelectorAll("[data-session-id]").length'), 0, 'rejection creates no session row');
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('document.querySelector("#nsd-prompt").value===""');
         await evaluate('document.querySelector(".new-session-cancel").click()');
@@ -2889,7 +2895,7 @@ if (process.versions.electron) {
         await evaluate('fixture.failCreation=false;document.querySelector(".new-session-confirm").click()');
         await waitFor('document.querySelector("[data-shell-region=terminal]")');
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
-        assert.equal(await evaluate('fixture.posts'),2);
+        assert.equal(await evaluate('fixture.posts'),3);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario.startsWith('preferences-')) {
@@ -4864,7 +4870,7 @@ if (process.versions.electron) {
               if(path==='/sessions' && options.method==='POST'){
                 fixture.posts++;
                 fixture.creationRequest = JSON.parse(options.body);
-                if(fixture.failCreation)return {ok:false,status:500};
+                if(fixture.failCreation)return {ok:false,status:fixture.creationStatus??500};
                 const created={id:fixture.createdId||'created',label:fixture.createdId||'created',hasOpenablePlan:${javascriptLiteral(scenario)}==='app-review-create-persistence',harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none'};
                 fixture.sessionList=[created];return response(created);
               }

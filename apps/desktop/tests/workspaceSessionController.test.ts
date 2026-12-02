@@ -795,7 +795,7 @@ test("foreground session submission returns stale after admission closes during 
   controller.dispose();
 });
 
-test("a text launch rejected with an explicit effort offers a safe retry", async (t) => {
+test("text launch rejection messages offer safe retries for effort and workspace conflicts", async (t) => {
   const requests: Array<CreateSessionOptions> = [];
   let status = 400;
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
@@ -809,6 +809,8 @@ test("a text launch rejected with an explicit effort offers a safe retry", async
     [400, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session. Try selecting tool default effort."],
     [400, draft, "Couldn't start a new session."],
     [500, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session."],
+    [409, draft, "Couldn't start a new session. Check that the intended workspace is open and try again."],
+    [409, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session. Check that the intended workspace is open and try again."],
   ] as const) {
     status = responseStatus;
     const errors: string[] = [];
@@ -822,7 +824,7 @@ test("a text launch rejected with an explicit effort offers a safe retry", async
     assert.deepEqual(errors, []);
     controller.dispose();
   }
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 5);
 });
 
 test("image and worktree launch rejections keep their inline details", async () => {

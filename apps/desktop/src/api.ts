@@ -244,6 +244,9 @@ export async function createSession(
     body: JSON.stringify(opts ?? {}),
   });
   if (!resp.ok) {
+    if (resp.status === 409) {
+      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.");
+    }
     if (resp.status === 400 && opts?.reasoningEffort) {
       throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
     }
