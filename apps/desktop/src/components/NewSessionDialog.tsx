@@ -87,7 +87,7 @@ export default function NewSessionDialog({
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
   const [initialPrompt, setInitialPrompt] = useState("");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
-  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "failed" | "retrying" | null>(null);
+  const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "loading" | "failed" | "retrying" | null>(null);
   const retryingBranches = branchLookup === "retrying";
   const branchCatalog = typeof branchLookup === "object" ? branchLookup : null;
   const startInWorktree = worktreeMode === "new" && branchCatalog?.eligible === true;
@@ -164,7 +164,7 @@ export default function NewSessionDialog({
     let pending = false;
     // Always default to Current workspace; never persist worktree mode across opens.
     setWorktreeMode("current");
-    setBranchLookup(null);
+    setBranchLookup(workspacePath ? "loading" : null);
     setBaseRef("");
     if (!workspacePath) return;
 
@@ -526,8 +526,11 @@ export default function NewSessionDialog({
             )}
             {modelPunctuation !== "." && (!branchCatalog?.eligible || worktreeMode !== "new") && "."}
           </p>
-          <p id="nsd-model-status" className="new-session-model-status" role="status">
+          <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
+          </p>
+          <p id="nsd-branch-status" className="new-session-lookup-status" role="status">
+            {branchLookup === "loading" ? "Checking which branches are available… You can still start in the current workspace." : ""}
           </p>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
         </header>

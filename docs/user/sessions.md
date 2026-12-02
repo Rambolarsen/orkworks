@@ -35,8 +35,10 @@ falling back to the current branch. Hover over **Base branch** to reveal the ful
 name when the selection is shortened to fit. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
 workspaces omit the location picker. Repositories with no commits show a hint
-to create the first commit. If the branch lookup fails, the composer explains
-why the picker is unavailable. Choose **Retry branch lookup** to reload the
+to create the first commit. While the initial branch lookup runs, the composer
+shows a status and you can still start in the current workspace. If the branch
+lookup fails, the composer explains why the picker is unavailable. Choose
+**Retry branch lookup** to reload the
 branches without clearing your draft. You can still start in the current
 workspace while the retry runs.
 
