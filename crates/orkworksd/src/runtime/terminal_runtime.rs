@@ -4195,6 +4195,12 @@ mod tests {
             ("claude-code /reset", "claude-code", "/reset"),
             ("opencode /clear", "opencode", "/clear"),
             ("opencode /new", "opencode", "/new"),
+            ("codex /clear", "codex", "/clear"),
+            ("codex /new", "codex", "/new"),
+            ("antigravity /clear", "antigravity", "/clear"),
+            ("antigravity /new", "antigravity", "/new"),
+            ("aider /clear", "aider", "/clear"),
+            ("aider /reset", "aider", "/reset"),
             ("copilot /clear", "copilot", "/clear"),
             ("copilot /new", "copilot", "/new"),
         ] {
@@ -4269,14 +4275,34 @@ mod tests {
     fn near_miss_reset_commands_leave_the_label_lifecycle_untouched() {
         // Only an exact, trimmed match resets (ADR 0040): no extra arguments,
         // no missing prefix, no case folding.
-        for (case, input) in [
-            ("trailing argument", "/new extra\r"),
-            ("missing slash prefix", "new\r"),
-            ("different case", "/NEW\r"),
+        for (case, harness, input) in [
+            (
+                "claude-code trailing argument",
+                "claude-code",
+                "/new extra\r",
+            ),
+            ("claude-code missing slash prefix", "claude-code", "new\r"),
+            ("claude-code different case", "claude-code", "/NEW\r"),
+            (
+                "antigravity trailing argument",
+                "antigravity",
+                "/clear extra\r",
+            ),
+            (
+                "antigravity new with argument",
+                "antigravity",
+                "/new task\r",
+            ),
+            ("antigravity missing slash prefix", "antigravity", "clear\r"),
+            ("antigravity different case", "antigravity", "/NEW\r"),
+            ("aider trailing argument", "aider", "/clear extra\r"),
+            ("aider reset with argument", "aider", "/reset files\r"),
+            ("aider missing slash prefix", "aider", "reset\r"),
+            ("aider different case", "aider", "/RESET\r"),
         ] {
             let id = "label-reset-near-miss";
             let (state, _dir) = prompted_session_state(id);
-            set_harness(&state, id, "claude-code");
+            set_harness(&state, id, harness);
             set_label(&state, id, "Old conversation title");
             seed_label_hint(&state, id, "old topic", 0);
 
@@ -4288,17 +4314,106 @@ mod tests {
 
     #[test]
     fn declared_reset_is_scoped_to_the_harness_that_declares_it() {
-        // Aider declares no reset commands, so Claude Code's `/new` is inert
-        // in an Aider session.
-        let id = "label-reset-aider";
-        let (state, _dir) = prompted_session_state(id);
-        set_harness(&state, id, "aider");
-        set_label(&state, id, "Old conversation title");
-        seed_label_hint(&state, id, "old topic", 0);
+        // Generic shell declares no reset commands, and cross-harness commands
+        // (`/new` in Aider, `/reset` in Antigravity) stay inert.
+        for (case, harness, input) in [
+            ("generic-shell /clear", "generic-shell", "/clear\r"),
+            ("generic-shell /new", "generic-shell", "/new\r"),
+            ("generic-shell /reset", "generic-shell", "/reset\r"),
+            ("aider undeclared /new", "aider", "/new\r"),
+            ("antigravity undeclared /reset", "antigravity", "/reset\r"),
+        ] {
+            let id = "label-reset-scoped";
+            let (state, _dir) = prompted_session_state(id);
+            set_harness(&state, id, harness);
+            set_label(&state, id, "Old conversation title");
+            seed_label_hint(&state, id, "old topic", 0);
 
-        record_terminal_input(&state, id, "/new\r");
+            record_terminal_input(&state, id, input);
 
-        assert_label_lifecycle_untouched(&state, id, "aider session");
+            assert_label_lifecycle_untouched(&state, id, case);
+        }
+    }
+
+    #[test]
+    fn antigravity_and_aider_label_resets_preserve_identity_and_require_delivery() {
+        for (case, harness, command) in [
+            ("antigravity /clear", "antigravity", "/clear"),
+            ("antigravity /new", "antigravity", "/new"),
+            ("aider /clear", "aider", "/clear"),
+            ("aider /reset", "aider", "/reset"),
+        ] {
+            let id = "label-reset-isolated";
+            let (state, _dir) = prompted_session_state(id);
+            set_harness(&state, id, harness);
+            set_label(&state, id, "Old conversation title");
+            seed_label_hint(&state, id, "old topic", 0);
+            let initial_resume = crate::harness::ResumeMemory {
+                state: crate::harness::ResumeState::Available,
+                preferred_strategy: crate::harness::ResumeStrategy::Exact,
+                harness_session_id: Some("native-id-preserved".into()),
+                latest_fallback: false,
+                last_seen_at: Some("before".into()),
+            };
+            {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata;
+                let mut metadata = store.read_session(id).unwrap();
+                metadata.resume = Some(initial_resume.clone());
+                store.write_session(&metadata);
+            }
+
+            let pending = capture_pending_terminal_input(
+                &state,
+                id,
+                format!("{command}\r"),
+                &prepare_input_sensitivity(&state, id),
+            );
+            assert!(
+                !pending.3,
+                "{case}: label reset must not arm native identity replacement"
+            );
+
+            // Failed PTY delivery must leave label state and resume untouched.
+            record_input_after_delivery(&state, id, Some(&pending), &Err(()));
+            assert_label_lifecycle_untouched(&state, id, &format!("{case} failed delivery"));
+            let after_failed = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            assert_eq!(after_failed.resume, Some(initial_resume.clone()), "{case}");
+
+            // Successful PTY delivery resets only the label lifecycle, not native identity.
+            record_input_after_delivery(&state, id, Some(&pending), &Ok(()));
+            let placeholder = crate::session_types::placeholder_label(id);
+            assert_eq!(live_label(&state, id), placeholder, "{case}");
+            assert_eq!(stored_label(&state, id), placeholder, "{case}");
+            assert!(
+                state.peon.label_hint.read().unwrap().get(id).is_none(),
+                "{case}"
+            );
+            assert!(
+                !state.peon.label_pending.read().unwrap().contains(id),
+                "{case}"
+            );
+            assert_eq!(label_epoch(&state, id), 1, "{case}");
+            let after_delivered = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            assert_eq!(after_delivered.last_user_input, None, "{case}");
+            assert_eq!(after_delivered.resume, Some(initial_resume), "{case}");
+        }
     }
 
     #[test]
