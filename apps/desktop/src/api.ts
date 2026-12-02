@@ -703,8 +703,12 @@ export type TerminalOutputRecord = string | { text: string; delimiter: string };
 export async function getTerminalOutput(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<{ lines: TerminalOutputRecord[]; cols?: number; rows?: number }> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/terminal-output`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/terminal-output`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get terminal output failed: ${resp.status}`);
   const data = await resp.json();
   return { lines: data.lines ?? [], cols: data.cols, rows: data.rows };

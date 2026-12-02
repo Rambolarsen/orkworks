@@ -2650,6 +2650,24 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'),false,'navigation during opening supersedes saved Review');
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'app-review-replay-cancel') {
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected && document.querySelectorAll("#sessions-list [data-session-id]").length===4');
+        await evaluate('document.getElementById("sessions-list").focus()');
+        for (let index = 0; index < 3; index++) {
+          await evaluate('document.getElementById("sessions-list").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}))');
+          await waitFor('fixture.replayRequests.length===' + (index + 1));
+          if (index > 0) {
+            assert.equal(await evaluate('fixture.replayRequests[' + (index - 1) + '].signal?.aborted ?? false'), true,
+              'navigating to another historical session cancels its predecessor');
+          }
+        }
+        assert.equal(await evaluate('fixture.replayRequests[2].signal?.aborted'), false);
+        assert.equal(await evaluate('fixture.replayRequests[2].id===document.querySelector("#sessions-list [data-selected=true]").dataset.sessionId'), true);
+        await evaluate('fixture.replayRequests[2].resolve()');
+        await waitFor(`document.querySelector('[aria-label="Saved terminal output"] .xterm-rows')?.textContent.includes("latest saved output")`);
+        assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-review-history') {
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
         await evaluate(`Array.from(document.querySelectorAll('[data-session-id]')).find(row=>row.textContent.includes('other')).click()`);
@@ -4771,7 +4789,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -4980,6 +4998,11 @@ if (process.versions.electron) {
             if(${javascriptLiteral(scenario)}==='app-review-stale-read-restore')fixture.deferRead=true;
             if(${javascriptLiteral(scenario)}==='app-review-archived-stale')fixture.sessionList[1].sessionState='archived';
             if(${javascriptLiteral(scenario)}==='app-review-history'){fixture.sessionList[1].lifecycle='dead';fixture.sessionList[1].status='ended';}
+            if (${javascriptLiteral(scenario)} === 'app-review-replay-cancel') {
+              fixture.replayRequests=[];
+              fixture.sessionList[1] = {...fixture.sessionList[1], lifecycle:'dead', status:'ended'};
+              fixture.sessionList.push(...['history-a','history-b'].map(id=>({...reviewSession(id),lifecycle:'dead',status:'ended'})));
+            }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
               onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
@@ -5048,6 +5071,15 @@ if (process.versions.electron) {
                 fixture.sessionList=[created];return response(created);
               }
               if(path.endsWith('/summary-log'))return response({entries:[]});
+              if (${javascriptLiteral(scenario)} === 'app-review-replay-cancel' && path.endsWith('/terminal-output')) {
+                const id=path.split('/')[2];
+                return new Promise((resolve,reject)=>{
+                  const signal=options.signal;
+                  fixture.replayRequests.push({id,signal,resolve:()=>resolve(response({lines:['latest saved output'],cols:80,rows:24}))});
+                  if (signal?.aborted) reject(signal.reason);
+                  else signal?.addEventListener('abort',()=>reject(signal.reason),{once:true});
+                });
+              }
               if(path==='/sessions/other/terminal-output' && ${javascriptLiteral(scenario)}==='app-review-replay') {
                 await new Promise(resolve=>fixture.releaseReplay=resolve);
                 return response({lines:[{text:'earlier output\\r\\n'.repeat(40)+'\\x1b[2J\\x1b[H'+'0123456789'.repeat(12)+'Z\\x1b[3;1Hsecond-row\\x1b[5;1H\\x1b[38;2;205;214;244mcontrast-code\\x1b[0m\\x1b[6;1H\\x1b[38;2;205;214;244;48;2;223;247;223mcontrast-add\\x1b[0m\\x1b[7;1H\\x1b[38;2;205;214;244;48;2;255;225;225mcontrast-remove\\x1b[0m\\x1b[8;1H\\x1b[97mcontrast-ansi\\x1b[0m\\x1b[40;1Hlast-row',delimiter:''}],cols:120,rows:40});
