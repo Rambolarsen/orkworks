@@ -46,8 +46,6 @@ if (process.versions.electron) {
       for (const palette of palettes) {
         for (const mode of ["dark", "light"]) {
           await evaluate(`fixture.apply(${JSON.stringify(palette)}, ${JSON.stringify(mode)})`);
-          // Allow the control color transitions to settle before sampling.
-          await new Promise(resolve => setTimeout(resolve, 250));
           const actual = await evaluate(`fixture.sample(${JSON.stringify(outlineSelectors)})`);
           const { colors, outlines, controls, states, appearance } = actual;
           const context = palette + " " + mode;
@@ -89,6 +87,7 @@ if (process.versions.electron) {
       console.error(error);
     } finally {
       if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
+      win.destroy();
       app.exit(exitCode);
     }
   }).catch(error => { console.error(error); app.exit(1); });
@@ -197,7 +196,10 @@ if (process.versions.electron) {
       const appHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
       const csp = appHtml.match(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/i)?.[0];
       assert.ok(csp);
-      writeFileSync(join(directory, "fixture.css"), bundle.outputFiles.find(file => file.path.endsWith(".css")).text);
+      // The matrix checks steady-state paint. A hidden window may suspend
+      // color transitions, so disable only those transitions in this fixture.
+      const css = bundle.outputFiles.find(file => file.path.endsWith(".css")).text;
+      writeFileSync(join(directory, "fixture.css"), css + "\n.ui-toggle, .ui-segmented-option { transition: none; }");
       writeFileSync(join(directory, "fixture.js"), bundle.outputFiles.find(file => file.path.endsWith(".js")).text);
       writeFileSync(join(directory, "index.html"), '<!DOCTYPE html><html><head>' + csp + '<link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
 
