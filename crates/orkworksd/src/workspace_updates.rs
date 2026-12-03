@@ -140,10 +140,7 @@ pub(crate) async fn invalidate_mutations(
         }
         match response.extensions().get::<MutationImpact>() {
             Some(MutationImpact::Unchanged) => {}
-            Some(MutationImpact::Status) => {
-                state.updates.status_changed();
-                state.updates.recommendations_changed();
-            }
+            Some(MutationImpact::Status) => state.updates.status_changed(),
             Some(MutationImpact::Recommendations) => state.updates.recommendations_changed(),
             None => state.updates.all_changed(),
         }
@@ -310,8 +307,12 @@ fn metadata_event(event: notify::Event, root: &Path, global: &Path, hub: &Update
             hub.rearm();
         }
         match first {
-            Some("sessions" | "session-state" | "capacity" | "workflow-observations") => {
-                hub.output_changed()
+            Some("sessions" | "session-state" | "capacity") => hub.output_changed(),
+            // Observations affect both session rows and assessment/readiness
+            // evidence. Ordinary attention/output writes affect only sessions.
+            Some("workflow-observations") => {
+                hub.output_changed();
+                hub.recommendations_changed();
             } // Captured location/plan inputs determine enrichment invalidation.
             Some("branch-documents") => hub.sessions_changed(),
             Some("recommendations" | "taskmaster" | "assessment.json") => {
@@ -565,13 +566,13 @@ mod tests {
                 attention,
                 r#"{"status":"idle"}"#,
                 StatusCode::OK,
-                (true, false, true),
+                (true, false, false),
             ),
             (
                 attention,
                 r#"{"status":"idle"}"#,
                 StatusCode::OK,
-                (true, false, true),
+                (true, false, false),
             ),
             (
                 "/workspace/active-session",
@@ -583,13 +584,13 @@ mod tests {
                 attention,
                 r#"{"status":"idle","cwd":"/tmp/a-new-location"}"#,
                 StatusCode::OK,
-                (true, false, true),
+                (true, false, false),
             ),
             (
                 attention,
                 r#"{"status":"idle","planPath":null}"#,
                 StatusCode::OK,
-                (true, false, true),
+                (true, false, false),
             ),
         ];
         let mut results = Vec::new();
@@ -616,6 +617,38 @@ mod tests {
         }
         for (route, payload, actual, expected) in results {
             assert_eq!(actual, expected, "{route} {payload}");
+        }
+    }
+
+    #[test]
+    fn metadata_changes_invalidate_only_affected_views() {
+        let root = Path::new("metadata");
+        let global = Path::new("global");
+        for (path, sessions, recommendations) in [
+            (root.join("sessions/session.json"), true, false),
+            (
+                root.join("workflow-observations/observation.json"),
+                true,
+                true,
+            ),
+            (
+                root.join("recommendations/recommendation.json"),
+                false,
+                true,
+            ),
+            (global.join("evaluations.json"), false, true),
+        ] {
+            let hub = UpdateHub::default();
+            metadata_event(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(path.clone()),
+                root,
+                global,
+                &hub,
+            );
+            let revision = *hub.revisions.borrow();
+            assert_eq!(revision.sessions != 0, sessions, "{path:?}");
+            assert_eq!(revision.recommendations != 0, recommendations, "{path:?}");
         }
     }
 
@@ -801,8 +834,31 @@ mod tests {
             .iter()
             .any(|row| row["enrichment"]["state"] == "pending")
         {
-            let ready = next_session_update(&mut socket, &mut cursor).await;
-            assert_eq!(ready["type"], "session-enrichment-delta");
+            // Status-first allows an independent status capture to publish
+            // before Git inspection finishes. Establish the checked baseline
+            // without treating a valid status-only delta as enrichment.
+            let ready = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let message = next_session_update(&mut socket, &mut cursor).await;
+                    if message["type"] != "session-status-delta" {
+                        break message;
+                    }
+                    assert_eq!(message["removed"], json!([]), "{message}");
+                    for row in message["changed"].as_array().unwrap() {
+                        let original = baseline
+                            .iter()
+                            .find(|item| item["id"] == row["id"])
+                            .unwrap();
+                        assert_eq!(
+                            row["enrichmentRevision"], original["enrichmentRevision"],
+                            "{message}"
+                        );
+                    }
+                }
+            })
+            .await
+            .expect("initial enrichment deadline");
+            assert_eq!(ready["type"], "session-enrichment-delta", "{ready}");
             let rows = ready["changed"].as_array().unwrap();
             assert_eq!(rows.len(), 2);
             assert!(rows.iter().all(|row| row["state"] != "pending"));

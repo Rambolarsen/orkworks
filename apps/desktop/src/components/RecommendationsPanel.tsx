@@ -388,6 +388,8 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const ownSource = useActionsRecommendations(workspacePath ?? "", !recommendationSource && hasWorkspace && taskmasterReady, workspacePath ?? "");
   const source = recommendationSource ?? ownSource;
   const refreshList = source.refresh;
+  const latestSource = useRef(source);
+  latestSource.current = source;
   const [selection, setSelection] = useState<{ scope: string; view: RecommendationInboxView }>({ scope: source.scope, view: "to-review" });
   const lifecycleView = selection.scope === source.scope ? selection.view : "to-review";
   const [actionResult, setActionResult] = useState<{ scope: string; id: string } | null>(null);
@@ -409,6 +411,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const [inboxMeta, setInboxMeta] = useState<RecommendationInboxResponse | null>(null);
   const [legacyInbox, setLegacyInbox] = useState(false);
   const pendingInbox = useRef<{ key: typeof viewKey; promise: Promise<RecommendationInboxResponse>; queued?: Promise<RecommendationInboxResponse> } | undefined>(undefined);
+  const waitingForLegacy = useRef<{ key: typeof viewKey; revision: number } | null>(null);
   const pendingFocus = useRef<{ key: typeof viewKey; id: string } | undefined>(undefined);
   const mounted = useRef(true);
   const [refreshFocusId, setRefreshFocusId] = useState<string | null>(null);
@@ -544,17 +547,18 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     return () => { cancelled = true; ++runStatusGeneration.current; };
   }, [hasWorkspace, taskmasterReady, workspacePath, refreshRunStatus, source.revision]);
 
-  const refresh = useCallback(async ({ provided, afterPending = false, fromSource = false, legacyError }: {
-    provided?: Awaited<ReturnType<typeof refreshList>>;
+  const refresh = useCallback(async ({ afterPending = false, sourceRevision, legacyOnly = false }: {
     afterPending?: boolean;
-    fromSource?: boolean;
-    legacyError?: string;
+    sourceRevision?: number;
+    legacyOnly?: boolean;
   } = {}) => {
     if (!hasWorkspace || !taskmasterReady) return;
     const generation = ++refreshGeneration.current;
+    const fromSource = sourceRevision !== undefined;
     const key = viewKey;
     const isCurrent = () => generation === refreshGeneration.current && currentViewKey.current === key
-      && workspacePathRef.current === workspacePath;
+      && workspacePathRef.current === workspacePath
+      && (!fromSource || latestSource.current.revision === sourceRevision);
     const focusedId = document.activeElement?.closest("[data-recommendation-id]")?.getAttribute("data-recommendation-id");
     if (focusedId && loadedViewRef.current === key) pendingFocus.current = { key, id: focusedId };
     else if (pendingFocus.current?.key !== key) pendingFocus.current = undefined;
@@ -581,16 +585,32 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       }
       let response: Awaited<ReturnType<typeof refreshList>>;
       let inbox: RecommendationInboxResponse | null = null;
-      try {
-        inbox = await readInbox(key, baseUrl, workspacePath ?? "", afterPending);
+      if (!legacyOnly) {
+        try {
+          inbox = await readInbox(key, baseUrl, workspacePath ?? "", afterPending);
+        } catch (cause) {
+          const missingRoute = cause instanceof ApiError && (cause.status === 404 || cause.status === 426);
+          if (!missingRoute || key.view !== "to-review") throw cause;
+        }
+      }
+      if (!isCurrent()) return;
+      if (inbox) {
         response = inbox;
-      } catch (cause) {
-        const missingRoute = cause instanceof ApiError && (cause.status === 404 || cause.status === 426);
-        if (!missingRoute || key.view !== "to-review") throw cause;
-        if (!isCurrent()) return;
-        if (legacyError) throw Error(legacyError);
-        if (fromSource && !provided) return; // shared source will notify on settlement
-        response = provided ?? await legacyRefresh!;
+      } else {
+        if (fromSource) {
+          // The shared list may settle before the inbox route reports that it
+          // is unsupported. Read the latest snapshot, not the start-time one.
+          const latest = latestSource.current;
+          if (latest.scope !== key.scope || latest.revision !== sourceRevision) return;
+          if (latest.refreshing || latest.status === "loading") {
+            waitingForLegacy.current = { key, revision: latest.revision };
+            return; // Retry only the compatibility path on settlement.
+          }
+          if (latest.status === "unavailable") throw Error(latest.error ?? "Couldn't load recommendations.");
+          response = latest.response;
+        } else {
+          response = await legacyRefresh!;
+        }
       }
       if (!isCurrent()) return;
       let nextRecommendations = response.recommendations;
@@ -710,7 +730,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     return () => { mounted.current = false; ++refreshGeneration.current; ++workspaceGeneration.current; ++runStatusGeneration.current; };
   }, []);
 
-  const lastSourceRevision = useRef({ scope: "", revision: -1 });
+  const lastSourceRead = useRef<{ scope: string; revision: number; refresh: typeof refresh } | null>(null);
 
   useEffect(() => {
     // The panel mounts as part of the default layout, before the sidecar's
@@ -722,6 +742,8 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
     // drop whatever was on screen for the previous one rather than leaving
     // it visible until the next successful poll.
     if (!hasWorkspace) {
+      lastSourceRead.current = null;
+      waitingForLegacy.current = null;
       ++refreshGeneration.current;
       ++workspaceGeneration.current;
       setRecommendations([]);
@@ -746,6 +768,8 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       return;
     }
     if (!taskmasterReady) {
+      lastSourceRead.current = null;
+      waitingForLegacy.current = null;
       ++refreshGeneration.current;
       ++workspaceGeneration.current;
       setRecommendations([]);
@@ -769,14 +793,18 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       setError(undefined);
       return;
     }
-    const sourceChanged = lastSourceRevision.current.scope !== source.scope || lastSourceRevision.current.revision !== source.revision;
-    lastSourceRevision.current = { scope: source.scope, revision: source.revision };
-    // Reuse the shared source's invalidation, never its success as admission.
-    // Only the tolerant legacy fallback needs its settled actionable list.
-    const provided = !source.refreshing && (source.status === "ready" || source.status === "partial") ? source.response : undefined;
-    void refresh({ provided, fromSource: true, afterPending: sourceChanged,
-      legacyError: source.status === "unavailable" ? source.error ?? "Couldn't load recommendations." : undefined });
-  }, [refresh, hasWorkspace, taskmasterReady, source.scope, source.revision, source.refreshing, source.response, source.status, source.error]);
+    const previous = lastSourceRead.current;
+    const sourceChanged = !previous || previous.scope !== source.scope || previous.revision !== source.revision;
+    const retryLegacy = waitingForLegacy.current?.key === viewKey
+      && waitingForLegacy.current.revision === source.revision && !source.refreshing && source.status !== "loading";
+    if (!sourceChanged && previous?.refresh === refresh && !retryLegacy) return;
+    waitingForLegacy.current = null;
+    lastSourceRead.current = { scope: source.scope, revision: source.revision, refresh };
+    // Invalidation starts an independent guarded inbox query. Completion of
+    // the shared Actions list is not another invalidation; only compatibility
+    // fallback needs to wait for its settled response.
+    void refresh({ afterPending: sourceChanged, sourceRevision: source.revision, legacyOnly: retryLegacy });
+  }, [refresh, hasWorkspace, taskmasterReady, source.scope, source.revision, source.refreshing, source.status, viewKey]);
 
   useEffect(() => {
     setDismissing(undefined);
@@ -1090,19 +1118,19 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         {lifecycleViews.map(view => (
           <button key={view} type="button" data-recommendation-view={view} aria-pressed={lifecycleView === view}
             onClick={() => selectLifecycle(view)}>
-            {lifecycleLabels[view]}{viewCurrent && inboxMeta ? " (" + inboxMeta.totals[inboxTotalKeys[view]] + ")" : ""}
+            {lifecycleLabels[view]}{viewReady && inboxMeta ? " (" + inboxMeta.totals[inboxTotalKeys[view]] + ")" : ""}
           </button>
         ))}
       </div>
-      {viewCurrent && inboxMeta && <p className="recommendation-area-note">Lifecycle totals include all origins and areas available in this snapshot.</p>}
-      {viewCurrent && inboxMeta?.historyWindow && <p className="recommendation-history-window">
+      {viewReady && inboxMeta && <p className="recommendation-area-note recommendation-lifecycle-note" role="status">{viewCurrent ? "Lifecycle totals include all origins and areas available in this snapshot." : "Last loaded totals — refreshing recommendations; not current."}</p>}
+      {viewReady && inboxMeta?.historyWindow && <p className="recommendation-history-window">
         History: {inboxMeta.recommendations.length} of {inboxMeta.totals.history} available records.
         {inboxMeta.historyWindow.hasOlder ? " Older records are not loaded." : ""} Filters apply to loaded cards.
       </p>}
       {viewCurrent && legacyInbox && <p className="recommendation-area-note">Lifecycle views unavailable on this sidecar. Showing the existing actionable list.</p>}
-      {!viewCurrent && !error && hasWorkspace && taskmasterReady && <p role="status">{viewReady ? "Refreshing recommendations..." : "Loading recommendations..."}</p>}
+      {!viewCurrent && !error && hasWorkspace && taskmasterReady && !(viewReady && inboxMeta) && <p role="status">{viewReady ? "Last loaded counts — refreshing recommendations; not current." : "Loading recommendations..."}</p>}
       <div className="recommendations-list-heading">
-        <h3>{lifecycleLabels[lifecycleView]} {viewCurrent && <span>{areaCounts[problemAreaFilter]}</span>}</h3>
+        <h3>{lifecycleLabels[lifecycleView]} {viewReady && <span>{areaCounts[problemAreaFilter]}</span>}</h3>
         <div className="recommendation-origin-filter" role="group" aria-label="Filter by origin">
           {(["all", "analysis", "observations", "cleanup"] as const).map((value) => (
             <button key={value} type="button" className={`recommendation-origin-filter-option${originFilter === value ? " recommendation-origin-filter-option--active" : ""}`} aria-pressed={originFilter === value} onClick={() => setOriginFilter(value)}>
@@ -1115,7 +1143,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         <label htmlFor="recommendation-problem-area">Problem area
           <select id="recommendation-problem-area" value={problemAreaFilter}
             onChange={event => setProblemAreaFilter(event.target.value as PanelProblemAreaFilter)}>
-            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]}{viewCurrent ? " (" + areaCounts[area] + ")" : ""}</option>)}
+            {problemAreaFilters.map(area => <option key={area} value={area}>{problemAreaLabels[area]}{viewReady ? " (" + areaCounts[area] + ")" : ""}</option>)}
           </select>
         </label>
         <label htmlFor="recommendation-group-areas">
@@ -1165,7 +1193,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       {visibleRecommendations.length > 0 && (groupByArea
         ? problemAreaFilters.filter(area => area !== "all").flatMap(area => {
           const cards = visibleRecommendations.filter(recommendation => recommendationProblemAreaGroup(recommendation) === area);
-          return cards.length ? [<h4 key={`area-${area}`} className="recommendation-area-heading">{viewCurrent ? `${problemAreaLabels[area]} (${cards.length})` : "Refreshing recommendations"}</h4>, ...cards.map(renderCard)] : [];
+          return cards.length ? [<h4 key={`area-${area}`} className="recommendation-area-heading">{`${problemAreaLabels[area]} (${cards.length})`}</h4>, ...cards.map(renderCard)] : [];
         })
         : visibleRecommendations.map(renderCard))}
     </section>

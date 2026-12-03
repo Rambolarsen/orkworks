@@ -2669,6 +2669,14 @@ if (process.versions.electron) {
         const lifecycle = value => `document.querySelector('[data-recommendation-view="${value}"]')`;
         await waitFor(lifecycle('in-progress'));
         assert.match(await evaluate(lifecycle('in-progress')+'.textContent'),/In progress.*2/);
+        // Hold the shared Actions request until the independent inbox has settled.
+        // Its eventual settlement must not start a second inbox query.
+        await evaluate('fixture.holdLegacy=true; fixture.beforeBackgroundReads=fixture.inboxReads; fixture.restoreLegacyList()');
+        await waitFor('fixture.releaseLegacy && fixture.inboxReads===fixture.beforeBackgroundReads+1 && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
+        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
+        await waitFor('fixture.legacyReleased');
+        await evaluate('new Promise(resolve=>setTimeout(resolve,100))');
+        assert.equal(await evaluate('fixture.inboxReads'),await evaluate('fixture.beforeBackgroundReads+1'),'settling one source revision must not trigger a second inbox read');
         await evaluate(lifecycle('in-progress')+'.click()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===2 && document.querySelector(".recommendation-card h3").textContent==="Accepted fixture"');
         assert.match(await evaluate('document.querySelector(".recommendation-card").innerText'),/Accepted/);
@@ -2690,7 +2698,8 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),50,'same-view background refresh retains the loaded list');
         assert.equal(await evaluate('document.activeElement?.getAttribute("aria-expanded")'),'true','background refresh retains the expanded card and keyboard focus');
         assert.equal(await evaluate('document.querySelector(".recommendation-card h3").checkVisibility({checkVisibilityCSS:true})'),false,'pending guarded reads conceal the old card evidence');
-        assert.equal(await evaluate(lifecycle('history')+'.textContent'),'History','pending read does not present stale totals');
+        assert.match(await evaluate(lifecycle('history')+'.textContent'),/History.*53/,'same-view pending read retains last loaded totals');
+        assert.match(await evaluate('document.querySelector(".recommendation-lifecycle-note").textContent'),/last loaded.*refresh/i,'retained totals are explicitly not current');
         assert.equal(await evaluate('document.querySelector(".recommendation-card").getAttribute("aria-busy")'),'true');
         await evaluate('fixture.releaseHistory(); fixture.releaseHistory=null');
         await waitFor('fixture.legacyFailed && fixture.inboxReads>fixture.legacyFailureReadCount && document.querySelectorAll(".recommendation-card").length===50 && !document.querySelector(".recommendation-error")');
@@ -2817,6 +2826,21 @@ if (process.versions.electron) {
         await evaluate('fixture.removeLinkedCard()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===19');
         assert.deepEqual(await evaluate('fixture.cardDetailReads'),[],'new generation never fetches a stale linked recommendation');
+        // An older sidecar may reject the inbox before the actionable list is
+        // ready. Use its eventual result without repeating the unsupported read.
+        await evaluate('fixture.inboxMissing=true; fixture.holdLegacy=true; fixture.beforeLegacyReads=fixture.inboxReads; fixture.restoreLegacyList()');
+        await waitFor('fixture.releaseLegacy && fixture.inboxReads===fixture.beforeLegacyReads+1 && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="true"');
+        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
+        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false" && document.querySelector(".recommendations-panel").innerText.includes("Lifecycle views unavailable")');
+        assert.equal(await evaluate('fixture.inboxReads'),await evaluate('fixture.beforeLegacyReads+1'),'legacy settlement must not repeat the unsupported inbox query');
+        await evaluate('fixture.holdLegacy=true; fixture.restoreLegacyList()');
+        await waitFor('fixture.releaseLegacy && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="true"');
+        assert.equal(await evaluate('document.querySelector(".recommendations-list-heading h3 span").textContent'),'19','legacy refresh retains last-loaded count');
+        assert.match(await evaluate('document.querySelector(".recommendations-panel").innerText'),/last loaded counts.*not current/i);
+        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
+        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
+        await evaluate('fixture.inboxMissing=false; fixture.restoreLegacyList()');
+        await waitFor(lifecycle('to-review')+'.textContent.includes("(19)")');
         assert.equal(await evaluate('fixture.recommendationMutations'),0,'inspection does not run analysis or approve work');
         assert.equal(await evaluate('fixture.prompts'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
@@ -6524,6 +6548,7 @@ if (process.versions.electron) {
             fixture.inboxReads=0;
             window.orkworks.getAdviceRecommendationInbox=async(workspace,base,view)=>{
               fixture.inboxReads++;if(fixture.failInbox)throw Error('fixture inbox unavailable');
+              if(fixture.inboxMissing)return {protocolVersion:3,requestError:{status:404}};
               const byView={
                 'to-review':fixture.cardInbox,
                 'in-progress':fixture.otherInbox.filter(item=>item.status==='accepted'||item.status==='executing'),
@@ -6549,6 +6574,7 @@ if (process.versions.electron) {
             fixture.failLegacyList=()=>{fixture.legacyBroken=true;publishWorkspaceUpdateSignal('/tmp/test',true);};
             fixture.restoreLegacyList=()=>{fixture.legacyBroken=false;publishWorkspaceUpdateSignal('/tmp/test',true);};
             window.orkworks.getAdviceRecommendations=async()=>{
+              if(fixture.holdLegacy){fixture.holdLegacy=false;await new Promise(resolve=>{fixture.releaseLegacy=resolve});fixture.legacyReleased=true;}
               if(fixture.legacyBroken){fixture.legacyFailed=true;fixture.legacyFailureReadCount=fixture.inboxReads;throw Error('legacy actionable list unavailable');}
               return {protocolVersion:3,recommendations:fixture.cardInbox,diagnostics:[]};
             };
