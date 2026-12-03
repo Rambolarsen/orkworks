@@ -263,6 +263,7 @@ export default function NewSessionDialog({
     }
   }
   function removeImage(image: DraftImage, invoker: HTMLButtonElement) {
+    if (confirmBusyRef.current || imageBusyRef.current) return;
     if (document.activeElement === invoker) {
       const row = invoker.closest("li");
       const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
@@ -750,13 +751,15 @@ export default function NewSessionDialog({
           </div>
           <div className="new-session-images">
             <input ref={fileInput} type="file" accept={IMAGE_ACCEPT} multiple hidden aria-label="Choose image files" onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void addImages(files); }} />
-            <button type="button" ref={attachButton} className="new-session-attach" disabled={confirmBusy || imageBusy} onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /> Attach images</button>
+            <button type="button" ref={attachButton} className="new-session-attach" disabled={confirmBusy} aria-disabled={imageBusy || undefined} onClick={() => {
+              if (!confirmBusyRef.current && !imageBusyRef.current) fileInput.current?.click();
+            }}><Paperclip size={16} aria-hidden="true" /> Attach images</button>
             <span className="new-session-image-hint">Or paste or drop · PNG, JPEG, WebP · {IMAGE_LIMITS.fileMiB} MiB each</span>
             {imageBusy && <span role="status">Preparing images…</span>}
             <span id="nsd-attachment-usage" className="new-session-image-hint" role="status">{imageUsage}</span>
             {images.length > 0 && <ul className="new-session-image-list" aria-label="Attached images">{images.map((image) => <li key={image.id}>
               <img src={image.previewUrl} alt={image.name} /><span title={image.name}>{image.name}</span>
-              <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy || imageBusy} onClick={(event) => removeImage(image, event.currentTarget)}>Remove</button>
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy} aria-disabled={imageBusy || undefined} onClick={(event) => removeImage(image, event.currentTarget)}>Remove</button>
             </li>)}</ul>}
             {imageUnsupported && <p role="status">Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images.</p>}
             {imageError && <p className="new-session-image-error" role="alert">{imageError}</p>}
