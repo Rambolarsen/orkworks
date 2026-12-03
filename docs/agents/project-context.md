@@ -19,7 +19,7 @@ OpenCode, Gemini CLI, or Aider.
 ## State of the repository
 
 This is an APM-bootstrapped project: agent skills, hooks, and plugins are
-installed through [APM](https://github.com/anthropics/apm) at the repository
+installed through [APM](https://github.com/microsoft/apm) at the repository
 root. M1 (the Electron app shell and Rust sidecar scaffold) is implemented;
 subsequent milestones are tracked as GitHub issues.
 
