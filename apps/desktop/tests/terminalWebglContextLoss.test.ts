@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { attachWebglAddon } from "../src/terminalWebgl.ts";
+import { attachWebglAddon, deferWebglPromotion } from "../src/terminalWebgl.ts";
 
 test("attachWebglAddon disposes the addon when WebGL context is lost", () => {
   let contextLossHandler: (() => void) | undefined;
@@ -109,4 +109,42 @@ test("an involuntary context loss retains the existing fallback without a second
   release();
   assert.equal(disposed, 1);
   assert.equal(losses, 0);
+});
+
+test("pending WebGL promotion is invisible to inactive terminals and cancels before attachment", ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let attachments = 0;
+  let releases = 0;
+  const release = deferWebglPromotion(() => {
+    attachments++;
+    return () => { releases++; };
+  });
+  assert.equal(attachments, 0);
+  mock.timers.tick(79);
+  assert.equal(attachments, 0);
+  release();
+  release();
+  mock.timers.tick(100);
+  assert.equal(attachments, 0);
+  assert.equal(releases, 0);
+});
+
+test("settled WebGL promotion attaches once and releases immediately", ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let attachments = 0;
+  let releases = 0;
+  const release = deferWebglPromotion(() => {
+    attachments++;
+    return () => { releases++; };
+  });
+  mock.timers.tick(79);
+  assert.equal(attachments, 0);
+  mock.timers.tick(1);
+  assert.equal(attachments, 1);
+  mock.timers.tick(100);
+  assert.equal(attachments, 1);
+  release();
+  assert.equal(releases, 1);
+  release();
+  assert.equal(releases, 1);
 });
