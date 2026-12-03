@@ -26,7 +26,62 @@ Dependencies are managed by [APM](https://github.com/microsoft/apm) at the repo 
 
 The committed `scripts/doc-check.sh` is the harness-neutral doc-diff detector. The committed `scripts/codex-doc-check-stop.sh` adapter wraps that output into valid Stop-hook JSON so Codex can surface the message without rejecting the hook output; the Codex hook configuration and its local adapter entry remain gitignored because OrkWorks installs machine-specific hook entries.
 
-The APM lifecycle in `apm.yml` removes the incompatible Superpowers `SessionStart` registration from generated Codex hooks and runs `node scripts/sync-repo-skills.mjs` to materialize committed repo-owned skills from `skills/` after installs and updates. Lifecycle commands are trust-gated; on a new checkout, run `apm lifecycle trust` once before `apm install` or `apm update` if you want those post-install steps to run automatically. Both helpers are also available directly as `bash scripts/repair-codex-session-start-hooks.sh` and `node scripts/sync-repo-skills.mjs` (or `node scripts/sync-repo-skills.mjs --check` to verify sync state without writing).
+The APM lifecycle in `apm.yml` removes the incompatible Superpowers
+`SessionStart` registration from generated Codex hooks and materializes committed
+repo-owned skills from `skills/`. Lifecycle commands are trust-gated; on a new
+checkout, review the commands before running `apm lifecycle trust` if you want
+post-install and post-update scripts to run automatically. A successful no-op
+`apm update` can skip post-update; a previously installed checkout may also
+predate the sync helper. Neither an up-to-date version nor a successful APM
+command proves skill discovery is current.
+
+After installing or updating, check the owned checkout explicitly:
+
+```bash
+node scripts/sync-repo-skills.mjs --check
+```
+
+If it reports drift, run the two repository helpers directly and recheck:
+
+```bash
+bash scripts/repair-codex-session-start-hooks.sh
+node scripts/sync-repo-skills.mjs
+node scripts/sync-repo-skills.mjs --check
+```
+
+This is an offline recovery for generated repo-owned skills, not an update of
+external dependency pins. Do not modify another session's shared checkout.
+
+PRs affecting the workspace skill installation surface run the inert local
+fixture (`python3 scripts/qualify-workspace-skills.py --lifecycle-only --apm /path/to/apm`)
+on macOS and Linux through
+[APM compatibility](../../.github/workflows/apm-compatibility.yml). It exercises
+the repository's trusted install lifecycle and no-op update recovery without
+third-party packages. This is independent of the daily desktop install contract.
+
+For full dependency qualification, run the same script without
+`--lifecycle-only`, or manually dispatch APM compatibility on the candidate
+branch. It installs the pinned manifest in an isolated home with lifecycle and
+bin deployment disabled, checks the external skill paths, repairs/syncs the
+repository-owned files, and verifies that existing external skill documents are
+preserved. A failed full run remains a blocker for the manifest and for local
+CLI migration; an inert-fixture pass cannot substitute for it. Require a passing
+full-manifest run before closing the dependency maintenance series.
+
+On 2026-12-03, [full qualification with APM 0.39.4](https://github.com/Rambolarsen/orkworks/actions/runs/47208569622)
+failed on both Linux and macOS: Superpowers 7.0.0's legacy filename-based hook
+routing would broaden execution to an unintended target, and Claude Mem 14.0.1
+was blocked by APM's critical hidden-character scan. APM rolled back installation.
+The inert lifecycle fixture passed. Resolve these independently in
+[#2866](https://github.com/Rambolarsen/orkworks/issues/2866) and
+[#2869](https://github.com/Rambolarsen/orkworks/issues/2869); do not disable
+security checks or force installation. The full qualification remains an
+explicit manual gate while the existing pins are incompatible. No successful
+local CLI upgrade is claimed by that evidence.
+
+Both fixtures check files and OpenCode's configured search paths; neither
+launches harnesses or establishes native invocation, adherence or plugin
+activation.
 
 ## Product skill management
 
