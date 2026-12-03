@@ -1,0 +1,134 @@
+---
+type: Qualification Handoff
+title: Codex 0.173.0 orchestrator qualification proposal
+description: Version-delta evidence, selected coordination-only role gaps and a bounded next qualification decision for issue 742.
+tags: [codex, orchestration, roles, qualification]
+status: draft
+workflow_status: offline-preparation-only
+---
+
+# Codex 0.173.0 orchestrator qualification proposal
+
+**Disposition: ready for offline preparation; investigate native execution.**
+[#742](https://github.com/Rambolarsen/orkworks/issues/742) remains open;
+[#741](https://github.com/Rambolarsen/orkworks/issues/741) and
+[#740](https://github.com/Rambolarsen/orkworks/issues/740) remain closed.
+This proposal is not an executable runtime plan, a launcher, a capability
+snapshot with a verified decision, or authorization to run a native batch.
+
+## Version and evidence boundary — 2026-12-03
+
+The [completed 0.172.0 native witness](parent-codex-continuation.md) establishes
+same-parent tool delivery, gap recovery and exact native resume for its
+local scripted route. Rechecked receipt SHA-256:
+`57f0a6709d0ca7f1f101d765475653bb9e0c4b0fbf26ba54dc831f7c21f0e99a`.
+It does not establish role delivery, hosted-model behavior, durable product
+state or a production adapter. All previous approvals are spent.
+
+The pinned Homebrew 0.172.0 executable path no longer exists. Read-only
+inspection found the current Homebrew symlink targets the 0.173.0 executable,
+whose observed SHA-256 is
+`c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2`.
+This is a local file identity, not independent vendor binary provenance.
+Neither executable was invoked. Do not silently substitute versions.
+
+Both upstream annotated tags were resolved to commits and their complete
+recursive Git trees were compared against the [retained source and schema
+pins](parent-codex-continuation-inputs.json):
+
+- [0.172.0 source](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6)
+- [0.173.0 source](https://github.com/openai/codex/tree/fcff6f6317b59220fa4a928b10c8f75cc706960d)
+
+All 31 historical pinned blobs resolved uniquely at their original paths.
+Thirteen of fourteen schemas and ten of seventeen source files are identical.
+The eight changed files were inspected by comparing their exact blobs.
+This is a bounded delta review, not an exhaustive review of the release.
+
+| Changed area | Source finding | Qualification consequence |
+| --- | --- | --- |
+| [Effective configuration schema](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/schema/json/v2/ConfigReadResponse.json) | Removed client search-provider field/type | Recheck effective configuration and prohibited external-search exposure; do not relax strict fixture validation globally. |
+| [Feature registry](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/features/src/lib.rs) and [catalog tests](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/mcp_server_status.rs) | MCP connection sharing became stable/default-on; two existing catalog tests explicitly disable sharing | New helper identity, ownership, lifetime and cleanup evidence is required for the selected configuration; no implicit reuse. |
+| [Thread lifecycle](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/thread_lifecycle.rs) and [thread processor](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/thread_processor.rs) | Resume replay can complete separately; persisted MCP results can be evicted and restored; listener context includes thread store | Identical wire schemas do not prove identical history/replay behavior. Require exact current-version identity and retained-result join. |
+| [Turn handlers](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/handlers.rs) and [turn context](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/turn_context.rs) | Added pending-work and admission-update wake paths; changed persisted collaboration-mode handling | Verify no unexpected turn, authority transition or new parent; retain bounded unexpected-event stop behavior. |
+| [Native MCP call](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/mcp_tool_call.rs) and [tool selection](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs) | Telemetry, approval context and tool-selection paths changed | Recheck the actual permitted catalog and observed representative actions, not only configuration text or historical joins. |
+| [Protocol models](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/protocol/src/models.rs) | Compared delta changes execution-policy test imports; no changed output model identified in that file | Reuse the historical output-model fixture as a lead, not as current runtime proof. |
+
+## Smallest selected role
+
+One coordination-only `orchestrator` bootstrap on macOS, one synthetic
+run with a direct-execution intention and no actual child start. Use only
+synthetic coordination data and no product session or production connector.
+No parallel planning, research lifecycle, review output publication, native
+subagent, repository investigation, product edit, external research or shell
+work is granted. This aligns the candidate with the existing
+[direct-execution control contract](../superpowers/specs/2026-11-02-child-launch-control-design.md),
+not the unclosed research source/control profile in
+[#1689](https://github.com/Rambolarsen/orkworks/issues/1689).
+
+The [role contract](../superpowers/specs/2026-10-04-agent-role-configuration-design.md)
+and [practical guardrails amendment](../superpowers/specs/2026-11-02-native-role-guardrails-design.md)
+govern the ten required surfaces. The historical receipt covers some transport
+behavior, not the actual role configuration. No exact 0.173.0
+`CapabilityEvidenceSnapshot` exists; every surface remains unverified for the
+new role until its evidence is joined.
+
+| Surface | Evidence still needed |
+| --- | --- |
+| Instructions | Exact applicable synthetic rule and role/goal bytes, composition and independent delivery observation. |
+| Skills | Exact selected content/resources and delivery; no claim of native skill invocation. Parallel graph planning is excluded; if later selected, require the reviewed role-compatible graph skill and separate content-bound proof. |
+| Tools | Effective selected coordination catalog, representative permitted action and negative action evidence. |
+| Commands | Map native shell availability and restrictions honestly, including residual host access; no command authority granted by role instructions. |
+| Filesystem | Approved disposable root and actual native settings; distinguish intentional scope from sandbox effects. |
+| Network | No agent-requested external resources; distinguish inference traffic from external search and other tool networking. |
+| Connectors | Exact synthetic fixture only; demonstrate no foreign connector exposure. |
+| Delegation | No actual child launch or native subagent; document available controls and representative restriction evidence. |
+| Startup | Exact executable identity, platform, effective configuration, tool/model identity, instruction mechanism and isolated scope; reject drift. |
+| Model policy | Exact provider/model/effort and routing for the selected fixture; a scripted provider cannot attest hosted behavior or production model support. |
+
+A missing or ambiguous required native mapping is a blocker, not a known
+instruction-only limitation. The candidate cannot claim technically read-only
+behavior solely from edit-tool settings. Do not label a surface passed or
+not-applicable without required source and practical evidence.
+
+## Next decision packet (not approved for execution)
+
+Prepare offline only: an exact immutable input inventory, source/schema delta
+fixtures, sanitized receipt contract, and finite resource accounting. Use the
+historical [three-oracle handoff](../superpowers/plans/2026-11-08-parent-continuation-capability-handoff.md)
+and [model-free fixture](parent-continuation-fixture.md) without rewriting their
+receipts. The historical executable scratch bundle is not retained in the repo;
+its manifest is not an executable replacement. No production adapter is assumed.
+
+The next review must settle these points before any request to execute:
+
+- Confirm the target executable provenance and exact effective settings;
+  explicitly resolve connection sharing and any changed helper ownership.
+- Establish the role-compatible rule/skill composition and byte identities,
+  with a delivery oracle independent of any agent self-report.
+- Select only the minimum new observations for the changed runtime and role
+  surfaces (effective catalog, bounded delivery/gap case, exact resume/history
+  join and cleanup). Keep the historical 23-call witness unchanged; do not
+  repeat the earlier multi-batch development campaign.
+- Seal the proposed fixture, allowed observations, time/request/action/storage
+  ceilings, cleanup ownership and receipt retention rules. No real repository
+  data, hosted model, sign-in, retry, silent widening or fallback.
+- Review exact packet and obtain a fresh owner decision before execution. Any
+  result is version- and configuration-bound, with explicit gaps and drift
+  invalidation. A later hosted-model or production adapter qualification needs
+  separate scope and approval; this does not advance runtime launch planning.
+
+## Review and risk disposition
+
+Dependencies: **3**, pinned upstream runtime plus existing synthetic contracts.
+Blast radius: **1**, documentation/offline preparation only. State changes:
+**1**, no native or runtime state mutation. Reversibility: **1**, local proposal
+can be reverted. Uncertainty: **5**, current native behavior and role delivery
+remain unobserved. Total 11/25 describes this offline proposal, not a future
+native run. The changed sharing default and history replay are explicit blockers
+to transferring native evidence. The one-role, direct-only boundary avoids
+reopening accepted logical contracts or importing the research source profile.
+
+Ready for the offline packet preparation gate; native execution remains
+**Investigate** until an exact separately reviewed packet and fresh approval
+exist. Current live budget is zero. No runtime types, routes, migrations,
+Electron interfaces or production eligibility are proposed here.
