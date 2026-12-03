@@ -21,6 +21,7 @@ import {
   recommendationProblemAreaGroup,
   recommendationProblemAreaCounts,
   filterPanelRecommendations,
+  bestNextImprovement,
   panelEmptyMessage,
   sortedEvidence,
   proposedChangeReference,
@@ -135,6 +136,39 @@ const recommendation: WorkflowRecommendation = {
   rolledUpBy: null,
   completionPacket: null,
 };
+
+test("best next improvement ranks recorded impact then confidence, not free-text benefit", () => {
+  const high = recommendationWithDedupeKey("improve_workflow:v1:high", { priority: "high", confidence: "medium" });
+  const medium = recommendationWithDedupeKey("improve_workflow:v1:medium", { priority: "medium", confidence: "high" });
+  const confident = recommendationWithDedupeKey("improve_workflow:v1:confident", { priority: "high", confidence: "high" });
+  assert.equal(bestNextImprovement([medium, high])?.recommendation.id, high.id);
+  assert.equal(bestNextImprovement([high, confident, medium])?.recommendation.id, confident.id);
+  assert.equal(bestNextImprovement([confident, medium, high])?.recommendation.id, confident.id);
+  assert.match(bestNextImprovement([high, confident])!.reason, /High reported impact.*High confidence.*2 observation reports/i);
+});
+
+test("best next improvement uses only supported current evidence and an unambiguous observation recurrence tie-break", () => {
+  const one = recommendationWithDedupeKey("improve_workflow:v1:one", { evidence: [recommendation.evidence[0]], workflowImprovement: {...recommendation.workflowImprovement, recurrenceCount: 1} });
+  const two = recommendationWithDedupeKey("improve_workflow:v1:two");
+  assert.equal(bestNextImprovement([one,two])?.recommendation.id, two.id);
+  assert.match(bestNextImprovement([one,two])!.reason, /recurrence/i);
+  const tied = {...two, id: "tied"};
+  assert.equal(bestNextImprovement([two,tied]), null);
+  const repo = {...two, id: "repo", dedupeKey: "proactive:v1:repo", evidence: [], repositoryEvidence: [{path:"AGENTS.md",sha256:"a".repeat(64),excerpt:"Recorded snapshot",observedAt:"2026-01-01T00:00:00Z"}]};
+  assert.equal(bestNextImprovement([repo,two]), null, "do not compare different evidence kinds as recurrence");
+  assert.match(bestNextImprovement([repo])!.reason, /1 repository snapshot/i);
+  const invalid = [
+    {...two, status: "accepted"}, {...two, status: "failed"}, {...two, type: "cleanup"},
+    {...two, priority: "low"}, {...two, confidence: "low"}, {...two, confidence: "unknown"},
+    {...two, evidence: [], repositoryEvidence: [], knowledgeEvidence: [{pageId:"brain"}]},
+    {...two, assessment: {accessRedacted:true}}, {...two, assessment: {improvementReference:{version:99,intent:"implementation"}}},
+    {...two, proposedChange: {targets:[{sensitive:true}]}}, {...two, rolledUpBy: "parent"},
+    {...two, expiresAt: "2020-01-01T00:00:00Z"}, {...two, expiresAt: "not-a-date"},
+    {...two, completionPacket},
+  ] as WorkflowRecommendation[];
+  for (const item of invalid) assert.equal(bestNextImprovement([item]), null, JSON.stringify(item));
+  assert.equal(bestNextImprovement([]), null);
+});
 
 test("completion packet helpers expose readiness and bounded provenance", () => {
   assert.equal(formatPacketReadiness(completionPacket.readiness), "Review Ready");

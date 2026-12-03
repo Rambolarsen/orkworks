@@ -1389,6 +1389,25 @@ Selection, refresh and inspection grant no action, inference or new
 retention authority. See the
 [accepted lifecycle inbox plan](../docs/superpowers/plans/2026-12-02-recommendation-lifecycle-inbox.md).
 
+For the best-next presentation (#2759), rank only matching base records of the
+settled, guarded **To review** view, not linked, blocking, or action-result
+exceptions. Eligible records are supported, unexpired proposed workflow
+improvements with a recognized analysis/observation origin, medium or high
+reported priority and confidence, and at least one retained observation report
+or repository snapshot. Exclude redacted records, rolled-up members, cleanup,
+sensitive proposed-change targets, and completion-packet decisions. Brain
+references or benefit prose alone do not qualify. Rank high priority ahead of
+medium, then high confidence ahead of medium; among otherwise tied observation
+proposals only, prefer the greatest positive recorded recurrence supported by
+distinct retained observation IDs. No arbitrary ID/date tie-break: if a tie
+remains, there is no highlight. Explain the recorded impact, confidence, cited
+source counts, and recurrence tie-break when used, not a computed benefit or
+verification score. Suppress the highlight during pending/unavailable reads,
+workspace/view changes, actionable-only fallback, and an explicit blocking
+recommendation. Keep existing cards, filters, safety warnings, and action
+boundaries unchanged. **Review details** expands and focuses the exact visible
+card without initiating any approval, session, or analysis.
+
 ### Assessment contract
 
 Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md); runtime delivery remains tracked in #769.

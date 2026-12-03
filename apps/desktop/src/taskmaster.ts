@@ -109,6 +109,39 @@ export function filterPanelRecommendations(
   });
 }
 
+/** Select from the current, filtered base inbox only; no action or score is minted. */
+export function bestNextImprovement(recommendations: WorkflowRecommendation[], now = Date.now()): { recommendation: WorkflowRecommendation; reason: string } | null {
+  let candidates = recommendations.flatMap(recommendation => {
+    const origin = recommendationOrigin(recommendation.dedupeKey);
+    if (recommendation.type !== "improve_workflow" || recommendation.status !== "proposed"
+      || (origin !== "observations" && origin !== "analysis") || !adviceIsSupported(recommendation)
+      || recommendation.assessment?.accessRedacted || recommendation.rolledUpBy || recommendation.completionPacket
+      || recommendation.proposedChange?.targets?.some(target => target.sensitive)
+      || !["medium", "high"].includes(recommendation.priority) || !["medium", "high"].includes(recommendation.confidence)
+      || (recommendation.expiresAt != null && !(Date.parse(recommendation.expiresAt) > now))) return [];
+    const observations = new Set((recommendation.evidence ?? []).map(item => item.observationId).filter(id => typeof id === "string" && id.length > 0)).size;
+    const snapshots = new Set((recommendation.repositoryEvidence ?? []).filter(item => item.path && /^[a-f0-9]{64}$/i.test(item.sha256)).map(item => JSON.stringify([item.path,item.sha256]))).size;
+    if (!observations && !snapshots) return [];
+    const recurrence = recommendation.workflowImprovement?.recurrenceCount;
+    return [{ recommendation, origin, observations, snapshots, recurrence }];
+  });
+  if (candidates.some(item => item.recommendation.priority === "high")) candidates = candidates.filter(item => item.recommendation.priority === "high");
+  if (candidates.some(item => item.recommendation.confidence === "high")) candidates = candidates.filter(item => item.recommendation.confidence === "high");
+  let recurrenceTieBreak = false;
+  if (candidates.length > 1 && candidates.every(item => item.origin === "observations"
+      && Number.isSafeInteger(item.recurrence) && item.recurrence > 0 && item.recurrence <= item.observations)) {
+    const most = Math.max(...candidates.map(item => item.recurrence));
+    candidates = candidates.filter(item => item.recurrence === most);
+    recurrenceTieBreak = true;
+  }
+  if (candidates.length !== 1) return null;
+  const { recommendation, observations, snapshots, recurrence } = candidates[0];
+  const sources = [observations && `${observations} observation report${observations === 1 ? "" : "s"}`,
+    snapshots && `${snapshots} repository snapshot${snapshots === 1 ? "" : "s"}`].filter(Boolean).join(", ");
+  return { recommendation, reason: `${formatImpact(recommendation.priority)} reported impact, ${formatImpact(recommendation.confidence)} confidence; ${sources}.`
+    + (recurrenceTieBreak ? ` Greater recorded recurrence (${recurrence}) among equally rated observation proposals.` : "") };
+}
+
 export function panelEmptyMessage(originFilter: PanelOriginFilter): string {
   if (originFilter === "all") return "No workflow recommendations yet.";
   return originFilter === "analysis"
