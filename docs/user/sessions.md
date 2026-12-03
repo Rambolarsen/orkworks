@@ -260,11 +260,14 @@ files unreadable so they fail closed against automatic deletion.
 
 ## Start another task in the same session
 
-In current source builds, choose **Start new task** in a live session's
-Terminal header, enter a task title, and choose **Save title**. Then enter
-your instructions in the same terminal. The title replaces the previous
-title and stays until you rename it or choose **Use automatic title** in
-Details. Published installers may not include this action yet.
+Enter your next task directly in the live session's terminal. The coding
+tool manages conversation context. To change the session's display title,
+open Details → Session info and choose **Rename session**; the title stays
+until you rename it again or choose **Use automatic title**. To start with
+a fresh conversation, use **New session**.
+
+Current source builds no longer include the redundant title-only
+**Start new task** button. Published installers may still show it.
 
 ## Continue an idle session
 
