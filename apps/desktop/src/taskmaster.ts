@@ -1,4 +1,4 @@
-import { adviceIsSupported, requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
+import { adviceIsSupported, isUnverifiedAdvice, requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
 import { readImprovementReference } from "./improvement.ts";
 import { recommendationInboxView } from "./adviceApi.ts";
 import type {
@@ -201,6 +201,84 @@ export function formatRecurrence(recommendation: WorkflowRecommendation): string
   const count = recommendation.workflowImprovement.recurrenceCount;
   const sessions = recommendation.workflowImprovement.affectedSessionIds.length;
   return `${count} occurrence${count === 1 ? "" : "s"} across ${sessions} session${sessions === 1 ? "" : "s"}`;
+}
+
+/** Compare sidecar RFC3339 dates exactly through nanoseconds; Date.parse alone truncates precision and normalizes impossible dates. */
+function recordedDateNanos(value: unknown): bigint | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})([Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match) return null;
+  const day = Date.parse(`${match[1]}T00:00:00Z`);
+  const time = Date.parse(`${match[1]}${match[2]}${match[4]}`);
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1] || !Number.isFinite(time)) return null;
+  return BigInt(time) * 1_000_000n + BigInt((match[3] ?? "").padEnd(9, "0"));
+}
+
+function ordinaryObservationFamily(item: WorkflowRecommendation): boolean {
+  const surface = item.workflowImprovement?.targetSurface;
+  const prefix = `improve_workflow:v1:${surface}:`;
+  return adviceIsSupported(item) && !isUnverifiedAdvice(item)
+    && (item.protocolVersion === undefined || item.protocolVersion === 3)
+    && item.type === "improve_workflow" && !item.assessment && !item.audit
+    && surfaceAreas.has(surface) && typeof item.dedupeKey === "string"
+    && item.dedupeKey.startsWith(prefix) && item.dedupeKey.length > prefix.length
+    && Array.isArray(item.rollupMemberIds) && item.rollupMemberIds.length === 0
+    && Array.isArray(item.rollupMemberDedupeKeys) && item.rollupMemberDedupeKeys.length === 0
+    && !item.rolledUpBy;
+}
+
+function retainedObservationIdentity(item: WorkflowRecommendation): Map<string, number> | null {
+  if (!Array.isArray(item.evidence) || item.evidence.length === 0 || item.evidence.length > 64) return null;
+  const ids = new Map<string, number>();
+  const sequences = new Set<number>();
+  for (const row of item.evidence) {
+    if (!row || typeof row.observationId !== "string" || !row.observationId.trim()
+      || typeof row.sessionId !== "string" || !row.sessionId.trim()
+      || !Number.isSafeInteger(row.sequence) || row.sequence <= 0
+      || ids.has(row.observationId) || sequences.has(row.sequence)) return null;
+    ids.set(row.observationId, row.sequence);
+    sequences.add(row.sequence);
+  }
+  const cited = item.workflowImprovement.observationIds;
+  if (!Array.isArray(cited) || cited.length !== ids.size || new Set(cited).size !== ids.size
+    || !cited.every(id => ids.has(id)) || item.workflowImprovement.recurrenceCount !== ids.size) return null;
+  return ids;
+}
+
+/** Documentary lower bound only: no completion watermark or complete observation window is retained. */
+export function retainedCompletionEvidence(
+  recommendation: WorkflowRecommendation,
+  predecessor: WorkflowRecommendation,
+): { count: number; completedAt: string; latestObservedAt: string } | null | undefined {
+  if (!ordinaryObservationFamily(recommendation) || !ordinaryObservationFamily(predecessor)
+    || predecessor.status !== "completed" || !predecessor.id || !recommendation.id
+    || predecessor.id === recommendation.id
+    || predecessor.id !== recommendation.workflowImprovement.supersedesRecommendationId
+    || !predecessor.workspaceId || predecessor.workspaceId !== recommendation.workspaceId
+    || predecessor.dedupeKey !== recommendation.dedupeKey) return undefined;
+  const completionTime = recordedDateNanos(predecessor.updatedAt);
+  const prior = retainedObservationIdentity(predecessor);
+  const current = retainedObservationIdentity(recommendation);
+  if (completionTime === null || !prior || !current) return null;
+  const priorSequences = new Set(prior.values());
+  for (const [id, sequence] of current) {
+    if (prior.has(id) ? prior.get(id) !== sequence : priorSequences.has(sequence)) return null;
+  }
+  const maximum = Math.max(...prior.values());
+  let count = 0;
+  let latestTime = completionTime;
+  let latestObservedAt = "";
+  for (const row of recommendation.evidence) {
+    if (prior.has(row.observationId) || row.sequence <= maximum) continue;
+    const time = recordedDateNanos(row.observedAt);
+    if (time === null || time <= completionTime) continue;
+    count++;
+    if (time > latestTime) {
+      latestTime = time;
+      latestObservedAt = row.observedAt;
+    }
+  }
+  return count ? { count, completedAt: predecessor.updatedAt, latestObservedAt } : null;
 }
 
 /**

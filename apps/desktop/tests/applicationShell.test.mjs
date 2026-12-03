@@ -2577,6 +2577,20 @@ if (process.versions.electron) {
         await evaluate('fixture.refreshLineageEvidence()');
         await waitFor(card(4)+'.querySelector(".recommendation-lineage")?.innerText.includes("Earlier recommendation evidence access changed")');
         assert.doesNotMatch(await evaluate(card(4)+'.innerText'),/Earlier fixture|retained observations.*session not listed in that watermark/i);
+        await evaluate(card(9)+'.querySelector(".recommendation-expand").click()');
+        await waitFor(card(9)+'.querySelector(".recommendation-lineage")?.innerText.includes("Completed fixture")');
+        const completedLineage = await evaluate(card(9)+'.querySelector(".recommendation-lineage").innerText');
+        assert.match(completedLineage,/Retained evidence dated after recorded completion/);
+        assert.match(completedLineage,/2 retained observations/);
+        assert.match(completedLineage,/2026-11-12T10:00:00Z/);
+        assert.match(completedLineage,/2026-11-13T10:00:00Z/);
+        assert.match(completedLineage,/not evidence of effectiveness/i);
+        await evaluate('fixture.refreshCompletedLineage()');
+        await waitFor(card(9)+'.querySelector(".recommendation-lineage")?.innerText.includes("Later evidence not established from this retained record")');
+        assert.doesNotMatch(await evaluate(card(9)+'.querySelector(".recommendation-lineage").innerText'),/2 retained observations/);
+        await evaluate('fixture.refreshCompletedLineage(true)');
+        await waitFor(card(9)+'.querySelector(".recommendation-lineage")?.innerText.includes("Earlier recommendation evidence access changed")');
+        assert.doesNotMatch(await evaluate(card(9)+'.innerText'),/Completed fixture|Retained evidence dated after recorded completion/);
         await evaluate(card(8)+'.querySelector(".recommendation-expand").click()');
         assert.match(await evaluate(card(8)+'.innerText'),/Evidence access changed/);
         assert.equal(await evaluate(card(8)+'.querySelector(".recommendation-actions")'),null,'a redaction marker cannot expose approval controls even on an inconsistent proposed record');
@@ -6438,6 +6452,15 @@ if (process.versions.electron) {
               fixture.predecessor={...exact,id:'dismissed-fixture',status:'dismissed',title:'Earlier fixture',evidence:[observation('old',2,'coding')],
                 workflowImprovement:{...exact.workflowImprovement,dismissalWatermark:{dismissedAt:'2026-11-12T10:00:00Z',dismissedThroughSequence:2,observationIds:['old'],qualifyingCount:1,highestImpact:'low',affectedSessionIds:['coding']}}};
               fixture.cardInbox[4]={...exact,workflowImprovement:{...exact.workflowImprovement,supersedesRecommendationId:'dismissed-fixture',recurrenceCount:2,affectedSessionIds:['other','missing-session']}};
+              const completedFamily={...exact,dedupeKey:'improve_workflow:v1:test:fixture-completion',chainId:'completion-family'};
+              fixture.completedPredecessor={...completedFamily,id:'completed-fixture',status:'completed',title:'Completed fixture',updatedAt:'2026-11-12T10:00:00Z',evidence:[observation('completed-old',2,'coding')],
+                workflowImprovement:{...completedFamily.workflowImprovement,observationIds:['completed-old'],recurrenceCount:1}};
+              fixture.cardInbox[9]={...completedFamily,id:'card-9',title:'Later evidence fixture',chainDepth:1,
+                workflowImprovement:{...completedFamily.workflowImprovement,supersedesRecommendationId:'completed-fixture',observationIds:['one','two'],recurrenceCount:2,affectedSessionIds:['other','missing-session']}};
+              fixture.refreshCompletedLineage=(redacted=false)=>{
+                fixture.completedPredecessor={...fixture.completedPredecessor,updatedAt:'2026-11-14T10:00:00Z',...(redacted?{assessment:{accessRedacted:true}}:{})};
+                publishWorkspaceUpdateSignal('/tmp/test',true);
+              };
               fixture.cardInbox[8]={...fixture.cardInbox[8],title:'Assessment evidence access changed',reason:[],
                 assessment:{...fixture.cardInbox[8].assessment,accessRedacted:true},workflowImprovement:{...fixture.cardInbox[8].workflowImprovement,proposedImprovement:'',expectedBenefit:''}};
               fixture.refreshLineageEvidence=()=>{
@@ -6516,7 +6539,7 @@ if (process.versions.electron) {
             };
             window.orkworks.getAdviceRecommendation=async(_workspace,_base,id)=>{
               fixture.cardDetailReads.push(id);
-              return id===fixture.predecessor?.id?fixture.predecessor:fixture.cardInbox.find(item=>item.id===id);
+              return id===fixture.predecessor?.id?fixture.predecessor:id===fixture.completedPredecessor?.id?fixture.completedPredecessor:fixture.cardInbox.find(item=>item.id===id);
             };
             for(const method of ['requestAdviceAnalysis','requestAdviceAssessment','requestAdviceReadinessSuggestion','requestAdviceReadinessAssessment','acceptAdviceRecommendation','dismissAdviceRecommendation','runAdviceAudit']){
               window.orkworks[method]=async()=>{fixture.recommendationMutations++;throw Error('Unexpected recommendation mutation')};
