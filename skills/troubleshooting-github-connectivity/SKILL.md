@@ -70,6 +70,15 @@ gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
 If the bytes are still unavailable through the authorized API, record the
 file and commit as an evidence gap in the review.
 
+## Actions job log downloads blocked by a storage host
+
+If `gh run view --log` or `--log-failed` is denied at a redirected storage
+host but the repository's Actions and Checks API is reachable, do not retry
+that storage host or change credentials. Follow the exact-job evidence helper
+and evidence-gap rules in [When an Actions log download is blocked](../../docs/agents/development-workflow.md#when-an-actions-log-download-is-blocked).
+The helper retrieves check evidence, not log contents; a successful job can
+still have unavailable diagnostic output.
+
 ## Auxiliary requests blocked during PR monitoring
 
 Retain the exact failed command, denied hostname and error. An auxiliary-host
