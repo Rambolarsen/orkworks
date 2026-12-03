@@ -467,9 +467,9 @@ impl Store {
                 *failure = None;
                 self.failed_publication.store(false, Ordering::Release);
             }
-            Err(Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_))
-                if revoke || self.failed_publication.load(Ordering::Acquire) =>
-            {
+            Err(
+                Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_) | Error::Conflict,
+            ) if revoke || self.failed_publication.load(Ordering::Acquire) => {
                 if failure.is_none() {
                     *failure = Some(kind);
                 }
@@ -577,7 +577,9 @@ impl Store {
                 *failure = None;
                 self.failed_publication.store(false, Ordering::Release);
             }
-            Err(Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_)) => {
+            Err(
+                Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_) | Error::Conflict,
+            ) => {
                 if failure.is_none() {
                     *failure = Some(Mutation::RevokeAll);
                 }

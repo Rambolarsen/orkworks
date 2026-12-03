@@ -341,3 +341,29 @@ fn cross_process_lock_and_recovery() {
     assert_ne!(first.revision, empty.revision);
     child("empty");
 }
+
+#[test]
+fn stale_revocation_keeps_local_denial_until_matching_retry() {
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let captured = store.capture(&a).unwrap().unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let changed = other.approve(first.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke(first.revision, &a.workspace, a.purpose),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        store.with_admission(&a, captured, || panic!("unresolved denial")),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        store.approve(changed.revision, b.clone()),
+        Err(Error::Unavailable)
+    );
+    store
+        .revoke(changed.revision, &a.workspace, a.purpose)
+        .unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+    assert!(store.capture(&b).unwrap().is_some());
+}
