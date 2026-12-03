@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Completion follow-up watermark continuity](completion-watermark-continuity.md) — Synthetic ordering and counter controls; follow-up window remains unqualified.
+
 - [Windows ConPTY input mode visibility](windows-conpty-input-mode.md) — Native host pipe and attached child input mode evidence for #2599.
 
 - [Read-only Agent Host observation source qualification](ahp-observation-source-qualification.md) — Pinned AHP source, synthetic workspace/attention/reconnect fixture and the remaining local-host gate for #2495.
