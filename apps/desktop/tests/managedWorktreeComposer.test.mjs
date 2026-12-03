@@ -31,12 +31,18 @@ if (process.versions.electron) {
       const eligibleBranches = await evaluate("fixture.branchResponse");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       const location = 'document.querySelector("#nsd-location")';
+      const staticLocation = '[...document.querySelectorAll(".new-session-introduction span")].find(span=>span.textContent==="working in the current workspace.")';
       const startButton = 'document.querySelector(".new-session-confirm")';
       const branchStatus = 'document.querySelector("#nsd-branch-status")';
+      const assertCurrentWorkspaceText = async () => {
+        assert.match(await evaluate('document.querySelector(".new-session-introduction").textContent'), /,\s+working in the current workspace\.$/);
+        assert.equal(await evaluate(staticLocation + '?.title'), "/tmp/selected-wt-workspace");
+        assert.equal(await evaluate('!!' + location), false, "plain text does not present an unavailable choice");
+      };
       await wait('typeof fixture.finishBranchResponse === "function"');
       await wait(branchStatus + '?.textContent.includes("Checking which branches are available")');
       assert.equal(await evaluate(branchStatus + '.getAttribute("role")'), "status");
-      assert.equal(await evaluate('!!' + location), false);
+      await assertCurrentWorkspaceText();
       await wait('!' + startButton + '.disabled');
       await evaluate(startButton + '.click()');
       await wait('fixture.submitted.length === 1');
@@ -46,6 +52,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate(branchStatus + '.textContent'), "");
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
+      assert.equal(await evaluate('!!(' + staticLocation + ')'), false);
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
@@ -160,6 +167,7 @@ if (process.versions.electron) {
       await evaluate('fixture.setBranchResponse({ eligible: false, reason: "unborn", defaultRef: null, refs: [] }); fixture.reopen()');
       await wait('document.querySelector("[data-worktree-ineligible=unborn]")');
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
       // 5) Non-Git and bare repos hide worktree controls completely.
@@ -169,6 +177,7 @@ if (process.versions.electron) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false, `${reason} hides controls`);
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-ineligible]")'), false, `${reason} hides hint`);
+        await assertCurrentWorkspaceText();
       }
 
       // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
@@ -181,6 +190,7 @@ if (process.versions.electron) {
       assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
       assert.match(await evaluate(branchNotice + '.textContent'), /start in the current workspace/i);
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
       const retryBranches = 'document.querySelector(".new-session-worktree-retry")';
       assert.equal(await evaluate(retryBranches + '?.textContent.trim()'), "Retry branch lookup");
@@ -188,6 +198,7 @@ if (process.versions.electron) {
       await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
       await wait('typeof fixture.finishBranchResponse === "function"');
       assert.equal(await evaluate(retryBranches + ' === document.activeElement'), true);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate(retryBranches + '.getAttribute("aria-disabled")'), "true");
       await evaluate(retryBranches + '.click()');
       assert.equal(await evaluate('fixture.branchReads'), branchReads + 1, "repeat clicks do not start another lookup");

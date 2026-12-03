@@ -46,7 +46,7 @@ if (process.versions.electron) {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           overflow: getComputedStyle(select).textOverflow,
           label: select.title,
-          wholePhrase: phrase.textContent.trimStart().startsWith("with") && phrase.textContent.endsWith(".")
+          wholePhrase: phrase.textContent.trimStart().startsWith("with") && phrase.textContent.endsWith(",")
             && phrase.getBoundingClientRect().height <= bounds.height + 2,
         };
       })()`);
@@ -137,7 +137,7 @@ if (process.versions.electron) {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           overflow: getComputedStyle(select).textOverflow,
           label: select.title,
-          wholePhrase: phrase.textContent.startsWith("using") && phrase.textContent.endsWith(".")
+          wholePhrase: phrase.textContent.startsWith("using") && phrase.textContent.endsWith(",")
             && phrase.getBoundingClientRect().height <= bounds.height + 2,
         };
       })()`);
@@ -202,7 +202,7 @@ if (process.versions.electron) {
         return {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           wholePhrase: phrase.getBoundingClientRect().right <= sentence.right + 1
-            && phrase.textContent.endsWith(".") && phrase.getBoundingClientRect().height <= bounds.height + 2,
+            && phrase.textContent.endsWith(",") && phrase.getBoundingClientRect().height <= bounds.height + 2,
           overflow: getComputedStyle(input).textOverflow,
           label: input.title,
         };
