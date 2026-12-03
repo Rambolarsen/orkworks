@@ -165,6 +165,42 @@ export function formatRecurrence(recommendation: WorkflowRecommendation): string
   return `${count} occurrence${count === 1 ? "" : "s"} across ${sessions} session${sessions === 1 ? "" : "s"}`;
 }
 
+/**
+ * Explain only qualifying evidence still present in the exact-family successor.
+ * The evaluator gates before its evidence cap, so a missing witness is unknown,
+ * not proof that the recorded decision was unsupported.
+ */
+export function retainedResurfacingReasons(
+  recommendation: WorkflowRecommendation,
+  predecessor: WorkflowRecommendation,
+): string[] {
+  const watermark = predecessor.workflowImprovement.dismissalWatermark;
+  if (!watermark || predecessor.status !== "dismissed"
+    || predecessor.id !== recommendation.workflowImprovement.supersedesRecommendationId
+    || predecessor.workspaceId !== recommendation.workspaceId
+    || !recommendation.dedupeKey.startsWith("improve_workflow:v1:")
+    || recommendation.dedupeKey !== predecessor.dedupeKey
+    || recommendation.rollupMemberIds.length || predecessor.rollupMemberIds.length
+    || recommendation.assessment?.accessRedacted || predecessor.assessment?.accessRedacted) return [];
+  const impactRank = { low: 0, medium: 1, high: 2 } as const;
+  const reasons: string[] = [];
+  if (recommendation.evidence.some(item => impactRank[item.reportedImpact] > impactRank[watermark.highestImpact])) {
+    reasons.push("Retained evidence includes a higher reported impact than the dismissal watermark.");
+  }
+  if (Number.isSafeInteger(watermark.dismissedThroughSequence) && watermark.dismissedThroughSequence >= 0
+    && Array.isArray(watermark.affectedSessionIds)) {
+    const later = new Map(recommendation.evidence.filter(item =>
+      typeof item.observationId === "string" && item.observationId.length > 0
+      && typeof item.sessionId === "string" && item.sessionId.length > 0
+      && Number.isSafeInteger(item.sequence) && item.sequence > watermark.dismissedThroughSequence,
+    ).map(item => [item.observationId, item]));
+    if (later.size >= 2 && [...later.values()].some(item => !watermark.affectedSessionIds.includes(item.sessionId))) {
+      reasons.push(`Retained observations include ${later.size} with sequences beyond the dismissal watermark, including a session not listed in that watermark.`);
+    }
+  }
+  return reasons;
+}
+
 export function sortedEvidence(
   evidence: WorkflowObservationEvidence[],
 ): WorkflowObservationEvidence[] {

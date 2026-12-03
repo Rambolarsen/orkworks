@@ -22,6 +22,7 @@ import {
   formatPacketReadiness,
   formatProposedChange,
   formatRecurrence,
+  retainedResurfacingReasons,
   formatTargetSurface,
   recommendationOrigin,
   filterPanelRecommendations,
@@ -47,7 +48,7 @@ import { analysisStatusAdvanced } from "../taskmasterAnalysisFeedback.ts";
 import TaskmasterAnalysisStatus from "./TaskmasterAnalysisStatus";
 import EmptyState from "./EmptyState";
 import CleanupAuditBlock from "./CleanupAuditBlock";
-import RecommendationEvidence from "./RecommendationEvidence";
+import RecommendationEvidence, { EvidenceSessionLink } from "./RecommendationEvidence";
 import TaskmasterAssessmentSummary from "./TaskmasterAssessmentSummary";
 import RecommendationMenu from "./RecommendationMenu";
 import { improvementHandoffLabel, readImprovementIntent, readImprovementReference } from "../improvement";
@@ -128,6 +129,25 @@ function ProposedChangeBlock({ change }: { change: ProposedChange }) {
   );
 }
 
+function RecommendationActionExplanation({ recommendation, unsupportedIntent }: {
+  recommendation: WorkflowRecommendation;
+  unsupportedIntent: boolean;
+}) {
+  const intent = readImprovementIntent(recommendation.assessment);
+  return <div className="recommendation-action-explanation">
+    {recommendation.type === "cleanup"
+      ? <p>Run cleanup approves dismissal of eligible flagged recommendations; changed entries may be skipped. This does not edit files or send terminal input.</p>
+      : !unsupportedIntent && (intent === "investigation"
+        ? <p>Investigate with AI opens a confirmation. Confirming sends an investigation-only request to the current live session to review evidence and report findings and uncertainty, not implement changes.</p>
+        : recommendation.completionPacket
+          ? <p>Fix with AI opens a confirmation for the recorded completion-packet action and exact revision. Confirming hands it to the current live session; delivery is not proof of verification or completion.</p>
+          : <p>Fix with AI opens a confirmation. Confirming hands the proposed improvement to the current live session to check its applicability and act within existing permissions; it does not itself verify or complete the work.</p>)}
+    {recommendation.type !== "cleanup" && !recommendation.proposedChange && !recommendation.completionPacket && intent !== "investigation"
+      && <p>No specific verification check reported. Review current evidence and verify independently before relying on the result.</p>}
+    <p>Dismiss closes this recommendation without performing the proposed work.</p>
+  </div>;
+}
+
 function RecommendationCard({
   recommendation,
   readinessSnapshots,
@@ -141,7 +161,7 @@ function RecommendationCard({
   dismissing,
   cleanupRunning,
   error,
-  focused, expanded, onToggle, focusRequested, onFocusHandled, refreshing,
+  focused, expanded, onToggle, focusRequested, onFocusHandled, refreshing, evidenceRevision,
 }: {
   recommendation: WorkflowRecommendation;
   readinessSnapshots: ReadinessSnapshot[];
@@ -157,6 +177,7 @@ function RecommendationCard({
   error?: string;
   focused?: boolean;
   refreshing: boolean;
+  evidenceRevision: number;
   expanded: boolean;
   onToggle: () => void;
   focusRequested: boolean;
@@ -181,6 +202,7 @@ function RecommendationCard({
   const unsupportedIntent = intent === null || ([2,3].includes(readImprovementReference(recommendation.assessment)?.version ?? 0) && Boolean(recommendation.completionPacket));
   const origin = recommendationOrigin(recommendation.dedupeKey);
   const isCleanup = recommendation.type === "cleanup";
+  const redacted = recommendation.assessment?.accessRedacted === true;
   const confidence = ["low", "medium", "high"].includes(recommendation.confidence)
     ? `${formatImpact(recommendation.confidence)} confidence` : "Unknown confidence";
   const benefit = typeof improvement.expectedBenefit === "string" ? improvement.expectedBenefit.trim() : "";
@@ -226,6 +248,7 @@ function RecommendationCard({
       {intent === "investigation" && <p className="recommendation-card-warning">Investigation only. Use Investigate with AI to report findings; do not implement changes.</p>}
       {(benefit || !isCleanup) && <p className={`recommendation-benefit${expanded ? " recommendation-benefit--expanded" : ""}`}>Expected benefit: {benefit || "Not reported"}</p>}
       {sensitive && <p className="recommendation-card-warning">Sensitive proposed changes · review before approval.</p>}
+      {redacted && <p className="recommendation-card-warning" role="note">Evidence access changed. This recommendation cannot be approved or dismissed.</p>}
       {recommendation.completionPacket && <p className="recommendation-card-warning">
         Completion packet: {formatPacketReadiness(recommendation.completionPacket.readiness)}
       </p>}
@@ -239,20 +262,31 @@ function RecommendationCard({
       <div id={detailId} hidden={!expanded}>
         {expanded && <>
           <ReadinessRecommendation recommendation={recommendation} snapshots={readinessSnapshots} onOpen={onOpenReadiness} />
+          <ResurfacedLineage recommendation={recommendation} refreshing={refreshing} evidenceRevision={evidenceRevision} />
+          {recommendation.reason.length > 0
+            && <p className="recommendation-reason"><strong>Recorded rationale (not verification):</strong> {recommendation.reason.join(" ")}</p>}
+          {recommendation.status !== "accepted" && recommendation.status !== "executing" && recommendation.sourceSessionIds?.length > 0
+            && <div className="recommendation-sessions" aria-label="Source sessions">
+              {recommendation.sourceSessionIds.map(sessionId =>
+                <EvidenceSessionLink key={sessionId} sessionId={sessionId} label="Source session" knownSessionIds={knownSessionIds} onSelectSession={onSelectSession} />)}
+            </div>}
           {intent === "investigation" ? (
-            <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} />
+            <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} knownSessionIds={knownSessionIds} refreshing={refreshing} evidenceRevision={evidenceRevision} />
           ) : <>
-            <p className="recommendation-proposal">{improvement.proposedImprovement}</p>
-            <p className="recommendation-reason">{recommendation.reason.join(" ")}</p>
+            {improvement.proposedImprovement && <p className="recommendation-proposal">{improvement.proposedImprovement}</p>}
             {isCleanup
               ? <CleanupAuditBlock recommendation={recommendation} />
               : <WorkflowEvidenceBlocks
                   recommendation={recommendation}
                   improvement={improvement}
                   onSelectSession={onSelectSession}
+                  knownSessionIds={knownSessionIds}
+                  refreshing={refreshing}
+                  evidenceRevision={evidenceRevision}
                 />}
           </>}
-          {recommendation.status === "proposed" && (
+          {recommendation.status === "proposed" && !redacted && <>
+            <RecommendationActionExplanation recommendation={recommendation} unsupportedIntent={unsupportedIntent} />
             <div className="recommendation-actions">
               {isCleanup ? (
                 <button
@@ -278,7 +312,7 @@ function RecommendationCard({
                 {dismissing ? "Dismissing…" : "Dismiss"}
               </button>
             </div>
-          )}
+          </>}
         </>}
       </div>
     </article>
@@ -289,14 +323,19 @@ function WorkflowEvidenceBlocks({
   recommendation,
   improvement,
   onSelectSession,
+  knownSessionIds,
+  refreshing,
+  evidenceRevision,
 }: {
   recommendation: WorkflowRecommendation;
   improvement: WorkflowRecommendation["workflowImprovement"];
   onSelectSession?: (id: string) => void;
+  knownSessionIds?: ReadonlySet<string>;
+  refreshing: boolean;
+  evidenceRevision: number;
 }) {
   return (
     <>
-      <ResurfacedLineage recommendation={recommendation} />
       {recommendation.rollupMemberIds.length > 0 && (
         <p className="recommendation-rollup-meta">
           Rollup of {recommendation.rollupMemberIds.length} exact families · {formatRecurrence(recommendation)}
@@ -304,9 +343,8 @@ function WorkflowEvidenceBlocks({
         </p>
       )}
       {recommendation.proposedChange && <ProposedChangeBlock change={recommendation.proposedChange} />}
-      <dl className="recommendation-facts">
-        <div><dt>{recommendation.rollupMemberIds.length > 0 ? "Combined evidence" : "Evidence origin"}</dt><dd>{recommendation.evidence.length ? formatRecurrence(recommendation) : "Repository discovery"}</dd></div>
-      </dl>
+      {recommendation.evidence.length > 0 && recommendation.rollupMemberIds.length === 0
+        && <p>Recorded recurrence: {formatRecurrence(recommendation)}</p>}
       {recommendation.completionPacket && (
         <section className="completion-packet" aria-label="Completion packet">
           <div className="completion-packet-header">
@@ -315,6 +353,10 @@ function WorkflowEvidenceBlocks({
           </div>
           <p>{formatPacketEvidence(recommendation.completionPacket)}</p>
           <p>Observed {recommendation.completionPacket.observedAt} · revision {recommendation.completionPacket.revision}</p>
+          <p>Recorded packet action: {recommendation.completionPacket.action.role.replaceAll("_", " ")}</p>
+          {recommendation.completionPacket.verification
+            ? <p>Recorded verification: {recommendation.completionPacket.verification.result} · {recommendation.completionPacket.verification.command} · {recommendation.completionPacket.verification.observedAt}</p>
+            : <p>No verification result recorded in this packet.</p>}
           {(recommendation.completionPacket.missingEvidence.length > 0 || recommendation.completionPacket.conflictingEvidence.length > 0) && (
             <ul>
               {[...recommendation.completionPacket.missingEvidence, ...recommendation.completionPacket.conflictingEvidence].map((issue, index) => (
@@ -326,12 +368,10 @@ function WorkflowEvidenceBlocks({
       )}
       <div className="recommendation-sessions">
         {improvement.affectedSessionIds.map((sessionId) => (
-          <button key={sessionId} type="button" onClick={() => onSelectSession?.(sessionId)}>
-            Session {sessionId.slice(0, 8)}
-          </button>
+          <EvidenceSessionLink key={sessionId} sessionId={sessionId} label="Affected session" knownSessionIds={knownSessionIds} onSelectSession={onSelectSession} />
         ))}
       </div>
-      <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} />
+      <RecommendationEvidence recommendation={recommendation} onSelectSession={onSelectSession} knownSessionIds={knownSessionIds} refreshing={refreshing} evidenceRevision={evidenceRevision} />
     </>
   );
 }
@@ -355,6 +395,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   currentViewKey.current = viewKey;
   const [loadedViewKey, setLoadedViewKey] = useState<typeof viewKey | null>(null);
   const [pendingViewKey, setPendingViewKey] = useState<typeof viewKey | null>(null);
+  const [evidenceRevision, setEvidenceRevision] = useState(0);
   const loadedViewRef = useRef(loadedViewKey);
   loadedViewRef.current = loadedViewKey;
   const [inboxMeta, setInboxMeta] = useState<RecommendationInboxResponse | null>(null);
@@ -579,6 +620,9 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       setRecommendations(nextRecommendations);
       setLoadedWorkspacePath(workspacePath);
       setLoadedViewKey(key);
+      // A successful guarded read can arrive in the same render as admission.
+      // Member and predecessor access must be revalidated even when card bytes match.
+      setEvidenceRevision(generation);
       setPendingViewKey(null);
       setInboxMeta(inbox);
       setLegacyInbox(inbox === null);
@@ -1076,6 +1120,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         cleanupRunning={cleanupRunning === recommendation.id}
         error={dismissErrors[recommendation.id] || cleanupErrors[recommendation.id] || undefined}
         refreshing={!viewCurrent}
+        evidenceRevision={evidenceRevision}
         focused={recommendation.id === focusedRecommendationId}
         expanded={recommendation.id === expandedRecommendationId}
         onToggle={() => onToggleRecommendation(recommendation.id)}
@@ -1089,15 +1134,15 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   }
 }
 
-function ResurfacedLineage({ recommendation }: { recommendation: WorkflowRecommendation }) {
+function ResurfacedLineage({ recommendation, refreshing, evidenceRevision }: { recommendation: WorkflowRecommendation; refreshing: boolean; evidenceRevision: number }) {
   const supersedesRecommendationId = recommendation.workflowImprovement.supersedesRecommendationId;
-  const [predecessor, setPredecessor] = useState<WorkflowRecommendation | null>(null);
-  const [failed, setFailed] = useState(false);
+  const redacted = recommendation.assessment?.accessRedacted === true;
+  const key = JSON.stringify([recommendation.workspaceId, recommendation.id, recommendation.updatedAt, supersedesRecommendationId, redacted, evidenceRevision]);
+  const [lookup, setLookup] = useState<{ key: string; predecessor: WorkflowRecommendation | null } | null>(null);
 
   useEffect(() => {
-    setPredecessor(null);
-    setFailed(false);
-    if (!supersedesRecommendationId) return;
+    setLookup(null);
+    if (!supersedesRecommendationId || refreshing || redacted) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -1106,39 +1151,47 @@ function ResurfacedLineage({ recommendation }: { recommendation: WorkflowRecomme
         const detail = await getTaskmasterRecommendation(baseUrl, supersedesRecommendationId, recommendation.workspaceId);
         if (cancelled) return;
         if (detail.id !== supersedesRecommendationId) throw new Error("Invalid lineage detail");
-        setPredecessor(detail);
+        setLookup({ key, predecessor: detail });
       } catch {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) setLookup({ key, predecessor: null });
       }
     })();
     return () => { cancelled = true; };
-  }, [supersedesRecommendationId]);
+  }, [key, refreshing, redacted]);
 
   if (!supersedesRecommendationId) return null;
-  if (!predecessor && !failed) return null;
+  const predecessor = !refreshing && lookup?.key === key ? lookup.predecessor : null;
+  if (redacted) {
+    return <p className="recommendation-lineage" role="status">Evidence access changed; earlier recommendation details unavailable. Recorded predecessor: {supersedesRecommendationId}.</p>;
+  }
+  if (predecessor?.assessment?.accessRedacted) {
+    return <p className="recommendation-lineage" role="status">Earlier recommendation evidence access changed. Recorded predecessor: {supersedesRecommendationId}.</p>;
+  }
+  if (refreshing || lookup?.key !== key) {
+    return <p className="recommendation-lineage" role="status">Loading earlier recommendation ({supersedesRecommendationId})…</p>;
+  }
   if (predecessor?.status === "dismissed") {
+    const reasons = retainedResurfacingReasons(recommendation, predecessor);
+    const dismissedAt = predecessor.workflowImprovement.dismissalWatermark?.dismissedAt;
     return (
       <p className="recommendation-lineage" role="status">
         {isUnverifiedAdvice(predecessor) && <><span className="advice-warning">{unverifiedAdviceWarning}</span>{' '}</>}
-        Resurfaced after you dismissed “{predecessor.title}” on {predecessor.updatedAt} — newer
-        evidence qualified again. Replaces {supersedesRecommendationId.slice(0, 8)}.
+        Resurfaced after a recorded dismissal of “{predecessor.title}”{dismissedAt ? ` at ${dismissedAt}` : " (dismissal time unavailable)"}.
+        {" "}Replaces {supersedesRecommendationId}. {reasons.length ? reasons.join(" ") : "Qualifying new evidence is not established by the retained record."}
       </p>
     );
   }
   if (predecessor) {
-    // The predecessor can be terminal for reasons other than supersession
-    // (accepted, completed, expired, failed), so the status is shown as-is
-    // rather than hardcoded to "superseded".
     return (
       <p className="recommendation-lineage" role="status">
         {isUnverifiedAdvice(predecessor) && <><span className="advice-warning">{unverifiedAdviceWarning}</span>{' '}</>}
-        Replaces “{predecessor.title}” ({predecessor.status}, {supersedesRecommendationId.slice(0, 8)}).
+        Replaces “{predecessor.title}” ({predecessor.status}, {supersedesRecommendationId}).
       </p>
     );
   }
   return (
     <p className="recommendation-lineage" role="status">
-      Replaces an earlier recommendation ({supersedesRecommendationId.slice(0, 8)}).
+      Replaces an earlier recommendation ({supersedesRecommendationId}). Earlier recommendation details unavailable.
     </p>
   );
 }

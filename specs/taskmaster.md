@@ -1325,6 +1325,24 @@ focus through same-list refresh and never restore presentation across a
 workspace transition. Ordinary shell navigation retains its existing focus
 contract.
 
+Expanded evidence presentation (#2764) reports counts of currently returned
+observation reports, repository snapshots and Brain guidance references
+separately. Counts are not verification or completeness claims. An empty or
+redacted source is not evidence of repository discovery. Rollup family
+details remain lazy, exact-ID reads; a failed/unsupported family is
+unavailable and retryable. Revalidate expanded family and predecessor detail
+after each accepted guarded inbox read, even when the parent bytes are
+unchanged; hide old detail while access is unknown. Source-session controls
+require an exact currently known session and perform only explicit selection;
+saved readiness links retain their existing identity and access guards.
+Before approval, distinguish the confirmation and handoff, investigation,
+packet and cleanup effects from viewing evidence. For dismissal lineage,
+report predecessor status and recorded watermark time when available. Describe
+either existing exact-family resurfacing condition only when its witness
+survives in retained evidence; absent or capped witnesses mean the qualifying
+detail is unknown. A replacement link alone establishes no additional cause
+or outcome. Preserve the existing producer and approval contracts.
+
 For inbox organization (#2761), the renderer projects problem areas from the
 existing structured metadata only. Target surfaces map to agent instructions
 (`instructions`), skills and workflow (`skill`), verification and testing

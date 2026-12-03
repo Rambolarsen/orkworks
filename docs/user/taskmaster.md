@@ -29,6 +29,13 @@ Choose **Show details** on a card to inspect its evidence, proposed change and
 available actions. Opening details is read-only. Only one card expands at a time,
 and its expansion is remembered while navigating within the current workspace.
 
+The expanded card distinguishes recorded observations, repository snapshots and
+Brain guidance from the proposed change and its verification instructions.
+Missing or redacted sources remain clearly identified. When advice returns
+after dismissal, the earlier recommendation and available qualifying evidence
+explain the recorded lineage. Review the action explanation before choosing
+**Fix with AI**, **Investigate with AI**, **Run cleanup**, or **Dismiss**.
+
 The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,
 evidence, confidence and model limits; **History** opens saved assessments and
