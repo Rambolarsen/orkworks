@@ -38,6 +38,7 @@ export interface TerminalHandle {
   /** Set once the server reports the terminal transport itself can't be attached (distinct from `ended`, which means the session's process is gone). Keeps later effects from re-enabling stdin on a handle whose socket is already dead. */
   unavailable: boolean;
   disposed: boolean;
+  recordedReplayGrid: boolean;
   pendingInput: string;
   pendingInputOverflowed: boolean;
   resizeObserver: ResizeObserver;
@@ -69,7 +70,7 @@ export function showTerminal(handle: TerminalHandle): void {
     const release = attachWebglAddon(handle.terminal, () => new WebglAddon());
     // WebGL can have different cell metrics from the default renderer.
     // Fit again only after the selected renderer has settled.
-    if (!handle.disposed && handle.terminalHost.isConnected
+    if (!handle.disposed && !handle.recordedReplayGrid && handle.terminalHost.isConnected
       && handle.terminalHost.clientWidth > 0 && handle.terminalHost.clientHeight > 0) {
       try {
         handle.fitAddon.fit();
@@ -196,6 +197,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     ended: false,
     unavailable: false,
     disposed: false,
+    recordedReplayGrid: false,
     pendingInput: "",
     pendingInputOverflowed: false,
     resizeObserver,
@@ -339,6 +341,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
           // Replay at the recorded grid (ADR 0046): stop fit-to-container
           // resizing, then reshape the terminal before writing, matching
           // HistoricalTerminal's recorded-size behavior.
+          handle.recordedReplayGrid = true;
           handle.resizeObserver.disconnect();
           term.resize(size.cols, size.rows);
         }
