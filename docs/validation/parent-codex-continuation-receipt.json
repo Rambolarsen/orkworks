@@ -1,0 +1,52 @@
+{
+  "checks": {
+    "allCallsCorrelated": true,
+    "duplicateIdempotent": true,
+    "gapCursorAdopted": true,
+    "nativeToolCalls": 23,
+    "retainedStateMatches": true
+  },
+  "elapsedSeconds": 8.315,
+  "listenerClosed": true,
+  "localModelMetadataWarnings": 2,
+  "nativeInvocations": 2,
+  "outcome": "local-native-canary-observed",
+  "phaseReceipts": [
+    {
+      "helperCleanup": "separate-group-gone",
+      "helperProgress": {
+        "bootstrapCallSeen": true,
+        "calls": 21,
+        "fatal": false,
+        "toolsListed": true
+      },
+      "phase": 1,
+      "process": {
+        "cleanupDisposition": "exited-leader-confirmed",
+        "exitCode": 0,
+        "terminationStepsCompleted": true
+      },
+      "providerRequests": 22
+    },
+    {
+      "helperCleanup": "separate-group-gone",
+      "helperProgress": {
+        "bootstrapCallSeen": true,
+        "calls": 2,
+        "fatal": false,
+        "toolsListed": true
+      },
+      "phase": 2,
+      "process": {
+        "cleanupDisposition": "exited-leader-confirmed",
+        "exitCode": 0,
+        "terminationStepsCompleted": true
+      },
+      "providerRequests": 3
+    }
+  ],
+  "rawRootsRemoved": true,
+  "resumeGoalSnapshots": 1,
+  "scope": "native-with-local-scripted-provider",
+  "sealSha256": "6a0c0f80a6acc83febdfcc810917a281de726cc40fb24f8dd76e0e51422ee105"
+}

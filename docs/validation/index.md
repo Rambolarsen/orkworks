@@ -146,6 +146,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Backup maintenance writer admission and drain audit](backup-maintenance-writer-audit.md) — Pinned current writer families, local ownership/SQL close and missing complete capture/restore admission/settlement guarantees.
 
+- [Codex local scripted parent-continuation canary](parent-codex-continuation.md) — Native tool delivery, gap recovery and exact paginated resume witness; no hosted-model or production qualification.
+
 - [Model-free parent continuation oracles](parent-continuation-fixture.md) — Synthetic direct-call event/gap/revocation/resume tests and pinned receipt evidence; no native qualification.
 
 - [Prepared parent native continuation canary](parent-native-packet.md) — Exact stdio packet, synthetic checks, five spent batches and fixed history diagnostics.

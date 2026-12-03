@@ -150,3 +150,15 @@ native packet review above, with live budget still zero until separately approve
 
 The [prepared native packet](../../validation/parent-native-packet.md) is tracked
 in #1573. Its model-free preparation does not authorize or qualify a native run.
+
+## Codex local scripted native witness — 2026-12-02
+
+The [Codex evidence](../../validation/parent-codex-continuation.md) records a
+separately approved, completed two-process App Server batch with an owned local
+scripted provider. All three transport oracles passed in that exact route:
+23 correlated calls, same-turn delivery and refreshed cursor adoption, and
+exact native identity plus completed history after restart. This does not
+qualify independent hosted-model behavior, selected role mapping/delivery or
+production authority. The earlier Copilot attempts remain unverified; their
+receipts and the historical plan above are unchanged. All native approvals
+are spent. No new live budget or executable runtime approval is provided.

@@ -1,0 +1,131 @@
+{
+  "offlineTestsPassed": 121,
+  "nativeCodexInvocations": 0,
+  "offlinePhaseInvocationsViaPythonStandIn": 2,
+  "offlineProviderRequests": [
+    22,
+    3
+  ],
+  "offlineToolCalls": 23,
+  "negativeCases": [
+    "effective retry settings changed",
+    "duplicate provider input",
+    "unexpected tool",
+    "fork or missing history",
+    "bad receipt join",
+    "failed turn",
+    "timeout"
+  ],
+  "fixtureHelper": "Codex-specific PID-bound group in a disposable copy of the pinned helper",
+  "preflightKind": "no native launch",
+  "diagnosticCases": [
+    "matching server error",
+    "mismatched id",
+    "mixed error and result",
+    "invalid or excessive code",
+    "invalid success shape",
+    "unknown method",
+    "payload redaction"
+  ],
+  "helperBindingCases": [
+    "original accepts shared group",
+    "original rejects separate group",
+    "derived rejects shared group",
+    "derived rejects wrong parent",
+    "derived accepts correct separate group"
+  ],
+  "offlineHelperGroupsGone": 2,
+  "namedCatalogCases": [
+    "exact root and name",
+    "exact three-tool acceptance",
+    "extra and missing tools rejected",
+    "pagination rejected",
+    "tool error redacted"
+  ],
+  "notificationFailureCases": [
+    "documented method during catalog RPC",
+    "unknown method and post-response stage",
+    "unexpected callback with null ID",
+    "receipt allowlist and payload redaction",
+    "failure stops before phase two"
+  ],
+  "warningCases": [
+    "exact turn-bound fallback metadata warning before and after start reply",
+    "duplicate warning rejected",
+    "wrong thread and hosted provider rejected",
+    "unknown and malformed warnings rejected",
+    "callback envelope rejected",
+    "warning text absent from retained receipt"
+  ],
+  "boundaryDiagnosticCases": [
+    "malformed stdio",
+    "rejected local provider request",
+    "native MCP completion missing a result",
+    "receipt-join error mapping",
+    "cleanup I/O error mapping",
+    "private text absent from retained receipt"
+  ],
+  "mcpOutputCases": [
+    "pinned string and content array wall-time header",
+    "nonfixture text and explicit errors rejected",
+    "native failure still stops",
+    "bound helper bootstrap and fatal progress",
+    "no raw payload retained"
+  ],
+  "freshPacketTestsPassed": 35,
+  "unchangedRepositoryFixtureTestsPassedPreviouslyInSession": 86,
+  "nativeErrorDiagnosticCases": [
+    "exact approval-policy-never text",
+    "exact configuration-blocked text",
+    "pinned tool-call-error wrapper",
+    "unknown and near-match messages redacted",
+    "invalid duration rejected to fixed category",
+    "stand-in denial stops before phase two"
+  ],
+  "fixtureApprovalCases": [
+    "exact generated three-tool overrides",
+    "prompt server default",
+    "extra server/tool refused",
+    "missing tool refused",
+    "incorrect default/override refused",
+    "expanded enabled tools refused",
+    "permission drift stops before thread start/provider request"
+  ],
+  "rawCapDiagnosticCases": [
+    "original per-file cap still enforced",
+    "rollout and SQLite categories",
+    "largest fixed size bands",
+    "exact-cap file excluded",
+    "stand-in stops before turn",
+    "metadata redaction and cleanup"
+  ],
+  "sqliteBudgetCases": [
+    "8 MiB known SQLite journal allowed",
+    "above 8 MiB rejected",
+    "unknown/nested SQLite and rollout still limited to 2 MiB",
+    "32 MiB aggregate unchanged",
+    "known 3 MiB file survives full stand-in",
+    "Reader byte-identical and guard differs only in per-file predicate"
+  ],
+  "pagedResumeCases": [
+    "metadata-only resume",
+    "exact prior root ID/session/cwd before any history read",
+    "one bounded turns page",
+    "one bounded items page",
+    "missing or wrong turn rejected",
+    "partial page rejected",
+    "missing/extra/duplicate or wrong tool identity rejected",
+    "wrong item turn or failed status rejected",
+    "new RPC errors redacted",
+    "stand-in restores exact prior turn and completes phase two"
+  ],
+  "goalSnapshotCases": [
+    "pinned empty snapshot admitted for exact resumed thread",
+    "wrong thread/stage or no resume rejected",
+    "duplicate and extra parameters rejected",
+    "hosted provider rejected",
+    "goal updates and callbacks rejected",
+    "invalid envelope rejected",
+    "stand-in counts one event without contents"
+  ]
+}

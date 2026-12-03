@@ -77,6 +77,9 @@ docs/validation/root-preparation-effects.json text eol=lf
 
 /docs/validation/parent-native-canary-operation-lock-summary.json text eol=lf
 
+# Preserve the exact Codex local continuation evidence and bound input bytes.
+/docs/validation/parent-codex-continuation-*.json text eol=lf
+
 # Preserve independent terminal UI scope/receipt oracle bytes on Windows.
 /docs/validation/terminal-authority-vectors.json text eol=lf
 
