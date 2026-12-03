@@ -162,7 +162,7 @@ class ReportTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("ORKWORKS_FRESHNESS_APM"), "set ORKWORKS_FRESHNESS_APM for pinned real-CLI qualification")
     def test_pinned_apm_fresh_checkout_does_not_run_trusted_lifecycle_or_write_files(self):
         apm = os.environ["ORKWORKS_FRESHNESS_APM"]
-        self.assertIn("0.35.0", subprocess.check_output([apm, "--version"], text=True))
+        self.assertIn("0.39.4", subprocess.check_output([apm, "--version"], text=True))
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "checkout"; stage.mkdir()
             source = Path(__file__).resolve().parent.parent / "apm.yml"

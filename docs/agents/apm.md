@@ -8,7 +8,7 @@ status: stable
 
 # APM and Agent Plugins
 
-Dependencies are managed by [APM](https://github.com/anthropics/apm) at the repo root. The root `apm.yml` defines targets (claude, codex, copilot, opencode) and dependencies. Running `apm install` from the repo root populates generated agent assets:
+Dependencies are managed by [APM](https://github.com/microsoft/apm) at the repo root. The root `apm.yml` defines targets (claude, codex, copilot, opencode) and dependencies. Running `apm install` from the repo root populates generated agent assets:
 
 | Path | Contents |
 | ---- | -------- |
@@ -61,12 +61,11 @@ Taskmaster and the daily APM compatibility qualification. It reports APM ref
 changes, desktop advisory findings, and explicit dismissal follow-up conditions.
 It does not update dependencies, execute coding agents, or mutate alerts.
 
-The workflow pins APM 0.35.0 to source commit
-`17a2fc4dfff238c7d93e55cce6ef42ffa1db928e`. Before collection, a fresh-checkout
+The workflow pins [APM 0.39.4](https://github.com/microsoft/apm/releases/tag/v0.39.4) to source commit
+`b6aa9f39542eaacf364aca02b2971de65e3062fc`. Before collection, a fresh-checkout
 qualification trusts harmless lifecycle markers, then proves `APM_NO_SCRIPTS=1`
-prevents their execution during dry-run and leaves files unchanged. Raw APM
-0.35.0 dry-run can execute trusted lifecycle scripts; the environment guard is
-required, not an optional optimization. PRs changing the sweep or APM
+prevents their execution during dry-run and leaves files unchanged. APM 0.35.0 was observed executing trusted lifecycle scripts during dry-run;
+retain the environment guard and require the qualification for every new pin. PRs changing the sweep or APM
 manifest run the fixtures and this qualification without publishing a live audit.
 The collector runs `apm update --dry-run --verbose` with a disposable manifest
 and isolated APM home, with `APM_NO_SCRIPTS=1` enforced. The report distinguishes proposed ref changes from
@@ -112,6 +111,20 @@ live fresh-checkout qualification. On a clean disposable checkout, run
 `python3 scripts/dependency-freshness.py --output /tmp/dependency-freshness`.
 The collector exits nonzero for incomplete collection or checkout changes;
 advisory findings alone do not fail it.
+
+## Development CLI upgrade and rollback
+
+Upgrade the development CLI separately from the dependency pins in `apm.yml`.
+APM 0.37 introduced [lockfile version 4](https://github.com/microsoft/apm/releases/tag/v0.37.0),
+which older CLIs cannot read. Coordinate the CLI upgrade across developers and
+CI; the repository lockfile and generated assets are local and ignored. Test a
+fresh, disposable checkout before upgrading a shared checkout. After installing
+0.39.4, run `apm install` (not `apm update`) to re-render sibling-skill links,
+then verify `apm --version` and `node scripts/sync-repo-skills.mjs --check`.
+Retain the pre-upgrade CLI and its matching local lockfile until qualification is
+complete; if rollback is needed, restore that matching pair and regenerate
+assets with the unchanged manifest in an owned checkout. Do not use this
+procedure to update the desktop user’s APM installation automatically.
 
 ## Superpowers
 
