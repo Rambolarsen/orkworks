@@ -1170,6 +1170,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--text-on-accent);
 }
 
+.ui-toggle--on.ui-toggle--healthy .ui-toggle-thumb {
+  /* Match the contrasting palette surface rather than text on an accent. */
+  background: var(--surface-0);
+}
+
 .ui-toggle-row {
   display: inline-flex;
   align-items: center;
