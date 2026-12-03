@@ -178,7 +178,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     if (fitRaf !== null) cancelAnimationFrame(fitRaf);
     fitRaf = requestAnimationFrame(() => {
       fitRaf = null;
-      if (!terminalHost.isConnected || terminalHost.clientWidth === 0 || terminalHost.clientHeight === 0) return;
+      // Disconnecting the observer does not cancel an already queued frame.
+      if (handle.recordedReplayGrid || handle.disposed || !terminalHost.isConnected || terminalHost.clientWidth === 0 || terminalHost.clientHeight === 0) return;
       try {
         fitAddon.fit();
       } catch (err) {
