@@ -2591,21 +2591,101 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.querySelector(".readiness-history-controls").hidden'), false);
         assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'reports and history only read saved results');
         const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
-        await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
+        const focusSelectors = [
+          ['.readiness-panel button', '3px'],
+          ['.readiness-history-controls select', '3px'],
+          ['.readiness-failure summary', '3px'],
+          ['.recommendation-lifecycle-controls button[aria-pressed=true]', '2px'],
+          ['.recommendation-origin-filter-option--active', '2px'],
+          ['#recommendation-problem-area', '2px'],
+        ];
         // Force only the paint state because the hidden window may omit focus-visible.
         win.webContents.debugger.attach('1.3');
         try {
           await win.webContents.debugger.sendCommand('DOM.enable');
           await win.webContents.debugger.sendCommand('CSS.enable');
           const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
-          for (const selector of ['.readiness-panel button', '.readiness-history-controls select', '.readiness-failure summary']) {
+          for (const [selector] of focusSelectors) {
             const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+            assert.ok(nodeId, selector);
             await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
-            const outline=await evaluate(`(() => {
-              const style=getComputedStyle(document.querySelector(${javascriptLiteral(selector)}));
-              return [style.outlineColor,style.outlineStyle,style.outlineWidth,style.outlineOffset];
-            })()`);
-            assert.deepEqual(outline,['rgb(255, 211, 61)','solid','2px','3px'],selector+' uses the palette focus color and Readiness offset');
+          }
+          const paletteInbox = await evaluate(`(() => {
+            const root = document.documentElement;
+            const probe = document.createElement('span');
+            probe.hidden = true;
+            document.body.append(probe);
+            const token = name => {
+              probe.style.color = 'var(--' + name + ')';
+              return getComputedStyle(probe).color;
+            };
+            const style = selector => getComputedStyle(document.querySelector(selector));
+            const paint = selector => {
+              const s = style(selector);
+              return [s.backgroundColor, s.color, s.borderTopColor];
+            };
+            try {
+              const samples = [];
+              for (const palette of fixture.appearancePalettes) {
+                for (const mode of ['dark', 'light']) {
+                  Object.assign(root.dataset, {theme: mode, palette});
+                  const outlines = ${javascriptLiteral(focusSelectors)}.map(([selector]) => {
+                    const s = style(selector);
+                    return [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset];
+                  });
+                  const primary = token('text-primary');
+                  const surface = token('surface-2');
+                  const selected = token('surface-active');
+                  const border = token('border-default');
+                  const accent = token('accent');
+                  const lifecycle = document.querySelector('.recommendation-lifecycle-controls');
+                  const origins = document.querySelector('.recommendation-origin-filter');
+                  samples.push({
+                    palette, mode, outlines, focus: token('accent-focus'),
+                    colors: [
+                      paint('.recommendation-lifecycle-controls button[aria-pressed=true]'),
+                      paint('.recommendation-lifecycle-controls button[aria-pressed=false]'),
+                      paint('.recommendation-origin-filter-option--active'),
+                      paint('.recommendation-origin-filter-option[aria-pressed=false]'),
+                      paint('#recommendation-problem-area'),
+                      style('.readiness-overview-score').borderTopColor,
+                      style('.readiness-failure').borderLeftColor,
+                    ],
+                    expectedColors: [
+                      [selected, primary, accent], [surface, primary, border],
+                      [selected, primary, border], [surface, token('text-muted'), border],
+                      [surface, primary, border], border, token('state-warn'),
+                    ],
+                    states: [
+                      lifecycle.getAttribute('aria-label'),
+                      origins.getAttribute('aria-label'),
+                      lifecycle.querySelectorAll('button[aria-pressed=true]').length,
+                      origins.querySelectorAll('button[aria-pressed=true]').length,
+                      document.querySelector('#recommendation-problem-area').labels[0].textContent.trim().startsWith('Problem area'),
+                      document.querySelector('.recommendation-clear-filters').disabled,
+                      document.querySelector('.readiness-overview-score strong').textContent,
+                      document.querySelector('.readiness-freshness').textContent,
+                      document.querySelector('.readiness-failure details').open,
+                    ],
+                  });
+                }
+              }
+              return samples;
+            } finally {
+              probe.remove();
+            }
+          })()`);
+          assert.equal(paletteInbox.length, 16);
+          for (const sample of paletteInbox) {
+            const context = sample.palette + ' ' + sample.mode;
+            if (sample.palette === 'high-contrast' && sample.mode === 'dark') {
+              assert.equal(sample.focus, 'rgb(255, 211, 61)', context + ' focus token');
+            }
+            for (const [index, [selector, offset]] of focusSelectors.entries()) {
+              assert.deepEqual(sample.outlines[index], [sample.focus, 'solid', '2px', offset], context + ' ' + selector);
+            }
+            assert.deepEqual(sample.colors, sample.expectedColors, context + ' inbox control and readiness colors');
+            assert.deepEqual(sample.states, ['Filter by lifecycle', 'Filter by origin', 1, 1, true, true, '50', 'Currentness unknown', false], context + ' filter and readiness cues');
           }
         } finally {
           win.webContents.debugger.detach();
