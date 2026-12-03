@@ -701,6 +701,7 @@ export default function NewSessionDialog({
                 setDraft(current => ({ ...current, model: "" }));
                 setCustomModelRequested(false);
                 setReasoningEffort("");
+                promptRef.current?.focus();
               }}>Use tool defaults</button>
             </section>
           )}

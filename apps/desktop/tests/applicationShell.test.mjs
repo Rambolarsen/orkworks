@@ -3387,8 +3387,11 @@ if (process.versions.electron) {
           await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
           assert.equal(await evaluate('fixture.posts'),1,'unavailable model or effort does not silently launch');
-          await evaluate('[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults").click()');
+          await evaluate('(()=>{const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults");button.focus();button.click()})()');
           await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('document.activeElement.id'),'nsd-prompt');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),prompt);
+          assert.equal(await evaluate('fixture.posts'),1,'choosing tool defaults does not start a session');
           await evaluate('document.querySelector(".new-session-confirm").click()');
           await waitFor('fixture.posts===2&&!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('fixture.creationRequest.harnessId'),'codex');
