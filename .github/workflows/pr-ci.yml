@@ -484,6 +484,8 @@ jobs:
             "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status",
             "runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix",
+            "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
+            "runtime::session_runtime::tests::windows_hard_wrap_fixture_prepares_assembly_before_launch",
             "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer",
@@ -512,6 +514,7 @@ jobs:
         run: |
           $fixtures = @(
             "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
+            "runtime::session_runtime::tests::windows_hard_wrap_fixture_prepares_assembly_before_launch",
             "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer"
