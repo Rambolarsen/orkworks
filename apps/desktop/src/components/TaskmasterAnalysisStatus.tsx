@@ -48,7 +48,7 @@ function outcomeMessage(outcome: TaskmasterRunOutcome) {
   }
   const failed = outcome.state === "failed";
   const fallback = failed
-    ? "Analysis could not finish. Try Run discovery again."
+    ? "Analysis could not finish. Review status and prerequisites before retrying."
     : "Analysis stopped before finishing. You can run it again.";
   return {
     title: failed ? "Brain analysis failed" : "Brain analysis interrupted",
@@ -69,7 +69,7 @@ function presentOutcome(outcome: TaskmasterRunOutcome): AnalysisPresentation {
   };
 }
 
-function presentAnalysisStatus({ status, requesting, pending, error }: AnalysisStatusProps, now: number): AnalysisPresentation {
+export function presentAnalysisStatus({ status, requesting, pending, error }: AnalysisStatusProps, now: number): AnalysisPresentation {
   if (error && !requesting) {
     return { title: "Analysis status unavailable", detail: error, tone: "failed" };
   }
