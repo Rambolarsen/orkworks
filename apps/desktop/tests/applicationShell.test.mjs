@@ -1,5 +1,4 @@
 import { javascriptLiteral } from './helpers/javascriptLiteral.mjs';
-import { observeReplayGrid } from './fixtures/replayGridDiagnostics.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
@@ -5720,6 +5719,9 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().unavailable'), true);
           assert.equal(await evaluate('fixture.input.length'), inputBeforeOutOfOrder);
         } else if (scenario === 'terminal-renderer-lifecycle') {
+          // Only this scenario needs diagnostics; the headless replay image
+          // intentionally includes only its own fixture dependencies.
+          const { observeReplayGrid } = await import('./fixtures/replayGridDiagnostics.mjs');
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.originalRelease=fixture.originalRuntime.releaseWebgl;fixture.output(["before-hidden",...Array.from({length:80},(_,i)=>"history-"+i),""].join(String.fromCharCode(13,10)));void 0');
           await waitFor('fixture.originalRuntime.terminal.buffer.active.getLine(80)?.translateToString(true)==="history-79" && fixture.originalRuntime.terminal.buffer.active.baseY>5');
