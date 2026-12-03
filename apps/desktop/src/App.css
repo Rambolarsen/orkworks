@@ -3122,9 +3122,16 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-status-strip > details { margin: 0; }
 .recommendation-status-strip summary, .improvement-panel > summary { cursor: pointer; }
 .recommendation-lifecycle-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.recommendation-lifecycle-controls button, .recommendation-handling-session button { border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: var(--text-sm); padding: var(--space-1) var(--space-2); cursor: pointer; }
+.recommendation-lifecycle-controls button, .recommendation-handling-session button, .recommendation-outcome-details button { border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: var(--text-sm); padding: var(--space-1) var(--space-2); cursor: pointer; }
 .recommendation-lifecycle-controls button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); }
-.recommendation-history-window, .recommendation-handling-session { color: var(--text-muted); font-size: var(--text-sm); margin: var(--space-2) 0; overflow-wrap: anywhere; }
+.recommendation-history-window, .recommendation-handling-session, .recommendation-outcome-summary { color: var(--text-muted); font-size: var(--text-sm); margin: var(--space-2) 0; overflow-wrap: anywhere; }
+.recommendation-outcome-details { margin: var(--space-3) 0; padding: var(--space-3); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.recommendation-outcome-details h4 { margin-bottom: var(--space-2); color: var(--text-primary); }
+.recommendation-outcome-facts { display: grid; gap: var(--space-2); margin-bottom: var(--space-2); }
+.recommendation-outcome-facts dt { color: var(--text-muted); }
+.recommendation-outcome-facts dd { margin: 0; color: var(--text-primary); }
+.recommendation-outcome-facts ul { margin: var(--space-1) 0; padding-left: var(--space-4); }
+.recommendation-outcome-details p + p { margin-top: var(--space-2); }
 .recommendation-area-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); font-size: var(--text-sm); }
 .recommendation-area-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
 .recommendation-area-controls select, .recommendation-clear-filters { min-width: 0; max-width: 100%; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); font: inherit; }

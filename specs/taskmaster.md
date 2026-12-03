@@ -1397,6 +1397,29 @@ Selection, refresh and inspection grant no action, inference or new
 retention authority. See the
 [accepted lifecycle inbox plan](../docs/superpowers/plans/2026-12-02-recommendation-lifecycle-inbox.md).
 
+Completed-outcome presentation (#2763, existing-record slice) distinguishes a
+recorded lifecycle completion from verification and measured effectiveness.
+For completed workflow recommendations, the store's completion transition
+sets the record update time and retains the authenticated target-session
+identity. Display the reported time (unknown if unavailable) and only an
+exact currently known handling-session link. The optional report text belongs
+to the selected session's retained Activity checkpoint; it is not part of
+the recommendation payload. Viewing an outcome adds no session-history read.
+Record the advice's unverified marker separately from completion verification.
+Packet check and independent review results are labeled for their applicable
+captured snapshot only, not as proof about subsequent completed work. Completed
+cards present this guarded evidence instead of the pending-action packet
+readiness. The packet must match the recommendation's workspace and sole source,
+captured snapshot, revision and recorded approval/completion binding before
+displaying applicable evidence. Missing, ambiguous, conflicting, mismatched or
+redacted packet evidence remains unknown or unavailable. A completed cleanup records an approved graph transaction;
+the retained audit describes the originally flagged proposals, not individual
+applied/skipped outcomes. No completion record establishes later effectiveness.
+Use the existing compatible saved-readiness comparison independently, without
+attributing its delta to a recommendation. Post-completion recurrence,
+coverage/windows and any linked effectiveness comparison remain separately
+reviewed contracts.
+
 For the best-next presentation (#2759), rank only matching base records of the
 settled, guarded **To review** view, not linked, blocking, or action-result
 exceptions. Eligible records are supported, unexpired proposed workflow

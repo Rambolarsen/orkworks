@@ -13,6 +13,11 @@ import type {
   WorkflowRecommendation,
 } from "./api.ts";
 
+export function formatRecommendationUpdateTime(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value)) ? value : "Unknown";
+}
+
 export function formatImpact(impact: Impact): string {
   return impact[0].toUpperCase() + impact.slice(1);
 }
