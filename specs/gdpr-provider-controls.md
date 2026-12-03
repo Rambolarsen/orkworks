@@ -1,0 +1,257 @@
+# GDPR provider dispatch controls
+
+Status: technical design accepted by the owner on 2026-12-03. Dependent
+implementation may proceed within the reviewed scope and verification gates. Issue [#2174](https://github.com/Rambolarsen/orkworks/issues/2174);
+parent [#2171](https://github.com/Rambolarsen/orkworks/issues/2171);
+accepted [readiness scope §2](gdpr-readiness.md#2-specify-what-content-can-leave-the-device).
+This is a local product authorization control, not a declaration of legal basis
+or a release compliance certification.
+
+## Evidence and boundaries
+
+The [development evidence](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7353647758)
+shows Peon sends terminal context after explicit configuration; its setup
+smoke-test did not include the synthetic workspace markers. Taskmaster
+[manual](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7354609764)
+and [background](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7357537019)
+analysis use permitted repository facts; background off alone does not block
+manual analysis. A [simulated stale settings backup](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7373453679)
+restored a previous cleared selection after a corrupt live settings file; no
+dispatch occurred in that test. [Scope narrowing](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7388613143)
+redacted independently owned assessment data. These traces cover an exact
+development source, not every provider, packaged candidate or OS account.
+
+Do not change native tool/provider credentials, network routes, customer data,
+retention defaults, ordinary user-started coding-tool authority, the Taskmaster
+signed-knowledge trust model, or custom adapter approval. Route approval and
+native capability gates remain necessary, but neither is the privacy grant.
+The selected-session [review handoff](session-plan-review.md) sends a fixed
+prompt into a user-selected existing native session; it is an intentional
+user-directed native handoff, not a new OrkWorks inference call. Preserve its
+existing approval and disclose that the native tool decides its own destination.
+
+## User-facing contract
+
+On a fresh install or an upgrade with no valid recorded grant, users may inspect
+sessions, configure providers, and use deterministic local observations; no
+OrkWorks model request containing workspace content can start. Existing enabled
+settings, model choices and per-workspace overrides are preserved as
+preferences. Do not transform preferences into grants. On upgrade, show the
+existing route and disclosure before its first affected dispatch; do not
+automatically test actual workspace content.
+
+Use existing Peon/Taskmaster settings surfaces, not a new permission dashboard.
+For the selected workspace show three independently controlled purposes:
+
+| Purpose | Trigger and permitted input |
+| --- | --- |
+| Peon automatic observation | Bounded recent terminal output for status/summary/observation and final scan; bounded user input and terminal context for title inference. Terminal text can contain private content, including material typed/pasted by a user. |
+| Taskmaster explicit analysis | User-triggered model analysis, workflow assessment, readiness and improvement investigation, with existing context-level/exclusion/budget rules; permitted repository facts, observations/recommendations and signed reference pages. Each workflow retains its existing explicit action/approval gates. |
+| Taskmaster automatic analysis | Background evaluation only, using its existing bounded context and budgets. Does not inherit explicit-analysis authorization. |
+
+A valid manual grant does not schedule automatic work. Background off does not
+revoke an independently granted manual purpose. A disable-all action revokes all
+three purposes in the selected workspace; a global disable-all revokes grants
+across workspaces. Clear a provider or disable its feature without having to
+acknowledge a dialog. No blanket authority from a user-started tool or provider
+setup. Configuration, model discovery and Verify/Test and Apply remain
+available separately when needed: only connection/model identifiers and the
+fixed synthetic smoke-test prompt may be sent. Clearly label that operation as
+a request to the chosen destination, even when no workspace data is included.
+
+Disclosure shows effective workspace, purpose and background trigger, selected
+provider/tool, endpoint where meaningful, selected model, where model execution
+is known, what content is sent, and the disable control. Loopback is the
+immediate hop, not proof of on-device inference. Default execution classification
+to external/unknown unless the route's evidence establishes otherwise; never
+claim local-only on the basis of a loopback URL or tool name. Unknown/custom
+destinations may be acknowledged as unknown, not represented as private/local.
+Never include credential values or raw prompt excerpts in disclosure or
+diagnostics. User-started native prompts/images and explicit plan-review
+handoffs have their own concise destination/custody disclosure; they do not
+grant Peon/Taskmaster authority.
+
+## Authority and persistence
+
+The Rust sidecar owns a separate versioned authorization store under the
+OrkWorks-owned user data root, apart from Electron settings and Taskmaster
+preferences. Start with one small bounded document and the repository's
+cross-process owned file/atomic publication primitives; no schema change to
+session metadata and no SQLite activation. Design a stable per-workspace key
+using the existing canonical workspace identity plus an origin check. Do not
+use a display name, arbitrary request path or stale renderer workspace. A
+different/replaced workspace must not inherit a grant without verified identity.
+If stable identity across restart cannot be established on a supported platform,
+require acknowledgement instead of silently guessing. The live dispatch claim
+also binds the current workspace instance/generation and route revision.
+
+Each grant binds exactly one purpose, canonical workspace scope, effective
+provider/transport identity, effective model, canonical endpoint when applicable,
+execution classification, data categories/context level and exclusions,
+disclosure version and an opaque grant identity/revision. The sidecar derives
+this tuple from current effective settings and approved/qualified adapter
+capabilities, rather than trusting a renderer-supplied destination or prompt.
+For native and custom paths use their existing verified transport identity and
+approval/fingerprint contract; an unresolved changed transport is blocked.
+Treat a changed provider, model, endpoint, transport, routing classification,
+disclosure semantics or broadened content scope as a new acknowledgement.
+Narrowing takes effect immediately and may retain authority only within the
+previous grant if the allowed subset is provably unchanged or narrower. Unknown
+comparison blocks. Keep exclusions and existing context redaction independent
+of the grant. A user can inspect/revoke grants without enabling a provider.
+
+The initial store format is version 1: one document revision and a bounded
+list of current grants (maximum 256, maximum 1 MiB serialized), keyed by
+workspace identity and purpose. Each record carries the tuple above and
+its own opaque random revision; no historical grant log, no implicit wildcard,
+and no grant on parse/version/duplicate-key/overflow error. An empty valid
+document represents no grants, not a legacy migration. Revocation removes
+the record and publishes a fresh document revision; global revoke removes
+all records. Preserve unrelated records on scoped edits under the exclusive
+owner. The UI can display and remove stale entries if the bound is reached;
+never evict another workspace's current grant automatically. Use the existing
+native directory identity from `WorkspaceIdentity` (canonical path and
+platform directory identity), together with the workspace metadata origin.
+Revalidate the live retained directory at admission; the platform tests must
+establish that a replaced directory cannot reuse the prior grant, including
+the same canonical path. Unsupported identity fails closed.
+
+The Electron main process performs authenticated reads/mutations with its
+existing sidecar-private desktop authority, tied to the current workspace
+generation. Renderer requests only purpose, reviewed disclosure identity and
+user action; the sidecar revalidates exact effective route/scope on commit.
+Never expose mutation authority to renderer-access tokens or session report
+tokens. Approval is a human UI action; no recommendation, agent hook, model
+response or startup repair can create it. Use the existing fixed local API
+origin/credential contract; no new remote listener or external service.
+
+### Revocation, concurrency and recovery
+
+The authority document is default-deny when missing, malformed, unreadable,
+unsupported, conflicting or incomplete. Use bounded parsing, owned paths,
+restrictive native access, exclusive cross-process serialization and atomic,
+durable replacement; test both platforms. Do not recover grants from
+preferences, a backup copy or a fallback to an older authorization document.
+Do not persist raw inferred content, credentials, or terminal input in it.
+Use opaque revisions that cannot be reused on replacement, including an
+empty/revoked store. Reject stale mutation requests instead of overwriting
+newer user decisions.
+
+A disable/clear/revoke operation must make the new denial durable before
+reporting success, and before a preference mutation that could be recovered
+from a stale settings backup. A route or broadened scope change removes the
+old grant before committing the preference change; selecting the old route
+again must not resurrect it. A failed preference write after successful
+revocation leaves the old preference blocked, not automatically reauthorized. Gate reads and writes share the authority owner;
+instances must not rely on an indefinitely cached grant. Invalidate or fence
+queued attempts immediately, and commit revoke under the same serialization
+used for request-start admission. Failure must fail closed in the running
+instance, show that durable revocation did not complete, and offer explicit
+retry; never claim an unsaved denial survived restart. The next owner must
+resolve incomplete/corrupt state before dispatch. A valid committed grant may
+be restored during ordinary restart only from the current authority record
+and only when all effective settings/current route match. The settings
+fallback may restore a preference, but cannot manufacture a grant; recovered
+or ambiguous preference state is not a renewed acknowledgement. Recovery of
+the authorization store itself never retries from an earlier copy.
+
+External OS/customer backup restores are a different custody boundary: a
+complete out-of-band filesystem rollback cannot be reliably detected using
+only data that rolls back with it. For supported import/restore/reset flows,
+strip or invalidate grants, require fresh acknowledgement, and document that
+a whole-profile restore performed externally must be reauthorized before
+running the app. Verify the supported recovery path using synthetic data.
+Do not promise that a deliberately replaced entire local profile or another
+OS user's independently held copies can be erased or detected. The retention
+and external restore procedure remains scoped to #2173.
+
+## Dispatch admission
+
+Reuse the existing sidecar provider and context boundaries; a UI toggle
+alone is not sufficient. At current source commit
+[c99cfda7](https://github.com/Rambolarsen/orkworks/commit/c99cfda7dc942cfa60a78fd7a3a05cc5d857f960),
+Peon uses `runtime/peon_runtime.rs` (title/output) and
+`runtime/terminal_runtime.rs` (ending scan), entering `providers.rs`.
+Taskmaster evaluation uses `taskmaster/evaluator.rs` and
+`taskmaster/runtime/inference.rs`; assessment and other investigation use
+the same inference preparation/transport owner. Native/custom process and
+Ollama HTTP paths have existing dispatch-gate callbacks. Compose the privacy
+claim into those existing gates instead of replacing knowledge, adapter,
+cancellation, workspace, provider or input-revision checks; avoid an alternate
+unchecked production entry point. Keep setup-only probes separate with a
+code-owned synthetic payload type, not a caller-supplied permission flag.
+
+At preparation capture purpose, workspace/instance, effective route identity,
+grant identity and content scope. Revalidate at first external effect (HTTP
+send or process start) and all later retry/dispatch boundaries. Compose locks
+using the existing provider/workspace/input/transport admission checks first,
+then the privacy document owner as the innermost lock covering start; never
+acquire an existing provider/workspace/input lock while holding the privacy
+owner. Mutations capture/revalidate the current workspace and route using the
+same existing owners before acquiring the privacy owner; publish preferences
+after release, with existing settings revision checks. Global revoke needs
+only the privacy owner and must never call back into existing owners. Verify
+this order against every current transport variant during the first slice. Hold only a
+short admission/revoke serialization across the start/poll decision, never
+across model execution, external I/O completion or process drain. For a pending
+HTTP send, recheck before each existing guarded poll; process launch admission
+must cover the actual start. A stale/cancelled/revoked attempt cannot dispatch
+again or publish output after its authority is invalidated. Once data has
+already crossed the boundary it cannot be recalled: stop later sends, discard
+stale results and report the limitation. Do not silently fallback on denial.
+Return typed blocked reason and feature in local status; distinguish
+unconfigured, awaiting acknowledgement, changed route/scope, revoked,
+recovery unavailable, and existing provider/proof failures. Do not label
+blocked or pending work as a failed external request. Deterministic local
+observations, existing session reads and retention continue.
+
+## Implementation sequence and review gates
+
+1. Implement the versioned authority format and innermost lock/admission order
+   against current source; implement bounded fail-closed store and desktop authority
+   API with cross-instance tests, without enabling any new dispatch route.
+   Include crash-boundary, stale write, corruption and missing-store checks.
+2. Join preference recovery and disclosure flow to the authority: preserve
+   upgrades, clear/revoke-before-preference ordering, explicit grant,
+   background/manual distinction, current scope/destination display and
+   durable failure status. Test setup-only probes and absence of content
+   in diagnostics. Review effective route and capability identity mapping.
+3. Integrate all Peon modes, then all Taskmaster actual dispatch paths through
+   the shared existing transport gates; ensure direct and retry paths cannot
+   bypass the purpose claim. Validate against the current source call graph
+   (including plan review as native handoff, not inference).
+4. Qualify controlled development receivers: no sends unconfigured or denied,
+   selected context allowed, exclusions omitted, no fallback on blocked
+   transport, stale/cancelled preparation and clear/recovery/reconfigure
+   cases; HTTP pending polls and actual child start; workspace A/B isolation
+   and native/custom adapter identity; no real model accounts. Test upgrade
+   with saved selections and deliberately stale settings backup.
+5. Verify packaged fresh/upgrade on macOS and Windows with exact build IDs,
+   native launch and local custody evidence; independent provider terms and
+   operator/legal decisions remain release gates under #2171.
+
+The owner approved this concrete design on 2026-12-03. Dependent
+implementation must preserve the design and verification gates. Each delivery PR records the reviewed code diff, smallest
+targeted reliable pass/fail check and applicable repository review gates.
+No change to existing retention/destructive policy is authorized here.
+
+## Planning review disposition
+
+Ready for scoped implementation; owner approved this design on 2026-12-03. The existing
+`WorkspaceIdentity` retains a native directory handle and compares native
+identity on revalidation; `workspace_dispatch_gate` fences path/instance and
+the start callback; `taskmaster/runtime/inference.rs` joins native, registered
+and custom provider gates. These are the existing mechanisms to reuse, not
+authority to trust new data. Peon's ending scan has a separate entry and
+must not be overlooked. The desktop settings backup test and actual manual/
+background traces establish the need for independent durable authorization.
+Dependencies 4/5 (desktop, sidecar, shared settings/transport and native
+platform verification); blast radius 5/5 (all workspace-content inference);
+state change 3/5 (additive default-deny grant data, no history deletion);
+reversibility 3/5 (source changes can revert, but never reactivate old grants
+during a rollback; unsupported older binaries must be disclosed as lacking
+this control); uncertainty 4/5 (Windows atomic/durable replacement and
+identity qualification, every live transport and actual provider destination).
+The first slice must qualify storage, recovery and lock order on both native
+platforms before enabling dependent routes. A full out-of-band profile
+rollback remains a documented custody limitation, not a solved guarantee.
