@@ -248,7 +248,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   return <>
     {renderActions ? renderActions(actions) : <div className="readiness-actions">{actions.findImprovement}{actions.checkReadiness}</div>}
     {enabled && (currentImprovement?.available || currentImprovement?.run || improvementError) && <details className="readiness-panel improvement-panel" aria-label="Preferred next improvement">
-      <summary>Preferred next improvement ? {improvementLabel}</summary>
+      <summary>Preferred next improvement · {improvementLabel}</summary>
       {improvementPending && <p role="status">Checking improvement status. {improvementRun?.report ? 'Showing the last saved report, not a currentness claim.' : 'Waiting for current status.'}</p>}
       <div className="readiness-heading"><div className="readiness-overview-copy"><h3>Preferred next improvement</h3><p>One evidence based investigation, up to six model calls.</p></div>
         {improvementCancellable && <button type="button" disabled={improvementPending} onClick={() => void cancelImprovement()}>Cancel investigation</button>}
@@ -306,8 +306,8 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
       <details><summary>Failure details</summary><p>{readinessSuggestionMessage(failedSuggestion)}</p></details>
     </div>}
     {status?.reasonCode && <p>Readiness history is unavailable ({status.reasonCode.replaceAll('_', ' ')}).</p>}
-    {!selected && readinessPending && <p role="status">Checking readiness history?</p>}
-    {!selected && !readinessPending && status && !error && !running && !status.reasonCode && !failedRun && !failedSuggestion && <p className="readiness-empty">{status.run || suggestion ? 'No saved assessment available.' : 'No assessment yet.'} {configurationUnavailable ? 'Check Taskmaster settings before requesting an assessment.' : 'Find next improvement seeks one grounded suggestion; Check agent readiness scores only.'}</p>}
+    {!selected && readinessPending && <p role="status">Checking readiness history…</p>}
+    {!selected && !readinessPending && status && !error && !running && !status.reasonCode && !failedRun && !failedSuggestion && <p className="readiness-empty">{status.run || suggestion ? 'No saved assessment available.' : 'No assessment yet.'} {configurationUnavailable ? 'Taskmaster prerequisites are unavailable. Review status before requesting an assessment.' : 'Find next improvement seeks one grounded suggestion; Check agent readiness scores only.'}</p>}
     {selected && <div id="readiness-report" hidden={!reportOpen}>
       <div className="readiness-history-controls" hidden={!historyOpen}>
         <label>Assessment <select value={selected.id} onChange={event => {

@@ -16,6 +16,8 @@ test("discovery prerequisites distinguish background disabled, no model, verifie
   assert.equal(discoveryAvailability(settings("unconfigured", false)).settings, true);
   assert.match(discoveryAvailability(settings("knowledge_unavailable")).label, /Verified reference knowledge/);
   assert.equal(discoveryAvailability(settings("approval_required")).settings, true);
+  assert.equal(discoveryAvailability(settings("ledger_unavailable")).blocked, true);
+  assert.equal(discoveryAvailability(settings("ledger_unavailable")).settings, false);
   assert.equal(discoveryAvailability(settings("ready")).settings, false);
   assert.match(discoveryAvailability(null).label, /unknown/i);
 });
@@ -26,6 +28,8 @@ test("empty inbox explains pending, partial, active, failed, cached and legitima
   assert.match(empty({ busy:true }).message, /waiting/i);
   assert.equal(empty({ settings:settings("unconfigured",false) }).action, "settings");
   assert.match(empty({ settings:settings("knowledge_unavailable") }).message, /knowledge/i);
+  assert.match(empty({ settings:settings("ledger_unavailable") }).message, /ledger unavailable/i);
+  assert.equal(empty({ settings:settings("ledger_unavailable") }).action, "refresh");
   assert.match(empty({ status:succeeded }).message, /No proposals were created/);
   const otherWorkspace = {...idle,assessment:{state:"succeeded",reused:false,report:{workspacePath:"/b",outcome:"no_proposal"}}} as TaskmasterRunStatus;
   assert.doesNotMatch(empty({status:otherWorkspace}).message,/saved workflow review/i);
@@ -43,7 +47,7 @@ test("mode labels distinguish unavailable, pending, idle, queued, running, saved
   assert.equal(workflowStatusLabel({state:"queued",reused:false},true),"Queued");
   assert.equal(workflowStatusLabel({state:"running",reused:false},true),"Running");
   assert.equal(workflowStatusLabel({state:"failed",reused:false},true),"Failed");
-  assert.match(workflowStatusLabel({state:"succeeded",reused:true,report:{outcome:"no_proposal"} as any},true),/Reused.*no proposal/i);
+  assert.equal(workflowStatusLabel({state:"succeeded",reused:true,report:{outcome:"no_proposal"} as any},true),"Reused report \u00b7 no proposal");
   const ready = {workspacePath:"/a",run:null,snapshots:[],freshness:"none",retentionLimit:100,reasonCode:null} as ReadinessStatus;
   assert.equal(readinessStatusLabel(null,false),"Checking status");
   assert.equal(readinessStatusLabel(null,true),"Unavailable");

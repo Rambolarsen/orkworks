@@ -955,7 +955,7 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
   const currentSettings = settingsStatus?.scope === source.scope ? settingsStatus.value : null;
   const availability = discoveryAvailability(currentSettings);
   // Explicit setup failures can prevent offering an admission; disabled background discovery alone cannot.
-  const configurationUnavailable = availability.settings;
+  const configurationUnavailable = availability.settings || Boolean(availability.blocked);
   const assessmentStatus = workspacePath ? taskmasterAssessmentForWorkspace(currentRunStatus, workspacePath) : null;
   const analysisRequestBusy = readinessBusy || taskmasterAnalysisRequestBusy(currentRunStatus, analysisBusy, assessmentBusy);
   const assessmentRequestBusy = readinessBusy || taskmasterAssessmentRequestBusy(currentRunStatus, analysisBusy, assessmentBusy);
@@ -1036,17 +1036,17 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         </div>
       </div>
       {hasWorkspace && taskmasterReady && <section className="recommendation-status-strip" aria-label="Taskmaster status">
-        <p className="recommendation-area-note">{settingsPending ? "Checking discovery prerequisites" : availability.label}{!settingsPending && availability.settings && onOpenSettings && <> ? <button type="button" onClick={onOpenSettings}>Taskmaster settings</button></>}</p>
+        <p className="recommendation-area-note">{settingsPending ? "Checking discovery prerequisites" : availability.label}{!settingsPending && availability.settings && onOpenSettings && <> · <button type="button" onClick={onOpenSettings}>Taskmaster settings</button></>}</p>
         <details className="recommendation-run-details">
           <summary aria-live="polite">Discovery: {statusRefreshing && !analysisBusy && !analysisPending ? "Checking status" : presentAnalysisStatus({status: currentRunStatus, requesting: analysisBusy, pending: analysisPending, error: currentRunError}, Date.now()).title}</summary>
-          {statusRefreshing && !analysisBusy && !analysisPending ? <p role="status">Checking discovery status?</p> : <TaskmasterAnalysisStatus status={currentRunStatus} requesting={analysisBusy} pending={analysisPending} error={currentRunError} />}
+          {statusRefreshing && !analysisBusy && !analysisPending ? <p role="status">Checking discovery status…</p> : <TaskmasterAnalysisStatus status={currentRunStatus} requesting={analysisBusy} pending={analysisPending} error={currentRunError} />}
         </details>
         <details className="recommendation-assessment-details">
           <summary aria-live="polite">Workflow review: {assessmentBusy ? "Requesting" : statusRefreshing ? "Checking status" : currentRunError ? "Unavailable" : workflowStatusLabel(assessmentStatus, Boolean(currentRunStatus))}</summary>
           {statusRefreshing && <p role="status">Checking workflow review status. {assessmentStatus?.report ? "Showing the last saved workflow report, not a currentness claim." : "Waiting for current status."}</p>}
           {assessmentStatus && (!statusRefreshing || assessmentStatus.report) ? <TaskmasterAssessmentSummary assessment={assessmentStatus} /> : !statusRefreshing && <p role="status">Workflow review status is unavailable or unknown.</p>}
         </details>
-        <p className="recommendation-area-note" role="status">Readiness: {readinessActions.readinessStatus} ? Improvement investigation: {readinessActions.improvementStatus}</p>
+        <p className="recommendation-area-note" role="status">Readiness: {readinessActions.readinessStatus} · Improvement investigation: {readinessActions.improvementStatus}</p>
       </section>}
       </>} />
       {analysisMessage && <div className="recommendation-analysis-status" role="status">

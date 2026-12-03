@@ -2904,6 +2904,7 @@ if (process.versions.electron) {
         const empty='document.querySelector(".empty-state-block")';
         await waitFor(strip+'?.innerText.includes("No model configured")');
         assert.match(await evaluate(strip+'.innerText'),/Readiness.*Checking status/);
+        assert.match(await evaluate(strip+'.innerText'),/\u00b7 Improvement investigation:/);
         assert.equal(await evaluate('document.querySelector(".readiness-empty")'),null,'pending history is not no assessment');
         await waitFor(empty+'?.innerText.includes("No model configured")');
         assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),true,'known missing model cannot offer assessment admission');
@@ -2917,6 +2918,10 @@ if (process.versions.electron) {
         await waitFor(empty+'?.innerText.includes("Checking Taskmaster status")');
         assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),false,'pending unknown prerequisites use authoritative admission');
         await evaluate('fixture.releaseSettings()');
+        await evaluate('fixture.settingsCode="ledger_unavailable";fixture.signalStatus()');
+        await waitFor(empty+'?.innerText.includes("ledger unavailable")');
+        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),true,'unreadable ledger blocks manual admissions');
+        assert.equal(await evaluate(empty+'.querySelector("button").textContent'),'Refresh status');
         await evaluate('fixture.settingsCode="ready";fixture.runStatus={...fixture.runStatus,activeAttempt:{id:1,state:"queued",queuedAt:"2026-11-01T00:00:00Z",startedAt:null,trigger:"manual",provider:"codex",model:"gpt"}};fixture.signalStatus()');
         await waitFor(strip+'?.innerText.includes("Brain analysis queued")');
         await waitFor(empty+'?.innerText.includes("Waiting for Taskmaster")');
