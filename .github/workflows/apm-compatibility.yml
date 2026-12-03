@@ -9,6 +9,12 @@ on:
       - '.github/workflows/apm-compatibility.yml'
       - 'apps/desktop/electron/skillInstall.ts'
       - 'apps/desktop/tests/skillApm*'
+      - 'apm.yml'
+      - 'opencode.json'
+      - 'skills/**'
+      - 'scripts/sync-repo-skills*'
+      - 'scripts/repair-codex-session-start-hooks.sh'
+      - 'scripts/qualify-workspace-skills.py'
 
 permissions:
   contents: read
@@ -58,6 +64,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Qualify repository skill discovery and lifecycle recovery
+        if: github.event_name != 'schedule'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/qualify-workspace-skills.py --apm "$GITHUB_WORKSPACE/.apm-compatibility-source/.venv/bin/apm"
       - run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: apps/desktop
       - name: Qualify actual desktop installer service
