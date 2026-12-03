@@ -338,8 +338,10 @@ impl Store {
     }
 
     fn locally_denied(&self) -> bool {
-        self.failed_publication.load(Ordering::Acquire)
-            || self.denial_intents.load(Ordering::Acquire) != 0
+        // Observe intent completion first: a failed revoke publishes its
+        // fence before dropping the intent's release count.
+        self.denial_intents.load(Ordering::Acquire) != 0
+            || self.failed_publication.load(Ordering::Acquire)
     }
 
     /// Take a grant revision during actual preparation, never merely from
@@ -437,6 +439,12 @@ impl Store {
             .as_ref()
             .is_some_and(|failed| kind != Mutation::RevokeAll && (!revoke || failed != &kind))
         {
+            // A second, different denial intent cannot be forgotten merely
+            // because its mutation was blocked by an unresolved first one.
+            if revoke {
+                *failure = Some(Mutation::RevokeAll);
+                self.failed_publication.store(true, Ordering::Release);
+            }
             return Err(Error::Unavailable);
         }
 
@@ -470,9 +478,13 @@ impl Store {
             Err(
                 Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_) | Error::Conflict,
             ) if revoke || self.failed_publication.load(Ordering::Acquire) => {
-                if failure.is_none() {
-                    *failure = Some(kind);
-                }
+                // Combining distinct failed intents conservatively requires
+                // an explicit deny-all recovery; a global denial can never
+                // be downgraded to a scoped retry.
+                *failure = Some(match failure.as_ref() {
+                    Some(previous) if previous != &kind => Mutation::RevokeAll,
+                    _ => kind,
+                });
                 self.failed_publication.store(true, Ordering::Release);
             }
             _ => {}
@@ -580,9 +592,7 @@ impl Store {
             Err(
                 Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_) | Error::Conflict,
             ) => {
-                if failure.is_none() {
-                    *failure = Some(Mutation::RevokeAll);
-                }
+                *failure = Some(Mutation::RevokeAll);
                 self.failed_publication.store(true, Ordering::Release);
             }
             _ => {}

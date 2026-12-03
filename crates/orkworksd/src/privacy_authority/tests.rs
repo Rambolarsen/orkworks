@@ -252,10 +252,6 @@ fn failed_scoped_revocation_cannot_be_cleared_by_an_unrelated_edit() {
         other.approve(both.revision, b.clone()),
         Err(Error::Unavailable)
     );
-    assert_eq!(
-        other.revoke(both.revision, &b.workspace, b.purpose),
-        Err(Error::Unavailable)
-    );
     assert_eq!(other.capture(&a), Err(Error::Unavailable));
     other
         .revoke(both.revision, &a.workspace, a.purpose)
@@ -366,4 +362,68 @@ fn stale_revocation_keeps_local_denial_until_matching_retry() {
         .unwrap();
     assert_eq!(store.capture(&a), Ok(None));
     assert!(store.capture(&b).unwrap().is_some());
+}
+
+#[test]
+fn failed_global_denial_supersedes_earlier_scoped_failure() {
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let both = other.approve(first.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke(first.revision, &a.workspace, a.purpose),
+        Err(Error::Conflict)
+    );
+    assert_eq!(store.revoke_all(first.revision), Err(Error::Conflict));
+    assert_eq!(
+        store.revoke(both.revision, &a.workspace, a.purpose),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(store.capture(&b), Err(Error::Unavailable));
+    store.revoke_all(both.revision).unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+    assert_eq!(store.capture(&b), Ok(None));
+}
+
+#[test]
+fn multiple_failed_scoped_denials_require_explicit_global_retry() {
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let both = other.approve(first.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke(first.revision, &a.workspace, a.purpose),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        store.revoke(both.revision, &b.workspace, b.purpose),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        store.revoke(both.revision, &a.workspace, a.purpose),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(store.capture(&b), Err(Error::Unavailable));
+    store.revoke_all(both.revision).unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+    assert_eq!(store.capture(&b), Ok(None));
+}
+
+#[test]
+fn failed_explicit_recovery_supersedes_scoped_failure() {
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let both = other.approve(first.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke(first.revision, &a.workspace, a.purpose),
+        Err(Error::Conflict)
+    );
+    assert_eq!(store.recover_empty(Uuid::new_v4()), Err(Error::Conflict));
+    assert_eq!(
+        store.revoke(both.revision, &a.workspace, a.purpose),
+        Err(Error::Unavailable)
+    );
+    store.revoke_all(both.revision).unwrap();
+    assert_eq!(store.capture(&b), Ok(None));
 }
