@@ -369,8 +369,8 @@ impl RegisteredCodexBinding {
         self.pin.is_current_registered()
     }
 
-    // The suspended-child gate checks the retained source and exact image;
-    // selection precedence is checked at the surrounding authority boundary.
+    // Also used by synthetic selection fixtures: the pin can remain valid
+    // even when PATH precedence changes.
     pub(crate) fn verify_pinned_source(&self) -> io::Result<()> {
         self.pin.verify_source()
     }
@@ -380,8 +380,15 @@ impl RegisteredCodexBinding {
     }
 
     pub(crate) fn verify_child(&self, child: &Child) -> io::Result<()> {
-        self.verify_pinned_source()?;
-        self.pin.target.verify_child(child)
+        self.pin.target.verify_child(child)?;
+        // The pinned file may still be valid after PATH precedence changes.
+        // Recheck at the final suspended-child gate, after image verification.
+        if !self.is_current() {
+            return Err(invalid(
+                "registered executable selection changed before resume",
+            ));
+        }
+        Ok(())
     }
 }
 impl std::fmt::Debug for RegisteredCodexBinding {

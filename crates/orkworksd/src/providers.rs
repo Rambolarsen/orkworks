@@ -1638,9 +1638,9 @@ impl ProcessRunner {
 
         #[cfg(windows)]
         let mut prepare_child = |child: &mut std::process::Child| {
-            let setup = verify_child
-                .map_or(Ok(()), |verify| verify(child))
-                .and_then(|()| job.attach_and_resume(child));
+            let setup = job.attach_and_resume_with(child, || {
+                verify_child.map_or(Ok(()), |verify| verify(child))
+            });
             if let Err(error) = setup {
                 let _ = job.terminate();
                 let _ = child.kill();
@@ -3327,9 +3327,8 @@ impl ProviderManager {
         let mut child = command.spawn().map_err(|_| unavailable())?;
         let selection_current = binding.is_current();
         if !selection_current
-            || binding
-                .verify_child(&child)
-                .and_then(|()| job.attach_and_resume(&child))
+            || job
+                .attach_and_resume_with(&child, || binding.verify_child(&child))
                 .is_err()
         {
             let _ = job.terminate();
@@ -7939,6 +7938,53 @@ fn verified_runner_rejects_suspended_child_before_execution() {
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[test]
+fn registered_runner_rechecks_selection_after_exact_child_spawn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let current = Arc::new(AtomicBool::new(true));
+    let binding = native_inference::RegisteredCodexBinding::fixture(
+        &std::env::current_exe().unwrap(),
+        current.clone(),
+    )
+    .unwrap();
+    let run = |marker: &std::path::Path, change_after_spawn: bool| {
+        let mut command = Command::new(binding.program());
+        command.args(["--exact", "providers::verified_runner_marker_child"]);
+        command.env("ORKWORKS_VERIFIED_RUNNER_MARKER", marker);
+        let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
+            assert!(binding.is_current());
+            Some(start())
+        };
+        let entered = std::cell::Cell::new(false);
+        let verify = |child: &std::process::Child| {
+            entered.set(true);
+            if change_after_spawn {
+                current.store(false, Ordering::SeqCst);
+            }
+            binding.verify_child(child)
+        };
+        let result = ProcessRunner.run_verified_prepared(
+            "codex",
+            &mut command,
+            "",
+            5,
+            &mut gate,
+            None,
+            &verify,
+        );
+        assert!(entered.get());
+        result.success
+    };
+    let positive = dir.path().join("positive");
+    assert!(run(&positive, false), "exact current child must resume");
+    assert!(positive.exists());
+    let rejected = dir.path().join("rejected");
+    assert!(!run(&rejected, true), "stale selection must prevent resume");
+    assert!(!rejected.exists(), "stale child ran configured code");
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
 #[ignore = "actual installed Codex version-only qualification; no inference request"]
 fn registered_codex_bound_version_only() {
     let binding = native_inference::RegisteredCodexBinding::capture_current()
@@ -7995,7 +8041,13 @@ fn registered_codex_model_discovery_rejects_changed_selection_before_launch() {
 #[cfg(test)]
 #[test]
 fn model_list_uses_bounded_synthetic_handshake() {
-    let response = b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-model\",\"displayName\":\"Fixture\"}]}}\n";
+    // More notifications than the queue can hold must not prevent either
+    // waiting consumer from reaching its response.
+    let notification = b"{\"method\":\"fixture/notification\"}\n";
+    let mut response = notification.repeat(16);
+    response.extend_from_slice(b"{\"id\":1,\"result\":{}}\n");
+    response.extend_from_slice(&notification.repeat(16));
+    response.extend_from_slice(b"{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-model\",\"displayName\":\"Fixture\"}]}}\n");
     let mut sent = Vec::new();
     let models = ProviderManager::query_codex_model_list(
         &mut sent,

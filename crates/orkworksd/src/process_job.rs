@@ -48,6 +48,16 @@ impl ProcessJob {
     }
 
     pub(crate) fn attach_and_resume(&self, child: &Child) -> io::Result<()> {
+        self.attach_and_resume_with(child, || Ok(()))
+    }
+
+    /// Run the ownership/identity gate after job assignment and thread lookup,
+    /// immediately before the owned suspended thread can start executing.
+    pub(crate) fn attach_and_resume_with(
+        &self,
+        child: &Child,
+        before_resume: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
@@ -80,6 +90,7 @@ impl ProcessJob {
                 }
                 // SAFETY: OpenThread returned a fresh owned handle.
                 let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                before_resume()?;
                 // SAFETY: this handle has THREAD_SUSPEND_RESUME access.
                 return match unsafe { ResumeThread(thread.as_raw_handle()) } {
                     1 => Ok(()),
