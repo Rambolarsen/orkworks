@@ -26,6 +26,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18 plus source-build desktop checks: startup permission for 1.5.17, question answering for 1.5.17/1.5.18, and question cancellation/command rejection for 1.5.18; source eligibility and remaining limits stay explicit.
 
+- [Expected PR gates versus workflow friction](pr-approval-evidence-qualification.md) — Retained approval-state evidence, synthetic contrast replay and the remaining semantic-quality gate for #1077.
+
 - [Offline workflow evidence boundary replay](workflow-evidence-replay.md) — Explicit-input current Rust policy checks, synthetic controls and unqualified historical/usefulness boundaries.
 
 - [Pair controlled enforcement coverage](pair-resource-enforcement-coverage.md) — Pinned-source file-growth, callback and allocation ownership map; exact build/configuration and native enforcement remain unqualified.
