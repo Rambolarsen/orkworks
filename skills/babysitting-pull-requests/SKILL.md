@@ -37,6 +37,23 @@ state matters, inspect the review threads in the forge UI or its thread API as
 well. Review bodies can also contain suppressed or summarized comments; inspect
 those items instead of treating the review summary as informational only.
 
+## When approval blocks merging
+
+If the inventory reports `mergeStateStatus: BLOCKED`, use the
+[blocked-PR diagnosis](../../docs/agents/development-workflow.md#when-a-mergeable-pull-request-is-blocked)
+to verify the required checks and review decision for the unchanged head.
+`REVIEW_REQUIRED` can be expected even when all required checks pass; it is
+not a CI failure or proof that branches conflict. Do not retry merges or
+self-approval while an applicable review is pending.
+
+Finish the complete comment inventory and required current-head review before
+applying the [single-maintainer review and merge handoff](../../docs/agents/development-workflow.md#branch-and-pr-workflow).
+Only an authorized maintainer may use the documented per-PR admin path after
+every required check and applicable review gate has cleared. Otherwise, stop
+at the external approval gate. Record the head, required-check results and
+outstanding review rather than treating `BLOCKED` alone as a tooling failure.
+If the reason remains unclear, report it as unresolved.
+
 ## Vet and disposition every item
 
 For each comment or review not already handled:
