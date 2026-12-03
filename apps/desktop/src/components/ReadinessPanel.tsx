@@ -3,19 +3,21 @@ import { isUnverifiedAdvice, unverifiedAdviceWarning } from '../advice.ts';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { conceptLabel, defaultBaseline, parseReadinessStatus, readinessFailureMessage, readinessFailureRecovery, readinessSuggestionMessage, type ReadinessSnapshot, type ReadinessStatus } from '../readiness';
 import ReadinessSummary, { type ReadinessRecommendationLinks } from './ReadinessSummary';
+import { readinessStatusLabel, improvementStatusLabel } from '../taskmasterPresentation.ts';
 import { canUseImprovementPrimary, improvementStatusForWorkspace, parseImprovementStatus, type ImprovementReport, type ImprovementStatus } from '../improvement';
 
 interface Props {
   workspacePath: string;
   enabled?: boolean;
   disabled: boolean;
+  configurationUnavailable?: boolean;
   analysisActive?: boolean;
   onBusyChange: (busy: boolean) => void;
   requestedSnapshot?: { snapshotId: string };
   recommendationLinks?: ReadinessRecommendationLinks;
   onHistory?: (snapshots: ReadinessSnapshot[]) => void;
   onSuggestion?: (recommendationId: string | null) => void;
-  renderActions?: (actions: { findImprovement: ReactNode; checkReadiness: ReactNode }) => ReactNode;
+  renderActions?: (actions: { findImprovement: ReactNode; checkReadiness: ReactNode; readinessStatus: string; improvementStatus: string }) => ReactNode;
 }
 const phaseLabels = {
   collecting_evidence: 'Collecting evidence',
@@ -45,12 +47,14 @@ function ImprovementAssessment({ report }: { report: ImprovementReport }) {
   </details>;
 }
 
-export default function ReadinessPanel({ workspacePath, enabled = true, disabled, analysisActive = false, onBusyChange, onSuggestion, onHistory, requestedSnapshot, recommendationLinks, renderActions }: Props) {
+export default function ReadinessPanel({ workspacePath, enabled = true, disabled, configurationUnavailable = false, analysisActive = false, onBusyChange, onSuggestion, onHistory, requestedSnapshot, recommendationLinks, renderActions }: Props) {
   const [status, setStatus] = useState<ReadinessStatus | null>(null);
   const [error, setError] = useState<string>();
+  const [readinessPending, setReadinessPending] = useState(true);
+  const [improvementPending, setImprovementPending] = useState(true);
   const [message, setMessage] = useState<string>();
   const [blocked, setBlocked] = useState(false);
-  const [requesting, setRequesting] = useState(false);
+  const [requesting, setRequesting] = useState<'readiness' | 'improvement' | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [baselineId, setBaselineId] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -65,12 +69,15 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
 
   const refresh = async (generation: number) => {
     const sequence = ++refreshSequence.current;
+    setReadinessPending(true);
     try {
       const result = parseReadinessStatus(await getAdviceReadinessStatus(workspacePath));
       if (generation !== epoch.current || sequence !== refreshSequence.current || workspace.current !== workspacePath) return;
+      setReadinessPending(false);
       if (result.workspacePath !== workspacePath) {
         onHistory?.([]);
         setStatus(null);
+        setError("Readiness status is unavailable for this workspace.");
         return;
       }
       setStatus(result);
@@ -78,7 +85,8 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
       onHistory?.(result.snapshots);
       setError(undefined);
     } catch (cause) {
-      if (generation === epoch.current && sequence === refreshSequence.current) {
+      if (generation === epoch.current && sequence === refreshSequence.current && workspace.current === workspacePath) {
+        setReadinessPending(false);
         setStatus(null);
         onHistory?.([]);
         setError(cause instanceof Error ? cause.message : 'Readiness history is unavailable');
@@ -87,15 +95,18 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   };
   const refreshImprovement = async (generation: number) => {
     const sequence = ++improvementRefreshSequence.current;
+    setImprovementPending(true);
     try {
       const result = parseImprovementStatus(await getAdviceImprovementStatus(workspacePath));
       if (generation !== epoch.current || sequence !== improvementRefreshSequence.current || workspace.current !== workspacePath) return;
       const current=improvementStatusForWorkspace(result,workspacePath);
-      if(!current) { setImprovement(null); return; }
+      setImprovementPending(false);
+      if(!current) { setImprovement(null); setImprovementError("Improvement status is unavailable for this workspace."); return; }
       setImprovement(current);
       setImprovementError(undefined);
     } catch (cause) {
       if (generation === epoch.current && sequence === improvementRefreshSequence.current && workspace.current === workspacePath) {
+        setImprovementPending(false);
         setImprovement(null);
         setImprovementError(cause instanceof Error ? cause.message : 'Improvement status is unavailable');
       }
@@ -103,6 +114,8 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   };
   useEffect(() => {
     const generation = ++epoch.current;
+    setReadinessPending(true);
+    setImprovementPending(true);
     setStatus(null);
     onHistory?.([]);
     setImprovement(null);
@@ -112,7 +125,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
     setError(undefined);
     setMessage(undefined);
     setBlocked(false);
-    setRequesting(false);
+    setRequesting(null);
     setReportOpen(false);
     setHistoryOpen(false);
     if (!enabled) return;
@@ -127,14 +140,14 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
 
   const startImprovement = async () => {
     if (!enabled || disabled || analysisActive || requesting || running || improvementActive) return;
-    const generation=epoch.current; setRequesting(true); setError(undefined); setMessage(undefined);
+    const generation=epoch.current; setRequesting('improvement'); setError(undefined); setMessage(undefined);
     try {
       const result=await requestAdviceImprovement(workspacePath);
       if(generation!==epoch.current)return;
       setMessage(result.outcome==='scheduled'?'Improvement investigation requested. It uses up to six model calls.':result.outcome==='already_running'?'An improvement investigation is already running.':`Improvement investigation is unavailable${result.reasonCode?` (${result.reasonCode.replaceAll('_',' ')})`:''}.`);
       await refreshImprovement(generation);
     } catch(cause) { if(generation===epoch.current)setError(cause instanceof Error?cause.message:'Improvement investigation could not start'); }
-    finally { if(generation===epoch.current)setRequesting(false); }
+    finally { if(generation===epoch.current)setRequesting(null); }
   };
   const cancelImprovement = async () => {
     const run=improvement && improvementStatusForWorkspace(improvement, workspacePath)?.run; if(!run || (run.state!=='queued'&&run.state!=='running'))return;
@@ -188,7 +201,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   const start = async (combined = false) => {
     if (!enabled || disabled || analysisActive || requesting || running || improvementActive) return;
     const generation = epoch.current;
-    setRequesting(true);
+    setRequesting('readiness');
     setBlocked(false);
     setError(undefined);
     setMessage(undefined);
@@ -206,7 +219,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
     } catch (cause) {
       if (generation === epoch.current) setError(cause instanceof Error ? cause.message : 'Readiness assessment could not start');
     } finally {
-      if (generation === epoch.current) setRequesting(false);
+      if (generation === epoch.current) setRequesting(null);
     }
   };
 
@@ -217,8 +230,12 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   const baseline = baselineId === null
     ? defaultBaseline(selected ? [selected, ...earlier] : [])
     : earlier.find(snapshot => snapshot.id === baselineId);
-  const actionsDisabled = !enabled || disabled || analysisActive || requesting || running || improvementActive;
+  const actionsDisabled = !enabled || disabled || analysisActive || Boolean(requesting) || running || improvementActive;
+  const readinessLabel = requesting === 'readiness' ? 'Requesting' : readinessPending ? 'Checking status' : readinessStatusLabel(status, Boolean(error));
+  const improvementLabel = requesting === 'improvement' ? 'Requesting' : improvementPending ? 'Checking status' : improvementStatusLabel(currentImprovement, Boolean(improvementError));
   const actions = {
+    readinessStatus: readinessLabel,
+    improvementStatus: improvementLabel,
     findImprovement: canUseImprovementPrimary(currentImprovement)
       ? <button className="recommendation-primary" type="button" disabled={actionsDisabled || improvementActive} title="Investigate a preferred next improvement using up to six model calls." onClick={() => void startImprovement()}>{improvementActive ? 'Investigating…' : requesting ? 'Requesting…' : 'Find next improvement'}</button>
       : <button className="recommendation-primary" type="button" disabled={actionsDisabled} title="Assess readiness and suggest one concrete improvement. Uses up to four model calls." onClick={() => void start(true)}>{running ? 'Assessing…' : requesting ? 'Requesting…' : 'Find next improvement'}</button>,
@@ -231,15 +248,17 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
   const failedRun = status?.run?.state === 'failed' || status?.run?.state === 'interrupted' ? status.run : null;
   const failedSuggestion = suggestion?.state === 'failed' || suggestion?.state === 'interrupted' ? suggestion : null;
   const separateSuggestionFailure = failedSuggestion && (!failedRun || failedSuggestion.readinessRunId !== failedRun.id);
-  const freshnessLabel = latest?.redacted ? 'Redacted' : status?.freshness === 'changed' ? 'Needs reassessment' : status?.freshness === 'current' ? 'Inputs unchanged' : 'Currentness unknown';
+  const freshnessLabel = latest?.redacted ? 'Redacted' : readinessPending ? 'Checking currentness' : status?.freshness === 'changed' ? 'Needs reassessment' : status?.freshness === 'current' ? 'Inputs unchanged' : 'Currentness unknown';
 
   return <>
     {renderActions ? renderActions(actions) : <div className="readiness-actions">{actions.findImprovement}{actions.checkReadiness}</div>}
-    {currentImprovement && (currentImprovement.available || Boolean(currentImprovement.run?.report)) && <section className="readiness-panel improvement-panel" aria-label="Preferred next improvement">
+    {enabled && (currentImprovement?.available || currentImprovement?.run || improvementError) && <details className="readiness-panel improvement-panel" aria-label="Preferred next improvement">
+      <summary>Preferred next improvement · {improvementLabel}</summary>
+      {improvementPending && <p role="status">Checking improvement status. {improvementRun?.report ? 'Showing the last saved report, not a currentness claim.' : 'Waiting for current status.'}</p>}
       <div className="readiness-heading"><div className="readiness-overview-copy"><h3>Preferred next improvement</h3><p>One evidence based investigation, up to six model calls.</p></div>
-        {improvementCancellable && <button type="button" onClick={() => void cancelImprovement()}>Cancel investigation</button>}
+        {improvementCancellable && <button type="button" disabled={improvementPending} onClick={() => void cancelImprovement()}>Cancel investigation</button>}
       </div>
-      {improvementActive && <p role="status">{improvementRun?.state==='pending_recommendation'?'Saving the recommendation…':improvementRun?.phase==='collecting_evidence'?'Collecting evidence…':improvementRun?.phase==='reading_evidence'?'Reading evidence…':'Assessing opportunities…'}</p>}
+      {!improvementPending && improvementActive && <p role="status">{improvementRun?.state==='pending_recommendation'?'Saving the recommendation…':improvementRun?.phase==='collecting_evidence'?'Collecting evidence…':improvementRun?.phase==='reading_evidence'?'Reading evidence…':'Assessing opportunities…'}</p>}
       {improvementError && <p className="recommendation-error" role="alert">{improvementError}</p>}
       {improvementRun?.state==='failed' || improvementRun?.state==='interrupted' ? <p role="status">Investigation {improvementRun.state==='failed'?'failed':'was interrupted'}. {improvementRun.errorCode?.replaceAll('_',' ') ?? 'No new result was saved.'}</p> : null}
       {isUnverifiedAdvice(improvementRun?.report) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
@@ -257,12 +276,12 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
         </details>
         {improvementRun!.report!.opportunities.filter(item=>item.id!==preferred.id).slice(0,4).map(item=><details key={item.id}><summary>Alternative: {item.title}</summary><p>{item.summary}</p><p>{item.mechanism} {item.benefit}</p></details>)}
         <ImprovementAssessment report={improvementRun!.report!} />
-      </article> : improvementRun?.report ? <><p>{improvementRun.report.noProposalReason ?? 'No supported next improvement was identified.'}</p><ImprovementAssessment report={improvementRun.report} /></> : <p>{currentImprovement.reasonCode?.replaceAll('_',' ') ?? 'No current improvement investigation is available.'}</p>}
-    </section>}
+      </article> : improvementRun?.report ? <><p>{improvementRun.report.noProposalReason ?? 'No supported next improvement was identified.'}</p><ImprovementAssessment report={improvementRun.report} /></> : <p>{currentImprovement?.reasonCode?.replaceAll('_',' ') ?? 'No current improvement investigation is available.'}</p>}
+    </details>}
     {enabled && <section id="readiness-history" className="readiness-panel" aria-label="Repository agent readiness">
     {isUnverifiedAdvice(latest) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
     <div className="readiness-heading">
-      <div className={`readiness-overview-score${latestData?.overallScore == null || status?.freshness !== 'current' ? ' readiness-overview-score--empty' : ''}`} aria-label="Saved overall agent readiness">
+      <div className={`readiness-overview-score${latestData?.overallScore == null || readinessPending || status?.freshness !== 'current' ? ' readiness-overview-score--empty' : ''}`} aria-label="Saved overall agent readiness">
         {latestData?.overallScore != null ? <><strong>{latestData.overallScore}</strong><span>/ 100</span></> : <span>{latest?.redacted ? 'Redacted' : latestData ? 'Partial' : '—'}</span>}
       </div>
       <div className="readiness-overview-copy"><h3>Agent readiness</h3>
@@ -276,7 +295,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
         <button type="button" aria-expanded={historyOpen && reportOpen} aria-controls="readiness-report" onClick={() => { setReportOpen(true); setHistoryOpen(!(historyOpen && reportOpen)); }}>History</button>
       </div>}
     </div>
-    {running ? <p className="readiness-activity" role="status">{suggestionActive ? readinessSuggestionMessage(suggestion!) : `${status?.run?.phase ? phaseLabels[status.run.phase] : 'Collecting evidence'}…`}</p>
+    {running ? <p className="readiness-activity" role="status">{suggestionActive ? readinessSuggestionMessage(suggestion!) : `${status?.run?.state === 'queued' ? 'Readiness assessment queued' : status?.run?.phase ? phaseLabels[status.run.phase] : 'Readiness assessment running'}…`}</p>
       : (analysisActive || blocked) && <p className="readiness-activity" role="status">Another Taskmaster analysis is active. Assessment actions will be available when it finishes.</p>}
     {suggestion && !suggestionActive && !failedSuggestion && <p role="status">{readinessSuggestionMessage(suggestion)}</p>}
     {message && !running && !analysisActive && <p role="status">{message}</p>}
@@ -292,7 +311,8 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
       <details><summary>Failure details</summary><p>{readinessSuggestionMessage(failedSuggestion)}</p></details>
     </div>}
     {status?.reasonCode && <p>Readiness history is unavailable ({status.reasonCode.replaceAll('_', ' ')}).</p>}
-    {!selected && !selectedUnavailable && !running && !status?.reasonCode && <p className="readiness-empty">No assessment yet. Find next improvement assesses readiness and seeks one grounded suggestion; Check agent readiness scores only.</p>}
+    {!selected && readinessPending && <p role="status">Checking readiness history…</p>}
+    {!selected && !selectedUnavailable && !readinessPending && status && !error && !running && !status.reasonCode && !failedRun && !failedSuggestion && <p className="readiness-empty">{status.run || suggestion ? 'No saved assessment available.' : 'No assessment yet.'} {configurationUnavailable ? 'Taskmaster prerequisites are unavailable. Review status before requesting an assessment.' : 'Find next improvement seeks one grounded suggestion; Check agent readiness scores only.'}</p>}
     {(selected || selectedUnavailable) && <div id="readiness-report" hidden={!reportOpen}>
       <div className="readiness-history-controls" hidden={!historyOpen}>
         <label>Assessment <select value={selected?.id ?? selectedId} onChange={event => {
@@ -303,7 +323,7 @@ export default function ReadinessPanel({ workspacePath, enabled = true, disabled
           <option value="">No baseline</option>{snapshotOptions(earlier)}
         </select></label>}
       </div>
-      {selected ? <ReadinessSummary snapshot={selected} baseline={baseline} recommendationLinks={recommendationLinks} freshness={selected.id === snapshots[0]?.id ? (status?.freshness ?? 'unknown') : 'unknown'} />
+      {selected ? <ReadinessSummary snapshot={selected} baseline={baseline} recommendationLinks={recommendationLinks} freshness={!readinessPending && selected.id === snapshots[0]?.id ? (status?.freshness ?? 'unknown') : 'unknown'} />
         : <p role="status">Selected saved assessment unavailable. Choose another assessment in History.</p>}
       <p className="readiness-retention">Up to {status?.retentionLimit ?? 100} assessments are retained locally for this workspace.</p>
     </div>}

@@ -119,6 +119,18 @@ card; approval and all other recommendations remain unchanged. The highlight is
 not shown while a current inbox read is pending or unavailable, or on older
 sidecars without lifecycle views.
 
+In current source builds, the compact Taskmaster status area distinguishes
+recorded discovery, workflow review, readiness and improvement investigation
+states. Expand discovery or workflow review details to inspect the saved result;
+readiness score, reports and history remain separate. A loaded empty inbox does
+not mean a failed or incomplete assessment produced no proposal. Loading,
+partial evidence, unavailable prerequisites, cached outcomes and explicit
+failures are labeled according to the available status. Taskmaster settings and
+refresh controls do not start analysis. Disabled background discovery alone
+still permits the separately governed manual modes. When advice blocks another
+request, **Review blocking recommendation** opens its exact visible card without
+approving it.
+
 Analysis recommendations judge what your workflow is missing; Observations
 recommendations target what already went wrong (and an Analysis rollup may
 bundle both angles). Both are suggestions you review and act on yourself.

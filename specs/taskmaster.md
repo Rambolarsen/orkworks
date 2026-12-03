@@ -1416,6 +1416,25 @@ recommendation. Keep existing cards, filters, safety warnings, and action
 boundaries unchanged. **Review details** expands and focuses the exact visible
 card without initiating any approval, session, or analysis.
 
+For compact Taskmaster status (#2765), show discovery, workflow review,
+readiness and dedicated improvement investigation as distinct compact mode
+summaries; keep existing saved reports and history under explicit disclosure.
+Use the existing workspace-guarded run, readiness, and improvement reads; the
+existing discovery-status refresh may also read current effective settings and
+provider/knowledge availability. Do not start inference or add a polling
+cadence. Only claim setup reasons returned for the same workspace; background
+discovery disabled does not prohibit manual assessment. Show checking/unknown,
+unavailable, queued/running, cached/last-run, failure and recorded no-proposal
+states without filling missing data or inferring causes from an empty inbox.
+Preserve saved readiness scores as labeled estimates, not current verification;
+no history or score is not asserted while the first read is pending or fails.
+An empty settled inbox identifies partial evidence and known setup or run
+outcomes, with existing settings, refresh, or report controls as appropriate.
+Known missing prerequisites disable assessment admissions, while unknown
+availability leaves the existing authoritative admission gates responsible.
+Reviewing a blocking recommendation expands and focuses only its exact visible
+current card. Maintenance remains secondary; no new approval or action route.
+
 ### Assessment contract
 
 Status: accepted 2026-10-17 with [ADR 0085](../docs/adr/0085-taskmaster-assessment-and-analysis-outcomes.md); runtime delivery remains tracked in #769.
