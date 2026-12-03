@@ -5523,10 +5523,13 @@ if (process.versions.electron) {
           await evaluate('fixture.originalRuntime.terminal.scrollToLine(5)');
           await waitFor('fixture.originalRuntime.terminal.buffer.active.viewportY===5');
           const nativeWebgl = process.env.ORKWORKS_SHELL_WEBGL === '1';
+          const fittedGrid = '(() => {const handle=fixture.runtime(),size=handle.fitAddon.proposeDimensions();return !!size && handle.terminal.cols===size.cols && handle.terminal.rows===size.rows})()';
           if (nativeWebgl) {
             await waitFor('[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && !ctx.isContextLost())');
             await evaluate('fixture.firstContext=[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).find(Boolean);void 0');
             assert.equal(await evaluate('!!fixture.firstContext'), true, 'native WebGL renderer attached');
+            await waitFor(fittedGrid);
+            await evaluate('fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows]');
           }
           await evaluate('fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
@@ -5545,6 +5548,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'scrollback position survives renderer recreation');
           if (nativeWebgl) {
             await waitFor('[...fixture.runtime().terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && ctx!==fixture.firstContext && !ctx.isContextLost())');
+            await waitFor(fittedGrid);
             assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'WebGL promotion preserves scrollback position');
           }
           await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(27)+"[?1049h"+"alternate-before").buffer});void 0');
@@ -5568,6 +5572,13 @@ if (process.versions.electron) {
           await click('terminal');
           await waitFor('fixture.runtime()?.wrapper.style.visibility==="visible" && typeof fixture.runtime().releaseWebgl==="function"');
           assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket && fixture.socketCount===2'), true);
+          // Force replay completion before the selected terminal's pending promotion.
+          await evaluate('fixture.select("other")');
+          await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          await evaluate(`fixture.holdPromotion();window.fetch=async()=>new Response(JSON.stringify({lines:['recorded replay'],cols:40,rows:12}),{headers:{'Content-Type':'application/json'}});const ws=fixture.runtime().ws;ws.readyState=WebSocket.CLOSED;ws.onclose();void 0`);
+          await waitFor('fixture.runtime().terminal.cols===40 && fixture.runtime().terminal.rows===12 && fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="recorded replay"');
+          await evaluate('fixture.promote()');
+          assert.deepEqual(await evaluate('[fixture.runtime().terminal.cols,fixture.runtime().terminal.rows]'), [40,12], 'deferred promotion preserves the recorded replay grid');
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
           await win.setContentSize(1300,700);
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
@@ -5732,7 +5743,7 @@ if (process.versions.electron) {
           import {publishWorkspaceUpdateSignal} from './src/workspaceUpdateSignals';
           import './src/styles/tokens.css';
           import './src/App.css';
-          import {getTerminal, getLiveTerminalCount} from './src/terminalStore';
+          import {getTerminal, getLiveTerminalCount, hideTerminal, showTerminal} from './src/terminalStore';
           import {APPEARANCE_PALETTE_OPTIONS, applyAppearance} from './src/theme';
           import {Terminal as FixtureTerminal} from '@xterm/xterm';
           const fixture = window.fixture = {selections:0,prompts:0,settingsOpened:0,sessionsCreated:0,errors:[],ready:true};
@@ -5793,6 +5804,15 @@ if (process.versions.electron) {
           fixture.appearance=(mode,palette='phosphor',terminalFollowsLightMode=true)=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode});
           fixture.appearancePalettes=APPEARANCE_PALETTE_OPTIONS.map(option=>option.id);
           fixture.runtimeCount=()=>getLiveTerminalCount();
+          fixture.holdPromotion=()=>{
+            const handle=fixture.runtime();hideTerminal(handle);
+            const schedule=window.setTimeout;
+            window.setTimeout=(callback,delay,...args)=>{
+              if(delay===80){fixture.promote=()=>callback(...args);return 0;}
+              return schedule(callback,delay,...args);
+            };
+            try{showTerminal(handle);}finally{window.setTimeout=schedule;}
+          };
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
           fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
