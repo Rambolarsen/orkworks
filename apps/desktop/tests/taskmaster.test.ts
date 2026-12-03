@@ -10,6 +10,7 @@ import {
   buildCompletionPacketAcceptOptions,
   formatImpact,
   formatRecurrence,
+  retainedResurfacingReasons,
   formatPacketReadiness,
   formatPacketEvidence,
   formatTargetSurface,
@@ -724,7 +725,7 @@ test("a resurfaced recommendation is visibly marked instead of reading as a firs
   assert.match(lineage, /if \(!supersedesRecommendationId\)/);
   assert.match(lineage, /return null;/);
   // The card actually renders the note.
-  assert.match(panel, /<ResurfacedLineage recommendation=\{recommendation\} \/>/);
+  assert.match(panel, /<ResurfacedLineage recommendation=\{recommendation\} refreshing=\{refreshing\} evidenceRevision=\{evidenceRevision\} \/>/);
 });
 
 test("the lineage note distinguishes a resurfaced dismissal from a rollup replacement", () => {
@@ -738,7 +739,7 @@ test("the lineage note distinguishes a resurfaced dismissal from a rollup replac
   const lineage = panel.slice(panel.indexOf("function ResurfacedLineage"));
 
   assert.match(lineage, /status === "dismissed"/);
-  assert.match(lineage, /Resurfaced after you dismissed/);
+  assert.match(lineage, /Resurfaced after a recorded dismissal/);
   // Non-dismissed predecessors can be terminal for reasons other than
   // supersession (accepted, completed, expired, failed), so the note shows
   // the predecessor's actual status instead of hardcoding "superseded".
@@ -746,7 +747,7 @@ test("the lineage note distinguishes a resurfaced dismissal from a rollup replac
   // The predecessor's own identity is shown, and a failed lookup still
   // surfaces the lineage rather than hiding it.
   assert.match(lineage, /predecessor\.title/);
-  assert.match(lineage, /supersedesRecommendationId\.slice\(0, 8\)/);
+  assert.match(lineage, /Recorded predecessor: \{supersedesRecommendationId\}/);
 });
 
 test("the resurfaced lineage note is styled as a distinct card line", () => {
@@ -1067,7 +1068,7 @@ test("Recommendations panel links affected sessions through the shared selection
     "utf8",
   );
 
-  assert.match(panel, /onSelectSession\?\./);
+  assert.match(panel, /<EvidenceSessionLink[^>]*label="Affected session" knownSessionIds=\{knownSessionIds\} onSelectSession=\{onSelectSession\}/);
   assert.match(shell, /onSelectSession=\{sessions\.onSelect\}/);
 });
 
@@ -1362,4 +1363,36 @@ test("producer three handoff uses fixed warned instructions and requires its pub
     delete value.verificationStatus;
     assert.throws(() => buildFixPromptDraft(value), /protocol|Unsupported|unverified/i);
   }
+});
+
+test("resurfacing only explains qualifying evidence retained on the exact observation-family successor", () => {
+  const dedupeKey = "improve_workflow:v1:instructions:fixture";
+  const predecessor: WorkflowRecommendation = {
+    ...recommendation, id: "old", status: "dismissed", dedupeKey,
+    workflowImprovement: { ...recommendation.workflowImprovement, dismissalWatermark: {
+      dismissedAt: "2026-08-21T10:00:00Z", dismissedThroughSequence: 1,
+      observationIds: ["observation-1"], qualifyingCount: 1, highestImpact: "medium", affectedSessionIds: ["session-1"],
+    }},
+  };
+  const successor: WorkflowRecommendation = {
+    ...recommendation, dedupeKey,
+    workflowImprovement: { ...recommendation.workflowImprovement, supersedesRecommendationId: predecessor.id },
+  };
+  assert.deepEqual(retainedResurfacingReasons(successor, predecessor), [], "one later observation alone does not establish the gate");
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: [
+    {...successor.evidence[0], reportedImpact: "high"}
+  ]}, predecessor), ["Retained evidence includes a higher reported impact than the dismissal watermark."]);
+  const later = [...successor.evidence, {...successor.evidence[0], observationId: "observation-3", sequence: 3}];
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later}, predecessor),
+    ["Retained observations include 2 with sequences beyond the dismissal watermark, including a session not listed in that watermark."]);
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: [...successor.evidence, successor.evidence[0]]}, predecessor), []);
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later.map(item => ({...item, sessionId: "session-1"}))}, predecessor), []);
+  for (const item of [
+    {...predecessor, workspaceId: "different"},
+    {...predecessor, dedupeKey: "different"},
+    {...predecessor, rollupMemberIds: ["other"]},
+    {...predecessor, status: "superseded" as const},
+    {...predecessor, assessment: { id: "old-assessment", inputFingerprint: "fingerprint", contextLevel: "restricted", excludedPaths: [], accessRedacted: true }},
+    {...predecessor, workflowImprovement: {...predecessor.workflowImprovement, dismissalWatermark: null}},
+  ]) assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later}, item), []);
 });

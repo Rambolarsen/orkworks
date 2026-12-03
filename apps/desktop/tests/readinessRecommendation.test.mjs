@@ -25,3 +25,13 @@ test('redacted or malformed capability provenance is never displayed',()=>{
  assert.equal(render([source],{...recommendation,assessment:{...recommendation.assessment,accessRedacted:true}}),'');
  assert.equal(render([source],{...recommendation,assessment:{readinessReference:{...reference,conceptIds:['invented']}}}),'');
 });
+
+test('only explicit activation selects the exact retained snapshot',()=>{
+ const ids=[];
+ const component=Link({recommendation,snapshots:[source],onOpen:id=>ids.push(id)});
+ assert.deepEqual(ids,[]);
+ const button=component.props.children[1];
+ assert.equal(button.type,'button');
+ button.props.onClick();
+ assert.deepEqual(ids,[id]);
+});
