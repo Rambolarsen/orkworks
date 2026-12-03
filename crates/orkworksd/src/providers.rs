@@ -2936,22 +2936,7 @@ impl ProviderManager {
             self.runner.uses_fake_provider("codex"),
         )?;
         invocation.bind_registered_program(binding.program());
-        let mut probe = invocation.version_command();
-        let mut version_gate =
-            |start: &mut dyn FnMut() -> std::io::Result<()>| binding.is_current().then(|| start());
-        let version_result = self.run_registered_prepared(
-            binding,
-            &mut probe,
-            "",
-            5,
-            &mut version_gate,
-            control,
-            None,
-        );
-        invocation.validate_version_result(version_result)?;
-        if !binding.is_current() {
-            return Err(stale());
-        }
+        self.check_registered_codex_version(binding, &invocation, control)?;
         let result = self.run_registered_prepared(
             binding,
             &mut invocation.command,
@@ -2978,6 +2963,40 @@ impl ProviderManager {
             });
         }
         invocation.decode(&result.stdout)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn check_registered_codex_version(
+        &self,
+        binding: &native_inference::RegisteredCodexBinding,
+        invocation: &inference::PreparedInference,
+        control: Option<&InferenceControl>,
+    ) -> Result<(), ProviderOperationError> {
+        let mut rejected = false;
+        let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
+            if binding.is_current() {
+                Some(start())
+            } else {
+                rejected = true;
+                None
+            }
+        };
+        let result = self.run_registered_prepared(
+            binding,
+            &mut invocation.version_command(),
+            "",
+            5,
+            &mut gate,
+            control,
+            None,
+        );
+        if rejected || !binding.is_current() {
+            return Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::StaleGeneration,
+                message: "registered Codex executable changed".into(),
+            });
+        }
+        invocation.validate_version_result(result)
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -3250,7 +3269,9 @@ impl ProviderManager {
                         message: "Codex model discovery failed".into(),
                     })
                 }
-                InstalledCodexSelection::Unavailable => Err(unavailable()),
+                InstalledCodexSelection::Missing | InstalledCodexSelection::Indeterminate => {
+                    Err(unavailable())
+                }
             };
         }
         self.discover_taskmaster_models_with_codex_command(
@@ -3292,17 +3313,7 @@ impl ProviderManager {
             self.runner.uses_fake_provider("codex"),
         )?;
         invocation.bind_registered_program(binding.program());
-        let mut version_gate =
-            |start: &mut dyn FnMut() -> std::io::Result<()>| binding.is_current().then(|| start());
-        invocation.validate_version_result(self.run_registered_prepared(
-            binding,
-            &mut invocation.version_command(),
-            "",
-            5,
-            &mut version_gate,
-            None,
-            None,
-        ))?;
+        self.check_registered_codex_version(binding, &invocation, None)?;
         let job = windows_process::ProcessJob::new().map_err(|_| unavailable())?;
         let mut command = invocation.related_command(&CODEX_APP_SERVER_ARGS);
         command
@@ -3314,7 +3325,8 @@ impl ProviderManager {
             return Err(stale());
         }
         let mut child = command.spawn().map_err(|_| unavailable())?;
-        if !binding.is_current()
+        let selection_current = binding.is_current();
+        if !selection_current
             || binding
                 .verify_child(&child)
                 .and_then(|()| job.attach_and_resume(&child))
@@ -3323,7 +3335,11 @@ impl ProviderManager {
             let _ = job.terminate();
             let _ = child.kill();
             let _ = child.wait();
-            return Err(unavailable());
+            return Err(if !selection_current || !binding.is_current() {
+                stale()
+            } else {
+                unavailable()
+            });
         }
         let result = Self::read_codex_model_list(&mut child, "codex", definition.timeout_secs);
         let _ = job.terminate();
@@ -8010,4 +8026,40 @@ fn model_list_uses_bounded_synthetic_handshake() {
     )
     .unwrap_err();
     assert!(error.contains("output exceeded"), "{error}");
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn registered_version_probe_selection_change_is_stale_for_both_consumers() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("codex.exe");
+    std::fs::write(&executable, b"inert fixture").unwrap();
+    let make_binding = || {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        native_inference::RegisteredCodexBinding::fixture_with_selection(&executable, move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        })
+        .unwrap()
+    };
+    let manager = ProviderManager::for_tests(
+        ProviderSettingsPayload::default(),
+        vec![FakeProvider::new("codex").version("codex-cli 0.172.0")],
+    );
+    let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
+    let error = manager
+        .invoke_registered_codex_taskmaster_prompt(
+            &make_binding(),
+            "fixture",
+            None,
+            "synthetic never sent".into(),
+            None,
+            &mut gate,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
+    let error = manager
+        .discover_registered_codex_models(&make_binding())
+        .unwrap_err();
+    assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
 }

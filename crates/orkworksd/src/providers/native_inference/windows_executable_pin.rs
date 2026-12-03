@@ -284,7 +284,8 @@ pub(crate) struct RegisteredCodexBinding {
 pub(crate) enum InstalledCodexSelection {
     Inherited,
     Registered(RegisteredCodexBinding),
-    Unavailable,
+    Missing,
+    Indeterminate,
 }
 
 impl RegisteredCodexBinding {
@@ -311,22 +312,27 @@ impl RegisteredCodexBinding {
     }
 
     pub(crate) fn capture_current() -> io::Result<Option<Self>> {
-        // Preserve the established bare-command inference route for every
-        // outcome except a verified registered source.
-        Ok(match Self::resolve_current()? {
-            InstalledCodexSelection::Registered(binding) => Some(binding),
-            _ => None,
-        })
+        Self::capture_resolved(Self::resolve_current()?)
+    }
+
+    fn capture_resolved(selection: InstalledCodexSelection) -> io::Result<Option<Self>> {
+        match selection {
+            InstalledCodexSelection::Registered(binding) => Ok(Some(binding)),
+            // Preserve established native behavior only on a known outcome.
+            InstalledCodexSelection::Inherited | InstalledCodexSelection::Missing => Ok(None),
+            InstalledCodexSelection::Indeterminate => {
+                Err(invalid("installed Codex selection could not be verified"))
+            }
+        }
     }
 
     pub(crate) fn resolve_current() -> io::Result<InstalledCodexSelection> {
-        use crate::harness::detect::{strict_windows_codex_lookup, WindowsCodexLookup};
-        let path = match strict_windows_codex_lookup() {
+        use crate::harness::detect::{strict_local_windows_codex_lookup, WindowsCodexLookup};
+        let path = match strict_local_windows_codex_lookup() {
             WindowsCodexLookup::Inherited(_) => return Ok(InstalledCodexSelection::Inherited),
             WindowsCodexLookup::Registered(path) => path,
-            WindowsCodexLookup::Missing | WindowsCodexLookup::Indeterminate => {
-                return Ok(InstalledCodexSelection::Unavailable)
-            }
+            WindowsCodexLookup::Missing => return Ok(InstalledCodexSelection::Missing),
+            WindowsCodexLookup::Indeterminate => return Ok(InstalledCodexSelection::Indeterminate),
         };
         let binding = Self::from_pin(RegisteredExecutablePin::open(&path)?)?;
         if !binding.is_current() {
@@ -508,4 +514,22 @@ fn captured_registered_identity_is_stable_private_and_changes_on_replacement() {
     let second =
         RegisteredCodexBinding::from_pin(RegisteredExecutablePin::open(&path).unwrap()).unwrap();
     assert_ne!(encoded, serde_json::to_string(&second).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn capture_rejects_indeterminate_selection_without_legacy_fallback() {
+    assert!(
+        RegisteredCodexBinding::capture_resolved(InstalledCodexSelection::Indeterminate).is_err()
+    );
+    assert!(
+        RegisteredCodexBinding::capture_resolved(InstalledCodexSelection::Inherited)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        RegisteredCodexBinding::capture_resolved(InstalledCodexSelection::Missing)
+            .unwrap()
+            .is_none()
+    );
 }

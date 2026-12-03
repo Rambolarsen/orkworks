@@ -61,7 +61,10 @@ PATH is stale. This route verifies the exact executable for model suggestions
 and background analysis using the existing stable compatibility gate. An opaque
 or unverifiable registered candidate does not enable a different installation
 or a Store prerelease fallback. No additional install or global PATH change is
-required for an eligible registered CLI. Older installers may need to be
+required for an eligible registered CLI. If a PATH entry cannot be verified by
+bounded local lookup (for example, an inaccessible, network, or redirected
+location), Taskmaster refuses that analysis or model refresh rather than
+retrying an uncertain bare command. Older installers may need to be
 reopened after a CLI installation or update; wait for active coding sessions to
 finish before restarting OrkWorks.
 

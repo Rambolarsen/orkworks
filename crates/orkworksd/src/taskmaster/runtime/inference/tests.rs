@@ -783,6 +783,15 @@ fn registered_codex_binding_fences_dispatch_and_publication() {
         profile: NativeProfile::Codex,
         registered_executable: None,
     };
+    // A failed/indeterminate capture must not bind the legacy native route.
+    assert!(!fixture.runtime.bind_evaluation_transport_with_capture(
+        &fixture.harnesses,
+        fixture.dir.path(),
+        &mut snapshot,
+        Transport::Native(revision.clone()),
+        || Err(std::io::ErrorKind::InvalidInput.into()),
+    ));
+    assert!(snapshot.native_revision.is_none());
     assert!(fixture.runtime.bind_evaluation_transport_with_capture(
         &fixture.harnesses,
         fixture.dir.path(),

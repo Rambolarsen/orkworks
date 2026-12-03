@@ -239,7 +239,7 @@ fn definite_lookup_miss(error: &std::io::Error) -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn strict_windows_codex_lookup() -> WindowsCodexLookup {
     strict_windows_codex_lookup_with_inspector(inspect_windows_codex_candidate)
 }
