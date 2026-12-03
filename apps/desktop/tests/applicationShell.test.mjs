@@ -423,6 +423,9 @@ if (process.versions.electron) {
           const bounds = await evaluate(`(()=>{
             const main=document.querySelector('.shell-main').getBoundingClientRect();
             const shell=document.querySelector('.terminal-shell').getBoundingClientRect();
+            const separator=document.querySelector('.shell-grid > .shell-region-separator');
+            const seam=separator?.getBoundingClientRect();
+            const resizable=seam ? document.elementFromPoint(seam.left+seam.width/2,shell.top+1)===separator : true;
             const host=document.querySelector('.terminal-container');
             const container=host.getBoundingClientRect();
             const style=getComputedStyle(host);
@@ -430,7 +433,7 @@ if (process.versions.electron) {
             const content={left:container.left+padding[0],right:container.right-padding[1],top:container.top+padding[2],bottom:container.bottom-padding[3]};
             const viewport=document.querySelector('.xterm-viewport').getBoundingClientRect();
             const screen=document.querySelector('.xterm-screen').getBoundingClientRect();
-            return {windowHeight:innerHeight,main:main.toJSON(),shell:shell.toJSON(),container:container.toJSON(),padding,content,viewport:viewport.toJSON(),screen:screen.toJSON()};
+            return {windowHeight:innerHeight,main:main.toJSON(),shell:shell.toJSON(),container:container.toJSON(),padding,content,viewport:viewport.toJSON(),screen:screen.toJSON(),seam:seam?.toJSON(),resizable};
           })()`);
           // Check the painted remainder before geometry, so this catches the black strip directly.
           const screenshot=await win.webContents.capturePage();
@@ -446,8 +449,17 @@ if (process.versions.electron) {
             assert.ok(Math.abs(bounds.container[edge]-bounds.shell[edge])<1,'terminal fills shell '+edge);
             assert.ok(Math.abs(bounds.viewport[edge]-bounds.content[edge])<1,'viewport fills the padded content box '+edge);
           }
-          for (const edge of ['left','right','bottom']) {
+          for (const edge of ['right','bottom']) {
             assert.ok(Math.abs(bounds.shell[edge]-bounds.main[edge])<1,'terminal reaches main pane '+edge);
+          }
+          assert.ok(Math.abs(bounds.shell.left-(bounds.seam?.left??bounds.main.left))<1,'terminal reaches the Sessions divider without a gutter');
+          assert.equal(bounds.resizable,true,'terminal seam preserves the resize hit target');
+          if (bounds.seam) {
+            const y=bounds.container.top+1;
+            for(let x=bounds.seam.left;x<bounds.seam.right;x++) {
+              const pixel=[...screenshot.crop({x:Math.floor((x+0.5)*scale),y:Math.floor(y*scale),width:1,height:1}).toBitmap().subarray(0,3)];
+              assert.ok(pixel.every((channel,index)=>Math.abs(channel-[25,19,17][index])<=1),'terminal background covers resize strip: '+pixel);
+            }
           }
           assert.ok(bounds.screen.right<=bounds.content.right+1,'fitted columns stay inside terminal content');
           assert.ok(bounds.screen.bottom<=bounds.content.bottom+1,'fitted rows stay inside terminal content');

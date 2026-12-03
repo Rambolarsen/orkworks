@@ -2730,6 +2730,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .shell-main > .shell-region { flex: 1; }
 /* The terminal canvas fills the main pane; other surfaces retain their gutter. */
 .shell-layout:not([data-mode="compact"]) .shell-main > [data-shell-region="terminal"] { margin-left: calc(-1 * var(--space-3)); }
+/* Let the terminal paint under the Sessions resize strip, which stays interactive. */
+.shell-grid > .shell-region-separator + .shell-main > [data-shell-region="terminal"] { margin-left: calc(-1 * (var(--space-3) + 6px)); }
+.shell-grid > .shell-region-separator:has(+ .shell-main > [data-shell-region="terminal"]) { z-index: 1; }
 /* Cover the main gutter while preserving toolbar content alignment. */
 .shell-layout:not([data-mode="compact"]) .shell-toolbar { margin-left: calc(-1 * var(--space-3)); padding-left: calc(2 * var(--space-3)); }
 /* Paint beneath the Sessions resize strip without intercepting its input. */
