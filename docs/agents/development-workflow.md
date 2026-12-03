@@ -369,7 +369,9 @@ required check has an acceptable result for the current head.
 
 GitHub can redirect Actions log downloads to a storage host. A sandbox denial
 on that host can leave PR checks and check-run annotations available through
-the GitHub API.
+the GitHub API. The GitHub CLI can also reuse a previously downloaded log
+archive; a successful historical read does not establish live storage-host
+access for another job.
 
 Use the PR check link to identify the run, then select the failed attempt.
 Set `repo` to `OWNER/REPO`, `run_id` to the Actions run ID, and `attempt` to
