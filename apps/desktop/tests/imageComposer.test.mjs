@@ -387,6 +387,25 @@ if (process.versions.electron) {
       await wait("fixture.pickerClicks===1");
       assert.equal(await evaluate('fixture.pickerClicks'),1);
       assert.equal(await evaluate('document.querySelector("input[type=file]").value'),'');
+      // Keep attachment controls focused but unavailable while a batch is preparing.
+      const attach = 'document.querySelector(".new-session-attach")';
+      const remove = 'document.querySelector(\'[aria-label="Remove picker.png"]\')';
+      await evaluate(attach + '.focus();fixture.delayedDrop()');
+      await wait('typeof fixture.finishRead==="function" && document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      assert.equal(await evaluate(attach + '===document.activeElement'), true, "busy preparation retains attachment focus");
+      assert.equal(await evaluate(attach + '.getAttribute("aria-disabled")'), "true");
+      assert.equal(await evaluate(remove + '.getAttribute("aria-disabled")'), "true");
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true);
+      await evaluate(attach + '.click();' + remove + '.focus();' + remove + '.click()');
+      assert.equal(await evaluate('fixture.pickerClicks'),1,"busy activation cannot reopen the picker");
+      assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3,"busy activation cannot remove attachments");
+      assert.equal(await evaluate(remove + '===document.activeElement'),true);
+      await evaluate('fixture.finishRead()');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===4 && !' + attach + '.hasAttribute("aria-disabled")');
+      assert.equal(await evaluate(remove + '===document.activeElement'),true,"completion does not move focus");
+      assert.equal(await evaluate(remove + '.hasAttribute("aria-disabled")'),false);
+      await evaluate('document.querySelector(\'[aria-label="Remove late.png"]\').click()');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       // Invalid batches must not partially append a valid item.
       await evaluate('fixture.drop([fixture.file("valid.png"),new File(["broken"],"bad.png",{type:"image/png"})])');
       await wait('!!document.querySelector("[role=alert]")');
