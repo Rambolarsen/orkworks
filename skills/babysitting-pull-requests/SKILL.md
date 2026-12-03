@@ -227,8 +227,10 @@ repository cleanup, end with a concise user-facing response containing:
 - **Merged:** the PR link and a summary of what changed and why it matters.
 - **Verified:** the checks/review evidence for the merged change and any
   remaining limitations or cleanup blockers.
-- **Suggested follow-up:** one concrete next task and a brief reason it is
-  useful now, grounded in the completed work or the live GitHub issue board.
+- **Suggested follow-up:** automatically recommend one concrete next task (or
+  a short list when multiple genuinely useful options arise) with a brief
+  reason each is useful now, grounded in the completed work or the live GitHub
+  issue board. Provide this without waiting for the user to ask.
 
 Prefer a clear follow-up exposed by the completed work. Otherwise, inspect the
 current open issues using `troubleshooting-github-connectivity` and apply the
@@ -244,7 +246,9 @@ If board access is unavailable, disclose that limitation and base the
 suggestion only on verified evidence from the completed work. If neither
 source supports a useful next task, say so rather than inventing one.
 
-The follow-up is a suggestion for a separate task/session under `starting-work`;
-do not start it as part of the merged PR's babysitting lifecycle. A closed,
-unmerged PR or an unresolved handoff must retain its actual status rather than
-use this merged-work summary.
+The follow-up is a suggestion for a new logical task under `starting-work`,
+not an instruction to start it. Return control to the user; they may authorize
+a suggested or different task in the same session or a new one. Do not start
+it as part of the merged PR's babysitting lifecycle. A closed, unmerged PR
+or an unresolved handoff must retain its actual status rather than use this
+merged-work summary.

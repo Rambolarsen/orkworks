@@ -122,10 +122,15 @@ check and explicit confirmation that it stays unshared. Do not commit on
 another owner's branch without authorization. Only the primary checkout may
 hold `main`; never detach or force another worktree to recover it.
 
-One session owns one logical task through its PR's terminal state or a bounded,
-explicit handoff. Do not launch another coding harness. For delegation, apply
-`orchestrating-task-graphs` and the current lower-cost model tier first; use
-explicit task ownership and isolated worktrees for concurrent writers.
+One session owns at most one active logical task through its PR's terminal
+state or a bounded, explicit handoff. After completion or handoff, a user may
+authorize another task in the same session; repeat task preflight and keep
+branch/PR ownership separate. After merge, summarize verified work and suggest
+evidence-grounded follow-up tasks without starting them. Let the coding tool
+manage conversation context. Do not launch another coding harness. For
+delegation, apply `orchestrating-task-graphs` and the current lower-cost model
+tier first; use explicit task ownership and isolated worktrees for concurrent
+writers.
 See [branch procedures](docs/agents/development-workflow.md#branch-and-pr-workflow)
 for session budgets, review evidence, recovery, and cleanup.
 

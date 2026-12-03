@@ -13,22 +13,26 @@ Use this skill at the start of any task that will produce changes (code or docs)
 
 ## Session scope and supported handoff
 
-One coding session owns one task from its prompt through its PR reaching a
-terminal state (merged or closed) — a task is not complete just because it
-opened a PR. A session may keep checking on its own PR (CI, comments,
-reviews) rather than handing off immediately once the PR is open.
+One coding session owns at most one active logical task from its prompt
+through its PR reaching a terminal state (merged or closed) or an explicit
+handoff — a task is not complete just because it opened a PR. A session may
+keep checking its own PR (CI, comments, reviews) rather than handing off
+immediately. Let the coding tool manage conversation context; a completed
+task does not require a fresh conversation.
 
 Bound that self-babysitting so it never runs unattended waiting on human
 review: use `ScheduleWakeup` on a spaced cadence (20-30 minutes) up to a
 2-hour wall-clock budget measured from when the PR opened. If the PR has not
-reached a terminal state when that budget expires, stop, report the handoff
-point, and let the user start a fresh session to continue.
+reached a terminal state when that budget expires, stop automatic check-ins
+and report the handoff point. The user may explicitly authorize a finite
+continuation in the same session or hand the PR to another session.
 
-When a fresh session explicitly adopts an already-open PR, start a new bounded
+When another session explicitly adopts an already-open PR, start a new bounded
 2-hour babysit budget at adoption rather than inheriting the prior session's
-elapsed time. Do not reset the budget repeatedly within the same session, and
-still require ownership or explicit authorization before modifying the PR
-branch.
+elapsed time. A same-session continuation requires explicit finite user
+authorization; do not reset the budget merely because a new turn begins.
+Still require ownership or explicit authorization before modifying the PR
+branch, and preserve the PR's shared feedback-cycle budget.
 
 Do not launch another coding harness from an active session. The user may
 start a separate remote Codex session for review only; it must not edit, commit,
@@ -39,14 +43,22 @@ The owning session must verify that the reviewed code diff matches the current
 code diff. A later code change needs a fresh review; a docs-only follow-up does
 not when the code diff is unchanged.
 
-If a separate task or follow-up needs its own coding context — not just watching
-the PR this session opened, or the check-in budget above has expired — finish
-or pause the current task, report the handoff point, and stop and let the user
-start a separate session from the appropriate repository root or sibling
-worktree. For code changes that need parallel isolation, use the sibling-worktree path
-below and let the new coding session start there. When review is required,
-use the repository's explicit `/code-review <effort>` gate in this session or
-verify the user-started remote Codex review as described above.
+After a verified merge, provide the post-merge summary and suggested
+follow-up described in `babysitting-pull-requests`, then return control to the
+user. The user may authorize another task in this session, including a task
+different from the suggestion. If the previous task is unresolved, explicitly
+hand it off and stop its check-ins before starting unrelated work. Do not
+carry its branch, PR, review or implementation approval into the new task.
+
+On each newly authorized task, repeat the issue/scope checks and checkout
+preflight below, select a fresh branch from the appropriate refreshed base,
+and report the owned task worktree before editing. Reuse an existing checkout
+only if clean and permitted by its ownership and managed-worktree rules.
+Parallel independent tasks require separate sessions and isolated worktrees.
+Orchestrated tasks remain bound to their approved plan and ownership rules.
+When review is required, use the repository's explicit
+`/code-review <effort>` gate in this session or verify the user-started
+remote Codex review as described above.
 
 ## Preflight: establish checkout ownership
 
@@ -177,7 +189,7 @@ received the helper; use normal integration reconciliation for installation.
 
 - Commit frequently inside the worktree or branch; rebase onto `main` rather than merging `main` in.
 - Do not edit the same files from the primary checkout and a worktree at the same time — git will let you, the build tools will not.
-- If you start a second concurrent task, open a second worktree. Do not branch-switch inside an existing worktree mid-task.
+- Do not start a second concurrent task in this session. Independent parallel sessions need separate worktrees. Do not branch-switch inside an existing worktree mid-task.
 
 ## Wrapping up
 
