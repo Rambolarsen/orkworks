@@ -1,4 +1,5 @@
-import { isUnverifiedAdvice, requireSupportedAdvice, type AdviceMetadata } from './advice.ts';
+import { adviceIsSupported, isUnverifiedAdvice, requireSupportedAdvice, type AdviceMetadata } from './advice.ts';
+import type { ReadinessReference, WorkflowRecommendation } from './api.ts';
 // Renderer contract, independent of Electron and Rust types.
 export const conceptIds = ['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'] as const;
 export interface ReadinessRow {
@@ -85,6 +86,26 @@ export interface ReadinessSnapshot extends AdviceMetadata {
   completedAt: string;
   redacted: boolean;
   data: ReadinessData | null;
+}
+
+/** Use only the explicit, bounded provenance already published by the sidecar. */
+export function recommendationReadinessReference(recommendation: WorkflowRecommendation): ReadinessReference | undefined {
+  const reference = recommendation.assessment?.readinessReference;
+  if (!reference || !adviceIsSupported(recommendation) || recommendation.assessment?.accessRedacted
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference.snapshotId)
+    || !/^[0-9a-f]{64}$/.test(reference.rubricDigest)
+    || !Array.isArray(reference.conceptIds) || reference.conceptIds.length < 1 || reference.conceptIds.length > 3
+    || new Set(reference.conceptIds).size !== reference.conceptIds.length
+    || reference.conceptIds.some(id => !(conceptIds as readonly string[]).includes(id))) return undefined;
+  return reference;
+}
+
+export function readinessReferenceMatchesSnapshot(recommendation: WorkflowRecommendation, snapshot: ReadinessSnapshot): boolean {
+  const reference = recommendationReadinessReference(recommendation);
+  return Boolean(reference && adviceIsSupported(snapshot) && !snapshot.redacted
+    && snapshot.id === reference.snapshotId
+    && snapshot.data?.workspacePath === recommendation.workspaceId
+    && snapshot.data?.rubricDigest === reference.rubricDigest);
 }
 
 export interface ReadinessRun {
