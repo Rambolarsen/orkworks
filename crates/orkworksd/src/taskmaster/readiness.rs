@@ -629,6 +629,26 @@ fn refresh_after_evidence(c: &mut Capture) -> Result<(), String> {
     Ok(())
 }
 
+// The collector's internal errors may include local I/O detail. Persist only
+// known fixed categories, never a path, selected file name, content or prose.
+fn evidence_follow_up_failure(error: &str) -> &'static str {
+    match error {
+        "Governing instruction directory coverage is incomplete" => {
+            "evidence_instruction_coverage_incomplete"
+        }
+        "Governing instructions are inaccessible" | "Invalid governing instruction path" => {
+            "evidence_instruction_unavailable"
+        }
+        "Assessment evidence access denied" | "Assessment evidence is ignored" => {
+            "evidence_access_denied"
+        }
+        "Assessment evidence contains sensitive data" => "evidence_sensitive_content",
+        "Assessment evidence is not text" => "evidence_not_text",
+        "Evidence changed during preference admission" => "evidence_inputs_changed",
+        _ => "evidence_evidence_unavailable",
+    }
+}
+
 fn execution_failure(stage: &str, error: &str) -> String {
     let cause = if error == "Readiness inputs changed" {
         "inputs_changed"
@@ -671,7 +691,7 @@ fn execute(
     if c.repository.follow_up(
         &ids,
         "repository agent readiness instructions architecture domain setup tooling verification feedback oversight",
-    ).map_err(|_| "evidence_evidence_unavailable")? == FollowUp::EvidenceLimit {
+    ).map_err(|error| evidence_follow_up_failure(&error))? == FollowUp::EvidenceLimit {
         return Err("evidence_evidence_limit".into());
     }
     c.repository.bind_discovery(
@@ -928,6 +948,74 @@ pub(crate) fn status(state: &Arc<crate::AppState>, runtime_root: PathBuf) -> Sta
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_evidence_failure_reports_only_fixed_cause() {
+        for (error, expected) in [
+            (
+                "Governing instruction directory coverage is incomplete",
+                "evidence_instruction_coverage_incomplete",
+            ),
+            (
+                "Governing instructions are inaccessible",
+                "evidence_instruction_unavailable",
+            ),
+            (
+                "Assessment evidence access denied",
+                "evidence_access_denied",
+            ),
+            ("Assessment evidence is ignored", "evidence_access_denied"),
+            (
+                "Assessment evidence contains sensitive data",
+                "evidence_sensitive_content",
+            ),
+            ("Assessment evidence is not text", "evidence_not_text"),
+            (
+                "Evidence changed during preference admission",
+                "evidence_inputs_changed",
+            ),
+            (
+                "Assessment evidence cannot be safely opened",
+                "evidence_evidence_unavailable",
+            ),
+            (
+                "private unknown path /do-not-disclose",
+                "evidence_evidence_unavailable",
+            ),
+        ] {
+            assert_eq!(evidence_follow_up_failure(error), expected);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("README.md"), "Synthetic instructions").unwrap();
+        std::fs::write(
+            dir.path().join("src/example.rs"),
+            "// synthetic API_KEY marker, not a credential",
+        )
+        .unwrap();
+        let mut context = RepositoryContext::collect_for_readiness(
+            dir.path(),
+            super::super::runtime::ContextLevel::SourceCode,
+            &[],
+            "now",
+        )
+        .unwrap();
+        let id = context
+            .catalog
+            .iter()
+            .position(|path| path == "src/example.rs")
+            .unwrap();
+        let before = context.manifest();
+        let error = context.follow_up(&[id], "verification").unwrap_err();
+        assert_eq!(
+            evidence_follow_up_failure(&error),
+            "evidence_sensitive_content"
+        );
+        assert_eq!(
+            context.manifest(),
+            before,
+            "rejection must not admit any evidence"
+        );
+    }
     #[tokio::test]
     async fn missing_signed_rubric_defers_without_mutating_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -1721,6 +1809,11 @@ mod integration_tests {
                             | "invalid_rating"
                             | "invalid_response"
                             | "evidence_unavailable"
+                            | "instruction_coverage_incomplete"
+                            | "instruction_unavailable"
+                            | "access_denied"
+                            | "sensitive_content"
+                            | "not_text"
                             | "evidence_limit"
                     )
             });

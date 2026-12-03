@@ -358,6 +358,11 @@ export function readinessFailureMessage(code:string|null|undefined):string {
   invalid_rating:'the model returned inconsistent ratings or coverage. No score was saved.',
   inputs_changed:'the workspace or assessment inputs changed. Assess again once they are stable.',
   evidence_unavailable:'the permitted repository evidence could not be read. Check access and exclusions.',
+  instruction_coverage_incomplete:'the governing instruction directory could not be completely inspected within the evidence collection limits.',
+  instruction_unavailable:'governing instructions could not be safely included in the selected evidence.',
+  access_denied:'selected repository evidence is excluded, ignored, or otherwise not permitted.',
+  sensitive_content:'selected repository evidence was rejected by the sensitive-content check. No new selected evidence was admitted.',
+  not_text:'selected repository evidence did not have a valid UTF-8 text prefix.',
   evidence_limit:'the selected evidence exceeded the assessment allowance. No score was saved.',
   prompt_limit:'the assessment context exceeded its size limit. No score was saved.',
   metadata_unavailable:'assessment history could not be read or saved. Check local storage access.',
@@ -378,6 +383,11 @@ export function readinessFailureRecovery(code: string | null | undefined): strin
   case 'provider_timeout': case 'provider_unavailable': return 'Try again when the model provider is available and analysis is idle.';
   case 'inputs_changed': return 'Assess again once the workspace and settings are stable.';
   case 'evidence_unavailable': return 'Check repository access and excluded paths before retrying.';
+  case 'instruction_coverage_incomplete': return 'Review instruction coverage and repository context scope before retrying.';
+  case 'instruction_unavailable': return 'Check that governing instructions are accessible and not excluded before retrying.';
+  case 'access_denied': return 'Review excluded or ignored paths and repository context permissions before retrying.';
+  case 'sensitive_content': return 'Review the permitted context for sensitive content. Keep the protection enabled and narrow context if needed.';
+  case 'not_text': return 'Check repository evidence text encoding and context scope before retrying.';
   case 'metadata_unavailable': return 'Check local storage access before retrying.';
   default: return 'Try Check agent readiness again when analysis is idle.';
  }
