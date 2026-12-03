@@ -136,3 +136,42 @@ Ready for the offline packet preparation gate; native execution remains
 **Investigate** until an exact separately reviewed packet and fresh approval
 exist. Current live budget is zero. No runtime types, routes, migrations,
 Electron interfaces or production eligibility are proposed here.
+
+
+## Dormant adapter implementation scope — 2026-12-03
+
+Owner-approved [#2872](https://github.com/Rambolarsen/orkworks/issues/2872)
+separates building a non-launching adapter from qualifying or activating it.
+The retained unverified root source remains the input. Only Codex 0.173.0,
+macOS arm64, supplied startup context, a pinned model and the exact six-action
+coordination-only/no-output profile are accepted by this preview. Other
+combinations are rejected rather than silently widened.
+
+Design and implementation checks:
+
+- Add a dormant pure preview module beside the retained root-v2 validator.
+  Consume only `ValidatedUnverifiedRootBootstrap` and reuse its already
+  validated instruction bytes; never re-render a different prompt.
+- Project the candidate's source binding, exact logical action IDs, intended
+  native `approvalPolicy`, `sandbox` and pinned `model`, plus the digest of the
+  `developerInstructions` bytes. These native field names are source-backed by
+  the [0.173.0 ThreadStartParams schema](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/schema/json/v2/ThreadStartParams.json).
+  A read-only sandbox and never approval policy do not prove shell or network
+  exclusion. The logical coordination IDs are not an installed native catalog.
+- Compare a supplied, explicitly normalized observation against that exact
+  preview; reject any missing, changed or additional fields or catalog entries.
+  The comparison verifies only supplied data equality, not the observation's
+  native origin, completeness, enforcement or role eligibility. A match remains
+  unverified. No native request serializer, executable launch descriptor, MCP
+  installation, route, token, persisted support-state mutation, UI or runtime
+  activation is added.
+- Test first against a separately resealed synthetic root fixture: exact bytes
+  and settings, unsupported identity/profile, model and source drift, changed
+  permissions, instructions and tool catalog. Run focused Rust tests, format,
+  repository verification and required code review before merge. Ordinary
+  session behavior and all production admission/approval gates remain unchanged.
+
+Review disposition: ready for the isolated data-only implementation, not for
+native qualification or launch. Existing source/authority/storage dependencies
+are not imported or preempted; the output has no runtime consumer. The owner
+approved this narrow non-launching boundary, not a new capability verdict.

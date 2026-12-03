@@ -1,5 +1,6 @@
 //! Dormant retained root-v2 source validation. No I/O, eligibility or launch authority.
 #![allow(dead_code)]
+pub(super) mod codex_preview;
 pub(super) mod source;
 pub(super) mod wire;
 use serde_json::{json, Value};
