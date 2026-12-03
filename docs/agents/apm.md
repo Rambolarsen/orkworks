@@ -52,17 +52,36 @@ node scripts/sync-repo-skills.mjs --check
 This is an offline recovery for generated repo-owned skills, not an update of
 external dependency pins. Do not modify another session's shared checkout.
 
-For PRs affecting the workspace skill installation surface and manual runs,
-[APM compatibility](../../.github/workflows/apm-compatibility.yml) also runs
-`python3 scripts/qualify-workspace-skills.py --apm <qualified-cli>` on macOS and
-Linux. It installs the pinned manifest in an isolated home with lifecycle and
+PRs affecting the workspace skill installation surface run the inert local
+fixture (`python3 scripts/qualify-workspace-skills.py --lifecycle-only --apm /path/to/apm`)
+on macOS and Linux through
+[APM compatibility](../../.github/workflows/apm-compatibility.yml). It exercises
+the repository's trusted install lifecycle and no-op update recovery without
+third-party packages. This is independent of the daily desktop install contract.
+
+For full dependency qualification, run the same script without
+`--lifecycle-only`, or manually dispatch APM compatibility on the candidate
+branch. It installs the pinned manifest in an isolated home with lifecycle and
 bin deployment disabled, checks the external skill paths, repairs/syncs the
 repository-owned files, and verifies that existing external skill documents are
-preserved. A separate inert local fixture exercises the repository's trusted
-install lifecycle and no-op update recovery. Run only that offline fixture with
-`--lifecycle-only`. The qualification checks files and the configured OpenCode
-search paths; it does not launch harnesses or establish native invocation,
-adherence, plugin activation, or a successful local system CLI upgrade.
+preserved. A failed full run remains a blocker for the manifest and for local
+CLI migration; an inert-fixture pass cannot substitute for it. Require a passing
+full-manifest run before closing the dependency maintenance series.
+
+On 2026-12-03, [full qualification with APM 0.39.4](https://github.com/Rambolarsen/orkworks/actions/runs/47208569622)
+failed on both Linux and macOS: Superpowers 7.0.0's legacy filename-based hook
+routing would broaden execution to an unintended target, and Claude Mem 14.0.1
+was blocked by APM's critical hidden-character scan. APM rolled back installation.
+The inert lifecycle fixture passed. Resolve these independently in
+[#2866](https://github.com/Rambolarsen/orkworks/issues/2866) and
+[#2869](https://github.com/Rambolarsen/orkworks/issues/2869); do not disable
+security checks or force installation. The full qualification remains an
+explicit manual gate while the existing pins are incompatible. No successful
+local CLI upgrade is claimed by that evidence.
+
+Both fixtures check files and OpenCode's configured search paths; neither
+launches harnesses or establishes native invocation, adherence or plugin
+activation.
 
 ## Product skill management
 

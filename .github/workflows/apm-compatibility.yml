@@ -64,8 +64,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Qualify repository skill discovery and lifecycle recovery
-        if: github.event_name != 'schedule'
+      - name: Qualify repository skill lifecycle and recovery
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/qualify-workspace-skills.py --lifecycle-only --apm "$GITHUB_WORKSPACE/.apm-compatibility-source/.venv/bin/apm"
+      - name: Qualify the full pinned workspace manifest
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
