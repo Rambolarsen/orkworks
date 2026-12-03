@@ -140,7 +140,8 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
       if (fitRaf !== null) cancelAnimationFrame(fitRaf);
       fitRaf = requestAnimationFrame(() => {
         fitRaf = null;
-        if (!handle.terminalHost.isConnected || handle.terminalHost.clientWidth === 0 || handle.terminalHost.clientHeight === 0) return;
+        // A recorded replay can arrive while this fit is queued.
+        if (handle.recordedReplayGrid || handle.disposed || !handle.terminalHost.isConnected || handle.terminalHost.clientWidth === 0 || handle.terminalHost.clientHeight === 0) return;
         try {
           handle.fitAddon.fit();
         } catch (err) {

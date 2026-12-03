@@ -5719,6 +5719,9 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().unavailable'), true);
           assert.equal(await evaluate('fixture.input.length'), inputBeforeOutOfOrder);
         } else if (scenario === 'terminal-renderer-lifecycle') {
+          // Only this scenario needs diagnostics; the headless replay image
+          // intentionally includes only its own fixture dependencies.
+          const { observeReplayGrid } = await import('./fixtures/replayGridDiagnostics.mjs');
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.originalRelease=fixture.originalRuntime.releaseWebgl;fixture.output(["before-hidden",...Array.from({length:80},(_,i)=>"history-"+i),""].join(String.fromCharCode(13,10)));void 0');
           await waitFor('fixture.originalRuntime.terminal.buffer.active.getLine(80)?.translateToString(true)==="history-79" && fixture.originalRuntime.terminal.buffer.active.baseY>5');
@@ -5777,8 +5780,32 @@ if (process.versions.electron) {
           // Force replay completion before the selected terminal's pending promotion.
           await evaluate('fixture.select("other")');
           await waitFor('fixture.runtime()?.id==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
-          await evaluate(`fixture.holdPromotion();window.fetch=async()=>new Response(JSON.stringify({lines:['recorded replay'],cols:40,rows:12}),{headers:{'Content-Type':'application/json'}});const ws=fixture.runtime().ws;ws.readyState=WebSocket.CLOSED;ws.onclose();void 0`);
-          await waitFor('fixture.runtime().terminal.cols===40 && fixture.runtime().terminal.rows===12 && fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="recorded replay"');
+          await evaluate(`
+            fixture.replayTrace=(${observeReplayGrid.toString()})(fixture);
+            fixture.holdReplayFits();fixture.holdPromotion();fixture.replayTrace.mark('promotion-held');
+            window.fetch=async url=>{
+              if(typeof url==='string' && url.endsWith('/terminal-output'))fixture.replayTrace.mark('replay-fetch');
+              return new Response(JSON.stringify({lines:['recorded replay'],cols:40,rows:12}),{headers:{'Content-Type':'application/json'}});
+            };
+            const ws=fixture.runtime().ws;ws.readyState=WebSocket.CLOSED;ws.onclose();void 0
+          `);
+          try {
+            await waitFor('fixture.runtime().terminal.cols===40 && fixture.runtime().terminal.rows===12 && fixture.runtime().terminal.buffer.active.getLine(0)?.translateToString(true)==="recorded replay"');
+          } catch (error) {
+            try {
+              console.error('[replay-grid-diagnostic]', JSON.stringify(await evaluate('fixture.replayTrace.report()', false)));
+            } catch {
+              console.error('[replay-grid-diagnostic] renderer snapshot unavailable');
+            }
+            throw error;
+          }
+          assert.equal(await evaluate('fixture.hostFits.length'), 1, 'host observer queued a fit');
+          assert.ok(await evaluate('fixture.panelFits.length > 0'), 'panel resize queued a fit');
+          for (const [queue, label] of [['hostFits', 'host observer'], ['panelFits', 'panel resize']]) {
+            await evaluate(`fixture.${queue}.forEach(callback=>callback(performance.now()));void 0`);
+            assert.deepEqual(await evaluate('[fixture.runtime().terminal.cols,fixture.runtime().terminal.rows]'), [40,12], `queued ${label} fit preserves the recorded replay grid`);
+          }
+          await evaluate('fixture.replayTrace.dispose()');
           await evaluate('fixture.promote()');
           assert.deepEqual(await evaluate('[fixture.runtime().terminal.cols,fixture.runtime().terminal.rows]'), [40,12], 'deferred promotion preserves the recorded replay grid');
         } else if (scenario === 'terminal-reattach' || scenario === 'terminal-reattach-closing') {
@@ -5965,6 +5992,27 @@ if (process.versions.electron) {
             FixtureTerminal.prototype.writeln=function(...args){
               if(fixture.holdReplayWrite && this!==fixture.runtime()?.terminal){fixture.releaseReplayWrite=()=>{fixture.holdReplayWrite=false;writeln.apply(this,args)};return;}
               return writeln.apply(this,args);
+            };
+          }
+          if (${javascriptLiteral(scenario)} === 'terminal-renderer-lifecycle') {
+            // Retain real observer delivery, but let the test deliberately queue
+            // the host and panel fits before replay and release them afterward.
+            const NativeResizeObserver = window.ResizeObserver;
+            const resizeCallbacks = new WeakMap();
+            window.ResizeObserver = class extends NativeResizeObserver {
+              constructor(callback) { super(callback); resizeCallbacks.set(this, callback); }
+            };
+            const holdFrames = trigger => {
+              const schedule = window.requestAnimationFrame;
+              const frames = [];
+              window.requestAnimationFrame = callback => { frames.push(callback); return -frames.length; };
+              try { trigger(); } finally { window.requestAnimationFrame = schedule; }
+              return frames;
+            };
+            fixture.holdReplayFits = () => {
+              const observer = fixture.runtime().resizeObserver;
+              fixture.hostFits = holdFrames(() => resizeCallbacks.get(observer)([], observer));
+              fixture.panelFits = holdFrames(() => window.dispatchEvent(new Event('resize')));
             };
           }
           window.addEventListener('error', e => fixture.errors.push(e.error?.stack || e.message));
