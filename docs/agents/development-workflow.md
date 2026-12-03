@@ -95,7 +95,19 @@ When starting any task that will produce changes (code or docs), invoke the `sta
 
 **Default to a worktree.** Agents may enter the primary checkout between your checks — their edits, branch switches, and ref updates collide with yours silently (real incident, 2026-09-13: two sessions in the primary checkout swapped each other's branch names mid-flight). Unless the user explicitly confirms the checkout is unshared for the task's duration, do your work in a sibling worktree on your own branch, even for docs-only or trivial fixes. A branch in the primary checkout is the exception: it requires a clean residue check and an explicit user confirmation, and the exception expires the moment another session shows any sign of activity. The `starting-work` skill defines the residue check, the exception's preconditions, and the cleanup commands.
 
-Each coding session owns one task through its PR reaching a terminal state (merged or closed), not just through opening it — a session may keep checking on its own PR (CI, comments, reviews) within a bounded check-in budget instead of handing off immediately. Do not launch another coding harness; hand off work beyond that budget, or any follow-up unrelated to the PR being watched, by stopping and having the user start a separate session from the appropriate repository root or sibling worktree. The detailed session-scope, self-babysit budget, and supported-handoff rule lives in `skills/starting-work/`.
+Each coding session owns at most one active logical task through its PR reaching
+a terminal state (merged or closed) or an explicit, bounded handoff, not just
+through opening it. A session may keep checking its PR within the existing
+check-in budget. Once the task is complete or explicitly handed off, the user
+may authorize a new task in the same conversation. Repeat issue, scope,
+branch/worktree ownership and verification preflight for the new task; do not
+reuse the previous task's PR or automatically extend its review budget.
+Conversation/context management belongs to the coding tool. A fresh session
+remains a user choice for sequential work; independent parallel work still
+requires separate sessions and isolated worktrees, and review gates still apply.
+Do not launch another coding harness or bypass orchestrated task ownership,
+plan approval or worktree admission. The detailed procedure lives in
+`skills/starting-work/`.
 
 **Don't stack commits on branches you don't own.** This rule exists to prevent two writers on one branch: an agent silently adding commits to a branch another agent or person is actively working on causes lost work, confusing history, and clobbered checkouts. It is not a ban on landing legitimate changes — if the branch owner explicitly asks you to push to their branch (e.g. applying review fixes to their PR), do so. Absent that permission: if the primary checkout is on a branch someone else created, do not add commits to it — open a worktree on your own branch instead. If you find yourself on a foreign branch in a worktree, stop and create a new one.
 
@@ -322,10 +334,12 @@ work handoff is allowed only after reporting the outstanding comments and
 checks; `gh pr view` alone is not a complete inline-comment inventory.
 
 After a verified merge and applicable cleanup, the babysitting skill requires a
-concise summary of the merged work and verification, plus a concrete follow-up
-suggestion grounded in that work or the live issue board. Board-based suggestions
-follow the current priority and scope rules above; the suggestion is a handoff
-for a separate task, not authorization to begin it in the same session.
+concise user-facing summary of the merged work and verification, and automatically
+suggests concrete follow-up work grounded in what was just completed or, if
+needed, the live issue board. Board-based suggestions follow the current
+priority and scope rules above. Return control to the user: the user may
+authorize a suggested or different task in the same session or a fresh one.
+A suggestion alone authorizes no work.
 
 ### When a mergeable pull request is blocked
 
