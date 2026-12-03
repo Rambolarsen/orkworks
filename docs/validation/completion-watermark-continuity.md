@@ -113,6 +113,114 @@ Every invocation passed one test, zero failures.
 This is focused qualification evidence, not a full repository test run or
 physical Windows qualification.
 
+## Application-adoption follow-up — 2026-12-03
+
+Pinned base `da3ec133f115f44be7f4485a5c339e0bd5e199e9`. This follow-up
+narrows the reachability claim in the independent-open control. It uses only
+synthetic test metadata, a temporary fake home and temporary workspace.
+
+### Distinct writer paths and refused mixed fixture
+
+The ordinary JSON application paths
+([agent records](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/session_application.rs#L2274) and [Peon records](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/session_application.rs#L2169),
+including the ordinary final scan) select the current workspace observation
+store while holding the workspace guard. The independent captured ending
+writer belongs to the source-only SQL history composition. The
+[ending-persistence selector](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/runtime/terminal_runtime/ending_persistence.rs)
+explicitly retains JSON for production; the
+[final-scan code](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/runtime/terminal_runtime/final_scan.rs)
+contains the separately gated SQL composition. Therefore the raw independent
+open witness is not sufficient evidence of a production legacy writer race.
+
+A temporary variant of the existing SQL ending-evidence fixture first attempted
+a real ordinary same-root reopen with a captured writer paused after admission.
+The setup performed a real ordinary open and then initialized its private SQL
+fixture. The second ordinary open returned
+`Internal("failed to open workflow observation store")`; the witness exited
+101 before a new owner or a current observation write. Temporary diff SHA-256
+`a3198b9edf2b1c6a926629a948900c340ad2e4464b591a914b2f7f61e3d22340`.
+
+The source's [legacy preflight](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/workflow_observations/operation/preflight.rs#L106)
+explicitly refuses roots containing `format.json` or `session-store`, consistent
+with the mixed fixture's initialized private SQL store. The captured output
+has only the outer error, not a traced underlying preflight reason. No marker
+was removed or ownership guard weakened to force the interleaving. This arm
+cannot establish same-root ordinary adoption reachability for a SQL-origin
+capture. Its temporary edits were restored before the next witness.
+
+### Real ordinary JSON adoption control
+
+A separate temporary test exercised the actual `SessionApplication::open_workspace`
+and `record_agent_workflow_observation` operations using the ordinary JSON
+workspace. The existing test helper wrote one synthetic session record. The
+fixture took these steps:
+
+1. Open the actual application workspace in the fake home; capture its
+   metadata root path and store instance. Record one agent observation via the
+   application boundary.
+2. Temporarily invoke the existing test-only `after_harness_snapshot` callback
+   a second time immediately after `drop(preparing_workspace)` in
+   `open_workspace_inner`, before final adoption. The first invocation does
+   nothing; the second calls the real application observation writer. This
+   placement deliberately exercises an accepted observation after the preflight
+   snapshot while the workspace guard is released, without changing the
+   production path or adding a raw independent writer.
+3. Reopen the same canonical workspace using the real application method and
+   record another agent observation through that method after final adoption.
+   Assert metadata root path unchanged, instance changed, retained sequence
+   list exactly `[1, 2, 3]`, and exact retained IDs in that order.
+
+The temporary binary diff SHA-256 was
+`f98409319cee24a68ca672bac98675135a0b0b6d9528e2c076103c44cf2be794`.
+The exact command was:
+
+```sh
+rtk proxy cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd session_application::tests::completion_watermark_json_adoption_witness \
+  -- --exact --nocapture
+```
+
+Exit 0, one test passed:
+
+```text
+qualification: real JSON same-root reopen; before=1 after-preflight=2 after-adoption=3 retained=[1, 2, 3] new-instance=true
+```
+
+The test verifies that final adoption's fresh open includes that accepted
+preflight-gap record, and the application's next record advances the sequence.
+It is a positive selected interleaving, not proof of every application writer,
+physical replacement, counter recovery, or an atomic completion fence. An
+old-instance receipt must still become unavailable across the reopen. The
+added test-only hook and test were restored; no source/test behavior changed.
+
+### Adjacent controls
+
+The same compiled test binary ran these unchanged exact tests individually;
+each passed one test with zero failures:
+
+- `session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_original_owner_replacements_cannot_capture_or_publish`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_admitted_old_owner_returns_detached_without_scheduling_replacement`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_composition_cannot_adopt_store_replaced_since_original_capture`
+
+The existing detached-capture test admits an old writer, changes runtime
+control identity during its held file operation, then lets the operation settle;
+it demonstrates detached accepted evidence without scheduling replacement
+analysis, not same-root production adoption or sequence reuse. Keep that
+behavior distinct from the ordinary JSON application path.
+
+### Qualification disposition
+
+No application-level duplicate sequence was reproduced. Ordinary JSON
+same-root reopen in the selected preflight-gap interleaving passed, and the
+mixed SQL arm is refused. Restrict any next proposed pilot to a qualified
+ordinary JSON owner lifetime; do not expand to source-only SQL or permit an
+old-instance receipt to survive reopen. The remaining physical-root/counter
+continuity proof, exact first-success completion ordering and coherent bounded
+source/access projection are still prerequisites. If a new authority or
+storage/lock-order design is needed, obtain scoped review before dependent
+implementation. No live feedback state is enabled by this evidence.
+
 ## Decision and remaining gate
 
 Keep follow-up unavailable and do not add a completion receipt, count/window
