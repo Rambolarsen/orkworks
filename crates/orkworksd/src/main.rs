@@ -36,6 +36,7 @@ mod migration;
 mod opencode_session_store;
 mod peon;
 mod plan_handoff;
+mod privacy_authority;
 mod probe_process;
 #[cfg(windows)]
 mod process_job;

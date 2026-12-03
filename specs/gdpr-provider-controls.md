@@ -165,6 +165,18 @@ Do not promise that a deliberately replaced entire local profile or another
 OS user's independently held copies can be erased or detected. The retention
 and external restore procedure remains scoped to #2173.
 
+The first source-only store slice uses a private bounded authority document and
+an independent, content-free publication marker under the same exclusive owner.
+Missing both is unconfigured; a pending or inconsistent pair denies admission.
+The marker is durably replaced with a clear state only after the next document
+has been published; recovery may explicitly publish an empty document bound to
+the observed interrupted or bounded corrupt state, never replay an older grant.
+Unreadable/oversized state requires explicit repair before dispatch can be
+qualified. A failed local revoke fences that instance until the matching retry
+or explicit deny-all recovery; unrelated mutations cannot clear that fence.
+This slice is not connected to provider transport or desktop API yet. Native
+Windows qualification and the dependent admission/UI tests remain gates.
+
 ## Dispatch admission
 
 Reuse the existing sidecar provider and context boundaries; a UI toggle

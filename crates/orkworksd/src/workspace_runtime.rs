@@ -61,6 +61,52 @@ impl WorkspaceIdentity {
         &self._directory
     }
 
+    /// Stable privacy binding: path, platform object identity and directory
+    /// creation time. If birth time is unavailable, do not reuse a grant.
+    pub(crate) fn privacy_fingerprint(&self) -> io::Result<String> {
+        self.revalidate()?;
+        let created = self
+            ._directory
+            .metadata()?
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let mut hash = Sha256::new();
+        hash.update(b"orkworks-privacy-workspace-v1\0");
+        let path = self.canonical_path.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Workspace identity is not UTF-8",
+            )
+        })?;
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        match self.directory_identity {
+            #[cfg(unix)]
+            DirectoryIdentity::Unix { device, inode } => {
+                hash.update(b"unix");
+                hash.update(device.to_le_bytes());
+                hash.update(inode.to_le_bytes());
+            }
+            #[cfg(any(windows, test))]
+            DirectoryIdentity::Windows { volume, file_index } => {
+                hash.update(b"windows");
+                hash.update(volume.to_le_bytes());
+                hash.update(file_index.to_le_bytes());
+            }
+            #[cfg(not(any(unix, windows)))]
+            DirectoryIdentity::Unsupported => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Workspace identity unavailable",
+                ));
+            }
+        }
+        hash.update(created.as_secs().to_le_bytes());
+        hash.update(created.subsec_nanos().to_le_bytes());
+        Ok(hex::encode(hash.finalize()))
+    }
+
     pub(crate) fn revalidate(&self) -> io::Result<()> {
         let retained_metadata = self._directory.metadata()?;
         if !retained_metadata.is_dir()

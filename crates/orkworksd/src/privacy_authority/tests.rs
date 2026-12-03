@@ -1,0 +1,343 @@
+use super::*;
+
+fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path().to_path_buf());
+    let a = binding("a", Purpose::Peon);
+    let b = binding("b", Purpose::TaskmasterManual);
+    (temp, store, a, b)
+}
+
+fn binding(workspace: &str, purpose: Purpose) -> Binding {
+    Binding {
+        workspace: WorkspaceScope {
+            canonical_path: std::env::temp_dir()
+                .join(workspace)
+                .to_str()
+                .unwrap()
+                .into(),
+            directory_fingerprint: "a".repeat(64),
+        },
+        purpose,
+        provider: "ollama".into(),
+        transport_fingerprint: "b".repeat(64),
+        model: "synthetic-model".into(),
+        endpoint: Some("http://127.0.0.1:12345".into()),
+        execution: Execution::Unknown,
+        context: if purpose == Purpose::Peon {
+            Context::PeonTerminal
+        } else {
+            Context::Workflow
+        },
+        exclusions: if purpose == Purpose::Peon {
+            vec![]
+        } else {
+            vec!["private.md".into()]
+        },
+        disclosure_version: 1,
+    }
+}
+
+#[test]
+fn missing_store_denies_and_scoped_grants_require_exact_binding() {
+    let (_temp, store, a, b) = fixture();
+    assert_eq!(store.inspect().unwrap().revision, None);
+    assert_eq!(store.capture(&a), Ok(None));
+    let first = store.approve(None, a.clone()).unwrap();
+    let grant = store.capture(&a).unwrap().unwrap();
+    let mut changed = a.clone();
+    changed.model = "changed".into();
+    assert_eq!(store.capture(&changed), Ok(None));
+    assert_eq!(
+        store.with_admission(&changed, grant, || panic!("changed route")),
+        Ok(None::<()>)
+    );
+    assert_eq!(store.capture(&b), Ok(None));
+    assert_eq!(store.with_admission(&a, grant, || 7), Ok(Some(7)));
+    assert_eq!(store.approve(None, b.clone()), Err(Error::Conflict));
+    let second = store.approve(first.revision, b.clone()).unwrap();
+    let revised = store
+        .revoke(second.revision, &a.workspace, a.purpose)
+        .unwrap();
+    assert_eq!(
+        store.with_admission(&a, grant, || panic!("revoked grant")),
+        Ok(None::<()>)
+    );
+    assert!(store.capture(&b).unwrap().is_some());
+    let empty = store.revoke_all(revised.revision).unwrap();
+    assert_ne!(empty.revision, revised.revision);
+    assert!(empty.grants.is_empty());
+    assert_eq!(store.capture(&b), Ok(None));
+}
+
+#[test]
+fn revoke_and_regrant_same_binding_never_revives_a_prepared_attempt() {
+    let (_temp, store, a, _) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let old = store.capture(&a).unwrap().unwrap();
+    let empty = store.revoke_all(first.revision).unwrap();
+    store.approve(empty.revision, a.clone()).unwrap();
+    let current = store.capture(&a).unwrap().unwrap();
+    assert_ne!(old, current);
+    assert_eq!(
+        store.with_admission(&a, old, || panic!("stale attempt")),
+        Ok(None::<()>)
+    );
+    assert_eq!(store.with_admission(&a, current, || 7), Ok(Some(7)));
+}
+
+#[test]
+fn independent_instances_observe_current_revision_and_ignore_backups() {
+    let (temp, store, a, _) = fixture();
+    let other = Store::new(temp.path().to_path_buf());
+    let initial = store.approve(None, a.clone()).unwrap();
+    let retained = std::fs::read(store.document_path()).unwrap();
+    assert!(other.capture(&a).unwrap().is_some());
+    let revoked = store.revoke_all(initial.revision).unwrap();
+    std::fs::write(
+        store.document_path().with_extension("json.backup"),
+        retained,
+    )
+    .unwrap();
+    assert_eq!(other.inspect().unwrap().revision, revoked.revision);
+    assert_eq!(other.capture(&a), Ok(None));
+    assert_eq!(other.approve(initial.revision, a), Err(Error::Conflict));
+}
+
+#[test]
+fn corrupt_duplicate_and_oversized_documents_fail_closed() {
+    let (_temp, store, a, _) = fixture();
+    store.approve(None, a.clone()).unwrap();
+    let original = std::fs::read(store.document_path()).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let grant = doc["grants"][0].clone();
+    doc["grants"].as_array_mut().unwrap().push(grant);
+    for bytes in [
+        b"{".to_vec(),
+        serde_json::to_vec(&doc).unwrap(),
+        vec![b' '; MAX_BYTES + 1],
+    ] {
+        std::fs::write(store.document_path(), bytes).unwrap();
+        assert!(store.inspect().is_err());
+        assert!(store.capture(&a).is_err());
+    }
+}
+
+#[test]
+fn interrupted_publication_blocks_all_instances_until_explicit_reset() {
+    let (temp, store, a, _) = fixture();
+    let initial = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let pending = uuid::Uuid::new_v4();
+    store.simulate_pending(pending).unwrap();
+    assert_eq!(other.inspect(), Err(Error::RecoveryRequired(pending)));
+    assert_eq!(other.capture(&a), Err(Error::RecoveryRequired(pending)));
+    assert_eq!(
+        other.approve(initial.revision, a.clone()),
+        Err(Error::RecoveryRequired(pending))
+    );
+    assert_eq!(
+        other.recover_empty(uuid::Uuid::new_v4()),
+        Err(Error::Conflict)
+    );
+    let reset = other.recover_empty(pending).unwrap();
+    assert!(reset.grants.is_empty());
+    assert_ne!(reset.revision, initial.revision);
+    assert_eq!(store.capture(&a), Ok(None));
+}
+
+#[test]
+fn admission_serializes_with_revocation_and_failed_revocation_fences_its_owner() {
+    let (temp, store, a, _) = fixture();
+    let initial = store.approve(None, a.clone()).unwrap();
+    let grant = store.capture(&a).unwrap().unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(
+        store.with_admission(&a, grant, || {
+            // A separate owner cannot commit while the start callback is held.
+            assert_eq!(other.revoke_all(initial.revision), Err(Error::Unavailable));
+            1
+        }),
+        Ok(Some(1))
+    );
+    assert_eq!(other.capture(&a), Err(Error::Unavailable));
+    other.revoke_all(initial.revision).unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+}
+
+#[test]
+fn captured_workspace_identity_rejects_replacement_and_foreign_origin() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    let metadata = temp.path().join("metadata");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&metadata).unwrap();
+    let identity = WorkspaceIdentity::resolve(&workspace).unwrap();
+    crate::workspace_runtime::write_origin_file_if_absent(&metadata, identity.canonical_path());
+    let before = WorkspaceScope::capture(&identity, &metadata).unwrap();
+    let reopened = WorkspaceIdentity::resolve(&workspace).unwrap();
+    assert_eq!(
+        before,
+        WorkspaceScope::capture(&reopened, &metadata).unwrap()
+    );
+    assert!(WorkspaceScope::capture(&identity, temp.path()).is_err());
+    std::fs::rename(&workspace, temp.path().join("old")).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    assert!(WorkspaceScope::capture(&identity, &metadata).is_err());
+    let replacement = WorkspaceIdentity::resolve(&workspace).unwrap();
+    assert_ne!(
+        before,
+        WorkspaceScope::capture(&replacement, &metadata).unwrap()
+    );
+}
+
+#[test]
+fn invalid_route_and_secret_bearing_endpoint_are_rejected() {
+    let (_temp, store, mut a, _) = fixture();
+    a.endpoint = Some("https://user:password@example.invalid/".into());
+    assert_eq!(store.approve(None, a.clone()), Err(Error::Invalid));
+    a.endpoint = Some("https://example.invalid/?key=synthetic".into());
+    assert_eq!(store.approve(None, a), Err(Error::Invalid));
+    assert!(store.inspect().unwrap().grants.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn private_files_reject_links_and_failed_publication_recovers_as_denial() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let (temp, store, a, _) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    assert_eq!(
+        std::fs::metadata(store.document_path()).unwrap().mode() & 0o077,
+        0
+    );
+    let failure = store
+        .document_path()
+        .with_file_name("authority.json.write-blocked");
+    std::fs::create_dir(&failure).unwrap();
+    assert_eq!(store.revoke_all(first.revision), Err(Error::Unavailable));
+    let other = Store::new(temp.path().to_path_buf());
+    let Err(Error::RecoveryRequired(pending)) = other.inspect() else {
+        panic!("interruption marker missing")
+    };
+    assert!(other.capture(&a).is_err());
+    std::fs::remove_dir(failure).unwrap();
+    other.recover_empty(pending).unwrap();
+    assert_eq!(other.capture(&a), Ok(None));
+    let saved = temp.path().join("saved.json");
+    std::fs::rename(store.document_path(), &saved).unwrap();
+    symlink(&saved, store.document_path()).unwrap();
+    assert!(other.inspect().is_err());
+}
+
+#[test]
+fn failed_scoped_revocation_cannot_be_cleared_by_an_unrelated_edit() {
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let both = store.approve(first.revision, b.clone()).unwrap();
+    let grant = store.capture(&a).unwrap().unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(
+        store.with_admission(&a, grant, || {
+            assert_eq!(
+                other.revoke(both.revision, &a.workspace, a.purpose),
+                Err(Error::Unavailable)
+            );
+            assert!(other.locally_denied());
+            1
+        }),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        other.approve(both.revision, b.clone()),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        other.revoke(both.revision, &b.workspace, b.purpose),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(other.capture(&a), Err(Error::Unavailable));
+    other
+        .revoke(both.revision, &a.workspace, a.purpose)
+        .unwrap();
+    assert_eq!(other.capture(&a), Ok(None));
+    assert!(other.capture(&b).unwrap().is_some());
+}
+
+#[test]
+fn malformed_state_has_revision_checked_deny_all_recovery() {
+    let (_temp, store, a, _) = fixture();
+    store.approve(None, a.clone()).unwrap();
+    std::fs::write(store.document_path(), b"{bad").unwrap();
+    let token = store.inspect_corruption().unwrap();
+    std::fs::write(store.document_path(), b"{different").unwrap();
+    assert_eq!(store.recover_corrupt(token), Err(Error::Conflict));
+    let token = store.inspect_corruption().unwrap();
+    let empty = store.recover_corrupt(token).unwrap();
+    assert!(empty.grants.is_empty());
+    assert_eq!(store.capture(&a), Ok(None));
+    store.approve(empty.revision, a.clone()).unwrap();
+    assert_eq!(store.recover_corrupt(token), Err(Error::Conflict));
+    std::fs::write(store.root.join(PENDING), b"malformed marker").unwrap();
+    assert!(store.capture(&a).is_err());
+    let token = store.inspect_corruption().unwrap();
+    assert!(store.recover_corrupt(token).unwrap().grants.is_empty());
+}
+
+#[test]
+#[ignore = "child only: launched with a disposable authority root by cross_process_lock_and_recovery"]
+fn cross_process_probe() {
+    let root = std::env::var_os("ORKWORKS_PRIVACY_TEST_ROOT").expect("fixture root");
+    let expected = std::env::var("ORKWORKS_PRIVACY_TEST_EXPECT").expect("fixture expectation");
+    let store = Store::new(root.into());
+    let binding = binding("a", Purpose::Peon);
+    match expected.as_str() {
+        "grant" => assert!(store.capture(&binding).unwrap().is_some()),
+        "busy" => assert_eq!(store.capture(&binding), Err(Error::Unavailable)),
+        "pending" => assert!(matches!(
+            store.capture(&binding),
+            Err(Error::RecoveryRequired(_))
+        )),
+        "empty" => assert_eq!(store.capture(&binding), Ok(None)),
+        _ => panic!("unknown fixture expectation"),
+    }
+}
+
+#[test]
+fn cross_process_lock_and_recovery() {
+    let (temp, store, a, _) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let grant = store.capture(&a).unwrap().unwrap();
+    let child = |expected: &str| {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "privacy_authority::tests::cross_process_probe",
+                "--ignored",
+            ])
+            .env("ORKWORKS_PRIVACY_TEST_ROOT", temp.path())
+            .env("ORKWORKS_PRIVACY_TEST_EXPECT", expected)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "child fixture failed: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    };
+    child("grant");
+    assert_eq!(
+        store.with_admission(&a, grant, || {
+            child("busy");
+            1
+        }),
+        Ok(Some(1))
+    );
+    let pending = Uuid::new_v4();
+    store.simulate_pending(pending).unwrap();
+    child("pending");
+    let empty = store.recover_empty(pending).unwrap();
+    assert_ne!(first.revision, empty.revision);
+    child("empty");
+}

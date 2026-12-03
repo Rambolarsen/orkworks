@@ -1,0 +1,608 @@
+//! Source-only provider authorization store (GDPR provider controls, #2174).
+//! No production route creates grants or relies on them until admission wiring
+//! has been independently qualified. The document is not provider preferences.
+#![allow(dead_code)]
+
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use crate::{harness::definition::parse_strict_json, workspace_runtime::WorkspaceIdentity};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
+};
+use uuid::Uuid;
+
+const MAX_BYTES: usize = 1024 * 1024;
+const MAX_GRANTS: usize = 256;
+const DOCUMENT: &str = "authority.json";
+const PENDING: &str = ".publication-pending";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Revision([u8; 16]);
+
+impl Revision {
+    fn new() -> Self {
+        Self(*Uuid::new_v4().as_bytes())
+    }
+
+    fn valid(self) -> bool {
+        let id = Uuid::from_bytes(self.0);
+        id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Purpose {
+    Peon,
+    TaskmasterManual,
+    TaskmasterBackground,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Execution {
+    Local,
+    External,
+    Unknown,
+}
+
+/// The initial policy deliberately requires an exact scope match. It does
+/// not silently grant a possibly narrower scope which it cannot compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Context {
+    PeonTerminal,
+    SessionObservations,
+    Workflow,
+    SourceCode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WorkspaceScope {
+    canonical_path: String,
+    directory_fingerprint: String,
+}
+
+impl WorkspaceScope {
+    pub(crate) fn capture(
+        identity: &WorkspaceIdentity,
+        metadata_root: &Path,
+    ) -> Result<Self, Error> {
+        identity.revalidate().map_err(|_| Error::Unavailable)?;
+        let origin =
+            crate::workspace_runtime::read_origin_file(metadata_root).ok_or(Error::Unavailable)?;
+        if origin.canonical_path != identity.canonical_path() {
+            return Err(Error::Unavailable);
+        }
+        let scope = Self {
+            canonical_path: identity
+                .canonical_path()
+                .to_str()
+                .ok_or(Error::Unavailable)?
+                .into(),
+            directory_fingerprint: identity
+                .privacy_fingerprint()
+                .map_err(|_| Error::Unavailable)?,
+        };
+        if !scope.valid() {
+            return Err(Error::Invalid);
+        }
+        identity.revalidate().map_err(|_| Error::Unavailable)?;
+        Ok(scope)
+    }
+
+    fn valid(&self) -> bool {
+        safe_text(&self.canonical_path, 4096)
+            && Path::new(&self.canonical_path).is_absolute()
+            && digest(&self.directory_fingerprint)
+    }
+}
+
+/// A sidecar-derived disclosure binding, not an IPC deserialization contract.
+/// Transport fingerprints are opaque digests, not paths or credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Binding {
+    pub(crate) workspace: WorkspaceScope,
+    pub(crate) purpose: Purpose,
+    pub(crate) provider: String,
+    pub(crate) transport_fingerprint: String,
+    pub(crate) model: String,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) execution: Execution,
+    pub(crate) context: Context,
+    pub(crate) exclusions: Vec<String>,
+    pub(crate) disclosure_version: u32,
+}
+
+impl Binding {
+    fn valid(&self) -> bool {
+        self.workspace.valid()
+            && safe_text(&self.provider, 256)
+            && digest(&self.transport_fingerprint)
+            && safe_text(&self.model, 512)
+            && self.endpoint.as_ref().is_none_or(|endpoint| {
+                safe_text(endpoint, 2048)
+                    && crate::providers::normalize_ollama_base_url(endpoint)
+                        .is_ok_and(|canonical| canonical == *endpoint)
+            })
+            && (self.provider != "ollama" || self.endpoint.is_some())
+            && self.disclosure_version != 0
+            && self.exclusions.len() <= 64
+            && self.exclusions.iter().all(|path| safe_text(path, 512))
+            && match self.purpose {
+                Purpose::Peon => {
+                    self.context == Context::PeonTerminal && self.exclusions.is_empty()
+                }
+                _ => self.context != Context::PeonTerminal,
+            }
+    }
+
+    fn key(&self) -> (&WorkspaceScope, Purpose) {
+        (&self.workspace, self.purpose)
+    }
+}
+
+fn safe_text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Grant {
+    pub(crate) revision: Revision,
+    pub(crate) binding: Binding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) revision: Option<Revision>,
+    pub(crate) grants: Vec<Grant>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Document {
+    version: u8,
+    revision: Revision,
+    grants: Vec<Grant>,
+}
+
+impl Document {
+    fn valid(&self) -> bool {
+        let mut keys = HashSet::new();
+        let mut revisions = HashSet::new();
+        self.version == 1
+            && self.revision.valid()
+            && self.grants.len() <= MAX_GRANTS
+            && self.grants.iter().all(|grant| {
+                grant.revision.valid()
+                    && grant.binding.valid()
+                    && keys.insert(grant.binding.key())
+                    && revisions.insert(grant.revision.0)
+            })
+    }
+
+    fn snapshot(self) -> Snapshot {
+        Snapshot {
+            revision: Some(self.revision),
+            grants: self.grants,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    Invalid,
+    Unavailable,
+    Conflict,
+    Limit,
+    RecoveryRequired(Uuid),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Mutation {
+    Approve,
+    Revoke(WorkspaceScope, Purpose),
+    RevokeAll,
+}
+
+struct DenialIntent<'a>(&'a AtomicUsize);
+impl<'a> DenialIntent<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+impl Drop for DenialIntent<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecoveryToken([u8; 32]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marker {
+    Missing,
+    Clear,
+    Pending(Uuid),
+}
+
+pub(crate) struct Store {
+    root: PathBuf,
+    // Local mutation serialization plus a separate immediate denial intent.
+    // An unrelated successful mutation must never clear a failed revoke.
+    failure: Mutex<Option<Mutation>>,
+    failed_publication: AtomicBool,
+    denial_intents: AtomicUsize,
+}
+
+impl Store {
+    pub(crate) fn new(user_data_root: PathBuf) -> Self {
+        Self {
+            root: user_data_root.join("privacy"),
+            failure: Mutex::new(None),
+            failed_publication: AtomicBool::new(false),
+            denial_intents: AtomicUsize::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    fn document_path(&self) -> PathBuf {
+        self.root.join(DOCUMENT)
+    }
+
+    fn owner(&self) -> Result<storage::Owner, Error> {
+        storage::Owner::acquire(&self.root).map_err(|_| Error::Unavailable)
+    }
+
+    pub(crate) fn inspect(&self) -> Result<Snapshot, Error> {
+        let owner = self.owner()?;
+        Self::read(&owner)
+    }
+
+    fn marker(bytes: Option<&[u8]>) -> Result<Marker, Error> {
+        match bytes {
+            None => Ok(Marker::Missing),
+            Some(b"clear") => Ok(Marker::Clear),
+            Some(bytes) => {
+                let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+                let id = Uuid::parse_str(text).map_err(|_| Error::Invalid)?;
+                if id.to_string() != text || id.get_version_num() != 4 {
+                    return Err(Error::Invalid);
+                }
+                Ok(Marker::Pending(id))
+            }
+        }
+    }
+
+    fn read_marker(owner: &storage::Owner) -> Result<Marker, Error> {
+        Self::marker(
+            owner
+                .read(PENDING, 36)
+                .map_err(|_| Error::Unavailable)?
+                .as_deref(),
+        )
+    }
+
+    fn decode(marker: Marker, bytes: Option<&[u8]>) -> Result<Snapshot, Error> {
+        match (marker, bytes) {
+            (Marker::Pending(id), _) => Err(Error::RecoveryRequired(id)),
+            (Marker::Missing, None) => Ok(Snapshot {
+                revision: None,
+                grants: Vec::new(),
+            }),
+            (Marker::Clear, Some(bytes)) => {
+                let doc: Document =
+                    parse_strict_json(bytes, MAX_BYTES).map_err(|_| Error::Invalid)?;
+                if !doc.valid() {
+                    return Err(Error::Invalid);
+                }
+                Ok(doc.snapshot())
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    fn read(owner: &storage::Owner) -> Result<Snapshot, Error> {
+        let marker = Self::read_marker(owner)?;
+        if let Marker::Pending(id) = marker {
+            return Err(Error::RecoveryRequired(id));
+        }
+        Self::decode(
+            marker,
+            owner
+                .read(DOCUMENT, MAX_BYTES)
+                .map_err(|_| Error::Unavailable)?
+                .as_deref(),
+        )
+    }
+
+    fn locally_denied(&self) -> bool {
+        self.failed_publication.load(Ordering::Acquire)
+            || self.denial_intents.load(Ordering::Acquire) != 0
+    }
+
+    /// Take a grant revision during actual preparation, never merely from
+    /// a saved preference. The caller also captures its own live fences.
+    pub(crate) fn capture(&self, binding: &Binding) -> Result<Option<Revision>, Error> {
+        self.with_current(binding, |grant| Some(grant.revision))
+    }
+
+    /// Caller must hold its existing live workspace/route admission checks.
+    /// A captured revision cannot authorize a later revoke/regrant of the
+    /// same tuple. The callback is a short start decision, not a model wait.
+    pub(crate) fn with_admission<T>(
+        &self,
+        binding: &Binding,
+        expected: Revision,
+        start: impl FnOnce() -> T,
+    ) -> Result<Option<T>, Error> {
+        self.with_current(binding, |grant| (grant.revision == expected).then(start))
+    }
+
+    fn with_current<T>(
+        &self,
+        binding: &Binding,
+        use_grant: impl FnOnce(&Grant) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        if !binding.valid() || self.locally_denied() {
+            return Err(Error::Unavailable);
+        }
+        let owner = self.owner()?;
+        let snapshot = Self::read(&owner)?;
+        if self.locally_denied() {
+            return Err(Error::Unavailable);
+        }
+        Ok(snapshot
+            .grants
+            .iter()
+            .find(|grant| grant.binding == *binding)
+            .and_then(use_grant))
+    }
+
+    pub(crate) fn approve(
+        &self,
+        expected: Option<Revision>,
+        binding: Binding,
+    ) -> Result<Snapshot, Error> {
+        if !binding.valid() {
+            return Err(Error::Invalid);
+        }
+        self.mutate(expected, Mutation::Approve, |grants| {
+            grants.retain(|grant| grant.binding.key() != binding.key());
+            if grants.len() >= MAX_GRANTS {
+                return Err(Error::Limit);
+            }
+            grants.push(Grant {
+                revision: Revision::new(),
+                binding,
+            });
+            Ok(())
+        })
+    }
+
+    pub(crate) fn revoke(
+        &self,
+        expected: Option<Revision>,
+        workspace: &WorkspaceScope,
+        purpose: Purpose,
+    ) -> Result<Snapshot, Error> {
+        self.mutate(
+            expected,
+            Mutation::Revoke(workspace.clone(), purpose),
+            |grants| {
+                grants.retain(|grant| grant.binding.key() != (workspace, purpose));
+                Ok(())
+            },
+        )
+    }
+
+    pub(crate) fn revoke_all(&self, expected: Option<Revision>) -> Result<Snapshot, Error> {
+        self.mutate(expected, Mutation::RevokeAll, |grants| {
+            grants.clear();
+            Ok(())
+        })
+    }
+
+    fn mutate(
+        &self,
+        expected: Option<Revision>,
+        kind: Mutation,
+        edit: impl FnOnce(&mut Vec<Grant>) -> Result<(), Error>,
+    ) -> Result<Snapshot, Error> {
+        let revoke = kind != Mutation::Approve;
+        let _intent = revoke.then(|| DenialIntent::new(&self.denial_intents));
+        let mut failure = self.failure.lock().map_err(|_| Error::Unavailable)?;
+        if failure
+            .as_ref()
+            .is_some_and(|failed| kind != Mutation::RevokeAll && (!revoke || failed != &kind))
+        {
+            return Err(Error::Unavailable);
+        }
+
+        let result = (|| {
+            let owner = self.owner()?;
+            let mut current = Self::read(&owner)?;
+            if current.revision != expected {
+                return Err(Error::Conflict);
+            }
+            edit(&mut current.grants)?;
+            let next = Document {
+                version: 1,
+                revision: Revision::new(),
+                grants: current.grants,
+            };
+            let bytes = encode(&next)?;
+            let pending = Uuid::new_v4();
+            self.failed_publication.store(true, Ordering::Release);
+            owner
+                .write(PENDING, pending.to_string().as_bytes())
+                .map_err(|_| Error::Unavailable)?;
+            self.finish(&owner, &bytes, pending)?;
+            Ok(next.snapshot())
+        })();
+
+        match &result {
+            Ok(_) => {
+                *failure = None;
+                self.failed_publication.store(false, Ordering::Release);
+            }
+            Err(Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_))
+                if revoke || self.failed_publication.load(Ordering::Acquire) =>
+            {
+                if failure.is_none() {
+                    *failure = Some(kind);
+                }
+                self.failed_publication.store(true, Ordering::Release);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn finish(&self, owner: &storage::Owner, bytes: &[u8], pending: Uuid) -> Result<(), Error> {
+        owner
+            .write(DOCUMENT, bytes)
+            .map_err(|_| Error::Unavailable)?;
+        // Clear is also a durable replacement, not a platform-dependent unlink.
+        if owner.write(PENDING, b"clear").is_err() {
+            // Best effort leave recovery required if the final write failed at
+            // its publication boundary. Do not acknowledge the mutation.
+            let _ = owner.write(PENDING, pending.to_string().as_bytes());
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Explicit deny-all recovery for a precisely observed interrupted write.
+    pub(crate) fn recover_empty(&self, expected: Uuid) -> Result<Snapshot, Error> {
+        self.reset(|owner| {
+            if Self::read_marker(owner)? != Marker::Pending(expected) {
+                return Err(Error::Conflict);
+            }
+            Ok(expected)
+        })
+    }
+
+    /// Read only bounded corrupt records. No recovery token for an inaccessible
+    /// or oversized file, a live valid document, or a valid pending marker.
+    pub(crate) fn inspect_corruption(&self) -> Result<RecoveryToken, Error> {
+        Self::corruption_token(&self.owner()?)
+    }
+
+    fn corruption_token(owner: &storage::Owner) -> Result<RecoveryToken, Error> {
+        use sha2::{Digest, Sha256};
+        let marker = owner
+            .read(PENDING, MAX_BYTES)
+            .map_err(|_| Error::Unavailable)?;
+        let document = owner
+            .read(DOCUMENT, MAX_BYTES)
+            .map_err(|_| Error::Unavailable)?;
+        if !matches!(
+            Self::marker(marker.as_deref()).and_then(|m| Self::decode(m, document.as_deref())),
+            Err(Error::Invalid)
+        ) {
+            return Err(Error::Conflict);
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"orkworks-privacy-recovery-v1");
+        for value in [marker, document] {
+            match value {
+                None => hash.update([0]),
+                Some(bytes) => {
+                    hash.update([1]);
+                    hash.update((bytes.len() as u64).to_le_bytes());
+                    hash.update(bytes);
+                }
+            }
+        }
+        Ok(RecoveryToken(hash.finalize().into()))
+    }
+
+    /// An explicit reset can discard only the bounded corrupt state the user
+    /// actually reviewed; a stale recovery token must not erase newer grants.
+    pub(crate) fn recover_corrupt(&self, expected: RecoveryToken) -> Result<Snapshot, Error> {
+        self.reset(|owner| {
+            if Self::corruption_token(owner)? != expected {
+                return Err(Error::Conflict);
+            }
+            let pending = Uuid::new_v4();
+            owner
+                .write(PENDING, pending.to_string().as_bytes())
+                .map_err(|_| Error::Unavailable)?;
+            Ok(pending)
+        })
+    }
+
+    fn reset(
+        &self,
+        verify: impl FnOnce(&storage::Owner) -> Result<Uuid, Error>,
+    ) -> Result<Snapshot, Error> {
+        let _intent = DenialIntent::new(&self.denial_intents);
+        let mut failure = self.failure.lock().map_err(|_| Error::Unavailable)?;
+        let result = (|| {
+            let owner = self.owner()?;
+            let pending = verify(&owner)?;
+            self.failed_publication.store(true, Ordering::Release);
+            let next = Document {
+                version: 1,
+                revision: Revision::new(),
+                grants: Vec::new(),
+            };
+            self.finish(&owner, &encode(&next)?, pending)?;
+            Ok(next.snapshot())
+        })();
+        match &result {
+            Ok(_) => {
+                *failure = None;
+                self.failed_publication.store(false, Ordering::Release);
+            }
+            Err(Error::Unavailable | Error::Invalid | Error::RecoveryRequired(_)) => {
+                if failure.is_none() {
+                    *failure = Some(Mutation::RevokeAll);
+                }
+                self.failed_publication.store(true, Ordering::Release);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    #[cfg(test)]
+    fn simulate_pending(&self, pending: Uuid) -> Result<(), Error> {
+        self.owner()?
+            .write(PENDING, pending.to_string().as_bytes())
+            .map_err(|_| Error::Unavailable)
+    }
+}
+
+fn encode(document: &Document) -> Result<Vec<u8>, Error> {
+    if !document.valid() {
+        return Err(Error::Invalid);
+    }
+    let bytes = serde_json::to_vec(document).map_err(|_| Error::Invalid)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::Limit);
+    }
+    Ok(bytes)
+}
