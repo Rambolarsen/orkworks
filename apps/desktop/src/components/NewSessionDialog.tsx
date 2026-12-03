@@ -712,14 +712,18 @@ export default function NewSessionDialog({
               <p>{restoredModelUnavailable
                 ? <>The recovered model “{draft.model}” is unavailable.{reasoningEffort && <>{" "}Saved reasoning effort: {reasoningEffort}.</>}</>
                 : <>The recovered reasoning effort “{reasoningEffort}” is unavailable for “{draft.model}”.</>}
-                {" "}Choose an available model and effort, or use the tool defaults.</p>
+                {" "}{restoredModelUnavailable
+                  ? "Choose an available model and effort, or use the tool defaults."
+                  : "Choose another model or effort, or use the default effort."}</p>
               <button type="button" className="ui-button ui-button--secondary" disabled={confirmBusy} onClick={() => {
                 selectionEdited.current = true;
-                setDraft(current => ({ ...current, model: "" }));
-                setCustomModelRequested(false);
+                if (restoredModelUnavailable) {
+                  setDraft(current => ({ ...current, model: "" }));
+                  setCustomModelRequested(false);
+                }
                 setReasoningEffort("");
                 promptRef.current?.focus();
-              }}>Use tool defaults</button>
+              }}>{restoredModelUnavailable ? "Use tool defaults" : "Use default effort"}</button>
             </section>
           )}
           {(branchLookup === "failed" || retryingBranches) && (
