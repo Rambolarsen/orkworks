@@ -524,7 +524,16 @@ export default function NewSessionDialog({
         }
         event.preventDefault();
         const text = event.clipboardData.getData("text/plain");
-        if (text) { const prompt = promptRef.current; if (prompt && event.target === prompt) { const start = prompt.selectionStart; const end = prompt.selectionEnd; setInitialPrompt((current) => current.slice(0,start) + text + current.slice(end)); } else setInitialPrompt((current) => current + text); }
+        if (text) {
+          const prompt = promptRef.current;
+          if (prompt && event.target === prompt) {
+            prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
+            // Notify the controlled input so subsequent edits use the new value.
+            prompt.dispatchEvent(new Event("input", { bubbles: true }));
+          } else {
+            setInitialPrompt((current) => current + text);
+          }
+        }
         void addImages(files);
       }}>
       <div className="new-session-composer-card">
