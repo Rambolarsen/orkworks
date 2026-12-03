@@ -65,7 +65,20 @@ export function showTerminal(handle: TerminalHandle): void {
   if (!handle.terminal.element) {
     handle.terminal.open(handle.terminalHost);
   }
-  handle.releaseWebgl ??= deferWebglPromotion(() => attachWebglAddon(handle.terminal, () => new WebglAddon()));
+  handle.releaseWebgl ??= deferWebglPromotion(() => {
+    const release = attachWebglAddon(handle.terminal, () => new WebglAddon());
+    // WebGL can have different cell metrics from the default renderer.
+    // Fit again only after the selected renderer has settled.
+    if (!handle.disposed && handle.terminalHost.isConnected
+      && handle.terminalHost.clientWidth > 0 && handle.terminalHost.clientHeight > 0) {
+      try {
+        handle.fitAddon.fit();
+      } catch (err) {
+        console.warn("[terminalStore] fit() failed for session", handle.id, err);
+      }
+    }
+    return release;
+  });
 }
 
 export function hideTerminal(handle: TerminalHandle): void {

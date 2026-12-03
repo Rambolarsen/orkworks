@@ -5477,10 +5477,13 @@ if (process.versions.electron) {
           await evaluate('fixture.originalRuntime.terminal.scrollToLine(5)');
           await waitFor('fixture.originalRuntime.terminal.buffer.active.viewportY===5');
           const nativeWebgl = process.env.ORKWORKS_SHELL_WEBGL === '1';
+          const fittedGrid = '(() => {const handle=fixture.runtime(),size=handle.fitAddon.proposeDimensions();return !!size && handle.terminal.cols===size.cols && handle.terminal.rows===size.rows})()';
           if (nativeWebgl) {
             await waitFor('[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && !ctx.isContextLost())');
             await evaluate('fixture.firstContext=[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).find(Boolean);void 0');
             assert.equal(await evaluate('!!fixture.firstContext'), true, 'native WebGL renderer attached');
+            await waitFor(fittedGrid);
+            await evaluate('fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows]');
           }
           await evaluate('fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.wrapper.style.visibility==="visible"');
@@ -5499,6 +5502,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'scrollback position survives renderer recreation');
           if (nativeWebgl) {
             await waitFor('[...fixture.runtime().terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && ctx!==fixture.firstContext && !ctx.isContextLost())');
+            await waitFor(fittedGrid);
             assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'WebGL promotion preserves scrollback position');
           }
           await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(27)+"[?1049h"+"alternate-before").buffer});void 0');
