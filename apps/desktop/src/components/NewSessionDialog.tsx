@@ -528,7 +528,8 @@ export default function NewSessionDialog({
           const prompt = promptRef.current;
           if (prompt && event.target === prompt) {
             prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
-            setInitialPrompt(prompt.value);
+            // Notify the controlled input so subsequent edits use the new value.
+            prompt.dispatchEvent(new Event("input", { bubbles: true }));
           } else {
             setInitialPrompt((current) => current + text);
           }

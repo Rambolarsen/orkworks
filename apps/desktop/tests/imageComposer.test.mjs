@@ -381,6 +381,12 @@ if (process.versions.electron) {
       await wait('document.querySelectorAll(".new-session-image-list li").length===2');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'Please inspect this carefully');
       assert.deepEqual(await evaluate('(()=>{const prompt=document.querySelector("#nsd-prompt");return [prompt.selectionStart,prompt.selectionEnd,document.activeElement===prompt]})()'),[19,19,true],"mixed paste leaves the caret after the inserted text");
+      // A subsequent input restoring the pre-paste text must update the controlled prompt.
+      await evaluate('fixture.setPrompt("Please [replace] carefully");document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length===1');
+      assert.equal(await evaluate('fixture.submitted.pop().initialPrompt'),'Please [replace] carefully',"editing back to the original text reaches the launch request");
+      await wait('!document.querySelector(".new-session-confirm").disabled');
+      await evaluate('fixture.setPrompt("Please inspect this carefully")');
       await evaluate('fixture.picker([fixture.file("picker.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===3 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
