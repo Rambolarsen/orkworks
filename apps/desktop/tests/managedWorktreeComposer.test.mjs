@@ -44,8 +44,14 @@ if (process.versions.electron) {
       assert.equal(await evaluate(branchStatus + '.getAttribute("role")'), "status");
       await assertCurrentWorkspaceText();
       await wait('!' + startButton + '.disabled');
+      assert.deepEqual(await evaluate(`(() => {
+        const tool = document.querySelector("#nsd-harness");
+        return { value: tool.value, label: tool.getAttribute("aria-label"), title: tool.title, disabled: tool.disabled,
+          chevron: !!tool.parentElement.querySelector("svg"), padding: getComputedStyle(tool).paddingInlineEnd };
+      })()`), {value: "generic-shell", label: "Coding tool", title: "Shell", disabled: true, chevron: false, padding: "10px"});
       await evaluate(startButton + '.click()');
       await wait('fixture.submitted.length === 1');
+      assert.equal(await evaluate('fixture.submitted[0].harnessId'), "generic-shell");
       assert.equal(await evaluate('Object.hasOwn(fixture.submitted.pop(), "worktreeMode")'), false);
       await evaluate('fixture.deferBranchResponse = false; fixture.finishBranchResponse(200); fixture.finishBranchResponse = null');
       await wait('document.querySelector("[data-worktree-controls]")');

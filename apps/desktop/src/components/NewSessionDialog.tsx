@@ -189,6 +189,7 @@ export default function NewSessionDialog({
     toolOptions.unshift({ id: draft.harnessId, label: `${draft.harnessId || "Previous default shell"} (unavailable)`, disabled: true });
   }
   const selectedTool = toolOptions.find((option) => option.id === draft.harnessId) ?? toolOptions[0];
+  const hasToolAlternative = toolOptions.some((option) => !option.disabled && option.id !== selectedTool.id);
 
   useEffect(() => {
     let cancelled = false;
@@ -549,13 +550,13 @@ export default function NewSessionDialog({
                 title={selectedTool.label}
                 value={draft.harnessId}
                 onChange={(e) => handleHarnessChange(e.target.value)}
-                disabled={confirmBusy || (selectable.length === 0 && !pendingHarness && !(reviewRecoveredSelection && draft.harnessId))}
+                disabled={confirmBusy || !hasToolAlternative}
               >
                 {toolOptions.map(({ id, label, disabled }) => (
                   <option key={id} value={id} disabled={disabled}>{label}</option>
                 ))}
               </select>
-              <ChevronDown size={16} aria-hidden="true" />
+              {hasToolAlternative && <ChevronDown size={16} aria-hidden="true" />}
             </span>,</span>{" "}
             <span className="new-session-phrase">
               <span className="new-session-phrase new-session-joined-phrase">

@@ -3870,6 +3870,8 @@ if (process.versions.electron) {
           await evaluate('document.querySelector("[data-draft-recover]").click()');
           await waitFor('document.querySelector("#nsd-harness").value==="codex" && document.querySelector("#nsd-harness").selectedOptions[0].textContent.includes("unavailable")');
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
+          assert.equal(await evaluate('document.querySelector("#nsd-harness").disabled'),false,'an unavailable recovered tool can be replaced with the available alternative');
+          assert.equal(await evaluate('!!document.querySelector("#nsd-harness + svg")'),true);
           assert.equal(await evaluate('fixture.posts'),2);
           await choose('#nsd-harness','generic-shell');
           await waitFor('!document.querySelector(".new-session-confirm").disabled');
@@ -3951,6 +3953,9 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'app-new-session') {
         await waitFor('document.querySelector("[data-shell-region=new-session] textarea")');
+        await waitFor('document.querySelector("#nsd-harness")?.options.length===1');
+        assert.equal(await evaluate('document.querySelector("#nsd-harness").disabled'),true);
+        assert.equal(await evaluate('!!document.querySelector("#nsd-harness + svg")'),false);
         assert.equal(await evaluate('fixture.posts'),0,'empty workspace never launches automatically');
         assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);
         await evaluate(`(()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'My initial task');prompt.dispatchEvent(new Event('input',{bubbles:true}));})()`);

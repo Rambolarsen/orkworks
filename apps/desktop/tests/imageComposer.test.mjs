@@ -23,6 +23,8 @@ if (process.versions.electron) {
       // A ready selected tool must not wait for an unrelated availability check.
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").selectedOptions[0].textContent'),'Codex');
+      assert.equal(await evaluate('document.querySelector("#nsd-harness").disabled'),false,'a selectable alternative keeps the tool chooser active');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-harness + svg")'),true);
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().harnessId'),'codex','ready tool launches before the unrelated probe resolves');
