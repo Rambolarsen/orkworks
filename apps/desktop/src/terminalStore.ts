@@ -2,7 +2,7 @@ import { openBackendSocket } from "./backendAccess.ts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { attachWebglAddon } from "./terminalWebgl";
+import { attachWebglAddon, deferWebglPromotion } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
 import { getTerminalAppearanceOptions, orkworksTerminalOptions } from "./terminalTheme";
@@ -65,7 +65,7 @@ export function showTerminal(handle: TerminalHandle): void {
   if (!handle.terminal.element) {
     handle.terminal.open(handle.terminalHost);
   }
-  handle.releaseWebgl ??= attachWebglAddon(handle.terminal, () => new WebglAddon());
+  handle.releaseWebgl ??= deferWebglPromotion(() => attachWebglAddon(handle.terminal, () => new WebglAddon()));
 }
 
 export function hideTerminal(handle: TerminalHandle): void {

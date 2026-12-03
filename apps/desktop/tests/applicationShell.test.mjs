@@ -5357,6 +5357,7 @@ if (process.versions.electron) {
             recovered: 'gap output', bracketedPaste: true, input: ['after gap'],
           });
           // Exercise real xterm rendering (DOM normally, WebGL when explicitly requested).
+          if (process.env.ORKWORKS_SHELL_WEBGL === '1') await waitFor('fixture.runtime().terminal.element.querySelectorAll("canvas").length > 0');
           const samples = await evaluate(`(async () => {
             const {terminal} = fixture.runtime();
             const esc = String.fromCharCode(27);
@@ -5477,6 +5478,7 @@ if (process.versions.electron) {
           await waitFor('fixture.originalRuntime.terminal.buffer.active.viewportY===5');
           const nativeWebgl = process.env.ORKWORKS_SHELL_WEBGL === '1';
           if (nativeWebgl) {
+            await waitFor('[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && !ctx.isContextLost())');
             await evaluate('fixture.firstContext=[...fixture.originalRuntime.terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).find(Boolean);void 0');
             assert.equal(await evaluate('!!fixture.firstContext'), true, 'native WebGL renderer attached');
           }
@@ -5495,7 +5497,10 @@ if (process.versions.electron) {
           assert.equal(await evaluate('typeof fixture.runtime().releaseWebgl==="function" && fixture.runtime().releaseWebgl!==fixture.originalRelease'), true);
           assert.equal(await evaluate('fixture.socketCount'), 2, 'renderer switching never reconnects healthy terminal sockets');
           assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'scrollback position survives renderer recreation');
-          if (nativeWebgl) assert.equal(await evaluate('[...fixture.runtime().terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && ctx!==fixture.firstContext && !ctx.isContextLost())'), true, 'return recreates WebGL');
+          if (nativeWebgl) {
+            await waitFor('[...fixture.runtime().terminal.element.querySelectorAll(".xterm-screen > canvas")].map(c=>c.getContext("webgl2")).some(ctx=>ctx && ctx!==fixture.firstContext && !ctx.isContextLost())');
+            assert.equal(await evaluate('fixture.runtime().terminal.buffer.active.viewportY'), 5, 'WebGL promotion preserves scrollback position');
+          }
           await evaluate('fixture.originalSocket.onmessage({data:new TextEncoder().encode(String.fromCharCode(27)+"[?1049h"+"alternate-before").buffer});void 0');
           await waitFor('fixture.runtime().terminal.buffer.active.type==="alternate"');
           await evaluate('fixture.select("other")');

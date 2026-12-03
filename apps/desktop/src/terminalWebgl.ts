@@ -56,3 +56,22 @@ export function attachWebglAddon<T extends DisposableWebglAddon>(
   if (!loaded) dispose(true);
   return () => dispose(true);
 }
+
+/** Keep the default renderer visible while a brief session-selection burst settles. */
+export function deferWebglPromotion(attach: () => () => void): () => void {
+  let release: (() => void) | undefined;
+  let cancelled = false;
+  const timer = setTimeout(() => {
+    if (cancelled) return;
+    const attached = attach();
+    if (cancelled) attached();
+    else release = attached;
+  }, 80);
+  return () => {
+    if (cancelled) return;
+    cancelled = true;
+    clearTimeout(timer);
+    release?.();
+    release = undefined;
+  };
+}
