@@ -18,8 +18,8 @@ For each flow, identify purpose, data and people affected, trigger and default, 
 
 ## 2. Specify what content can leave the device
 
-[Proposed provider dispatch technical design](gdpr-provider-controls.md) —
-owner review required before dependent implementation.
+[Accepted provider dispatch technical design](gdpr-provider-controls.md) —
+owner approved the specific provider design on 2026-12-03.
 
 A fresh installation keeps OrkWorks-controlled model dispatch with workspace content disabled until the user configures and enables the intended route. Existing configured routes keep their saved settings. An upgrade prompts for the new disclosure before the first affected dispatch. Show the destination, affected workspace scope, kinds of content and whether requests can run in the background, with a path to turn dispatch off. Apply this to model destinations reached through a native harness when OrkWorks initiates the inference. Disclose user-started coding tools and intentional native prompt/image handoffs where users choose them. The enablement action is a product setting. The applicable lawful basis is determined per processing purpose.
 

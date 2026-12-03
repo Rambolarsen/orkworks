@@ -1,8 +1,7 @@
 # GDPR provider dispatch controls
 
-Status: proposed technical design for owner review. The direction was accepted
-in the GDPR planning discussion on 2026-12-03; this specific design is not yet
-approved for implementation. Issue [#2174](https://github.com/Rambolarsen/orkworks/issues/2174);
+Status: technical design accepted by the owner on 2026-12-03. Dependent
+implementation may proceed within the reviewed scope and verification gates. Issue [#2174](https://github.com/Rambolarsen/orkworks/issues/2174);
 parent [#2171](https://github.com/Rambolarsen/orkworks/issues/2171);
 accepted [readiness scope §2](gdpr-readiness.md#2-specify-what-content-can-leave-the-device).
 This is a local product authorization control, not a declaration of legal basis
@@ -231,14 +230,14 @@ observations, existing session reads and retention continue.
    native launch and local custody evidence; independent provider terms and
    operator/legal decisions remain release gates under #2171.
 
-Owner approval of this concrete design is required before dependent
-implementation. Each delivery PR records the reviewed code diff, smallest
+The owner approved this concrete design on 2026-12-03. Dependent
+implementation must preserve the design and verification gates. Each delivery PR records the reviewed code diff, smallest
 targeted reliable pass/fail check and applicable repository review gates.
 No change to existing retention/destructive policy is authorized here.
 
 ## Planning review disposition
 
-Ready for owner review; no dependent code is authorized yet. The existing
+Ready for scoped implementation; owner approved this design on 2026-12-03. The existing
 `WorkspaceIdentity` retains a native directory handle and compares native
 identity on revalidation; `workspace_dispatch_gate` fences path/instance and
 the start callback; `taskmaster/runtime/inference.rs` joins native, registered
