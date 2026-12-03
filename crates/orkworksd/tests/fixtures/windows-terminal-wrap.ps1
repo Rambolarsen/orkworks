@@ -1,15 +1,12 @@
-param([switch]$HoldOpen)
+param([switch]$HoldOpen, [switch]$Prepare)
 
 $ErrorActionPreference = 'Stop'
 $directory = [Environment]::CurrentDirectory
-$progressPath = [IO.Path]::Combine($directory, 'wrap-progress.txt')
-$timer = [Diagnostics.Stopwatch]::StartNew()
-function Record-FixtureProgress([string]$stage) {
-    # Owned synthetic fixture only: four fixed stage receipts, no terminal bytes.
-    [IO.File]::AppendAllText($progressPath, "$stage $($timer.ElapsedMilliseconds)ms" + [Environment]::NewLine)
-}
-Record-FixtureProgress 'script-started'
-Add-Type -TypeDefinition @'
+$assemblyPath = [IO.Path]::Combine($directory, 'wrap-fixture.dll')
+
+if ($Prepare) {
+    # Compile outside the timed ConPTY child; setup has its own bounded owner.
+    Add-Type -OutputAssembly $assemblyPath -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -60,8 +57,18 @@ public static class TerminalWrapFixture
     }
 }
 '@
+    return
+}
 
-Record-FixtureProgress 'type-compiled'
+$progressPath = [IO.Path]::Combine($directory, 'wrap-progress.txt')
+$timer = [Diagnostics.Stopwatch]::StartNew()
+function Record-FixtureProgress([string]$stage) {
+    # Owned synthetic fixture only: four fixed stage receipts, no terminal bytes.
+    [IO.File]::AppendAllText($progressPath, "$stage $($timer.ElapsedMilliseconds)ms" + [Environment]::NewLine)
+}
+Record-FixtureProgress 'script-started'
+Add-Type -LiteralPath $assemblyPath
+Record-FixtureProgress 'type-loaded'
 $payload = [IO.File]::ReadAllText([IO.Path]::Combine($directory, 'wrap-payload.txt'))
 [TerminalWrapFixture]::Write($payload)
 Record-FixtureProgress 'payload-written'

@@ -7301,7 +7301,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     }
 
     #[cfg(windows)]
-    fn windows_hard_wrap_fixture(
+    async fn windows_hard_wrap_fixture(
         cwd: &std::path::Path,
         payload: &str,
         hold_open: bool,
@@ -7324,6 +7324,27 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 .expect("hard-wrap fixture script path")
                 .into(),
         ];
+        // The child must exercise console transport, not C# compiler startup.
+        // Prepare the owned fixture DLL outside the PTY with bounded cleanup.
+        let mut prepare = std::process::Command::new(&program);
+        prepare.args(&args).arg("-Prepare").current_dir(cwd);
+        let (output, prepared) = crate::probe_process::run_allowing_failure(
+            &mut prepare,
+            crate::probe_process::ProbePolicy {
+                max_bytes: 8 * 1024,
+                reject_overflow: true,
+                require_success: false,
+            },
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("prepare hard-wrap fixture assembly outside the PTY");
+        assert!(
+            prepared && cwd.join("wrap-fixture.dll").is_file(),
+            "hard-wrap fixture assembly preparation failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
         if hold_open {
             args.push("-HoldOpen".into());
         }
@@ -7332,6 +7353,16 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             args,
             cwd: cwd.display().to_string(),
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_hard_wrap_fixture_prepares_assembly_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = windows_hard_wrap_fixture(dir.path(), "fixture", false).await;
+        assert!(dir.path().join("wrap-fixture.dll").is_file());
+        assert!(!dir.path().join("wrap-progress.txt").exists());
+        assert!(!command.args.iter().any(|arg| arg == "-Prepare"));
     }
 
     #[cfg(windows)]
@@ -7419,7 +7450,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let row = "a".repeat(cols);
         #[cfg(windows)]
         let command =
-            windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\ntail\r\nafter\r\n"), false);
+            windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\ntail\r\nafter\r\n"), false)
+                .await;
         #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
@@ -7519,7 +7551,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let row = "a".repeat(usize::from(cols));
         let expected_raw = format!("{}tail", format!("{row}\r\n").repeat(row_count));
         #[cfg(windows)]
-        let command = windows_hard_wrap_fixture(dir.path(), &expected_raw, false);
+        let command = windows_hard_wrap_fixture(dir.path(), &expected_raw, false).await;
         #[cfg(not(windows))]
         let script = format!(
             "awk 'BEGIN{{s=\"\";for(i=0;i<{cols};i++)s=s \"a\";for(i=0;i<{row_count};i++)print s}}';printf tail"
@@ -8036,7 +8068,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let cols = DEFAULT_TERMINAL_COLS as usize;
         let row = "a".repeat(cols);
         #[cfg(windows)]
-        let command = windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\n"), true);
+        let command = windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\n"), true).await;
         #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),

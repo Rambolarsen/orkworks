@@ -126,3 +126,20 @@ natural-exit and logical/raw-output assertions are unchanged. A synthetic
 timeout regression verifies the failure message retains partial evidence.
 [#2827](https://github.com/Rambolarsen/orkworks/issues/2827) remains the
 root-cause investigation; no production terminal behavior changed.
+
+## Isolating fixture compilation from the transport assertion
+
+The instrumented [Windows job on PR #2842](https://github.com/Rambolarsen/orkworks/actions/runs/47177701147/job/144508183164)
+reported the logical-lines fixture timing out with 115 captured bytes,
+no direct-child exit receipt and only `script-started 10ms`. It had not
+recorded `type-compiled` or emitted the fixture payload. The other two
+native fixtures passed. This locates the observed overrun in fixture
+preparation (the PowerShell `Add-Type` stage), not the logical line
+assertion; the underlying compiler latency mechanism is not established.
+
+The revised fixture compiles its owned DLL in a bounded piped setup process
+before launching the native ConPTY child. The child loads that DLL instead
+of compiling source; its progress records `type-loaded` before the unchanged
+payload and exit stages. A preparation-specific test checks the DLL exists
+before launch and no child progress has been written. The three native
+transport assertions and their existing time budgets remain unchanged.
