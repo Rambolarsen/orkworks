@@ -587,8 +587,10 @@ bypass the periodic wait; output events never postpone the start clock.
 
 Metadata watches trigger status capture; changed location/plan inputs invalidate
 enrichment. A successful selection write notifies recommendation subscribers.
-Successful attention reports notify status and recommendation subscribers.
-Changed reported directories or session plan references fence in-flight
+Successful attention reports notify status subscribers only. Workflow-observation
+writes notify both status and recommendation subscribers, because observations
+are inputs to the guarded recommendation projection. Changed reported directories
+or session plan references fence in-flight
 projection work and recheck the affected row keys. Other rows retain their
 enrichment revisions. Requests rejected before a known write attempt add no
 invalidation. Unknown or potentially partial effects still invalidate
@@ -603,8 +605,13 @@ changes. Source behavior does not establish published-installer availability.
 `recommendationSource.ts` shares one workspace-scoped recommendation list across
 the shell Actions overview and mounted recommendations panel. Stream invalidation
 and local actions refresh that source; disconnected compatibility mode has one
-five-second fallback timer. The panel refreshes authenticated analysis status
-independently of list failures. Terminal sockets and PTY ownership are unchanged.
+five-second fallback timer. The lifecycle inbox runs its own guarded read once
+per source invalidation rather than again on actionable-list settlement; only
+the unsupported-route fallback waits for the actionable result. During a
+same-view refresh, last-loaded counts are labelled as non-current; protected
+card evidence remains concealed and mutations disabled until the guarded read
+succeeds. Failed reads and workspace/view changes discard the old projection.
+The panel refreshes authenticated analysis status independently of list failures. Terminal sockets and PTY ownership are unchanged.
 
 `apps/desktop/src/api.ts` defines TypeScript types and fetch wrappers for the REST API. `workspaceSessionController.ts` owns the single renderer polling loop, workspace switching, session refresh/merge, pending-create reconciliation, active-session restoration, session lifecycle actions, terminal pruning, and stale/disposed operation rejection. `App.tsx` retains React state and view wiring, passes controller callbacks into the UI, and enables or disables polling with the application lifecycle. `SettingsModal.tsx` owns its own durable snapshot versus draft, subsection-local save/revert behavior, provider verification, and partial-save status directly via component state; the Coding tools subsection saves through the Electron-main orchestration seam above, Hotkeys owns its own Save/Cancel/Restore lifecycle, Providers keep Apply/Save, and Retention plus Debug stay immediate or field-local. `settingsController.ts` itself is now scoped to `mergeIntegrationOperationFailures`, the pre-grouped-to-grouped result merge for coding-tool integration operation failures. Electron remains authoritative for defaults and persistence. Session state flows: Rust structs → JSON API → `SessionInfo`/`WorkspaceInfo` TS types → controller callbacks → React state → components. The payload exposes canonical `harnessId`, `modelProviderId`, and `modelId` fields alongside legacy fields during the migration window. Its session state is the canonical `creating → alive → stopping → dead` lifecycle, with alive-only attention (`working`, `idle`, `needs_you`, `blocked`, `failed`, or `capped`); `connectivity`, `terminalOutcome`, `lastActivityAt`, `lastOutputAt`, and `resumeOptions` provide supporting runtime and history context. `lastActivityAt` tracks meaningful situation changes for task history, while `lastOutputAt` tracks raw PTY output; session-list recency selects the newest valid timestamp. PTY lifetime is session-runtime-owned in the sidecar; the terminal WebSocket is an attach/detach transport rather than the thing that keeps the PTY alive.
 

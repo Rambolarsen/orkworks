@@ -118,7 +118,9 @@ need attention; completed, dismissed, superseded, and expired records appear
 in History. History loads up to 50 of the most recent accessible records;
 the loaded/total notice explains when older records are not loaded, and the
 origin and area counts apply to the loaded cards. Missing or inaccessible
-records are not reported as zero history. Selecting a view or a known
+records are not reported as zero history. During a same-view background
+refresh, counts are labelled as last loaded rather than current. Protected
+card details and actions wait for revalidation. Selecting a view or a known
 handling/source session does not start an assessment or resume work.
 Older sidecars may only support the existing actionable list.
 
