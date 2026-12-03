@@ -693,7 +693,7 @@ export default function NewSessionDialog({
           {reviewRecoveredSelection && detectionComplete && !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds) && (
             <p role="status" className="new-session-draft-recovery">The recovered coding tool is unavailable. Choose an available coding tool before starting.</p>
           )}
-          {reviewRecoveredSelection && (restoredModelUnavailable || restoredEffortUnavailable) && (
+          {selectedCatalog != null && (restoredModelUnavailable || restoredEffortUnavailable) && (
             <section className="new-session-draft-recovery" role="status">
               <p>The recovered model or effort is unavailable. Select an available model and effort, or use the tool defaults.</p>
               <button type="button" className="ui-button ui-button--secondary" disabled={confirmBusy} onClick={() => {

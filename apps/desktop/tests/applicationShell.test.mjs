@@ -3725,14 +3725,19 @@ if (process.versions.electron) {
           await evaluate('fixture.failCreation=true;fixture.creationStatus=409;document.querySelector(".new-session-confirm").click()');
           await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('fixture.creationRequest.reasoningEffort'),'high');
-          await evaluate('fixture.modelAvailable=false');
+          await evaluate('fixture.modelAvailable=false;fixture.deferModels=true;fixture.modelResolvers=[]');
           await switchWorkspace('/tmp/other');
           await switchWorkspace('/tmp/test');
           await waitFor('document.querySelector("[data-draft-recover]")');
           await evaluate('document.querySelector("[data-draft-recover]").click()');
           await waitFor(`document.querySelector('#nsd-prompt').value===${javascriptLiteral(prompt)}`);
+          await waitFor('document.querySelector("#nsd-model-status").textContent.includes("Checking available models")');
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
           assert.equal(await evaluate('fixture.posts'),1,'unavailable model or effort does not silently launch');
+          assert.equal(await evaluate('[...document.querySelectorAll("button")].some(button=>button.textContent==="Use tool defaults")'),false,'pending lookup must not offer a reset');
+          assert.equal(await evaluate('[...document.querySelectorAll("[role=status]")].some(status=>status.textContent.includes("The recovered model or effort is unavailable"))'),false);
+          await evaluate('fixture.deferModels=false;fixture.modelResolvers.splice(0).forEach(resolve=>resolve())');
+          await waitFor('[...document.querySelectorAll("button")].some(button=>button.textContent==="Use tool defaults")');
           await evaluate('(()=>{const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults");button.focus();button.click()})()');
           await waitFor('!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('document.activeElement.id'),'nsd-prompt');
@@ -6080,7 +6085,10 @@ if (process.versions.electron) {
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
               openRememberedWorkspace:async()=>new Promise((resolve,reject)=>{fixture.rejectRememberedWorkspace=reject}),
               getSettings:async()=>({debug:{showSessionIds:false,rendererHealthLogMs:0}}),
-              getProviderModels:async id=>(${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)} && id==='codex' && fixture.modelAvailable!==false)?{models:['fixture-model'],modelOptions:[{id:'fixture-model',reasoningEfforts:[{id:'high',description:'High'}]}]}:{models:[]},getHarnessIntegrationStatus:async()=>{if(fixture.deferDetection)await new Promise(resolve=>fixture.releaseDetection=resolve);return {ok:true,status:{toolDetected:fixture.toolDetected!==false}}},getWorkspaceNavigation:async()=>({lastCentralSurface:fixture.savedSurface,revision:0,diagnostic:fixture.navigationDiagnostic}),
+              getProviderModels:async id=>{
+                if(id==='codex' && fixture.deferModels) await new Promise(resolve=>fixture.modelResolvers.push(resolve));
+                return (${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)} && id==='codex' && fixture.modelAvailable!==false)?{models:['fixture-model'],modelOptions:[{id:'fixture-model',reasoningEfforts:[{id:'high',description:'High'}]}]}:{models:[]};
+              },getHarnessIntegrationStatus:async()=>{if(fixture.deferDetection)await new Promise(resolve=>fixture.releaseDetection=resolve);return {ok:true,status:{toolDetected:fixture.toolDetected!==false}}},getWorkspaceNavigation:async()=>({lastCentralSurface:fixture.savedSurface,revision:0,diagnostic:fixture.navigationDiagnostic}),
               completeWorkspaceNavigation:async surface=>{if(["corrupt_record","unsupported_version"].includes(fixture.navigationDiagnostic))return {ok:false,diagnostic:fixture.navigationDiagnostic};fixture.navigation.push(surface);if(${javascriptLiteral(scenario)}==='app-review-create-persistence')fixture.savedSurface=surface;return {ok:true}},
               rebuildWorkspaceNavigation:async()=>{fixture.navigationRebuilds++;if(fixture.cancelNavigationRebuild)return {ok:false,diagnostic:'user_cancelled'};fixture.navigationDiagnostic=null;return {ok:true}},
               resetSavedPlanDocuments:async (id,recoveryId)=>{fixture.documentResets.push([id,recoveryId]);await new Promise((resolve,reject)=>{fixture.finishDocumentReset=resolve;fixture.rejectDocumentReset=reject})},
