@@ -55,6 +55,16 @@ model values are rejected when saving. Reasoning effort must be
 supported by the selected adapter; choose **Provider default** to remove an
 unsupported setting. Ollama currently does not support this effort setting.
 
+In current Windows x64 source builds, Taskmaster can reuse an eligible stable
+Codex CLI from the registered system or user PATH when the app's inherited
+PATH is stale. This route verifies the exact executable for model suggestions
+and background analysis using the existing stable compatibility gate. An opaque
+or unverifiable registered candidate does not enable a different installation
+or a Store prerelease fallback. No additional install or global PATH change is
+required for an eligible registered CLI. Older installers may need to be
+reopened after a CLI installation or update; wait for active coding sessions to
+finish before restarting OrkWorks.
+
 Background discovery is read-only. Choose **Session observations**, **Workflow
 context**, or **Relevant source code** to control what may be sent to the model
 provider. Workflow context includes selected instructions, documentation,

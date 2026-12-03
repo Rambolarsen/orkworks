@@ -35,6 +35,14 @@ pub(crate) fn probe_installed_tool(command: &str) -> Option<DetectedTool> {
     probe_bare_command(command, &path_var, fallback)
 }
 
+/// Resolve with established inherited PATH executable rules but never retry
+/// the registered PATH. Strict presence is not itself an executable grant.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn probe_inherited_tool(command: &str) -> Option<DetectedTool> {
+    let path = env::var_os("PATH")?;
+    probe_bare_command(command, &path, Vec::new)
+}
+
 /// Searches a bare launch `command` first in the process-inherited `PATH`
 /// directories (`process_path`), then — only after they miss — in
 /// directories supplied by `fallback` (on Windows: the current registered
@@ -233,6 +241,13 @@ fn definite_lookup_miss(error: &std::io::Error) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn strict_windows_codex_lookup() -> WindowsCodexLookup {
+    strict_windows_codex_lookup_with_inspector(inspect_windows_codex_candidate)
+}
+
+#[cfg(windows)]
+fn strict_windows_codex_lookup_with_inspector(
+    inspect: impl FnMut(&Path) -> std::io::Result<()>,
+) -> WindowsCodexLookup {
     let inherited = env::var_os("PATH");
     let pathext = match env::var("PATHEXT") {
         Ok(value) => Some(value),
@@ -243,12 +258,100 @@ pub(crate) fn strict_windows_codex_lookup() -> WindowsCodexLookup {
         inherited.as_deref(),
         pathext.as_deref(),
         strict_registered_windows_path_dirs,
-        inspect_windows_codex_candidate,
+        inspect,
     )
 }
 
 #[cfg(windows)]
 fn inspect_windows_codex_candidate(path: &Path) -> std::io::Result<()> {
+    windows_path_attributes(path).map(|_| ())
+}
+
+/// Recheck the same precedence at the action boundary without visiting known
+/// remote or redirected directories. The query budget is checked between
+/// native calls (not a claim that synchronous filesystem calls are cancellable).
+#[cfg(windows)]
+pub(crate) fn strict_local_windows_codex_lookup() -> WindowsCodexLookup {
+    use std::io::{Error, ErrorKind};
+    use std::time::Instant;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut remaining = 4096usize;
+    let mut budget = || {
+        remaining = remaining.checked_sub(1).ok_or(ErrorKind::TimedOut)?;
+        if Instant::now() >= deadline {
+            return Err(Error::from(ErrorKind::TimedOut));
+        }
+        Ok(())
+    };
+    let mut previous: Option<(PathBuf, bool)> = None;
+    let result = strict_windows_codex_lookup_with_inspector(|path| {
+        budget()?;
+        let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+        if previous.as_ref().is_none_or(|(last, _)| last != dir) {
+            let present = match local_windows_search_directory(dir, &mut budget) {
+                Ok(()) => true,
+                Err(error) if definite_lookup_miss(&error) => false,
+                Err(error) => return Err(error),
+            };
+            previous = Some((dir.to_owned(), present));
+        }
+        if !previous.as_ref().is_some_and(|(_, present)| *present) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        inspect_windows_codex_candidate(path)
+    });
+    if Instant::now() >= deadline {
+        WindowsCodexLookup::Indeterminate
+    } else {
+        result
+    }
+}
+
+#[cfg(windows)]
+fn local_windows_search_directory(
+    dir: &Path,
+    budget: &mut impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let mut components = dir.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        || components.next() != Some(Component::RootDir)
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut root = PathBuf::from(prefix.as_os_str());
+    root.push(r"\");
+    let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+    wide.push(0);
+    budget()?;
+    // SAFETY: root is a NUL-terminated drive-letter root; DRIVE_FIXED is 3.
+    if unsafe { GetDriveTypeW(wide.as_ptr()) } != 3 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        root.push(name);
+        budget()?;
+        let attrs = windows_path_attributes(&root)?;
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_path_attributes(path: &Path) -> std::io::Result<u32> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
 
@@ -263,7 +366,7 @@ fn inspect_windows_codex_candidate(path: &Path) -> std::io::Result<()> {
     if attrs == INVALID_FILE_ATTRIBUTES {
         Err(std::io::Error::last_os_error())
     } else {
-        Ok(())
+        Ok(attrs)
     }
 }
 
@@ -1598,4 +1701,29 @@ fn strict_lookup_does_not_scan_unmatched_inherited_quote() {
         ),
         WindowsCodexLookup::Indeterminate
     );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn local_search_directory_refuses_nonlocal_and_limits_queries() {
+    use std::io::ErrorKind;
+    let mut calls = 0;
+    let mut budget = || {
+        calls += 1;
+        Ok(())
+    };
+    assert!(
+        local_windows_search_directory(Path::new(r"\\not-a-server\share"), &mut budget).is_err()
+    );
+    assert_eq!(calls, 0, "UNC is rejected before any native query");
+    let directory = tempfile::tempdir().unwrap();
+    let mut budget = || Err(ErrorKind::TimedOut.into());
+    assert_eq!(
+        local_windows_search_directory(directory.path(), &mut budget)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TimedOut
+    );
+    let mut budget = || Ok(());
+    assert!(local_windows_search_directory(directory.path(), &mut budget).is_ok());
 }

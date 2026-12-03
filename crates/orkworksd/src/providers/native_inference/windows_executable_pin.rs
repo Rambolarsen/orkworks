@@ -266,9 +266,134 @@ impl RegisteredExecutablePin {
     }
 
     pub(super) fn is_current_registered(&self) -> bool {
-        use crate::harness::detect::{strict_windows_codex_lookup, WindowsCodexLookup};
-        matches!(strict_windows_codex_lookup(), WindowsCodexLookup::Registered(path) if path == self.source)
+        use crate::harness::detect::{strict_local_windows_codex_lookup, WindowsCodexLookup};
+        matches!(strict_local_windows_codex_lookup(), WindowsCodexLookup::Registered(path) if path == self.source)
             && self.verify_source().is_ok()
+    }
+}
+
+/// Hold the executable and its source namespace across every cloned evaluation.
+/// Serialize only a local identity digest, never a path or native handle.
+#[derive(Clone)]
+pub(crate) struct RegisteredCodexBinding {
+    pin: std::sync::Arc<RegisteredExecutablePin>,
+    identity: String,
+    #[cfg(test)]
+    fixture_current: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+pub(crate) enum InstalledCodexSelection {
+    Inherited,
+    Registered(RegisteredCodexBinding),
+    Unavailable,
+}
+
+impl RegisteredCodexBinding {
+    fn from_pin(pin: RegisteredExecutablePin) -> io::Result<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        let encode = |path: &Path| path.as_os_str().encode_wide().collect::<Vec<u16>>();
+        let bytes = serde_json::to_vec(&(
+            "registered-codex-v1",
+            encode(&pin.source),
+            pin.link
+                .as_ref()
+                .map(|link| (link.identity, encode(&link.direct_target))),
+            encode(&pin.target.path),
+            pin.target.identity,
+            pin.target.digest()?,
+        ))
+        .map_err(|_| invalid("cannot encode registered executable identity"))?;
+        Ok(Self {
+            pin: std::sync::Arc::new(pin),
+            identity: hex::encode(Sha256::digest(bytes)),
+            #[cfg(test)]
+            fixture_current: None,
+        })
+    }
+
+    pub(crate) fn capture_current() -> io::Result<Option<Self>> {
+        // Preserve the established bare-command inference route for every
+        // outcome except a verified registered source.
+        Ok(match Self::resolve_current()? {
+            InstalledCodexSelection::Registered(binding) => Some(binding),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn resolve_current() -> io::Result<InstalledCodexSelection> {
+        use crate::harness::detect::{strict_windows_codex_lookup, WindowsCodexLookup};
+        let path = match strict_windows_codex_lookup() {
+            WindowsCodexLookup::Inherited(_) => return Ok(InstalledCodexSelection::Inherited),
+            WindowsCodexLookup::Registered(path) => path,
+            WindowsCodexLookup::Missing | WindowsCodexLookup::Indeterminate => {
+                return Ok(InstalledCodexSelection::Unavailable)
+            }
+        };
+        let binding = Self::from_pin(RegisteredExecutablePin::open(&path)?)?;
+        if !binding.is_current() {
+            return Err(invalid("registered executable changed during capture"));
+        }
+        Ok(InstalledCodexSelection::Registered(binding))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        path: &Path,
+        current: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> io::Result<Self> {
+        Self::fixture_with_selection(path, move || {
+            current.load(std::sync::atomic::Ordering::SeqCst)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_with_selection(
+        path: &Path,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let mut result = Self::from_pin(RegisteredExecutablePin::open(path)?)?;
+        result.fixture_current = Some(std::sync::Arc::new(current));
+        Ok(result)
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        #[cfg(test)]
+        if let Some(current) = &self.fixture_current {
+            return current() && self.verify_pinned_source().is_ok();
+        }
+        self.pin.is_current_registered()
+    }
+
+    // The suspended-child gate checks the retained source and exact image;
+    // selection precedence is checked at the surrounding authority boundary.
+    pub(crate) fn verify_pinned_source(&self) -> io::Result<()> {
+        self.pin.verify_source()
+    }
+
+    pub(crate) fn program(&self) -> &Path {
+        &self.pin.target.path
+    }
+
+    pub(crate) fn verify_child(&self, child: &Child) -> io::Result<()> {
+        self.verify_pinned_source()?;
+        self.pin.target.verify_child(child)
+    }
+}
+impl std::fmt::Debug for RegisteredCodexBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredCodexBinding")
+            .field("identity", &self.identity)
+            .finish()
+    }
+}
+impl PartialEq for RegisteredCodexBinding {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+impl Eq for RegisteredCodexBinding {}
+impl serde::Serialize for RegisteredCodexBinding {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.identity)
     }
 }
 
@@ -364,4 +489,23 @@ fn transparent_registered_link_is_direct_and_held_until_release() {
         source.canonicalize().unwrap(),
         other.canonicalize().unwrap()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn captured_registered_identity_is_stable_private_and_changes_on_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codex.exe");
+    fs::write(&path, b"first synthetic member").unwrap();
+    let first =
+        RegisteredCodexBinding::from_pin(RegisteredExecutablePin::open(&path).unwrap()).unwrap();
+    let encoded = serde_json::to_string(&first).unwrap();
+    assert!(!encoded.contains("codex.exe"));
+    assert_eq!(first, first.clone());
+    assert!(OpenOptions::new().write(true).open(&path).is_err());
+    drop(first);
+    fs::write(&path, b"second synthetic member").unwrap();
+    let second =
+        RegisteredCodexBinding::from_pin(RegisteredExecutablePin::open(&path).unwrap()).unwrap();
+    assert_ne!(encoded, serde_json::to_string(&second).unwrap());
 }
