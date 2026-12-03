@@ -982,6 +982,14 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("nav.session-menu")');
         assert.equal(await evaluate('!!document.querySelector(".session-detail details[open]")'), false, 'session information starts collapsed');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".session-menu-label")].map(el=>el.textContent)'), ['Plan','Changes','Activity']);
+        await evaluate('document.getElementById("sessions-list").focus()');
+        for (let index=0; index<20; index++) {
+          const next = index % 2 === 0 ? 'other' : 'coding';
+          const keyCode = index % 2 === 0 ? 'ArrowDown' : 'ArrowUp';
+          await evaluate('document.getElementById("sessions-list").dispatchEvent(new KeyboardEvent("keydown",{key:'+JSON.stringify(keyCode)+',bubbles:true,cancelable:true}))');
+          await waitFor('fixture.activeSessionId==='+JSON.stringify(next)+' && document.querySelector("nav.session-menu")');
+        }
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'), 0, '20 arrow selections with Activity closed must not fetch hidden checkpoints');
         if (process.env.ORKWORKS_CAPTURE_SESSION_MENU) {
           const {writeFileSync}=await import('node:fs');
           writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_MENU,(await win.webContents.capturePage()).toPNG());
@@ -989,6 +997,7 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
         await waitFor('document.querySelectorAll(".detail-task-history-item").length===3');
+        assert.deepEqual(await evaluate('fixture.summaryLogRequests.map(request=>request.sessionId)'), ['coding'], 'opening Activity starts only the current subject request');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".detail-task-history-summary")].map(row=>row.textContent)'), [
           'Checkpoint coding',
           'Completed previous task',
@@ -1003,9 +1012,18 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-session-activity]")===document.activeElement');
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('document.querySelector(".session-info").open');
+        const closedRequestCount = await evaluate('fixture.summaryLogRequests.length');
         await evaluate('fixture.summaryLogMode="deferred";fixture.setSessionOverrides({coding:{lastActivityAt:"2026-10-10T10:00:02Z"}})');
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'), closedRequestCount, 'hidden Activity does not refresh on lastActivityAt');
+        await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('fixture.finishCodingSummaryLog');
-        await evaluate('document.querySelector("[data-session-activity]").click();fixture.summaryLogMode="timeout";fixture.select("other")');
+        await evaluate('fixture.closedRequest=fixture.summaryLogRequests.at(-1);fixture.finishClosedSummaryLog=fixture.finishCodingSummaryLog;fixture.finishCodingSummaryLog=null;document.querySelector("[data-session-menu-back]").click()');
+        await waitFor('fixture.closedRequest.signal.aborted && document.querySelector("nav.session-menu")');
+        await evaluate('document.querySelector("[data-session-activity]").click();fixture.finishClosedSummaryLog()');
+        await waitFor('fixture.finishCodingSummaryLog && document.querySelector(".detail-task-history")?.textContent.includes("Loading activity checkpoints")');
+        assert.equal(await evaluate('document.querySelector(".detail-task-history-list").children.length'), 0, 'a late response cannot populate reopened Activity');
+        await evaluate('fixture.switchedRequest=fixture.summaryLogRequests.at(-1);fixture.summaryLogMode="timeout";fixture.select("other")');
+        await waitFor('fixture.switchedRequest.signal.aborted');
         await waitFor('document.querySelector("[data-session-activity]")');
         assert.equal(await evaluate('document.querySelector(".session-info").open'), false, 'switching subjects resets disclosures and activity');
         await evaluate('document.querySelector("[data-session-activity]").click();fixture.finishCodingSummaryLog()');
@@ -6278,6 +6296,7 @@ if (process.versions.electron) {
           }
           if (${javascriptLiteral(scenario)}==='session-menu') {
             fixture.openedRecommendations=[];
+            fixture.summaryLogRequests=[];
             const setTimeout = window.setTimeout.bind(window);
             window.setTimeout = (callback, delay, ...args) => {
               const timer = setTimeout(callback, delay, ...args);
@@ -6288,6 +6307,7 @@ if (process.versions.electron) {
             };
             window.fetch=async (url,init)=>{
               const sessionId=new URL(url).pathname.split('/')[2];
+              if(new URL(url).pathname.endsWith('/summary-log'))fixture.summaryLogRequests.push({sessionId,signal:init?.signal});
               if(fixture.summaryLogMode==='error')return {ok:false,status:500};
               if(fixture.summaryLogMode==='timeout') {
                 fixture.waitingForSummaryLogTimeout=true;

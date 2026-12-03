@@ -195,7 +195,8 @@ test("SessionDetailPanel resets task history synchronously on session switch, no
   // The reset has to run during render (not inside a useEffect, which only
   // fires after the stale content has already painted once).
   assert.match(source, /summaryLogSessionId/);
-  const resetIndex = source.indexOf("active.id !== summaryLogSessionId");
+  assert.match(source, /const summaryLogSubjectId = showingActivity \? active\.id : null/);
+  const resetIndex = source.indexOf("summaryLogSubjectId !== summaryLogSessionId");
   const firstEffectIndex = source.indexOf("useEffect(");
   assert.notEqual(resetIndex, -1, "expected a render-time session-id comparison");
   assert.ok(

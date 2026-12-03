@@ -112,11 +112,11 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     return nextRefresh;
   }, [active?.id, active?.peonLastInference, active?.lastActivityAt, active?.created_at, active?.archivedAt, active?.usageLimitLatchedAt, active?.usageLimitEvidence?.observedAt]));
 
-  // Reset synchronously (during render, not in an effect) so a session
-  // switch never paints the previous session's task history under the new
-  // one's header while the fetch below is still in flight.
-  if (active && active.id !== summaryLogSessionId) {
-    setSummaryLog({ entries: [], status: "loading", sessionId: active.id });
+  // Only the Activity subpage uses checkpoints. Reset synchronously when
+  // opening, leaving, or switching subjects so no old history can paint.
+  const summaryLogSubjectId = showingActivity ? active.id : null;
+  if (summaryLogSubjectId !== summaryLogSessionId) {
+    setSummaryLog({ entries: [], status: "loading", sessionId: summaryLogSubjectId });
   }
   if (active && active.id !== workflowObservationsSessionId) {
     setWorkflowObservationsSessionId(active.id);
@@ -128,9 +128,9 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const lastTriggeredActivityRef = useRef<{ id: string; lastActivityAt?: string } | null>(null);
 
   useEffect(() => {
-    if (!active) return;
+    if (!summaryLogSubjectId) return;
     let current = true;
-    const sessionId = active.id;
+    const sessionId = summaryLogSubjectId;
     const poller = startAbortablePolling(async (signal) => {
       const markUnavailable = () => {
         if (!current) return;
@@ -161,7 +161,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       poller.stop();
       if (summaryLogPollerRef.current === poller) summaryLogPollerRef.current = null;
     };
-  }, [active?.id]);
+  }, [summaryLogSubjectId]);
 
   useEffect(() => {
     if (!active || !showDebugMetadata) return;
@@ -192,8 +192,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     }
     const previous = lastTriggeredActivityRef.current;
     lastTriggeredActivityRef.current = { id: active.id, lastActivityAt: active.lastActivityAt };
-    // The mount effects above already start an immediate fetch for the active session;
-    // only coalesce subsequent lastActivityAt advances onto the single-flight pollers.
+    // The visible pollers above fetch immediately; only coalesce subsequent
+    // lastActivityAt advances onto the currently running single-flight pollers.
     if (previous?.id === active.id && previous.lastActivityAt !== active.lastActivityAt) {
       summaryLogPollerRef.current?.trigger();
       workflowObservationsPollerRef.current?.trigger();
