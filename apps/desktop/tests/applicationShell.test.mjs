@@ -2471,6 +2471,77 @@ if (process.versions.electron) {
         }
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'recommendation-outcome-history') {
+        await evaluate('fixture.command("recommendations",true)');
+        await waitFor('document.querySelector("[data-recommendation-view=history]")');
+        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===9');
+        const card = id => `document.querySelector('[data-recommendation-id="${id}"]')`;
+        for (const id of ['completed-legacy','completed-packet','completed-failed-check','completed-inapplicable','completed-wrong-source','completed-redacted','completed-cleanup']) {
+          const summary=await evaluate(card(id)+'.querySelector(".recommendation-outcome-summary")?.innerText');
+          assert.match(summary,/Completion recorded/);
+          assert.match(summary,/Effectiveness unknown/);
+          assert.equal(await evaluate(card(id)+'.querySelector(".recommendation-actions")'),null);
+        }
+        for (const id of ['dismissed-outcome','superseded-outcome']) {
+          assert.equal(await evaluate(card(id)+'.querySelector(".recommendation-outcome-summary")'),null);
+        }
+        const expand = async id => {
+          await evaluate(card(id)+'.querySelector(".recommendation-expand").click()');
+          await waitFor(card(id)+'.querySelector(".recommendation-outcome-details")');
+          return await evaluate(card(id)+'.querySelector(".recommendation-outcome-details").innerText');
+        };
+        const legacy = await expand('completed-legacy');
+        assert.match(legacy,/Completion record update.*2026-12-03T09:00:00Z/s);
+        assert.match(legacy,/Completion verification.*Unknown/s);
+        assert.match(legacy,/Advice verification.*Unverified/s);
+        assert.match(legacy,/Activity checkpoints.*if retained/s);
+        assert.match(legacy,/Effectiveness.*Unknown/s);
+        assert.equal(await evaluate('fixture.selections'),0);
+        await evaluate(card('completed-legacy')+'.querySelector(".recommendation-outcome-details button").click()');
+        await waitFor('fixture.activeSessionId==="other"');
+        assert.equal(await evaluate('fixture.selections'),1);
+        const packet = await expand('completed-packet');
+        assert.match(packet,/Recorded snapshot check.*Passed for the captured snapshot/s);
+        assert.match(packet,/Independent review.*No findings for the captured snapshot/s);
+        assert.match(packet,/Handling session missing-session unavailable/);
+        assert.match(packet,/Completion verification.*Unknown/s);
+        assert.equal(await evaluate(card('completed-packet')+'.querySelector(".recommendation-outcome-details button")'),null);
+        assert.match(packet,/Recorded check command.*pnpm test/s);
+        assert.equal(await evaluate(card('completed-packet')+'.querySelector(".completion-packet")'),null,'completed evidence has one outcome presentation');
+        const failed = await expand('completed-failed-check');
+        assert.match(failed,/Recorded snapshot check.*Failed for the captured snapshot/s);
+        assert.doesNotMatch(failed,/Passed for the captured snapshot/);
+        const inapplicable = await expand('completed-inapplicable');
+        assert.match(inapplicable,/Recorded snapshot check.*Applicability unknown/s);
+        assert.match(inapplicable,/Completion record update.*Unknown/s);
+        assert.doesNotMatch(inapplicable,/Passed for the captured snapshot/);
+        assert.doesNotMatch(await evaluate(card('completed-inapplicable')+'.innerText'),/Recorded verification: passed|Completion packet:|pnpm test/);
+        const wrongSource = await expand('completed-wrong-source');
+        assert.match(wrongSource,/Recorded snapshot check.*Applicability unknown/s);
+        assert.match(wrongSource,/Packet snapshot.*Unknown/s);
+        assert.doesNotMatch(await evaluate(card('completed-wrong-source')+'.innerText'),/Passed for the captured snapshot|Recorded verification: passed|pnpm test/);
+        const redacted = await expand('completed-redacted');
+        assert.match(redacted,/Evidence access changed/);
+        assert.doesNotMatch(redacted,/Passed for the captured snapshot|No findings for the captured snapshot/);
+        assert.doesNotMatch(await evaluate(card('completed-redacted')+'.innerText'),/Recorded verification: passed|Completion packet:|Ready For User Review|pnpm test/);
+        const cleanup = await expand('completed-cleanup');
+        assert.match(cleanup,/Cleanup outcome.*Recorded complete/s);
+        assert.match(cleanup,/flagged proposals, not applied dismissals/);
+        assert.match(cleanup,/Per-entry outcomes unknown/);
+        assert.equal(await evaluate(card('completed-cleanup')+'.querySelector(".recommendation-outcome-details button")'),null);
+        await evaluate('document.querySelector("[data-recommendation-view=needs-attention]").click()');
+        await waitFor(card('failed-outcome'));
+        assert.equal(await evaluate(card('failed-outcome')+'.querySelector(".recommendation-outcome-summary")'),null);
+        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
+        await waitFor(card('completed-legacy'));
+        await evaluate('fixture.advanceWorkspace()');
+        await waitFor('fixture.workspaceGeneration===1 && document.querySelector("[data-recommendation-view=to-review]").getAttribute("aria-pressed")==="true"');
+        assert.equal(await evaluate('document.querySelectorAll(".recommendation-outcome-summary").length'),0);
+        assert.equal(await evaluate('fixture.recommendationMutations'),0);
+        assert.equal(await evaluate('fixture.prompts'),0);
+        assert.deepEqual(await evaluate('fixture.errors'),[]);
+        return;
       } else if (scenario === 'recommendation-evidence-detail') {
         await evaluate('fixture.command("recommendations",true)');
         await waitFor('document.querySelectorAll(".recommendation-card").length===20');
@@ -5850,7 +5921,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-best-next','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','recommendation-compact-status','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','recommendation-compact-status','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6277,7 +6348,7 @@ if (process.versions.electron) {
             };
             window.orkworks.dismissAdviceRecommendation=fixture.deferRecommendationAction;
           }
-          if (['recommendation-card-inbox','recommendation-evidence-detail','recommendation-best-next'].includes(${javascriptLiteral(scenario)})) {
+          if (['recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(${javascriptLiteral(scenario)})) {
             fixture.recommendationMutations=0;fixture.openedRecommendations=[];fixture.cardDetailReads=[];
             fixture.cardInbox=Array.from({length:20},(_,i)=>({
               workspaceId:'/tmp/test',id:'card-'+i,type:'improve_workflow',status:'proposed',priority:i===0?'high':'low',
@@ -6332,6 +6403,30 @@ if (process.versions.electron) {
               {...fixture.cardInbox[0],id:'failed-fixture',title:'Failed fixture',status:'failed'},
               ...Array.from({length:53},(_,i)=>({...fixture.cardInbox[0],id:'history-'+i,title:'History '+i,updatedAt:i===0?'2026-12-02':fixture.cardInbox[0].updatedAt,status:['completed','dismissed','superseded','expired'][i%4]}))
             ];
+            if (${javascriptLiteral(scenario)}==='recommendation-outcome-history') {
+              const completedAt='2026-12-03T09:00:00Z';
+              const legacy={...fixture.cardInbox[0],id:'completed-legacy',title:'Completed legacy fixture',status:'completed',updatedAt:completedAt,targetSessionId:'other',proposedChange:null};
+              const packet={...fixture.cardInbox[2].completionPacket,readiness:'ready_for_user_review',
+                verification:{command:'pnpm test',result:'passed',applicableRevision:'snapshot',observedAt:'2026-12-02T09:00:00Z'},
+                review:{reviewerSessionId:'reviewer',reviewerIdentity:'fixture reviewer',independent:true,outcome:'no_findings',applicableRevision:'snapshot',observedAt:'2026-12-02T09:01:00Z'},
+                approval:{approvedAt:'2026-12-02T09:02:00Z',approver:'user',revision:1,evidenceFingerprint:'a'.repeat(64),actionFingerprint:'b'.repeat(64),idempotencyKey:'fixture-key'},
+                completionIdempotencyKey:'fixture-key'};
+              const backed={...legacy,id:'completed-packet',title:'Completed packet fixture',
+                assessment:undefined,verificationStatus:undefined,completionPacket:packet,sourceSessionIds:[packet.sourceSessionId],targetSessionId:'missing-session'};
+              fixture.otherInbox=[
+                legacy,backed,
+                {...backed,id:'completed-failed-check',title:'Failed recorded check',completionPacket:{...packet,readiness:'verification_needed',verification:{...packet.verification,result:'failed'},review:null}},
+                {...backed,id:'completed-inapplicable',title:'Wrong snapshot check',updatedAt:'2026-12-03',completionPacket:{...packet,readiness:'verification_needed',verification:{...packet.verification,applicableRevision:'old'},review:null}},
+                {...backed,id:'completed-wrong-source',title:'Wrong packet source',sourceSessionIds:['different-session']},
+                {...backed,id:'completed-redacted',title:'Assessment evidence access changed',assessment:{accessRedacted:true},reason:[],workflowImprovement:{...backed.workflowImprovement,proposedImprovement:'',expectedBenefit:''},
+                  completionPacket:{...packet,verification:{...packet.verification,command:'Evidence access changed'}}},
+                {...fixture.cardInbox[7],id:'completed-cleanup',title:'Completed cleanup fixture',status:'completed',updatedAt:completedAt,targetSessionId:null,
+                  assessment:undefined,verificationStatus:undefined,audit:{scanned:4,healthy:2,staleAfterDays:14,entries:[{id:'flagged-one',title:'Flagged fixture',criteria:['stale']}]}},
+                {...legacy,id:'dismissed-outcome',title:'Dismissed fixture',status:'dismissed'},
+                {...legacy,id:'superseded-outcome',title:'Superseded fixture',status:'superseded'},
+                {...legacy,id:'failed-outcome',title:'Failed fixture',status:'failed'},
+              ];
+            }
             fixture.finishAccepted=()=>{
               fixture.otherInbox=fixture.otherInbox.map(item=>item.id==='accepted-fixture'?{...item,status:'completed'}:item);
               publishWorkspaceUpdateSignal('/tmp/test',true);
@@ -6585,7 +6680,7 @@ if (process.versions.electron) {
               }}
               recommendations={{
                 canFixWithAi:true,
-                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-best-next'].includes(${javascriptLiteral(scenario)}),
+                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(${javascriptLiteral(scenario)}),
                 onOpen:id=>{
                   fixture.openedRecommendations.push(id);
                   if (${javascriptLiteral(scenario)}==='recommendation-card-inbox') {
@@ -6615,7 +6710,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-best-next'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 

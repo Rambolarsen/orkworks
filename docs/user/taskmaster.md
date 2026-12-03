@@ -36,6 +36,14 @@ after dismissal, the earlier recommendation and available qualifying evidence
 explain the recorded lineage. Review the action explanation before choosing
 **Fix with AI**, **Investigate with AI**, **Run cleanup**, or **Dismiss**.
 
+In current source builds, completed cards in **History** distinguish recorded
+completion from verification and measured benefit. Expand a card to see its
+record update time, available handling-session link and recorded packet checks
+for the captured snapshot. Completion-report text belongs to the handling
+session’s retained Activity checkpoints. A completed cleanup does not state
+which originally flagged entries were applied or skipped. Later recurrence and
+readiness changes are not automatically attributed to a completion.
+
 The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,
 evidence, confidence and model limits; **History** opens saved assessments and

@@ -18,6 +18,7 @@ import {
 } from "../api.ts";
 import {
   formatImpact,
+  formatRecommendationUpdateTime,
   formatPacketEvidence,
   formatPacketReadiness,
   formatProposedChange,
@@ -52,6 +53,7 @@ import { discoveryAvailability, inboxEmptyState, workflowStatusLabel } from "../
 import EmptyState from "./EmptyState";
 import CleanupAuditBlock from "./CleanupAuditBlock";
 import RecommendationEvidence, { EvidenceSessionLink } from "./RecommendationEvidence";
+import { RecommendationOutcomeSummary, RecommendationOutcomeDetails } from "./RecommendationOutcome";
 import TaskmasterAssessmentSummary from "./TaskmasterAssessmentSummary";
 import RecommendationMenu from "./RecommendationMenu";
 import { improvementHandoffLabel, readImprovementIntent, readImprovementReference } from "../improvement";
@@ -234,7 +236,7 @@ function RecommendationCard({
           {recommendation.status}
         </span>
         <span>{confidence}</span>
-        <span className="recommendation-updated">Updated {/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/.test(recommendation.updatedAt) && Number.isFinite(Date.parse(recommendation.updatedAt)) ? recommendation.updatedAt : "Unknown"}</span>
+        <span className="recommendation-updated">Updated {formatRecommendationUpdateTime(recommendation.updatedAt)}</span>
       </div>
       {(recommendation.status === "accepted" || recommendation.status === "executing") && (
         <div className="recommendation-handling-session">
@@ -248,11 +250,12 @@ function RecommendationCard({
               : <span key={id}>{id} (unavailable) </span>)}</div>}
         </div>
       )}
+      <RecommendationOutcomeSummary recommendation={recommendation} />
       {intent === "investigation" && <p className="recommendation-card-warning">Investigation only. Use Investigate with AI to report findings; do not implement changes.</p>}
-      {(benefit || !isCleanup) && <p className={`recommendation-benefit${expanded ? " recommendation-benefit--expanded" : ""}`}>Expected benefit: {benefit || "Not reported"}</p>}
+      {(benefit || !isCleanup) && <p className={`recommendation-benefit${expanded ? " recommendation-benefit--expanded" : ""}`}>{recommendation.status === "completed" ? "Originally expected benefit" : "Expected benefit"}: {benefit || "Not reported"}</p>}
       {sensitive && <p className="recommendation-card-warning">Sensitive proposed changes · review before approval.</p>}
       {redacted && <p className="recommendation-card-warning" role="note">Evidence access changed. This recommendation cannot be approved or dismissed.</p>}
-      {recommendation.completionPacket && <p className="recommendation-card-warning">
+      {recommendation.status !== "completed" && recommendation.completionPacket && <p className="recommendation-card-warning">
         Completion packet: {formatPacketReadiness(recommendation.completionPacket.readiness)}
       </p>}
       {!isCleanup && unsupportedIntent && <p className="recommendation-card-warning" role="alert">Unsupported improvement intent. This recommendation cannot be approved.</p>}
@@ -264,6 +267,7 @@ function RecommendationCard({
       </button>
       <div id={detailId} hidden={!expanded}>
         {expanded && <>
+          <RecommendationOutcomeDetails recommendation={recommendation} knownSessionIds={knownSessionIds} onSelectSession={onSelectSession} />
           <ReadinessRecommendation recommendation={recommendation} snapshots={readinessSnapshots} onOpen={onOpenReadiness} />
           <ResurfacedLineage recommendation={recommendation} refreshing={refreshing} evidenceRevision={evidenceRevision} />
           {recommendation.reason.length > 0
@@ -348,7 +352,7 @@ function WorkflowEvidenceBlocks({
       {recommendation.proposedChange && <ProposedChangeBlock change={recommendation.proposedChange} />}
       {recommendation.evidence.length > 0 && recommendation.rollupMemberIds.length === 0
         && <p>Recorded recurrence: {formatRecurrence(recommendation)}</p>}
-      {recommendation.completionPacket && (
+      {recommendation.status !== "completed" && recommendation.completionPacket && (
         <section className="completion-packet" aria-label="Completion packet">
           <div className="completion-packet-header">
             <strong>Completion packet</strong>
