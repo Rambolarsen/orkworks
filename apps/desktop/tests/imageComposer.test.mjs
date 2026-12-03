@@ -376,9 +376,11 @@ if (process.versions.electron) {
       }
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
-      await evaluate('fixture.paste(fixture.file("paste.png"),"inspect this")');
+      await evaluate('fixture.setPrompt("Please [replace] carefully")');
+      await evaluate('document.querySelector("#nsd-prompt").setSelectionRange(7,16);fixture.paste(fixture.file("paste.png"),"inspect this")');
       await wait('document.querySelectorAll(".new-session-image-list li").length===2');
-      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'inspect this');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'Please inspect this carefully');
+      assert.deepEqual(await evaluate('(()=>{const prompt=document.querySelector("#nsd-prompt");return [prompt.selectionStart,prompt.selectionEnd,document.activeElement===prompt]})()'),[19,19,true],"mixed paste leaves the caret after the inserted text");
       await evaluate('fixture.picker([fixture.file("picker.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===3 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
@@ -441,6 +443,7 @@ if (process.versions.electron) {
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('!!' + launchAlert), false, 'retry clears the launch error');
       assert.deepEqual(await evaluate('fixture.submitted[0].initialImages.map(image=>image.name)'),['drop.png','paste.png','picker.png']);
+      assert.equal(await evaluate('fixture.submitted[0].initialPrompt'),'Please inspect this carefully');
       assert.equal(await evaluate('fixture.submitted[0].imageWorkspacePath'),'/tmp/image-workspace');
       assert.equal(await evaluate('fixture.submitted[0].initialImages.every(image=>image.dataBase64===fixture.png)'),true);
       // Unsupported tool retains the draft and blocks Start.
@@ -499,7 +502,8 @@ if (process.versions.electron) {
           }
         }).observe(root,{childList:true,characterData:true,subtree:true});
         localStorage.setItem('orkworks-new-session-harnessId','codex');localStorage.setItem('orkworks-new-session-model','removed-model');
-        fixture.clearPrompt=()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'');prompt.dispatchEvent(new Event('input',{bubbles:true}))};
+        fixture.setPrompt=value=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,value);prompt.dispatchEvent(new Event('input',{bubbles:true}))};
+        fixture.clearPrompt=()=>fixture.setPrompt('');
         fixture.choose=(selector,value)=>{const select=document.querySelector(selector);select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))};
         window.addEventListener('error',event=>fixture.errors.push(event.message));
         const originalRevoke=URL.revokeObjectURL.bind(URL);URL.revokeObjectURL=url=>{fixture.revoked++;originalRevoke(url)};
