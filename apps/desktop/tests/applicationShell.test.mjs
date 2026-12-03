@@ -3740,8 +3740,13 @@ if (process.versions.electron) {
           await evaluate('document.querySelector(".new-session-confirm").click()');
           await waitFor('[...document.querySelectorAll("button")].some(button=>button.textContent==="Start without recovery")');
           assert.equal(await evaluate('fixture.posts'), 0, 'overflow warns before dispatch');
-          await evaluate('fixture.failCreation=true; fixture.creationStatus=409; const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Start without recovery");button.click();button.click()');
+          await evaluate('fixture.failCreation=true; fixture.creationStatus=409;fixture.deferCreation=true; const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Start without recovery");button.focus();button.click();button.click()');
+          await waitFor('fixture.posts===1&&typeof fixture.releaseCreation==="function"');
+          await waitFor('document.activeElement===document.body');
+          await evaluate('fixture.deferCreation=false;fixture.releaseCreation()');
           await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('document.activeElement.id'),'nsd-prompt','failed bypass restores focus to the prompt when its button disappears');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value.length'),260 * 1024);
           assert.equal(await evaluate('fixture.creationRequest.initialPrompt.length'), 260 * 1024);
           await switchWorkspace('/tmp/other');
           await switchWorkspace('/tmp/test');

@@ -473,7 +473,9 @@ export default function NewSessionDialog({
     if (confirmBusy) return;
     const invoker = launchInvoker.current;
     launchInvoker.current = null;
-    if (invoker?.isConnected && document.activeElement === document.body) invoker.focus();
+    if (!invoker || document.activeElement !== document.body) return;
+    if (invoker.isConnected) invoker.focus();
+    if (document.activeElement === document.body) promptRef.current?.focus();
   }, [confirmBusy]);
 
   function handleKeyDown(e: React.KeyboardEvent) {

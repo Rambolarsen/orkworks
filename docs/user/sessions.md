@@ -65,7 +65,8 @@ problem and keeps your tool, model, prompt and attachments. Check the tool
 settings or installation, then use the launch button to retry. If a launch
 request fails, the composer keeps your draft and shows the error above the
 launch button. If the failure leaves keyboard focus on the page, the composer
-returns it to the prompt or the launch button, whichever you launched from.
+returns it to the control you launched from, or to the prompt if that control
+is no longer available.
 
 Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require a workspace metadata
