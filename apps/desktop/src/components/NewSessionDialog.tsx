@@ -138,7 +138,7 @@ export default function NewSessionDialog({
   const selectedEffort = selectedEffortOption?.id ?? "";
   const effortLabel = selectedEffort ? `${selectedEffort} effort` : "tool default effort";
   const effortDescription = selectedEffortOption?.description?.trim();
-  const selectionPunctuation = branchCatalog?.eligible ? "," : ".";
+  const selectionPunctuation = workspacePath ? "," : ".";
   const modelPunctuation = !modelChoice.custom && efforts.length === 0 ? selectionPunctuation : "";
   const [confirmBusy, setConfirmBusy] = useState(false);
   const confirmBusyRef = useRef(false);
@@ -602,7 +602,7 @@ export default function NewSessionDialog({
               </select>
               <ChevronDown size={16} aria-hidden="true" />
             </span>{selectionPunctuation}</span></>}
-            {branchCatalog?.eligible && (
+            {branchCatalog?.eligible ? (
               <>
                 {" "}
                 <span className="new-session-phrase new-session-joined-phrase" data-worktree-controls>
@@ -649,6 +649,8 @@ export default function NewSessionDialog({
                   </>
                 )}
               </>
+            ) : workspacePath && (
+              <>{" "}<span className="new-session-phrase" title={workspaceDisplayPath}>working in the current workspace.</span></>
             )}
           </p>
           <p id="nsd-model-status" className="new-session-lookup-status" role="status">
