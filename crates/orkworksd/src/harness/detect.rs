@@ -464,6 +464,17 @@ fn bounded_registry_units(buf: &[u16], bytes: u32) -> Result<Vec<u16>, ()> {
     Ok(value.to_vec())
 }
 
+// Keep the ordinary detector's previous lossy registry semantics; this is
+// intentionally not used by the strict selection/admission path.
+#[cfg(any(windows, test))]
+fn legacy_registry_units(buf: &[u16], bytes: u32) -> Option<Vec<u16>> {
+    if bytes == 0 {
+        return None;
+    }
+    let units = (bytes as usize / 2).saturating_sub(1).min(buf.len());
+    Some(buf[..units].to_vec())
+}
+
 #[cfg(any(windows, test))]
 fn strict_registry_string(units: &[u16]) -> Result<String, ()> {
     if units.contains(&0) {
@@ -483,8 +494,15 @@ fn validate_then_expand_registry_path(
         return Ok(raw);
     }
     let expanded = expand(&raw)?;
-    // A remaining expansion token or embedded NUL cannot establish a miss.
-    if expanded.contains('%') || expanded.contains('\0') {
+    // A remaining nonempty paired expansion token is ambiguous. Literal
+    // unpaired percent signs and empty pairs are valid directory characters.
+    let mut percent_segments = expanded.split('%').skip(1).peekable();
+    while let Some(token) = percent_segments.next() {
+        if percent_segments.peek().is_some() && !token.is_empty() {
+            return Err(());
+        }
+    }
+    if expanded.contains('\0') {
         return Err(());
     }
     Ok(expanded)
@@ -492,8 +510,27 @@ fn validate_then_expand_registry_path(
 
 #[cfg(any(windows, test))]
 fn strict_registered_path_entries(raw: &str) -> Result<Vec<PathBuf>, ()> {
+    // A semicolon is a separator only outside a quoted directory. Validate
+    // quote placement per complete entry below.
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, ch) in raw.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                entries.push(&raw[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quoted {
+        return Err(());
+    }
+    entries.push(&raw[start..]);
     let mut dirs = Vec::new();
-    for entry in raw.split(';').map(str::trim) {
+    for entry in entries.into_iter().map(str::trim) {
         let entry = if let Some(quoted) = entry.strip_prefix('"') {
             quoted.strip_suffix('"').ok_or(())?
         } else {
@@ -556,7 +593,11 @@ unsafe fn read_registry_path_units(
     if err != ERROR_SUCCESS {
         return Err(());
     }
-    bounded_registry_units(&buf, len).map(|units| Some((units, kind)))
+    if raw {
+        bounded_registry_units(&buf, len).map(|units| Some((units, kind)))
+    } else {
+        Ok(legacy_registry_units(&buf, len).map(|units| (units, kind)))
+    }
 }
 
 #[cfg(windows)]
@@ -1605,6 +1646,12 @@ fn registry_path_units_keep_legacy_string_but_strict_lookup_rejects_embedded_nul
     assert_eq!(String::from_utf16_lossy(&raw), "A\0B");
     assert!(strict_registry_string(&raw).is_err());
     assert_eq!(strict_registry_string(&[65, 66]).unwrap(), "AB");
+    // Legacy detector removed the last reported unit and decoded lossily,
+    // even on successful malformed registry metadata; strict remains closed.
+    assert_eq!(legacy_registry_units(&[65, 66], 4), Some(vec![65]));
+    assert_eq!(legacy_registry_units(&[65, 0], 1), Some(vec![]));
+    assert_eq!(legacy_registry_units(&[65, 66], 8), Some(vec![65, 66]));
+    assert_eq!(legacy_registry_units(&[65, 0], 0), None);
     for (value, bytes) in [
         (&[65u16, 0][..], 1),
         (&[65, 0], 6),
@@ -1634,6 +1681,15 @@ fn strict_registry_validates_raw_expandable_string_before_expansion() {
         |_| Ok(r"%SYSTEMROOT%\System32".into())
     )
     .is_err());
+    for literal in [r"C:\Tools\100%", r"C:\Tools\100%%"] {
+        assert_eq!(
+            validate_then_expand_registry_path(&raw, true, |_| Ok(literal.into())).unwrap(),
+            literal
+        );
+    }
+    for unresolved in [r"C:\%MISSING%\bin", r"C:\%%MISSING%"] {
+        assert!(validate_then_expand_registry_path(&raw, true, |_| Ok(unresolved.into())).is_err());
+    }
     assert_eq!(
         validate_then_expand_registry_path(&[65], false, |_| panic!("REG_SZ must not expand"))
             .unwrap(),
@@ -1651,6 +1707,10 @@ fn strict_registered_path_parser_rejects_unbalanced_or_inner_quotes() {
             PathBuf::from(r"C:\Program Files\Tools"),
             PathBuf::from(r"C:\bin")
         ]
+    );
+    assert_eq!(
+        strict_registered_path_entries(r#""C:\semi;colon"; C:\bin"#).unwrap(),
+        vec![PathBuf::from(r"C:\semi;colon"), PathBuf::from(r"C:\bin")]
     );
     for bad in [
         r#""C:\bin"#,
