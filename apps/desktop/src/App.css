@@ -3451,7 +3451,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-select--truncate { text-overflow: ellipsis; }
 .new-session-composer .new-session-select:hover:not(:disabled) { border-color: var(--accent-strong); }
 .new-session-composer .new-session-select:disabled { cursor: default; color: var(--text-secondary); }
-.new-session-composer #nsd-model:only-child { padding-inline-end: 10px; }
+.new-session-composer .new-session-choice > select:only-child { padding-inline-end: 10px; }
 .new-session-composer .new-session-custom-model { flex: 0 1 auto; padding-right: 10px; min-width: min(12ch, 90%); cursor: text; text-overflow: ellipsis; }
 .new-session-composer .new-session-custom-model:focus { outline: none; border-color: var(--accent-focus); text-overflow: clip; }
 .new-session-composer .new-session-select option { background: var(--surface-1); color: var(--text-primary); font-size: var(--text-md); }
