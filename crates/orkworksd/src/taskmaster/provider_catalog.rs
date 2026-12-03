@@ -42,6 +42,9 @@ pub(crate) struct TaskmasterProvider {
 pub(crate) struct NativeRevision {
     pub document_revision: Option<crate::harness::store::HarnessDocumentRevision>,
     pub profile: NativeProfile,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered_executable: Option<crate::providers::native_inference::RegisteredCodexBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +110,8 @@ pub(crate) fn inspect(
                         Transport::Native(NativeRevision {
                             document_revision: snapshot.document_revision.clone(),
                             profile,
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            registered_executable: None,
                         })
                     } else {
                         Transport::Unsupported
@@ -129,6 +134,8 @@ pub(crate) fn inspect(
                         transport: Transport::Native(NativeRevision {
                             document_revision: snapshot.document_revision.clone(),
                             profile,
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            registered_executable: None,
                         }),
                     });
                 }
@@ -219,6 +226,8 @@ mod tests {
                     Transport::Native(NativeRevision {
                         document_revision: harnesses.snapshot().unwrap().document_revision,
                         profile: NativeProfile::Codex,
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        registered_executable: None,
                     })
                 } else {
                     Transport::Unsupported

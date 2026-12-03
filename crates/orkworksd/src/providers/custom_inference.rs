@@ -210,6 +210,7 @@ impl PreparedCustomInference {
             self.timeout_secs,
             true,
             control,
+            None,
             spawn,
         )?;
         let result = match outcome {

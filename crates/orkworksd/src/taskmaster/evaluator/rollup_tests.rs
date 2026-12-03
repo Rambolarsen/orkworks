@@ -39,6 +39,8 @@ fn bound_snapshot(
     snapshot.native_revision = Some(crate::taskmaster::provider_catalog::NativeRevision {
         document_revision: state.harness_store.snapshot().unwrap().document_revision,
         profile: crate::providers::native_inference::NativeProfile::Codex,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        registered_executable: None,
     });
     snapshot
 }
@@ -865,6 +867,8 @@ fn invalid_rollup_rejects_legacy_mutation_before_any_section_is_applied() {
     snapshot.native_revision = Some(crate::taskmaster::provider_catalog::NativeRevision {
         document_revision: state.harness_store.snapshot().unwrap().document_revision,
         profile: crate::providers::native_inference::NativeProfile::Codex,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        registered_executable: None,
     });
     snapshot.knowledge = Some(KnowledgeBundle {
         format_version: 1,
@@ -944,6 +948,8 @@ fn valid_combined_response_applies_legacy_enrichment_and_rollup() {
     snapshot.native_revision = Some(crate::taskmaster::provider_catalog::NativeRevision {
         document_revision: state.harness_store.snapshot().unwrap().document_revision,
         profile: crate::providers::native_inference::NativeProfile::Codex,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        registered_executable: None,
     });
     snapshot.knowledge = Some(KnowledgeBundle {
         format_version: 1,

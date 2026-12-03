@@ -121,6 +121,12 @@ impl NativeProfile {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_executable_pin;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows_executable_pin::{InstalledCodexSelection, RegisteredCodexBinding};
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod installed_codex_qualification;
 

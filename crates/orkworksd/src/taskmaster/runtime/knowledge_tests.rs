@@ -152,6 +152,8 @@ fn generation_advance_without_publication_invalidates_old_work_after_restart() {
     old.native_revision = Some(crate::taskmaster::provider_catalog::NativeRevision {
         document_revision: harnesses.snapshot().unwrap().document_revision,
         profile: crate::providers::native_inference::NativeProfile::Codex,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        registered_executable: None,
     });
     {
         let mut data = runtime.data.lock().unwrap();
