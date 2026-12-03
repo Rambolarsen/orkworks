@@ -106,3 +106,23 @@ output events. Before the final fixture exits, it waits for the test to
 confirm the full-width row is held and that the logical buffer is empty.
 [Sidecar fixture source](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/tests/fixtures/windows-terminal-wrap.ps1) ·
 [Native CI and review](https://github.com/Rambolarsen/orkworks/pull/2684)
+
+## Completion timeout diagnostics
+
+On 2026-12-03, the [Windows custom inference job for PR #2823](https://github.com/Rambolarsen/orkworks/actions/runs/47107067446/job/144255717862)
+timed out waiting for the natural completion events of the logical-lines and
+read-spanning fixtures. The exit-flush fixture passed. The terminal runtime
+and fixtures were unchanged by that PR. At source base `1ddfc9c0`, an
+isolated local Windows build passed the first test once and all three fixtures
+in three repeated rounds (10 successful tests; the rounds each took about
+1.5 seconds per test). That does not establish the cause of the hosted failures.
+
+The test-only diagnostics retain the consumed byte count, the driver's
+direct-child-exit observation, and four fixed child progress stages with
+elapsed milliseconds: script start, type compilation, payload write, and
+readiness to exit. The observer records the driver's receipt of the child
+wait result, not a separate OS process-status proof. The existing timeouts,
+natural-exit and logical/raw-output assertions are unchanged. A synthetic
+timeout regression verifies the failure message retains partial evidence.
+[#2827](https://github.com/Rambolarsen/orkworks/issues/2827) remains the
+root-cause investigation; no production terminal behavior changed.

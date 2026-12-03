@@ -7337,10 +7337,12 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     #[cfg(windows)]
     async fn collect_hard_wrap_output(
         mut events: tokio::sync::broadcast::Receiver<RuntimeEvent>,
+        mut exit_observed: mpsc::UnboundedReceiver<()>,
+        cwd: &std::path::Path,
         limit: Duration,
     ) -> Vec<u8> {
-        tokio::time::timeout(limit, async {
-            let mut captured = Vec::new();
+        let mut captured = Vec::new();
+        let completion = tokio::time::timeout(limit, async {
             loop {
                 match events
                     .recv()
@@ -7350,7 +7352,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                     RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
                     RuntimeEvent::Ended { status } => {
                         assert_eq!(status, "ended");
-                        break captured;
+                        break;
                     }
                     event @ RuntimeEvent::Error { .. } => {
                         panic!(
@@ -7358,12 +7360,41 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                             String::from_utf8_lossy(&captured)
                         )
                     }
-                    _ => {}
                 }
             }
         })
-        .await
-        .expect("hard-wrap fixture completion event")
+        .await;
+        if completion.is_err() {
+            let progress = std::fs::read_to_string(cwd.join("wrap-progress.txt"))
+                .unwrap_or_else(|error| format!("unavailable ({:?})", error.kind()));
+            panic!(
+                "hard-wrap fixture completion event timed out: captured_bytes={}, child_exit_observed={:?}, progress={}",
+                captured.len(),
+                exit_observed.try_recv(),
+                progress
+            );
+        }
+        captured
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[should_panic(
+        expected = "captured_bytes=3, child_exit_observed=Ok(()), progress=payload-written"
+    )]
+    async fn hard_wrap_completion_timeout_retains_observed_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("wrap-progress.txt"), "payload-written").unwrap();
+        let (tx, events) = tokio::sync::broadcast::channel(4);
+        tx.send(RuntimeEvent::Output {
+            cursor: 0,
+            chunk: b"abc".to_vec(),
+        })
+        .unwrap();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        exit_tx.send(()).unwrap();
+        let _ =
+            collect_hard_wrap_output(events, exit_rx, dir.path(), Duration::from_millis(20)).await;
     }
 
     fn hard_wrap_logical_lines(snapshot: Vec<String>) -> Vec<String> {
@@ -7404,6 +7435,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7411,7 +7444,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -7425,13 +7458,20 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
 
         let joined = format!("{row}tail");
         #[cfg(windows)]
-        let captured = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
+        let captured =
+            collect_hard_wrap_output(events, exit_observed_rx, dir.path(), Duration::from_secs(5))
+                .await;
         #[cfg(not(windows))]
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -7495,6 +7535,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7502,7 +7544,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -7516,6 +7558,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -7538,7 +7585,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .expect("the short-lived fixture should end within 10s");
 
         #[cfg(windows)]
-        let captured = collect_hard_wrap_output(events, Duration::from_secs(10)).await;
+        let captured = collect_hard_wrap_output(
+            events,
+            exit_observed_rx,
+            dir.path(),
+            Duration::from_secs(10),
+        )
+        .await;
 
         let sessions = state.sessions.lock().unwrap();
         let handle = &sessions[session_id];
@@ -7996,6 +8049,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -8003,7 +8058,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -8017,6 +8072,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -8040,7 +8100,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .await
             .expect("Windows fixture should hold a full-width row before exit");
             std::fs::write(dir.path().join("allow-exit"), b"").expect("release hard-wrap fixture");
-            let _ = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
+            let _ = collect_hard_wrap_output(
+                events,
+                exit_observed_rx,
+                dir.path(),
+                Duration::from_secs(5),
+            )
+            .await;
         }
 
         #[cfg(not(windows))]
