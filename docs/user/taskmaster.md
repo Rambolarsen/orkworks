@@ -40,6 +40,12 @@ The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,
 evidence, confidence and model limits; **History** opens saved assessments and
 comparison controls. Opening a report or history never starts an assessment.
+In current source, expand **Individual scores** to see exact links from each
+readiness capability to the recommendations loaded in the selected lifecycle
+view. Open a linked card to inspect it without running analysis or approving
+work. A card's **View saved assessment** opens the exact retained source if
+available. Lack of a link is not proof that an improvement is absent, and a
+proposed change does not predict a score increase.
 
 The **••• Recommendation maintenance** menu contains **Check recommendation
 backlog**, **Refresh list**, and **Taskmaster settings**. Backlog checking looks

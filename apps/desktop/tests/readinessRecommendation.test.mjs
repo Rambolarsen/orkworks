@@ -17,7 +17,7 @@ test('linked recommendations name the capability and offer the exact retained so
  const html=render([source]);assert.match(html,/Verification/);assert.match(html,/View saved assessment/);assert.doesNotMatch(html,/score gain|points/);
 });
 test('evicted, unrelated or redacted sources cannot be opened',()=>{
- for(const sources of [[],[{...source,id:'other'}],[{...source,redacted:true}], [{...source,data:{...source.data,workspacePath:'/other'}}]]) {
+ for(const sources of [[],[{...source,id:'other'}],[{...source,redacted:true}], [{...source,data:{...source.data,workspacePath:'/other'}}],[{...source,data:{...source.data,rubricDigest:'b'.repeat(64)}}],[{...source,improvementVersion:999}]]) {
   const html=render(sources);assert.match(html,/Saved assessment unavailable/);assert.doesNotMatch(html,/<button/);
  }
 });

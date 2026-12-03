@@ -37,8 +37,15 @@ test('older responses cannot restore a score after a newer redacted history',asy
  newer.resolve(status([{...snapshot(),redacted:true,data:null}]));await view.settle();assert.equal(view.summary().redacted,true);
  old.resolve(status([snapshot()]));await view.settle();assert.equal(view.summary().redacted,true);
 });
-test('an unavailable history read clears retained source-derived presentation',async t=>{
- const view=await fixture(t,status([snapshot()]));assert.equal(view.summary().data.overallScore,50);const error=deferred();view.queue.push(error.promise);view.tick();error.reject(Error('access changed'));await view.settle();assert.equal(view.summary(),undefined);
+test('an unavailable history read clears retained source-derived presentation and links',async t=>{
+ const histories=[];
+ const view=await fixture(t,status([snapshot()]),{onHistory:items=>histories.push(items)});
+ assert.equal(view.summary().data.overallScore,50);
+ assert.equal(histories.at(-1).length,1);
+ const error=deferred();view.queue.push(error.promise);view.tick();error.reject(Error('access changed'));await view.settle();
+ assert.equal(view.summary(),undefined);
+ assert.deepEqual(histories.at(-1),[]);
+
 });
 
 function displayedText(tree){return nodes(tree).flatMap(node=>{const children=node.props?.children;return(Array.isArray(children)?children:[children]).filter(x=>typeof x==='string');}).join(' ');}
@@ -178,6 +185,19 @@ test('each source click reopens its saved assessment without polling overriding 
  view.render(); await view.settle();
  assert.equal(view.summary().id, other.id);
  assert.equal(scrolls, 2);
+});
+
+test('eviction of an explicit selection does not substitute a different saved report', async t => {
+ const latest = snapshot(), old = snapshot(); old.id = 'old';
+ const view = await fixture(t, status([latest, old]));
+ const choose = id => nodes(view.render()).find(node => node.type === 'select').props.onChange({ target: { value: id } });
+ choose(old.id);
+ assert.equal(view.summary().id, old.id);
+ view.queue.push(Promise.resolve(status([latest]))); view.tick(); await view.settle();
+ assert.equal(view.summary(), undefined);
+ assert.match(displayedText(view.render()), /Selected saved assessment unavailable/);
+ choose(latest.id);
+ assert.equal(view.summary().id, latest.id);
 });
 
 test('the compact overview opens its saved report and comparison history without a new assessment', async t => {

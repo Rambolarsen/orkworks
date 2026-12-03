@@ -2751,6 +2751,35 @@ if (process.versions.electron) {
         await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="History").click()');
         assert.equal(await evaluate('document.querySelector(".readiness-history-controls").hidden'), false);
         assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'reports and history only read saved results');
+        await waitFor('document.querySelector("[data-readiness-recommendation=readiness-linked]")');
+        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Observations").click()');
+        await waitFor('!document.querySelector("[data-recommendation-id=readiness-linked]")');
+        await evaluate('[...document.querySelectorAll(".readiness-summary > details > summary")].find(s=>s.textContent.startsWith("Individual scores")).click()');
+        const area = '([...document.querySelectorAll(".readiness-area")].find(d=>d.querySelector("summary").textContent.includes("Verification")))';
+        assert.match(await evaluate(area+'.querySelector("summary").textContent'), /1 linked recommendation in To review/);
+        await evaluate(area+'.querySelector("summary").click()');
+        await evaluate('document.querySelector("[data-readiness-recommendation=readiness-linked]").focus()');
+        await evaluate('document.querySelector("[data-readiness-recommendation=readiness-linked]").click()');
+        await waitFor('document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-expand")?.getAttribute("aria-expanded")==="true"');
+        await waitFor('document.activeElement===document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-expand")');
+        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]").textContent'), 'All');
+        await evaluate('document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-readiness button").click()');
+        assert.equal(await evaluate('document.querySelector("#readiness-report").hidden'), false);
+        assert.equal(await evaluate('document.querySelector(".readiness-history-controls select").value'), 'e1426ee7-55aa-4e7b-8811-d20b8be42473');
+        assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'opening linked recommendations and saved sources is read-only');
+        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
+        await waitFor(area+'.querySelector("summary").textContent.includes("0 linked recommendations in History")');
+        assert.equal(await evaluate('!!document.querySelector("[data-readiness-recommendation=readiness-linked]")'), false);
+        await evaluate('document.querySelector("[data-recommendation-view=to-review]").click()');
+        await waitFor(area+'.querySelector("summary").textContent.includes("1 linked recommendation in To review")');
+        for (const width of [640, 400]) {
+          await win.setContentSize(width,700);
+          await waitFor('window.innerWidth==='+width);
+          const dimensions = await evaluate('(()=>{const p=document.querySelector(".readiness-panel");return [p.clientWidth,p.scrollWidth]})()');
+          assert.ok(dimensions[1]<=dimensions[0]+1,'open linked readiness area fits at width '+width);
+        }
+        await win.setContentSize(1280,700);
+        await waitFor('window.innerWidth===1280');
         const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
         const focusSelectors = [
           ['.readiness-panel button', '3px'],
@@ -6345,7 +6374,20 @@ if (process.versions.electron) {
           if (${javascriptLiteral(scenario)}==='recommendations-inbox') {
             fixture.assessmentCalls=[];fixture.auditCalls=0;fixture.cleanupCalls=0;fixture.settingsSections=[];
             const ids=['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'];
-            const snapshot={id:'readiness-one',startedAt:'2026-11-01T10:00:00Z',completedAt:'2026-11-01T10:01:00Z',redacted:false,data:{workspacePath:'/real/test',inputFingerprint:'a'.repeat(64),comparisonFingerprint:'b'.repeat(64),rubricDigest:'c'.repeat(64),summary:'Saved assessment',concepts:ids.map(conceptId=>({conceptId,maturity:2,confidence:'medium',repositoryFactHashes:['d'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented guidance',limits:[],nextTransition:'Check evidence',unassessedReason:null})),repositoryEvidence:[],knowledgeEvidence:[],coverage:14,rawTotal:28,overallScore:50,git:{headOid:null,dirty:null},inferenceIdentity:{},knowledgeIdentity:{}}};
+            const snapshot={id:'e1426ee7-55aa-4e7b-8811-d20b8be42473',startedAt:'2026-11-01T10:00:00Z',completedAt:'2026-11-01T10:01:00Z',redacted:false,data:{workspacePath:'/real/test',inputFingerprint:'a'.repeat(64),comparisonFingerprint:'b'.repeat(64),rubricDigest:'c'.repeat(64),summary:'Saved assessment',concepts:ids.map(conceptId=>({conceptId,maturity:2,confidence:'medium',repositoryFactHashes:['d'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented guidance',limits:[],nextTransition:'Check evidence',unassessedReason:null})),repositoryEvidence:[],knowledgeEvidence:[],coverage:14,rawTotal:28,overallScore:50,git:{headOid:null,dirty:null},inferenceIdentity:{},knowledgeIdentity:{}}};
+            const linked={workspaceId:'/real/test',id:'readiness-linked',type:'improve_workflow',status:'proposed',priority:'low',
+              title:'Verify linked improvement',summary:'Saved candidate',reason:[],evidence:[],repositoryEvidence:[],knowledgeEvidence:[],
+              sourceSessionIds:[],targetSessionId:null,confidence:'medium',requiresApproval:true,dedupeKey:'proactive:v1:test:readiness-linked',
+              chainId:'readiness-linked',chainDepth:0,createdAt:'2026-11-13T10:00:00Z',updatedAt:'2026-11-13T10:00:00Z',
+              expiresAt:null,suggestedPrompt:null,assessment:{id:'analysis-one',inputFingerprint:'e'.repeat(64),contextLevel:'repository',
+                excludedPaths:[],readinessReference:{snapshotId:snapshot.id,rubricDigest:snapshot.data.rubricDigest,conceptIds:['verification']}},
+              workflowImprovement:{proposedImprovement:'Retain evidence',targetSurface:'test',observationIds:[],recurrenceCount:0,affectedSessionIds:[],
+                impact:'low',expectedBenefit:'Useful checks',supersedesRecommendationId:null,dismissalWatermark:null},
+              completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rolledUpBy:null,proposedChange:null};
+            window.orkworks.getAdviceRecommendations=async()=>({protocolVersion:3,recommendations:[linked],diagnostics:[]});
+            window.orkworks.getAdviceRecommendationInbox=async(_workspace,_base,view)=>({protocolVersion:3,workspaceId:'/real/test',view,
+              recommendations:view==='to-review'?[linked]:[],diagnostics:[],totals:{toReview:1,inProgress:0,needsAttention:0,history:0},
+              historyWindow:view==='history'?{limit:50,hasOlder:false}:null});
             window.orkworks.getAdviceReadinessStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',run:{id:'failed-readiness',state:'failed',phase:null,startedAt:'2026-11-02T10:00:00Z',completedAt:'2026-11-02T10:01:00Z',errorCode:'evidence_evidence_limit'},snapshots:[snapshot],freshness:'unknown',retentionLimit:100,reasonCode:null});
             window.orkworks.getAdviceRunStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}});
             window.orkworks.requestAdviceReadinessSuggestion=async()=>{fixture.assessmentCalls.push('combined');return {protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null}};

@@ -1304,6 +1304,14 @@ model limits and baseline comparison. Opening either never starts inference.
 Partial/redacted/unavailable states never invent an overall score. An explicit
 readiness source link opens its referenced saved assessment; ordinary polling
 does not reset a manually selected report.
+If the selected report becomes unavailable, do not substitute another report.
+Readiness area links (#2762) use only an accessible recommendation's existing
+exact saved snapshot ID, rubric digest and cited capability IDs in the current
+workspace. Counts describe the loaded lifecycle view, not all recommendations
+or a completeness or verification claim. Opening a linked card is read-only
+and uses existing card expansion, navigation and workspace fences. No link is
+inferred from an area rating, prose or missing evidence; no projected score
+increase or causal claim follows from a recommendation.
 
 The recommendation list owns the main reading space, with its existing origin
 filters and explicit actions. **Recommendation maintenance** contains **Check

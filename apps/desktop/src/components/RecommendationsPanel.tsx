@@ -193,7 +193,7 @@ function RecommendationCard({
     const active = document.activeElement;
     // Do not steal focus if the user moved to another control while the
     // requested record was being loaded.
-    if (disclosure.current && (active === document.body || active?.matches("[data-shell-page-heading], [data-best-next-review], [data-review-blocking]"))) {
+    if (disclosure.current && (active === document.body || active?.matches("[data-shell-page-heading], [data-best-next-review], [data-review-blocking], [data-readiness-recommendation]"))) {
       disclosure.current.focus({ preventScroll: true });
       disclosure.current.scrollIntoView({ block: "nearest" });
     }
@@ -984,6 +984,16 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
       ? filterPanelRecommendations(baseRecommendations, originFilter, null, [], "all", legacyInbox ? undefined : lifecycleView) : [],
   );
 
+  const readinessRecommendations = viewCurrent
+    ? filterPanelRecommendations(baseRecommendations, "all", null, [], "all", legacyInbox ? undefined : lifecycleView) : null;
+  function openReadinessRecommendation(id: string) {
+    if (!readinessRecommendations?.some(item => item.id === id)) return;
+    setOriginFilter("all");
+    setProblemAreaFilter("all");
+    if (expandedRecommendationId !== id) onToggleRecommendation(id);
+    setRefreshFocusId(id);
+  }
+
   useEffect(() => {
     if (!viewReady || !refreshFocusId || visibleRecommendations.some(item => item.id === refreshFocusId)) return;
     if (document.activeElement === document.body) lifecycleControls.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
@@ -992,7 +1002,8 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
 
   return (
     <section className="recommendations-panel">
-      <ReadinessPanel onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={source.scope} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} configurationUnavailable={configurationUnavailable} disabled={configurationUnavailable || analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) { selectLifecycle("to-review"); setOriginFilter("analysis"); setProblemAreaFilter("all"); } }} renderActions={readinessActions => <>
+      <ReadinessPanel recommendationLinks={{ items: readinessRecommendations, viewLabel: lifecycleLabels[lifecycleView], onOpen: openReadinessRecommendation }}
+        onHistory={setReadinessSnapshots} requestedSnapshot={readinessSource} key={source.scope} workspacePath={workspacePath ?? ''} enabled={hasWorkspace && taskmasterReady} configurationUnavailable={configurationUnavailable} disabled={configurationUnavailable || analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} analysisActive={analysisBusy || assessmentBusy || Boolean(currentRunStatus?.activeAttempt)} onBusyChange={setReadinessBusy} onSuggestion={(id) => { void refresh(); if (id) { selectLifecycle("to-review"); setOriginFilter("analysis"); setProblemAreaFilter("all"); } }} renderActions={readinessActions => <>
       <div className="recommendations-panel-header">
         <div><h2>Recommendations</h2><p>Review what matters. Choose what happens next.</p></div>
         <div className="recommendations-panel-actions">

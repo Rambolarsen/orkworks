@@ -3703,7 +3703,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .readiness-history-controls label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .readiness-history-controls select { max-width: 100%; }
 .readiness-area { border-bottom: 1px solid var(--border-subtle); padding: 10px 0; }
-.readiness-area summary { display: flex; align-items: baseline; gap: 12px; cursor: pointer; }
+.readiness-area summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; cursor: pointer; }
+.readiness-area-link-count { color: var(--text-muted); font-size: var(--text-sm); }
+.readiness-area-links button { text-align: left; overflow-wrap: anywhere; max-width: 100%; }
 .readiness-area summary > span:first-child { flex: 1; }
 .readiness-summary > details { margin: 12px 0; }
 .readiness-summary p, .readiness-summary li { overflow-wrap: anywhere; }

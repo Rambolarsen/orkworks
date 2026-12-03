@@ -1,9 +1,17 @@
 import { adviceIsSupported, isUnverifiedAdvice, unverifiedAdviceWarning } from '../advice.ts';
-import { compareReadiness, conceptLabel, readinessQualification, type ReadinessData, type ReadinessRow, type ReadinessSnapshot, type ReadinessStatus } from '../readiness';
+import { compareReadiness, conceptLabel, readinessQualification, readinessReferenceMatchesSnapshot, recommendationReadinessReference, type ReadinessData, type ReadinessRow, type ReadinessSnapshot, type ReadinessStatus } from '../readiness';
+import type { WorkflowRecommendation } from '../api.ts';
+
+export interface ReadinessRecommendationLinks {
+  items: readonly WorkflowRecommendation[] | null;
+  viewLabel: string;
+  onOpen: (id: string) => void;
+}
 interface Props {
   snapshot: ReadinessSnapshot;
   baseline?: ReadinessSnapshot | null;
   freshness: ReadinessStatus['freshness'];
+  recommendationLinks?: ReadinessRecommendationLinks;
 }
 
 interface AreaProps {
@@ -11,17 +19,26 @@ interface AreaProps {
   prior?: ReadinessRow;
   comparable: boolean;
   evidence: ReadinessData['repositoryEvidence'];
+  recommendationLinks?: ReadinessRecommendationLinks;
 }
-function ReadinessArea({ row, prior, comparable, evidence }: Readonly<AreaProps>) {
+function ReadinessArea({ row, prior, comparable, evidence, recommendationLinks }: Readonly<AreaProps>) {
   const delta = comparable && row.maturity !== null && prior?.maturity != null
     ? row.maturity - prior.maturity : null;
   const citedEvidence = evidence.filter(fact => row.repositoryFactHashes.includes(fact.factId));
+  const linked = recommendationLinks?.items?.filter(item => recommendationReadinessReference(item)?.conceptIds.includes(row.conceptId));
+  const linkCount = linked === undefined ? 'Linked recommendations unavailable' : `${linked.length} linked recommendation${linked.length === 1 ? '' : 's'} in ${recommendationLinks!.viewLabel}`;
   return <details className="readiness-area">
-    <summary><span>{conceptLabel(row.conceptId)}</span><strong>{row.maturity === null ? 'Unassessed' : `${row.maturity} / 4`}</strong>{delta !== null && delta !== 0 && <span>{delta > 0 ? '+' : ''}{delta}</span>}</summary>
+    <summary><span>{conceptLabel(row.conceptId)}</span><strong>{row.maturity === null ? 'Unassessed' : `${row.maturity} / 4`}</strong>{delta !== null && delta !== 0 && <span>{delta > 0 ? '+' : ''}{delta}</span>}{recommendationLinks && <span className="readiness-area-link-count">{linkCount}</span>}</summary>
     {row.confidence && <p>{row.confidence} confidence{prior?.confidence && prior.confidence !== row.confidence ? ` (previously ${prior.confidence})` : ''}</p>}
     <p>{row.unassessedReason ?? row.rationale}</p>
     {row.limits.length > 0 && <ul>{row.limits.map((limit, index) => <li key={index}>{limit}</li>)}</ul>}
     {row.nextTransition && <p><strong>Next improvement:</strong> {row.nextTransition}</p>}
+    {linked && linked.length > 0 && <ul className="readiness-area-links">
+      {linked.map(item => <li key={item.id}>
+        {isUnverifiedAdvice(item) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
+        <button type="button" data-readiness-recommendation={item.id}
+        onClick={() => recommendationLinks!.onOpen(item.id)}>Open {item.title}</button></li>)}
+    </ul>}
     <p>Rubric: {row.rubricPageId}</p>
     {citedEvidence.map(fact => <div className="recommendation-evidence-row" key={fact.factId}>
       <strong>{fact.path}</strong><p>{fact.excerpt}</p>
@@ -34,10 +51,14 @@ function worktreeStateLabel(dirty: ReadinessData['git']['dirty']) {
   return dirty === false ? 'clean worktree' : 'worktree state unknown';
 }
 
-export default function ReadinessSummary({ snapshot, baseline, freshness }: Readonly<Props>) {
+export default function ReadinessSummary({ snapshot, baseline, freshness, recommendationLinks }: Readonly<Props>) {
   if (!adviceIsSupported(snapshot) || (baseline && !adviceIsSupported(baseline))) return <p role="alert">This assessment requires an updated advice protocol.</p>;
   const data = snapshot.data;
   if (snapshot.redacted || !data) return <p>Assessment evidence and scores were redacted after access changed.</p>;
+  const links = recommendationLinks && {
+    ...recommendationLinks,
+    items: recommendationLinks.items?.filter(item => readinessReferenceMatchesSnapshot(item, snapshot)) ?? null,
+  };
   const comparison = compareReadiness(snapshot, baseline);
   const selection = data.inferenceIdentity.selection;
   const baselineData = baseline?.data;
@@ -77,10 +98,11 @@ export default function ReadinessSummary({ snapshot, baseline, freshness }: Read
     {data.inputFingerprint && baselineData?.inputFingerprint === data.inputFingerprint && <p>Same assessed inputs — score differences may reflect model variability.</p>}
     <details>
       <summary>Individual scores ({data.concepts.length})</summary>
+      {links && <p className="readiness-notice">Links are exact references to this saved assessment from loaded {links.viewLabel} recommendations, not a prediction of score changes or a complete list across all lifecycle views.</p>}
       <div className="readiness-areas">{data.concepts.map(row => <ReadinessArea
         key={row.conceptId} row={row}
         prior={baselineData?.concepts.find(prior => prior.conceptId === row.conceptId)}
-        comparable={comparison.delta !== null} evidence={data.repositoryEvidence}
+        comparable={comparison.delta !== null} evidence={data.repositoryEvidence} recommendationLinks={links}
       />)}</div>
     </details>
     <details>
