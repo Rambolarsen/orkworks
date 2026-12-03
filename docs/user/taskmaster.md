@@ -102,6 +102,17 @@ records are not reported as zero history. Selecting a view or a known
 handling/source session does not start an assessment or resume work.
 Older sidecars may only support the existing actionable list.
 
+In current source builds, **Best next improvement** may highlight one matching
+proposed improvement in To review, using the recorded impact, confidence, and
+available observation reports or repository snapshots. An observation-only tie
+may be broken by supported recorded recurrence. Equal or insufficient evidence
+means no highlight; sensitive, blocked, cleanup and completion-packet decisions
+remain in the ordinary inbox. The suggestion is for review, not proof of
+comparative benefit or successful checks. **Review details** opens the existing
+card; approval and all other recommendations remain unchanged. The highlight is
+not shown while a current inbox read is pending or unavailable, or on older
+sidecars without lifecycle views.
+
 Analysis recommendations judge what your workflow is missing; Observations
 recommendations target what already went wrong (and an Analysis rollup may
 bundle both angles). Both are suggestions you review and act on yourself.

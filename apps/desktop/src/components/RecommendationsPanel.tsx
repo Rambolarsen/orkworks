@@ -26,6 +26,7 @@ import {
   formatTargetSurface,
   recommendationOrigin,
   filterPanelRecommendations,
+  bestNextImprovement,
   panelEmptyMessage,
   type PanelOriginFilter,
   type PanelProblemAreaFilter,
@@ -190,7 +191,7 @@ function RecommendationCard({
     const active = document.activeElement;
     // Do not steal focus if the user moved to another control while the
     // requested record was being loaded.
-    if (disclosure.current && (active === document.body || active?.matches("[data-shell-page-heading]"))) {
+    if (disclosure.current && (active === document.body || active?.matches("[data-shell-page-heading], [data-best-next-review]"))) {
       disclosure.current.focus({ preventScroll: true });
       disclosure.current.scrollIntoView({ block: "nearest" });
     }
@@ -943,6 +944,10 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         legacyInbox ? undefined : lifecycleView,
       )
     : [];
+  const showBestNext = viewCurrent && lifecycleView === "to-review" && !legacyInbox && !blockedRecommendationId;
+  const bestNext = showBestNext ? bestNextImprovement(filterPanelRecommendations(
+    baseRecommendations, originFilter, null, [], problemAreaFilter, lifecycleView,
+  ).filter(item => item.id !== dismissing && item.id !== cleanupRunning)) : null;
   const areaCounts = recommendationProblemAreaCounts(
     viewReady
       ? filterPanelRecommendations(baseRecommendations, originFilter, null, [], "all", legacyInbox ? undefined : lifecycleView) : [],
@@ -1094,6 +1099,20 @@ function RecommendationsPanel({ recommendationSource, hasWorkspace, workspacePat
         && diagnostics.length === 0 && !analysisMessage && !blockedRecommendation && (
         <EmptyState message={lifecycleView === "to-review" ? panelEmptyMessage("all") : "No recommendations in this view."} />
       )}
+      {showBestNext && <section className="recommendation-best-next" aria-label="Best next improvement">
+        <h3>Best next improvement</h3>
+        {bestNext ? <>
+          <strong>{bestNext.recommendation.title}</strong>
+          <p>{bestNext.reason}</p>
+          <p className="recommendation-area-note">Suggested for review among matching eligible proposals: impact, then confidence; recurrence only breaks observation ties.</p>
+          {isUnverifiedAdvice(bestNext.recommendation) && <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>}
+          <button type="button" data-best-next-review onClick={() => {
+            const id = bestNext.recommendation.id;
+            if (expandedRecommendationId !== id) onToggleRecommendation(id);
+            setRefreshFocusId(id);
+          }}>Review details</button>
+        </> : <p>No qualifying or clearly preferred improvement in this view.</p>}
+      </section>}
       {visibleRecommendations.length > 0 && (groupByArea
         ? problemAreaFilters.filter(area => area !== "all").flatMap(area => {
           const cards = visibleRecommendations.filter(recommendation => recommendationProblemAreaGroup(recommendation) === area);
