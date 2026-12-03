@@ -115,6 +115,56 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...settingsHeading});
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
+        const healthySwitch = '.settings-modal [role="switch"][aria-label="Codex"].ui-toggle--healthy.ui-toggle--on';
+        await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
+        const healthyPaint = await evaluate(`(() => {
+          const root = document.documentElement;
+          const toggle = document.querySelector(${javascriptLiteral(healthySwitch)});
+          const thumb = toggle.querySelector('.ui-toggle-thumb');
+          const previous = ['data-theme', 'data-palette'].map(name => root.getAttribute(name));
+          const probe = document.createElement('span');
+          probe.style.backgroundColor = 'var(--state-ok)';
+          root.append(probe);
+          toggle.style.transition = 'none';
+          thumb.style.transition = 'none';
+          const luminance = color => color.match(/[0-9]+/g).map(Number).reduce((sum, value, index) => {
+            const channel = value / 255;
+            return sum + [0.2126, 0.7152, 0.0722][index] * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+          }, 0);
+          try {
+            const samples = [];
+            for (const palette of fixture.appearancePalettes) {
+              for (const mode of ['dark', 'light']) {
+                Object.assign(root.dataset, {theme: mode, palette});
+                const trackStyle = getComputedStyle(toggle);
+                const thumbStyle = getComputedStyle(thumb);
+                const track = luminance(trackStyle.backgroundColor);
+                const fill = luminance(thumbStyle.backgroundColor);
+                samples.push({palette, mode, ratio: (Math.max(track, fill) + .05) / (Math.min(track, fill) + .05),
+                  track: trackStyle.backgroundColor, expectedTrack: getComputedStyle(probe).backgroundColor,
+                  geometry: [trackStyle.width, trackStyle.height, thumbStyle.width, thumbStyle.height, thumbStyle.transform]});
+              }
+            }
+            return {samples, checked: toggle.getAttribute('aria-checked'), description: document.getElementById(toggle.getAttribute('aria-describedby'))?.textContent};
+          } finally {
+            probe.remove();
+            toggle.style.removeProperty('transition');
+            thumb.style.removeProperty('transition');
+            for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+              if (previous[index] === null) root.removeAttribute(name);
+              else root.setAttribute(name, previous[index]);
+            }
+          }
+        })()`);
+        assert.equal(healthyPaint.checked, 'true');
+        assert.match(healthyPaint.description, /Installed and healthy/);
+        assert.equal(healthyPaint.samples.length, 16);
+        for (const sample of healthyPaint.samples) {
+          assert.equal(sample.track, sample.expectedTrack, `${sample.palette} ${sample.mode} healthy track`);
+          assert.deepEqual(sample.geometry, ['34px', '20px', '16px', '16px', 'matrix(1, 0, 0, 1, 14, 0)']);
+          assert.ok(sample.ratio >= 3, `${sample.palette} ${sample.mode} healthy switch contrast ${sample.ratio.toFixed(2)} < 3`);
+        }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Model providers").click()');
         const peonDropdowns = '.provider-card select.provider-model-select';
         await waitFor('document.querySelectorAll(' + javascriptLiteral(peonDropdowns) + ').length === 3');
@@ -5783,7 +5833,7 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
@@ -5837,6 +5887,7 @@ if (process.versions.electron) {
                 modelOptions:[{id:"fixture-model",displayName:"Fixture model",reasoningEfforts:[{id:"low",description:"Low"}],defaultReasoningEffort:"low"}],
               } : {ok:false};
               window.orkworks.getAppliedPeonProvider=async()=>({provider:null});
+              if (${scenario === 'app-settings-keyboard'}) window.orkworks.getGroupedHarnessIntegrationStatus=async (adapterId,targetId)=>({ok:true,group:{key:{adapterId,targetId},consumers:[{harnessId:'codex',harnessName:'Codex'}],status:{harnessId:'codex',enabled:true,toolDetected:true,registration:'installed',ownership:'ork_works',activation:'active',coverage:'full',diagnostics:[],confirmation:null}}});
             }
             window.fetch=async (url,options={})=>{
               const path=new URL(url).pathname;
@@ -5891,7 +5942,7 @@ if (process.versions.electron) {
                   group(state, "copilot", "GitHub Copilot CLI"),
                 ] : [group(state)]);
               }
-              if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
+              if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:${scenario === 'app-settings-keyboard'}?{kind:'codex'}:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
               if(path==='/providers')return response({providers:[],appliedRevision:null});
               if(path==='/workspace/active-session'){
                 fixture.activeWrites++;
