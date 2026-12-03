@@ -24,6 +24,7 @@ import {
   formatProposedChange,
   formatRecurrence,
   retainedResurfacingReasons,
+  retainedCompletionEvidence,
   formatTargetSurface,
   recommendationOrigin,
   filterPanelRecommendations,
@@ -1255,10 +1256,17 @@ function ResurfacedLineage({ recommendation, refreshing, evidenceRevision }: { r
     );
   }
   if (predecessor) {
+    const laterEvidence = retainedCompletionEvidence(recommendation, predecessor);
     return (
       <p className="recommendation-lineage" role="status">
         {isUnverifiedAdvice(predecessor) && <><span className="advice-warning">{unverifiedAdviceWarning}</span>{' '}</>}
         Replaces “{predecessor.title}” ({predecessor.status}, {supersedesRecommendationId}).
+        {laterEvidence === null && " Later evidence not established from this retained record."}
+        {laterEvidence && (
+          <> Retained evidence dated after recorded completion: {laterEvidence.count} retained observation{laterEvidence.count === 1 ? "" : "s"} in this successor
+            (recorded completion {laterEvidence.completedAt}; latest qualifying observation {laterEvidence.latestObservedAt}).
+            {" "}This compares recorded dates only, not evidence of effectiveness or when friction occurred.</>
+        )}
       </p>
     );
   }

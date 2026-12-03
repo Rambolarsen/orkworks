@@ -42,7 +42,13 @@ record update time, available handling-session link and recorded packet checks
 for the captured snapshot. Completion-report text belongs to the handling
 session’s retained Activity checkpoints. A completed cleanup does not state
 which originally flagged entries were applied or skipped. Later recurrence and
-readiness changes are not automatically attributed to a completion.
+readiness changes are not automatically attributed to a completion. In current
+source builds, a later recommendation in the same observation family can show
+**Retained evidence dated after recorded completion** in its expanded lineage.
+That comparison counts only the later-dated observations retained in that card;
+it is not proof of when friction occurred, that the improvement failed, or that
+no other observations exist. If the comparison is unavailable, the panel does
+not report zero recurrence or success.
 
 The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,

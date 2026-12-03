@@ -11,6 +11,7 @@ import {
   formatImpact,
   formatRecurrence,
   retainedResurfacingReasons,
+  retainedCompletionEvidence,
   formatPacketReadiness,
   formatPacketEvidence,
   formatTargetSurface,
@@ -1429,4 +1430,51 @@ test("resurfacing only explains qualifying evidence retained on the exact observ
     {...predecessor, assessment: { id: "old-assessment", inputFingerprint: "fingerprint", contextLevel: "restricted", excludedPaths: [], accessRedacted: true }},
     {...predecessor, workflowImprovement: {...predecessor.workflowImprovement, dismissalWatermark: null}},
   ]) assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later}, item), []);
+});
+
+
+test("completion comparison counts only later-dated evidence retained in an exact ordinary successor", () => {
+  const key = "improve_workflow:v1:instructions:fixture";
+  const completion = "2026-08-21T10:30:00Z";
+  const old = recommendation.evidence[0];
+  const evidence = (id: string, sequence: number, observedAt: string) => ({ ...old, observationId: id, sequence, observedAt });
+  const withEvidence = (item: WorkflowRecommendation, rows: WorkflowRecommendation["evidence"]): WorkflowRecommendation => ({
+    ...item, evidence: rows,
+    workflowImprovement: { ...item.workflowImprovement, observationIds: rows.map(row => row.observationId), recurrenceCount: rows.length },
+  });
+  const predecessor = withEvidence({ ...recommendation, id: "old", dedupeKey: key, status: "completed", updatedAt: completion }, [old]);
+  const successor = withEvidence({ ...recommendation, dedupeKey: key, chainDepth: 1,
+    workflowImprovement: { ...recommendation.workflowImprovement, supersedesRecommendationId: predecessor.id },
+  }, [old, evidence("before", 3, "2026-08-21T10:29:59Z"), evidence("equal", 4, completion),
+    evidence("invalid", 5, "2026-09-31T11:00:00Z"), evidence("later", 6, "2026-08-21T11:00:00Z"),
+    evidence("later-2", 7, "2026-08-21T13:00:00+01:00")]);
+  assert.deepEqual(retainedCompletionEvidence(successor, predecessor), {
+    count: 2, completedAt: completion, latestObservedAt: "2026-08-21T13:00:00+01:00",
+  });
+  assert.equal(retainedCompletionEvidence(withEvidence(successor, successor.evidence.slice(0, 4)), predecessor), null);
+  const fineGrainedCompletion = { ...predecessor, updatedAt: "2026-08-21T11:00:00.123100Z" };
+  assert.deepEqual(retainedCompletionEvidence(withEvidence(successor, [
+    evidence("same-instant", 3, "2026-08-21T12:00:00.123100+01:00"),
+    evidence("later-fraction", 4, "2026-08-21T11:00:00.123101Z"),
+    evidence("latest-fraction", 5, "2026-08-21T12:00:00.123999999+01:00"),
+  ]), fineGrainedCompletion), {count: 2, completedAt: fineGrainedCompletion.updatedAt, latestObservedAt: "2026-08-21T12:00:00.123999999+01:00"});
+  assert.equal(retainedCompletionEvidence(successor, { ...predecessor, type: "cleanup" }), undefined);
+  assert.equal(retainedCompletionEvidence(withEvidence(successor, [evidence("lower", 1, "2026-08-21T15:00:00Z")]), predecessor), null);
+  for (const item of [
+    { ...predecessor, status: "dismissed" as const }, { ...predecessor, status: "accepted" as const }, { ...predecessor, status: "failed" as const },
+    { ...predecessor, id: "wrong" }, { ...predecessor, workspaceId: "other" }, { ...predecessor, dedupeKey: "other" },
+    { ...predecessor, type: "cleanup" as const }, { ...predecessor, updatedAt: "2026-02-30T10:00:00Z" },
+    { ...predecessor, updatedAt: "2026-08-21" }, { ...predecessor, rollupMemberIds: ["other"] },
+    { ...predecessor, assessment: { id: "redacted", inputFingerprint: "x", contextLevel: "restricted" as const, excludedPaths: [], accessRedacted: true } },
+    { ...predecessor, protocolVersion: 99 } as unknown as WorkflowRecommendation,
+    withEvidence(predecessor, []), withEvidence(predecessor, [{ ...old, sequence: Number.MAX_SAFE_INTEGER + 1 }]),
+  ]) assert.ok(!retainedCompletionEvidence(successor, item));
+  for (const item of [
+    { ...successor, rolledUpBy: "parent" }, { ...successor, dedupeKey: "rollup:v1:fixture" },
+    { ...successor, verificationStatus: "unverified" as const }, { ...successor, evidence: [] },
+    withEvidence(successor, [successor.evidence[4], successor.evidence[4]]),
+    withEvidence(successor, [successor.evidence[4], { ...successor.evidence[5], sequence: 6 }]),
+    withEvidence(successor, [successor.evidence[4], { ...old, sequence: 8 }]),
+    withEvidence(successor, [{ ...successor.evidence[4], observationId: "" }]),
+  ]) assert.ok(!retainedCompletionEvidence(item, predecessor));
 });

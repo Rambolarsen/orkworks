@@ -1416,9 +1416,27 @@ redacted packet evidence remains unknown or unavailable. A completed cleanup rec
 the retained audit describes the originally flagged proposals, not individual
 applied/skipped outcomes. No completion record establishes later effectiveness.
 Use the existing compatible saved-readiness comparison independently, without
-attributing its delta to a recommendation. Post-completion recurrence,
-coverage/windows and any linked effectiveness comparison remain separately
-reviewed contracts.
+attributing its delta to a recommendation.
+
+The owner approved a positive-only **Retained evidence dated after recorded
+completion** comparison (#2763). On an ordinary exact-family workflow successor,
+reuse the existing guarded direct-predecessor read. Only a completed, supported,
+non-redacted predecessor in the same workspace and canonical dedupe family is
+eligible. Exclude rollup, assessment, cleanup, and unsupported or unverified
+records. Both retained observation arrays must have valid unique identity and
+sequence values. Count only retained successor observations with a new ID and
+sequence above the completed predecessor's maximum retained sequence, and a
+valid recorded timestamp strictly later than the recorded completion time.
+Equal or invalid dates do not qualify. Show the count and dates, explicitly
+limited to the successor's retained evidence; this is a comparison of recorded
+timestamps, not evidence of when friction occurred or measured effectiveness.
+If the comparison is not established, say **Later evidence not established
+from this retained record**, not zero recurrence, success or failure. Missing,
+redacted, stale and unavailable predecessor reads retain their existing guards.
+No forward history search, new API/schema, retention change, observation
+window, extra inference, or action is authorized. Post-completion recurrence
+with reliable ordering and window/coverage semantics, and any linked
+effectiveness comparison, remain separately reviewed contracts.
 
 For the best-next presentation (#2759), rank only matching base records of the
 settled, guarded **To review** view, not linked, blocking, or action-result
