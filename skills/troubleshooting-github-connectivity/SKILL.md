@@ -77,7 +77,11 @@ host but the repository's Actions and Checks API is reachable, do not retry
 that storage host or change credentials. Follow the exact-job evidence helper
 and evidence-gap rules in [When an Actions log download is blocked](../../docs/agents/development-workflow.md#when-an-actions-log-download-is-blocked).
 The helper retrieves check evidence, not log contents; a successful job can
-still have unavailable diagnostic output.
+still have unavailable diagnostic output. `gh run view --log` can itself use a
+previously downloaded run-log archive, even when invoked through `rtk proxy`.
+A successful historical log read is evidence for that job, not proof that a
+different job's storage host is reachable. Do not clear the CLI cache or retry
+a denied download solely to probe reachability.
 
 ## Auxiliary requests blocked during PR monitoring
 
