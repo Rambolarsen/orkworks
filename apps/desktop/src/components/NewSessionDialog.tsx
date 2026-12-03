@@ -709,7 +709,10 @@ export default function NewSessionDialog({
           )}
           {selectedCatalog != null && (restoredModelUnavailable || restoredEffortUnavailable) && (
             <section className="new-session-draft-recovery" role="status">
-              <p>The recovered model or effort is unavailable. Select an available model and effort, or use the tool defaults.</p>
+              <p>{restoredModelUnavailable
+                ? <>The recovered model “{draft.model}” is unavailable.{reasoningEffort && <>{" "}Saved reasoning effort: {reasoningEffort}.</>}</>
+                : <>The recovered reasoning effort “{reasoningEffort}” is unavailable for “{draft.model}”.</>}
+                {" "}Choose an available model and effort, or use the tool defaults.</p>
               <button type="button" className="ui-button ui-button--secondary" disabled={confirmBusy} onClick={() => {
                 selectionEdited.current = true;
                 setDraft(current => ({ ...current, model: "" }));
