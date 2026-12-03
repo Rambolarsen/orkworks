@@ -1,6 +1,14 @@
 param([switch]$HoldOpen)
 
 $ErrorActionPreference = 'Stop'
+$directory = [Environment]::CurrentDirectory
+$progressPath = [IO.Path]::Combine($directory, 'wrap-progress.txt')
+$timer = [Diagnostics.Stopwatch]::StartNew()
+function Record-FixtureProgress([string]$stage) {
+    # Owned synthetic fixture only: four fixed stage receipts, no terminal bytes.
+    [IO.File]::AppendAllText($progressPath, "$stage $($timer.ElapsedMilliseconds)ms" + [Environment]::NewLine)
+}
+Record-FixtureProgress 'script-started'
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -53,9 +61,10 @@ public static class TerminalWrapFixture
 }
 '@
 
-$directory = [Environment]::CurrentDirectory
+Record-FixtureProgress 'type-compiled'
 $payload = [IO.File]::ReadAllText([IO.Path]::Combine($directory, 'wrap-payload.txt'))
 [TerminalWrapFixture]::Write($payload)
+Record-FixtureProgress 'payload-written'
 
 if ($HoldOpen) {
     $release = [IO.Path]::Combine($directory, 'allow-exit')
@@ -65,3 +74,5 @@ if ($HoldOpen) {
         Start-Sleep -Milliseconds 20
     }
 }
+
+Record-FixtureProgress 'ready-to-exit'

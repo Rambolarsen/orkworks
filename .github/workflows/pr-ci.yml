@@ -509,6 +509,7 @@ jobs:
         shell: pwsh
         run: |
           $fixtures = @(
+            "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
             "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer"
