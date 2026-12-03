@@ -431,3 +431,11 @@ open, #740 closed and all three native capabilities and production eligibility
 remain unverified. Future native execution requires another exact owner decision.
 The next useful investigation is offline inspection of the fixed prompt
 supervision diagnostics and pinned startup assumptions before proposing more usage.
+
+## Separate Codex route — 2026-12-02
+
+The [Codex local scripted native witness](parent-codex-continuation.md) records
+successful bounded transport behavior with a different exact native runtime
+and provider route. It does not reinterpret or qualify any of the six Copilot
+receipts above; the earlier Copilot route remains unverified. #742 remains
+open for selected-role mapping/delivery and its scoped executable handoff.

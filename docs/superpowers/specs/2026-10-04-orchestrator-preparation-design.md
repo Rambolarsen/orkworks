@@ -1188,7 +1188,10 @@ accepted. Do not repeat those written decisions. Before runtime launch planning,
 establish the selected role's actual mapping/required delivery and the continuous
 parent's event delivery, gap recovery and exact resume support. #740's completed
 partial research does not establish those functional capabilities or authorize
-another probe. Preserve explicit unsupported combinations until qualified.
+another probe. Preserve explicit unsupported combinations until qualified. The
+[Codex local scripted native witness](../../validation/parent-codex-continuation.md)
+establishes the three transport oracles for that exact route, not hosted-model
+behavior or the selected role's production mapping and delivery.
 
 The later scoped plan must name exact Rust types/routes/store migrations,
 Electron-main approval/preload interfaces, renderer projections, adapter
@@ -1584,6 +1587,17 @@ comparison is not runtime qualification; all three native checks remain
 unverified. Offline fixture preparation and a separately reviewed, finite live
 batch remain distinct tasks. No new model calls, transport integration, authority
 or retry budget is authorized, and #740 research remains closed.
+
+## Codex local scripted continuation evidence — 2026-12-02
+
+The [sealed native witness](../../validation/parent-codex-continuation.md)
+completed both App Server phases with the synthetic helper and a local
+scripted Responses endpoint. It verifies delivery, gap recovery and exact
+native resume for this configuration only. The hosted-model/selected-role
+mapping and required delivery and the executable implementation-plan gates
+remain separate; no ordinary-production eligibility or launch authority is
+inferred. The prior Copilot evidence remains unverified and all historical
+approvals are spent. #742 stays open and #740 stays closed.
 
 
 ## Terminal user-correction authority acceptance — 2026-11-10
