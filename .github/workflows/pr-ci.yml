@@ -139,6 +139,8 @@ jobs:
           ProducerTests.test_session_start_delivers_narrow_worktree_context_across_hook_formats
           ProducerTests.test_unrelated_and_capabilityless_starts_do_not_emit_worktree_context
           ProducerTests.test_powershell_session_start_uses_each_native_context_envelope
+          ProducerTests.test_context_commands_use_native_python_launcher
+          ProducerTests.test_delivered_worktree_proxy_example_reports_to_the_pinned_session
 
       - name: Replay retained Antigravity hooks through native Windows PowerShell
         if: runner.os == 'Windows'

@@ -885,7 +885,10 @@ root `additionalContext`. Only Codex may combine the separately gated general
 metadata instructions. The native Windows reporter resolves a nonempty
 `python.exe` application and skips context generation if none is available,
 without changing lifecycle reporting. It does not launch the WindowsApps
-`python3.exe` alias. See the [qualification evidence](../validation/harness-workspace-signals.md)
+`python3.exe` alias. The generated worktree and metadata commands name
+`python.exe` on Windows and retain `python3` on POSIX. They still run in the
+actual agent tool context; a working interpreter is required there. See the
+[qualification evidence](../validation/harness-workspace-signals.md)
 for live delivery, platform fixtures and unverified native signals. `session-metadata.py worktree PATH`
 (or `worktree --clear`) runs from the actual agent context and sends only a
 revisioned worktree patch. Its optional explicit HTTP proxy has the same transport

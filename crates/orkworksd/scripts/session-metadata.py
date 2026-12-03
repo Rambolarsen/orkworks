@@ -134,20 +134,26 @@ class Client(Transport):
             self.max_response = LEGACY_MAX_RESPONSE
 
 
+def helper_command():
+    helper = str(Path(__file__).resolve())
+    if os.name == "nt":
+        return "python.exe '" + helper.replace("'", "''") + "'"
+    return "python3 " + shlex.quote(helper)
+
+
 def worktree_instructions():
     if not all(os.environ.get(key) for key in ("ORKWORKS_SESSION_ID", "ORKWORKS_PORT", "ORKWORKS_REPORT_TOKEN")):
         return None
-    helper = str(Path(__file__).resolve())
-    helper = "'" + helper.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(helper)
+    helper = helper_command()
     context = (
         "OrkWorks task worktree reporting: after selecting or creating your task worktree, "
-        "before editing there, run `python3 " + helper + " worktree ABSOLUTE_PATH` from your "
+        "before editing there, run `" + helper + " worktree ABSOLUTE_PATH` from your "
         "actual tool execution context. This command automatically uses the Codex-managed "
         "HTTP relay when CODEX_NETWORK_PROXY_ACTIVE=1 qualifies its strict loopback HTTP_PROXY; "
         "unqualified ambient proxy settings remain ignored. A selected relay failure never "
         "falls back to direct access. If another context requires an already owner-authorized "
         "sandbox-managed HTTP proxy, explicitly select the verified proxy with "
-        "`python3 " + helper + " worktree ABSOLUTE_PATH --http-proxy TRUSTED_PROXY_URL` "
+        "`" + helper + " worktree ABSOLUTE_PATH --http-proxy TRUSTED_PROXY_URL` "
         "instead of the direct command. TRUSTED_PROXY_URL must be the actual authorized "
         "managed relay, in the form http://127.0.0.1:PORT; it receives the reporting capability. "
         "Do not infer trust from ambient proxy variables or a loopback address alone. "
@@ -180,20 +186,19 @@ def instructions():
     protocol = metadata_protocol()
     if protocol is None:
         return None
-    helper_path = str(Path(__file__).resolve())
-    helper = "\'" + helper_path.replace("\'", "\'\'") + "\'" if os.name == "nt" else shlex.quote(helper_path)
+    helper = helper_command()
     context = (
         ("OrkWorks ordinary session storage uses API-only sidecar-v1 reporting for this session. "
          if protocol == "ordinary" else
          "OrkWorks session metadata uses API-only protocol version 1 for this session. ") +
         "Never write session metadata JSON files directly, including on API failure. "
-        "Before any metadata mutation, run `python3 " + helper + " bootstrap` from your actual "
+        "Before any metadata mutation, run `" + helper + " bootstrap` from your actual "
         "agent shell/tool execution context under its effective sandbox. This performs "
         "authenticated GET and validation-only PATCH without changing metadata. "
         "If bootstrap fails, stop metadata reporting; do not weaken the sandbox or use file fallback. "
-        "Use `python3 " + helper + " get` to read the current metadataRevision. "
+        "Use `" + helper + " get` to read the current metadataRevision. "
         "Send a JSON object with metadataRevision (the exact string read) and patch to "
-        "`python3 " + helper + " patch` on stdin. This repeats bootstrap before writing. "
+        "`" + helper + " patch` on stdin. This repeats bootstrap before writing. "
         "On revision conflict, reread and reconsider the patch; never retry blindly. "
         "The patch may contain attentionState (the complete observedStatus, needsUserInput, "
         "detectedQuestion, suggestedOptions tuple) and/or agentMetadata (summary, planPath, "

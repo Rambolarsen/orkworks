@@ -180,6 +180,22 @@ class ProducerTests(unittest.TestCase):
             ("GET", target), ("PATCH", target + "?validateOnly=true"), ("GET", target)])
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
 
+    def test_context_commands_use_native_python_launcher(self):
+        expected = "python.exe " if os.name == "nt" else "python3 "
+        for mode, marker, ordinary, count in (
+            ("worktree-instructions", None, None, 2),
+            ("instructions", "1", None, 5),
+            ("instructions", None, "sidecar-v1", 5),
+        ):
+            with self.subTest(mode=mode, marker=marker, ordinary=ordinary):
+                result = self.invoke(mode, marker=marker, **({"ORKWORKS_SESSION_STORAGE_PROTOCOL": ordinary} if ordinary else {}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+                commands = [command for command in re.findall(r"`([^`]+)`", context)
+                            if "session-metadata.py" in command]
+                self.assertEqual(len(commands), count)
+                self.assertTrue(all(command.startswith(expected) for command in commands), commands)
+
     @unittest.skipIf(os.name == "nt", "POSIX reporter fixture")
     def test_session_start_delivers_narrow_worktree_context_across_hook_formats(self):
         for harness, event in (("codex", "SessionStart"), ("claude-code", "SessionStart"),
@@ -279,6 +295,8 @@ class ProducerTests(unittest.TestCase):
                         self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "SessionStart")
                         context = output["hookSpecificOutput"]["additionalContext"]
                     self.assertIn("worktree ABSOLUTE_PATH", context)
+                    self.assertIn("`python.exe ", context)
+                    self.assertNotIn("`python3 ", context)
                     if harness == "codex" and general_metadata:
                         self.assertIn("bootstrap", context)
                     else:
@@ -391,7 +409,9 @@ class ProducerTests(unittest.TestCase):
                     if "worktree ABSOLUTE_PATH --http-proxy TRUSTED_PROXY_URL" in command]
                 self.assertEqual(len(examples), 1, "Agent context must deliver an explicit worktree proxy example")
                 with endpoint([ok(RECORD), ok({**RECORD, "metadataRevision": "8"})]) as (port, requests):
-                    replacements = {"python3": sys.executable, "ABSOLUTE_PATH": "/task/feature",
+                    worktree_path = str(Path(tempfile.gettempdir()) / "task" / "feature") if os.name == "nt" else "/task/feature"
+                    launcher = "python.exe" if os.name == "nt" else "python3"
+                    replacements = {launcher: sys.executable, "ABSOLUTE_PATH": worktree_path,
                         "TRUSTED_PROXY_URL": f"http://127.0.0.1:{port}"}
                     command = [replacements.get(part, part) for part in examples[0]]
                     env = {key: value for key, value in os.environ.items() if not key.startswith("ORKWORKS_") and key != "CODEX_NETWORK_PROXY_ACTIVE"}
@@ -401,7 +421,7 @@ class ProducerTests(unittest.TestCase):
                 self.assertEqual([(r[0], r[1]) for r in requests], [
                     ("GET", "http://127.0.0.1:41117/sessions/session-1/metadata"),
                     ("PATCH", "http://127.0.0.1:41117/sessions/session-1/metadata")])
-                self.assertEqual(requests[-1][3], {"metadataRevision": "7", "patch": {"agentMetadata": {"worktreePath": "/task/feature"}}})
+                self.assertEqual(requests[-1][3], {"metadataRevision": "7", "patch": {"agentMetadata": {"worktreePath": worktree_path}}})
                 self.assertNotIn(TOKEN, result.stdout + result.stderr + reported.stdout + reported.stderr)
 
     def test_worktree_rejects_wrong_session_patch_response(self):
