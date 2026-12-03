@@ -9,7 +9,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 const require = createRequire(import.meta.url);
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("../src/components/DocumentPreview.tsx", import.meta.url))],
-  bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
+  // Bundle ESM-only Markdown dependencies; keep the test renderer’s React instance shared.
+  bundle: true, write: false, platform: "node", format: "cjs", external: ["react", "react-dom"],
 });
 const mod = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(require, mod, mod.exports);
