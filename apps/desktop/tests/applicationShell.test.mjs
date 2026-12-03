@@ -3805,7 +3805,8 @@ if (process.versions.electron) {
         }
         if (scenario === 'app-creation-draft-selection') {
           const choose = (selector, value) => evaluate(`(() => {const el=document.querySelector(${javascriptLiteral(selector)});el.value=${javascriptLiteral(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-          const selectionWarning = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults")?.closest("[role=status]")';
+          const selectionWarning = '[...document.querySelectorAll("button")].find(button=>["Use tool defaults","Use default effort"].includes(button.textContent))?.closest("[role=status]")';
+          const resetButton = selectionWarning + '?.querySelector("button")';
           await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex")');
           await choose('#nsd-harness','codex');
           await waitFor('[...document.querySelector("#nsd-model").options].some(option=>option.value==="fixture-model")');
@@ -3825,12 +3826,19 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("#nsd-model-status").textContent.includes("Checking available models")');
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
           assert.equal(await evaluate('fixture.posts'),1,'unavailable model or effort does not silently launch');
-          assert.equal(await evaluate('[...document.querySelectorAll("button")].some(button=>button.textContent==="Use tool defaults")'),false,'pending lookup must not offer a reset');
+          assert.equal(await evaluate('!!(' + resetButton + ')'),false,'pending lookup must not offer a reset');
           assert.equal(await evaluate('[...document.querySelectorAll("[role=status]")].some(status=>status.textContent.includes("The recovered model")||status.textContent.includes("The recovered reasoning effort"))'),false);
           await evaluate('fixture.deferModels=false;fixture.modelResolvers.splice(0).forEach(resolve=>resolve())');
           await waitFor(selectionWarning);
           assert.match(await evaluate(selectionWarning + '.textContent'), /The recovered model “fixture-model” is unavailable/);
           assert.match(await evaluate(selectionWarning + '.textContent'), /Saved reasoning effort: high/);
+          assert.equal(await evaluate(resetButton + '.textContent'),'Use tool defaults');
+          await evaluate(resetButton + '.focus();' + resetButton + '.click()');
+          await waitFor('!document.querySelector(".new-session-confirm").disabled');
+          assert.equal(await evaluate('document.querySelector("#nsd-model").value'),'');
+          assert.equal(await evaluate('document.activeElement.id'),'nsd-prompt');
+          assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),prompt);
+          assert.equal(await evaluate('fixture.posts'),1,'choosing tool defaults does not start a session');
           // The same retained draft can be rechecked against a model with different supported efforts.
           await evaluate('fixture.modelAvailable=true;fixture.effortAvailable=false');
           await switchWorkspace('/tmp/other');
@@ -3842,15 +3850,18 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.querySelector("#nsd-model").value'),'fixture-model');
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
           assert.equal(await evaluate('fixture.posts'),1);
-          await evaluate('(()=>{const button=[...document.querySelectorAll("button")].find(button=>button.textContent==="Use tool defaults");button.focus();button.click()})()');
+          assert.equal(await evaluate(resetButton + '.textContent'),'Use default effort');
+          await evaluate(resetButton + '.focus();' + resetButton + '.click()');
           await waitFor('!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('document.activeElement.id'),'nsd-prompt');
           assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),prompt);
-          assert.equal(await evaluate('fixture.posts'),1,'choosing tool defaults does not start a session');
+          assert.equal(await evaluate('document.querySelector("#nsd-model").value'),'fixture-model');
+          assert.equal(await evaluate('document.querySelector("#nsd-effort").value'),'');
+          assert.equal(await evaluate('fixture.posts'),1,'choosing default effort does not start a session');
           await evaluate('document.querySelector(".new-session-confirm").click()');
           await waitFor('fixture.posts===2&&!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('fixture.creationRequest.harnessId'),'codex');
-          assert.equal(await evaluate('fixture.creationRequest.model??null'),null);
+          assert.equal(await evaluate('fixture.creationRequest.model'),'fixture-model');
           assert.equal(await evaluate('fixture.creationRequest.reasoningEffort??null'),null);
           await evaluate('fixture.toolDetected=false');
           await switchWorkspace('/tmp/other');
