@@ -326,6 +326,11 @@ for (const [errorCode, guidance, irrelevant] of [
  ['scoring_provider_timeout', /provider is available/, /Sign in/],
  ['publication_metadata_unavailable', /local storage access/, /Taskmaster settings/],
  ['evidence_evidence_unavailable', /repository access/, /updated app build/],
+ ['evidence_instruction_coverage_incomplete', /instruction coverage/, /model provider/],
+ ['evidence_instruction_unavailable', /governing instructions/, /model provider/],
+ ['evidence_access_denied', /excluded or ignored paths/, /model provider/],
+ ['evidence_sensitive_content', /sensitive content/, /model provider/],
+ ['evidence_not_text', /text encoding/, /model provider/],
  ['scoring_provider_model', /model and coding tool configuration/, /local storage access/],
  ['scoring_prompt_limit', /context access and exclusions/, /Sign in/],
 ]) test(`failure recovery for ${errorCode} addresses the cause`, async t => {

@@ -127,6 +127,11 @@ stay local; permitted context goes only to the selected inference provider.
 Unchanged inputs can reuse a report. Changed repository facts, settings,
 provider configuration, or verified knowledge invalidate it before display or use.
 
+Readiness failure details in current source builds distinguish unavailable
+instruction coverage, inaccessible or excluded evidence, sensitive-content
+rejection, and invalid text prefixes during evidence admission. The failed run
+retains no new score; the reason contains no rejected file contents or paths.
+
 Interrupted publication is recovered before a pending recommendation becomes
 visible or actionable. After an assessment report exists, recovery uses a fixed
 newer build while keeping privacy and freshness checks enabled. Binary downgrade
