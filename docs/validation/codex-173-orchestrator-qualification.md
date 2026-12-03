@@ -10,7 +10,11 @@ workflow_status: offline-preparation-only
 # Codex 0.173.0 orchestrator qualification proposal
 
 **Disposition: ready for offline preparation; investigate native execution.**
-[#742](https://github.com/Rambolarsen/orkworks/issues/742) remains open;
+The owner accepted completing [#742](https://github.com/Rambolarsen/orkworks/issues/742)
+as a specification and evidence handoff. The remaining bounded qualification
+and conditional executable handoff are tracked in
+[#2856](https://github.com/Rambolarsen/orkworks/issues/2856); see the
+[scope closeout](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#specification-scope-closeout--2026-12-03).
 [#741](https://github.com/Rambolarsen/orkworks/issues/741) and
 [#740](https://github.com/Rambolarsen/orkworks/issues/740) remain closed.
 This proposal is not an executable runtime plan, a launcher, a capability
