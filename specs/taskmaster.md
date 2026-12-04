@@ -601,6 +601,82 @@ not positive verification evidence. This rule concerns implementation review,
 not the separately scoped plan/spec review contract. If a new verification
 session is chosen, it may use a cheaper model unless the change is high risk.
 
+#### First verification-advice slice (proposed qualification, #66)
+
+Keep the first candidate to one read-only ordinary-session suggestion:
+**Verification needed** for a known required check explicitly reported not
+run on one current, attributed change subject. Its purpose is to let the
+user choose to verify in the existing source session, not to create a
+verification session by default. No generic task tracker, new report type,
+test-command discovery, arbitrary shell execution, background inference,
+automatic retry, new session launch or change to existing packet eligibility.
+
+The candidate requires all of the following from existing, qualified sources:
+
+- An exact currently available ordinary source session and workspace, with
+  settled non-run ownership for that work; an explicit completion/readiness
+  report for the same change, not a process exit, idle state or summary prose.
+- A freshly validated current change subject bound to that source, including
+  the applicable repository/worktree and exact content/change identity.
+  A branch, HEAD alone or caller-supplied snapshot string is insufficient.
+- A specific applicable required verification check, its known requirement
+  provenance and a current, revision-bound explicit `not_run` observation.
+  Missing records, unknown applicability, known failed checks, conflicting or
+  stale evidence and unqualified source attribution do not qualify. The
+  proposal describes what was reported, not a proof that a check did not run.
+- No current equivalent verification advice or completion-packet detail for
+  the same subject/check, and no qualifying verification already in progress
+  or supplied for that exact subject. An unknown duplicate/active state
+  withholds the candidate rather than speculating.
+
+Use the existing Recommendations/Actions surface and its explicit source
+selection where eligible. Explain the subject, required check and why it is
+reported not run, citing current evidence. Inspection/focus alone neither
+runs the check nor submits instructions; users may continue manually. Any
+future editable separate-session launch stays under #68. A result does not
+automatically launch review or imply acceptance. Independent review
+recommendation remains a separately qualified #66 slice.
+
+Reuse the existing recommendation lifecycle rather than maintain a second
+ledger. The eventual reviewed identity must distinguish workspace, exact
+ordinary source, current change subject and applicable check; repeat reads
+of unchanged evidence permit at most one active suggestion. Dismissal
+suppresses unchanged evidence. Material source, ownership, subject, check
+requirement or result changes invalidate/supersede the suggestion before
+display or any later preparation; lack of source access withholds it.
+Do not reset an approval or create a new suggestion just because a poll
+ran, the conversation changed title, or time elapsed. This is a scope-level
+guard, not an approved key codec, persistence or launch workflow.
+
+| Qualification case | Expected read-only decision |
+| --- | --- |
+| Exact settled ordinary subject, explicit completion, known required check, current explicit not-run evidence, no equivalent/active verification | One explained verification suggestion. |
+| No exact subject, only summary/idle/exit, unknown applicability or missing evidence | No suggestion; evidence is insufficient. |
+| Known passed, failed, active, or conflicting verification evidence | No not-run suggestion; preserve the actual evidence/attention. |
+| Same evidence on repeated observation, dismissal, or an existing packet detail for that subject/check | No duplicate or resurfaced suggestion. |
+| New subject, stale result, ownership unresolved or run-owned | No stale ordinary suggestion or orchestrated action. |
+
+**Current source qualification: not established.** The implemented
+`CompletionPacket` can carry an explicit `NotRun` and supplied snapshot
+identity, but its attachment is restricted to an existing eligible
+`improve_workflow` recommendation, and its readiness does not prove current
+subject or required-check applicability. The existing Recommendations detail
+already exposes recorded verification and missing/conflicting evidence; do
+not create another card from that projection. The selected-session
+[Changes contract](session-git-changes.md) exposes worktree/branch changes
+without attributing authorship to a session. Current attention and summaries
+are not completion or verification receipts. The proposed ordinary
+plan-review source binding and one-shot Peon evaluation capture do not supply
+a qualified verification producer. No inspected source establishes all of
+the above joins for an ordinary implementation session.
+
+Do not implement or enable this candidate merely to fill the existing enum
+or rollout. Revisit #66 when an already supported source can be qualified
+against these cases without a new tracking subsystem. If that cannot be
+shown, leave the slice deferred; the current packet detail and manual
+verification remain available. Concrete evidence qualification, reviewed
+implementation plan and scoped approval remain required.
+
 ### Deferred stronger-model escalation
 
 The historical `retry_with_stronger_model` rule is deferred outside #66.
