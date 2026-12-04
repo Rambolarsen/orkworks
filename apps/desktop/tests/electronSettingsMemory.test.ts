@@ -1,4 +1,6 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -88,9 +90,23 @@ test("concurrent settings writers use independent atomic files and leave valid J
 const dir = process.argv[1];
 const worker = Number(process.argv[2]);
 for (let i = 0; i < 20; i += 1) {
-  const settings = readSettings(dir);
-  settings.debug.rendererHealthLogMs = worker * 20 + i;
-  writeSettings(dir, settings);
+  for (let attempt = 1; ; attempt += 1) {
+    const settings = readSettings(dir);
+    if (!settings.debug.showSessionIds || settings.providers.peonSelection?.model !== "gpt-5" || settings.providers.peonSelection?.provider !== "copilot") {
+      throw new Error("untouched synthetic settings were lost during contention");
+    }
+    settings.debug.rendererHealthLogMs = worker * 20 + i;
+    try {
+      writeSettings(dir, settings);
+      break;
+    } catch (error) {
+      // The synchronous save budget can expire under heavy Windows contention.
+      // Allow a fresh attempt with a fresh read, but never retry a failed copy,
+      // a non-contention error, or any read that loses untouched settings.
+      if (process.platform !== "win32" || attempt >= 5 || error.syscall !== "rename"
+        || !["EEXIST", "EPERM", "EBUSY"].includes(error.code)) throw error;
+    }
+  }
 }`;
   try {
     const children = Array.from({ length: 8 }, (_, worker) => spawn(process.execPath, [
@@ -102,10 +118,13 @@ for (let i = 0; i < 20; i += 1) {
       String(worker),
     ]));
     const results = await Promise.all(children.map(async (child) => {
+      let stderr = "";
+      child.stderr?.setEncoding("utf8").on("data", message => { stderr += message; });
       const [code] = await once(child, "close");
-      return code;
+      return { code, stderr };
     }));
-    assert.deepEqual(results, Array.from({ length: 8 }, () => 0));
+    assert.deepEqual(results.map(result => result.code), Array.from({ length: 8 }, () => 0),
+      results.map(result => result.stderr).filter(Boolean).join("\n"));
     const persisted = JSON.parse(readFileSync(settingsPath(dir), "utf8")) as {
       debug?: { showSessionIds?: boolean; rendererHealthLogMs?: number };
       providers?: { peonSelection?: PeonSelection | null };
@@ -119,6 +138,60 @@ for (let i = 0; i < 20; i += 1) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function failSettingsRename(t: TestContext, target: string, failures: number, code: string) {
+  const rename = fs.renameSync;
+  let attempts = 0;
+  const stub = t.mock.method(fs, "renameSync", (source, destination) => {
+    if (destination === target && ++attempts <= failures) {
+      throw Object.assign(new Error("injected settings rename failure"), { code });
+    }
+    rename(source, destination);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { stub.mock.restore(); syncBuiltinESMExports(); });
+  return () => attempts;
+}
+
+test("transient Windows settings rename contention retries only atomic publication", t => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-rename-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const initial = readSettings(dir);
+  writeSettings(dir, initial);
+  const target = settingsPath(dir);
+  const before = readFileSync(target, "utf8");
+  const attempts = failSettingsRename(t, target, 2, "EBUSY");
+  initial.debug.showSessionIds = true;
+  if (process.platform === "win32") {
+    writeSettings(dir, initial);
+    assert.equal(attempts(), 3);
+    assert.equal(readSettings(dir).debug.showSessionIds, true);
+  } else {
+    assert.throws(() => writeSettings(dir, initial), { code: "EBUSY" });
+    assert.equal(attempts(), 1);
+    assert.equal(readFileSync(target, "utf8"), before);
+  }
+  assert.deepEqual(fs.readdirSync(dir), ["settings.json"]);
+});
+
+for (const code of ["EBUSY", "EIO"]) {
+  test(`settings rename ${code} exhaustion preserves prior bytes without a copy fallback`, t => {
+    const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-rename-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const settings = readSettings(dir);
+    writeSettings(dir, settings);
+    const target = settingsPath(dir);
+    const before = readFileSync(target, "utf8");
+    const attempts = failSettingsRename(t, target, Infinity, code);
+    settings.debug.showSessionIds = true;
+    assert.throws(() => writeSettings(dir, settings), { code });
+    if (process.platform === "win32" && code === "EBUSY") {
+      assert.ok(attempts() >= 1 && attempts() <= 50, "bounded retry count (deadline may stop retries earlier)");
+    } else assert.equal(attempts(), 1);
+    assert.equal(readFileSync(target, "utf8"), before);
+    assert.deepEqual(fs.readdirSync(dir), ["settings.json"]);
+  });
+}
 
 test("Peon applied identity matching includes the Ollama URL", () => {
   const selection: PeonSelection = {
