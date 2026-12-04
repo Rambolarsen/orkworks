@@ -15,7 +15,7 @@ import {
   attentionRowLabel,
   attentionTone,
   isLoudTone,
-  lastActivity,
+  relativeTime,
   lastActivityTimestamp,
   liveAttentionReason,
   minDelay,
@@ -65,6 +65,7 @@ interface SessionListRowProps {
   menuOpen: boolean;
   harnesses: HarnessConfig[];
   activityTime: string;
+  activityTimestamp: string | undefined;
   archiveCountdown: string | null;
   itemRefs: Map<string, HTMLLIElement>;
   onSelect: (id: string) => void;
@@ -81,6 +82,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     prev.menuOpen !== next.menuOpen ||
     prev.harnesses !== next.harnesses ||
     prev.activityTime !== next.activityTime ||
+    prev.activityTimestamp !== next.activityTimestamp ||
     prev.archiveCountdown !== next.archiveCountdown ||
     prev.itemRefs !== next.itemRefs ||
     prev.onSelect !== next.onSelect ||
@@ -115,7 +117,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
 // Pass the displayed age text so clock ticks only redraw labels that changed.
 const SessionListRow = memo(function SessionListRow({
   session: s, selected, isUnread, acknowledged, pendingAction, resuming,
-  menuOpen, harnesses, activityTime, archiveCountdown, itemRefs, onSelect, onOpenMenu,
+  menuOpen, harnesses, activityTime, activityTimestamp, archiveCountdown, itemRefs, onSelect, onOpenMenu,
 }: SessionListRowProps) {
   const attn = sessionAttentionStatus(s);
   const waitReason = liveAttentionReason(s, attn);
@@ -226,7 +228,7 @@ const SessionListRow = memo(function SessionListRow({
             <span className="session-row-tool" aria-hidden={!tool}>
               {tool && <HarnessIcon tool={tool} />}
             </span>
-            <span className="session-row-time">{activityTime}</span>
+            <span className="session-row-time" title={activityTimestamp ? new Date(activityTimestamp).toLocaleString() : undefined}>{activityTime}</span>
           </span>
         </>}
       </span>
@@ -307,7 +309,10 @@ function SessionListPanel({
   const filtered = useMemo(() => filterSessionsForList(sessions, filter), [sessions, filter]);
   const grouped = useMemo(() => groupSessionList(filtered, now), [filtered, now]);
   const activityTimes = useMemo(
-    () => new Map(filtered.map(session => [session, lastActivity(session, now)])),
+    () => new Map(filtered.map(session => {
+      const activityTimestamp = lastActivityTimestamp(session);
+      return [session, { activityTime: relativeTime(activityTimestamp, now), activityTimestamp }];
+    })),
     [filtered, now],
   );
   const dismissMenu = useCallback(() => {
@@ -367,7 +372,7 @@ function SessionListPanel({
       historical: isHistoricalSession(session),
       element: <SessionListRow key={session.id} session={session} selected={false}
         isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
-        menuOpen={false} harnesses={harnesses} activityTime={activityTimes.get(session)!}
+        menuOpen={false} harnesses={harnesses} {...activityTimes.get(session)!}
         archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
     })),
   })), [grouped, activityTimes, harnesses, handleSelect, openMenu]);

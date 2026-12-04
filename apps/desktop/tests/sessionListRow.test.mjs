@@ -104,6 +104,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     menuOpen: false,
     harnesses,
     activityTime: "2m",
+    activityTimestamp: "2026-11-28T10:00:00Z",
     archiveCountdown: null,
     itemRefs,
     onSelect,
@@ -158,6 +159,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     ["resuming", true],
     ["menuOpen", true],
     ["activityTime", "3m"],
+    ["activityTimestamp", "2026-11-28T10:00:01Z"],
     ["archiveCountdown", "6h"],
     ["harnesses", [{ id: "codex", name: "Codex" }]],
   ]) {

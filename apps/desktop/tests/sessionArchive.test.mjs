@@ -97,8 +97,17 @@ if (process.versions.electron) {
             'selection-only renders reuse the default row JSX elements');
           assert.equal(await evaluate('fixture.activityReads'), readsBefore,
             'selection-only renders must reuse activity labels for the unchanged session data');
-          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z"}:r))');
-          await wait('document.querySelector("[data-session-id=history-706] .session-row-time").textContent==="1d ago"');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=closed] .session-row-time").title'),
+            await evaluate('new Date("2026-10-18T10:00:00Z").toLocaleString()'),'the tooltip uses the existing creation-time fallback');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z",lastActivityAt:"2026-10-30T09:00:00Z"}:r))');
+          const age = 'document.querySelector("[data-session-id=history-706] .session-row-time")';
+          await wait(age+'.textContent==="1d ago"');
+          assert.equal(await evaluate(age+'.title'),await evaluate('new Date("2026-10-30T10:00:00Z").toLocaleString()'),'latest output drives both age and tooltip');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:01:00Z"}:r))');
+          await wait(age+'.title===new Date("2026-10-30T10:01:00Z").toLocaleString()');
+          assert.equal(await evaluate(age+'.textContent'),'1d ago','exact timestamp updates within the same displayed age bucket');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"invalid",lastActivityAt:"invalid",created_at:"invalid"}:r))');
+          await wait(age+'.textContent==="" && !'+age+'.hasAttribute("title")');
         } else if (scenario === 'row-rendering') {
           await wait('document.querySelector("[data-session-id=closed] .session-row-tool")');
           await evaluate('fixture.reads={};fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,label:"updated live session"}:r))');
