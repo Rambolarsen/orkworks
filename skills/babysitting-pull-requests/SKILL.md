@@ -31,6 +31,11 @@ from the first metadata result, discard the pass and restart the complete
 inventory for the new head so comments or checks from a concurrent push are
 not missed.
 
+When comparing pending, terminal and unreported checks, use the
+[head-bound status snapshot](../../docs/agents/development-workflow.md#capture-a-pr-check-status-snapshot).
+A successful JSON query is not proof that the required checks passed; the
+snapshot is not a substitute for this complete inventory or the merge gate.
+
 The pull-request comments endpoint is mandatory: it contains line comments and
 thread replies that can carry actionable feedback. When thread resolution
 state matters, inspect the review threads in the forge UI or its thread API as

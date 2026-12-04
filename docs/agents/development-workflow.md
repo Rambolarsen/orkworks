@@ -363,6 +363,37 @@ base branch's protection or rulesets through an authorized path. Recheck the
 head SHA before recording the result. If the gate is still unclear, report it
 as unresolved with the head SHA and observed states.
 
+### Capture a PR check status snapshot
+
+Use the read-only helper when interpreting the state of a concrete PR:
+
+```bash
+python3 scripts/pr-check-evidence.py "$repo" "$pr"
+```
+
+Apply the runtime's required command wrapper. The helper captures the PR head
+and base ref, both required and full check inventories, then confirms that the
+head and base ref did not change. Each inventory retains the reported buckets,
+query exit code and rows. `pending` and `pending-with-failures` mean a final
+result is not available; `failed-or-cancelled` retains reported terminal
+failures; `reported-terminal` means only that the returned rows are passing or
+skipped. `unreported` means no rows were reported; `unavailable` means the
+query failed or could not be decoded; `unknown` retains unrecognized buckets
+or conflicting nonzero exit evidence. GitHub CLI can return exit zero for JSON
+output containing pending checks, so inspect these states, not the command's
+exit code alone.
+
+The helper exits 0 when both queries reported recognizable rows, 2 when either
+inventory is unreported, unavailable or unknown (the JSON still contains any
+available evidence), and 1 when the PR snapshot cannot be confirmed. None of
+these codes authorizes merging: compare configured required contexts, review
+state, and the complete current-head comment inventory using the existing
+PR workflow. If the head or target branch changes, discard the old snapshot.
+The required and full inventories are separate reads, not an atomic check
+transaction; statuses may advance between them even with the same head.
+Use this only within the existing bounded monitoring cadence; it does not
+watch, schedule or retry a denied request.
+
 ### When GitHub CLI reports no required checks
 
 If `gh pr checks --required` reports no required checks, the required-check
