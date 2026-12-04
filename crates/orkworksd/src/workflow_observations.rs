@@ -42,6 +42,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+// Source-only retained-slot selection; no owner or feedback caller yet.
+mod window;
+#[cfg(test)]
+mod window_tests;
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
