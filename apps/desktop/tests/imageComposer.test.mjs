@@ -346,12 +346,21 @@ if (process.versions.electron) {
       const attachmentUsage = 'document.querySelector("#nsd-attachment-usage")';
       assert.equal(await evaluate(attachmentUsage + '?.textContent'), "Up to 8 images · 20 MiB total");
       assert.equal(await evaluate(attachmentUsage + '.getAttribute("role")'), "status");
+      assert.match(await evaluate(promptHint), /^A prompt is optional\./);
       const imageBytes = await evaluate('atob(fixture.png).length');
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
       assert.equal(await evaluate(dropActive), false, "drop clears the highlight");
       assert.equal(await evaluate(attachmentUsage + '.textContent'), `1 of 8 images · ${imageBytes} B / 20 MiB`);
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===1 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'');
+      assert.match(await evaluate(promptHint), /Leave the prompt blank to ask the tool to describe the images\./);
+      assert.match(await evaluate(promptHint), /Enter to start/);
+      assert.equal(await evaluate('fixture.submitted.length'),0,"attaching an image never starts a session");
+      assert.equal(await pressEnter('#nsd-prompt'),false,"an image-only start uses the existing explicit launch action");
+      await wait('fixture.submitted.length===1 && !document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('fixture.submitted[0].initialPrompt'),undefined);
+      assert.deepEqual(await evaluate('fixture.submitted.pop().initialImages.map(image=>image.name)'),['drop.png']);
       await evaluate('fixture.picker([fixture.file("focus-one.png"),fixture.file("focus-two.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       assert.equal(await evaluate(attachmentUsage + '.textContent'), `3 of 8 images · ${imageBytes * 3} B / 20 MiB`);
@@ -374,6 +383,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), nextFocus);
         } else {
           assert.equal(await evaluate('document.activeElement.matches(".new-session-attach")'), true);
+          assert.match(await evaluate(promptHint), /^A prompt is optional\./);
         }
       }
       await evaluate('fixture.drop([fixture.file("drop.png")])');
@@ -460,6 +470,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
       assert.equal(await pressEnter('#nsd-prompt'), true, 'Unsupported attachments leave native Enter enabled');
       assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);
+      assert.doesNotMatch(await evaluate(promptHint), /describe the images/);
       assert.equal(await evaluate('fixture.submitted.length'),1);
       const {writeFileSync} = await import('node:fs');
       writeFileSync((await import('node:path')).join((await import('node:os')).tmpdir(),'orkworks-image-composer.png'),(await win.webContents.capturePage()).toPNG());
