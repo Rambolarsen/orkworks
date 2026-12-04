@@ -5,6 +5,8 @@ $directory = [Environment]::CurrentDirectory
 $assemblyPath = [IO.Path]::Combine($directory, 'wrap-fixture.dll')
 
 if ($Prepare) {
+    # Fixed receipts for preparation failures; separate from PTY progress.
+    [IO.File]::WriteAllText([IO.Path]::Combine($directory, 'wrap-prepare-entered'), '')
     # Compile outside the timed ConPTY child; setup has its own bounded owner.
     Add-Type -OutputAssembly $assemblyPath -TypeDefinition @'
 using System;
@@ -57,6 +59,7 @@ public static class TerminalWrapFixture
     }
 }
 '@
+    [IO.File]::WriteAllText([IO.Path]::Combine($directory, 'wrap-prepare-compiled'), '')
     return
 }
 
