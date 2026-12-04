@@ -659,6 +659,14 @@ WebSocket handshakes) or loopback HTTP
 is rejected with `403`. Renderer code calls the sidecar through
 `apps/desktop/src/backendAccess.ts`, not bare `fetch` or `WebSocket`.
 
+The stored provider authority bridge in `electron/privacyAuthority.ts` uses
+only the fixed desktop-private sidecar route. Narrow preload methods inspect or
+submit revision-bound removal/recovery actions through the ready-runtime and
+settings-write owners. Main validates bounded requests and responses, omits
+unknown response fields, rejects redirects and stale generations, and does not
+expose credentials, grant issuance, or a generic privileged fetch. No settings
+UI or provider admission consumes this bridge yet.
+
 ### Startup failure responses
 
 An admitted resume startup failure returns HTTP 500 JSON with
