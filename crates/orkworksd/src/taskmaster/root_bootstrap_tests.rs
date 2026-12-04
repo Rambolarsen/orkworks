@@ -1218,3 +1218,12 @@ fn codex_parent_startup_rejects_non_utf8_or_non_unix_source_root() {
         assert!(codex_startup::CodexParentStartup::prepare(&root, 1).is_err());
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn codex_parent_startup_test_fixture(
+    request_id: u64,
+) -> codex_startup::CodexParentStartup {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    codex_startup::CodexParentStartup::prepare(&root, request_id).unwrap()
+}

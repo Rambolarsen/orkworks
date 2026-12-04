@@ -54,6 +54,12 @@ pub(crate) mod rollup;
 mod root_bootstrap;
 #[cfg(test)]
 mod root_bootstrap_tests;
+#[cfg(all(test, unix))]
+pub(crate) use root_bootstrap::codex_startup::{
+    CodexParentStartup, UnverifiedParentStartupObservation,
+};
+#[cfg(all(test, unix))]
+pub(crate) use root_bootstrap_tests::codex_parent_startup_test_fixture;
 pub(crate) mod runtime;
 pub(crate) mod store;
 #[cfg(test)]
