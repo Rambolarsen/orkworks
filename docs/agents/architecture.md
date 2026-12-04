@@ -230,8 +230,13 @@ revision-checked revocation and fail-closed recovery. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
 allow stored-grant inspection, exact revision-bound removal, and explicit empty
 recovery. The API does not issue grants, connect to renderer UI, or enforce
-inference admission. It does not replace custom adapter trust; native platform
-qualification and the remaining provider-control gates are required before activation.
+inference admission. The source-only `privacy_authority/ollama_route.rs` owner
+qualifies a fixed canonical direct Ollama origin, rejects configured proxies
+under a verified ambient-env-only dependency graph, and pins a client without
+redirects or reqwest request-policy retries. Execution classification remains
+unknown. Current live transports are unchanged; exact workspace/model binding,
+explicit approval, transport-start/retry qualification and native platform
+verification remain gates. This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
