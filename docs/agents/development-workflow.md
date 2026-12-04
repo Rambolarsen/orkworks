@@ -71,6 +71,24 @@ verification remain in force.
 
 ## Searching optional paths
 
+Relative search paths resolve in the command's actual working directory, not
+necessarily the workspace root reported by OrkWorks. A compound command that
+first changes into a fixture, temporary directory or subdirectory can make
+`docs/agents` and `docs/validation` look missing even when both exist in the
+owned task checkout. If ripgrep reports a missing path, check `pwd -P` in that
+command context and validate the intended repository/worktree path before
+concluding that files are absent. Prefer a separate search command with an
+explicit tool working directory, or use absolute paths anchored at the
+already selected checkout:
+
+```bash
+# Set repo to the absolute path of the owned task checkout.
+rg -n -- 'query' "$repo/docs/agents" "$repo/docs/validation"
+```
+
+A temporary read-only command elsewhere is not a task-worktree switch. Do not
+search or change another checkout merely because a relative path failed.
+
 If zsh reports `no matches found`, it expanded an unquoted path glob before
 starting the search. Pass a quoted glob to ripgrep and give it an existing
 directory to search.
@@ -80,8 +98,11 @@ rg --files --glob 'ci*' scripts/
 rg -n --glob 'attention*' -- 'query' crates/orkworksd/src/http/
 ```
 
-Ripgrep exits with status 1 when the search finds no matches. For a broader
-search, remove the glob filter and keep the directory argument.
+Ripgrep exits with status 1 when the search completes without matches, and
+status 2 when an error occurs (including a missing or inaccessible path).
+Record an errored or partial search as unresolved, not as absence of evidence.
+For a broader search, remove the glob filter and keep the validated directory
+argument.
 
 ## Branch and PR workflow
 
