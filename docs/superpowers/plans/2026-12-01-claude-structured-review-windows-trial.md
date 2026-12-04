@@ -490,8 +490,10 @@ approval is required for provisioning, qualification boot and native Claude
 execution; the structured review design review in #2570 remains open.
 
 The [separate disk-first paused-inventory packet](2026-12-04-claude-disk-first-paused-inventory.md)
-proposes the narrow diagnostic delta and evidence required for the unsampled
-restart configuration. It does not authorize the diagnostic job or a boot.
+records the narrow approved diagnostic and its single attempt. The host
+pin gate rejected the newer QEMU package before QEMU launch; the restart
+inventory remains unavailable. A new toolchain assessment and separately
+approved diagnostic are required. No guest boot is authorized.
 
 #### Qualification evidence
 

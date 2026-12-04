@@ -4,7 +4,7 @@ title: Paused disk-first provisioning restart inventory
 description: Proposed one-shot synthetic QEMU diagnostic, exact source delta and evidence admission checks for the unmeasured restart configuration in issue 2570.
 tags: [orkworks, claude, review, qualification, windows]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: attempted-host-pin-refusal
 ---
 
 # Paused disk-first provisioning restart inventory
@@ -17,7 +17,8 @@ Windows, a coding harness or a model request. This is preparation for
 The owner adopted the two previously observed profiles for offline preparation
 only in [#2931](https://github.com/Rambolarsen/orkworks/pull/2931). The disk-first
 restart was not observed and is not approved. This packet is an inert proposal,
-not an active GitHub workflow or execution authorization.
+not an active GitHub workflow or execution authorization by itself. The
+separately authorized attempt and its refusal are recorded below.
 
 ## Proposed profile and receipt
 
@@ -96,16 +97,16 @@ previous run. No active workflow is present in this documentation change.
 
 ## Admission and review sequence
 
-- [ ] Owner reviews the proposed delta and explicitly authorizes **one**
+- [x] Owner reviews the proposed delta and explicitly authorizes **one**
   synthetic paused diagnostic job, no reruns. Record the decision separately
   from the existing offline-preparation approval.
-- [ ] After approval, reconstruct the exact candidate in an owned, separate
+- [x] After approval, reconstruct the exact candidate in an owned, separate
   one-shot checkout; verify the base and candidate file hashes, syntax and
   exact delta again. Check the chosen trigger branch is unused and review
   workflows on the chosen base for unintended push-triggered work. Do not
   merge the one-shot workflow into `main`; any changed bytes, trigger, runner,
   launch allowance or pin require renewed scoped review before the push.
-- [ ] Only then push the pinned diagnostic to its narrow trigger, identify
+- [x] Only then push the pinned diagnostic to its narrow trigger, identify
   exactly one matching job by branch, revision and workflow, and observe its
   completion. No retries on drift, timeout, ambiguity or failed cleanup.
   The candidate checks current host architecture, toolchain fingerprints
@@ -139,10 +140,10 @@ previous run. No active workflow is present in this documentation change.
   controller, provisioning run, qualification boot and native Claude trial
   remain separate deliverables and approval gates.
 
-## Review disposition
+## Proposal review disposition
 
-**Ready for scoped paused-diagnostic authorization; not ready for execution
-without it.** Reviewing the historical workflow and exact candidate delta
+**Was ready for scoped paused-diagnostic authorization, not for unapproved
+execution.** Reviewing the historical workflow and exact candidate delta
 resolves the risk of attaching qualification media or starting both original
 profiles. The separate trigger and inert patch avoid launching an unapproved
 job from this docs PR. The firmware fallback behavior and Setup restart
@@ -162,3 +163,43 @@ are unknown until that job performs its own preflight.
 
 No guest lifecycle, structured review interface, installation media or product
 behavior is modified by this packet. The parent design review remains open.
+
+## Authorized attempt and result — 2026-12-04
+
+**Owner decision:** The owner replied “keep going” to the explicit request in
+[PR #2943](https://github.com/Rambolarsen/orkworks/pull/2943) to execute the
+exact proposed single paused diagnostic. This authorized one job, no reruns
+and no vCPU release. The candidate file bytes matched the SHA-256 above;
+the reviewed base was `63b896bb9c8be3ff07cd99c3965beb1960811c39`.
+Review of the base workflow triggers found no other workflow matching the
+one-shot branch and path. The branch was unused before the create-only push.
+
+| Evidence | Observed result |
+| --- | --- |
+| Exact diagnostic source | [Commit `dbff9bc1be692da184b04c6ba3fc02269ee2592d`](https://github.com/Rambolarsen/orkworks/blob/dbff9bc1be692da184b04c6ba3fc02269ee2592d/.github/workflows/claude-paused-inventory.yml); only the approved workflow added to the selected base. |
+| Hosted attempt | [Run 47396118797, job 145261967122, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/47396118797/job/145261967122), one push-triggered `inventory` job. Failed in 16 seconds. |
+| Runner | `ubuntu24`, image `20261129.29.1`, kernel `7.0.0-1020-azure`. |
+| QEMU package versions | `qemu-system-x86`, `qemu-system-common` and `qemu-system-data` all `1:8.2.2+ds-0ubuntu1.20`; expected QEMU `1:8.2.2+ds-0ubuntu1.18`. |
+| OVMF version | `2024.02-2ubuntu0.10`, matching the package version pin; file digests were not reached. |
+| Failure step | `Pin host inputs`, exit code 1 after the package listing and the first, mismatching QEMU version assertion. |
+| Observation step | Skipped by Actions; the retained historical step label says “both profiles,” but the exact candidate has only one observation call. No QEMU process, media preparation, QMP inventory or guest receipt. |
+
+The exact-job evidence helper corroborated attempt, head, failed pin step
+and skipped observation step. Its sole annotation reported exit code 1.
+The shell log download was blocked on the redirected storage host; the
+separately authorized GitHub connector retrieved the exact job log, including
+the actual package versions above. The strict version assertion stopped the
+job before executable and firmware digest verification, scratch capacity
+measurement, KVM access, or entry into the QEMU controller. Do not infer a
+hash match or device inventory from the unchanged reported OVMF package
+version. No retries were requested or performed.
+
+**Disposition — unavailable (host pin drift).** The single diagnostic job
+was consumed, with zero QEMU launches and no guest boot. The disk-first
+restart remains unobserved and unqualified. Neither the previously adopted
+inventories nor the predicted 38-device count constitute approval for this
+new QEMU package. Preserve the version gate; do not relax it or silently
+substitute a newer executable. A future host-only fingerprint assessment
+for the installed QEMU/OVMF build and a separately reviewed profile baseline
+are prerequisites to proposing a new paused run budget. Actual provisioning,
+qualification boot and native Claude execution remain separately gated.
