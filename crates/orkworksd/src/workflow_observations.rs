@@ -3484,3 +3484,11 @@ mod owner_tests;
 
 mod operation;
 pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod ordinary_io_tests;
+
+// Source-only adapter until physical registry and exclusive domain adoption are qualified.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod ordinary_io;
