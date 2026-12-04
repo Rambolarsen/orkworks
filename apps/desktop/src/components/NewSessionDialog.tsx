@@ -791,7 +791,10 @@ export default function NewSessionDialog({
               <button type="button" className="ui-button ui-button--secondary" disabled={!canConfirm} onClick={event => void handleConfirm(event.currentTarget, undefined, true)}>Start without recovery</button>
             </div>}
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">
-              A prompt is optional.{canConfirm && " Enter to start · Shift+Enter for a new line"}
+              {images.length > 0 && !imageUnsupported
+                ? "Leave the prompt blank to ask the tool to describe the images."
+                : "A prompt is optional."}
+              {canConfirm && " Enter to start · Shift+Enter for a new line"}
             </span>
             <div className="new-session-actions">
               <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
