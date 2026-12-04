@@ -59,10 +59,13 @@ dependencies:
         - codebase-design
         - grilling
         - improve-codebase-architecture
-    - git: addyosmani/agent-skills#aeac41d4d005999432bb7312f7ff06383a91d59d # 0.6.13
-      skills:
-        - context-engineering
-        - doubt-driven-development
+    # Addy 0.6.19: standalone skills; the four review roles are project-owned in .apm/agents/.
+    - git: addyosmani/agent-skills
+      path: skills/context-engineering
+      ref: 57d90c8b288b6d87787e6451f24af6e095ef4488
+    - git: addyosmani/agent-skills
+      path: skills/doubt-driven-development
+      ref: 57d90c8b288b6d87787e6451f24af6e095ef4488
 includes: auto
 scripts: {}
 lifecycle:

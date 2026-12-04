@@ -30,6 +30,41 @@ PONYTAIL = ("ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain",
             "ponytail-help", "ponytail-review")
 
 
+ADDY_SKILLS = ("context-engineering", "doubt-driven-development")
+REVIEW_ROLES = ("code-reviewer", "security-auditor", "test-engineer", "web-performance-auditor")
+ROLE_TARGETS = {".claude/agents": ".md", ".codex/agents": ".toml",
+                ".github/agents": ".agent.md", ".opencode/agents": ".md"}
+
+
+def assert_addy_manifest(manifest):
+    blocks = re.findall(r"(?m)^    - .*addyosmani/agent-skills[^\n]*(?:\n      [^\n]*)*", manifest)
+    matches = [re.fullmatch(r"    - git: addyosmani/agent-skills\n"
+                            r"      path: skills/([a-z-]+)\n"
+                            r"      ref: ([0-9a-f]{40})", block) for block in blocks]
+    assert all(matches), "Addy must use standalone pinned skills, without native plugin delivery"
+    assert sorted(match[1] for match in matches) == sorted(ADDY_SKILLS), "missing or duplicate Addy skills"
+    assert len({match[2] for match in matches}) == 1, "Addy skills must share one immutable pin"
+    return "\n".join(blocks)
+
+
+def assert_review_roles(stage, *, local=True):
+    for target, suffix in ROLE_TARGETS.items():
+        expected = {name + suffix for name in REVIEW_ROLES}
+        actual = {path.name for path in (stage / target).glob("*") if path.is_file()}
+        assert actual == expected, (target, "missing", sorted(expected - actual), "unexpected", sorted(actual - expected))
+        if local:
+            for name in REVIEW_ROLES:
+                role = (stage / target / (name + suffix)).read_text()
+                assert "Report findings to the owning session; do not launch another coding harness." in role, (target, name, "local role not deployed")
+
+
+def assert_addy_support(stage):
+    for target in (".agents/skills", ".claude/skills"):
+        for relative in ("context-engineering/references/shared/agent-first-clis.md",
+                         "doubt-driven-development/references/shared/orchestration-patterns.md"):
+            assert (stage / target / relative).is_file(), (target, relative)
+
+
 def run(args, directory, env, timeout=300):
     result = subprocess.run(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
@@ -183,6 +218,8 @@ def qualify_pinned_install(base, apm):
     stage, env = stage_fixture(base)
     manifest = (stage / "apm.yml").read_bytes()
     assert_ponytail_manifest(manifest.decode())
+    assert_addy_manifest(manifest.decode())
+    shutil.copytree(ROOT / ".apm/agents", stage / ".apm/agents")
     opencode = (stage / "opencode.json").read_bytes()
     env["APM_NO_SCRIPTS"] = "1"
     run([apm, "install", "--no-trust-bin"], stage, env)
@@ -192,6 +229,8 @@ def qualify_pinned_install(base, apm):
                              ".claude/skills": SHARED_EXTERNAL})
     assert_exact_external_inventory(stage)
     assert_selected_skill_support(stage)
+    assert_addy_support(stage)
+    assert_review_roles(stage)
     assert_no_automatic_plugin_output(stage, opencode)
     run([apm, "audit", "--ci"], stage, env)
     before = external_snapshot(stage)
@@ -202,6 +241,35 @@ def qualify_pinned_install(base, apm):
     after = external_snapshot(stage)
     assert all(after.get(path) == digest for path, digest in before.items()), "sync modified external skills"
     print("Pinned install: external skills preserved; repository skills synced across all configured paths.")
+
+
+def qualify_addy_migration(base, apm):
+    stage, env = stage_fixture(base)
+    manifest = (stage / "apm.yml").read_text()
+    prefix, remainder = manifest.split("dependencies:\n", 1)
+    _, suffix = remainder.split("includes: auto", 1)
+    prefix += "dependencies:\n  apm:\n"
+    suffix = "\nincludes: auto" + suffix
+    # Recreate the previous 0.6.13 deployment, then reconcile it in place.
+    old = ("    - git: addyosmani/agent-skills#aeac41d4d005999432bb7312f7ff06383a91d59d\n"
+           "      skills:\n        - context-engineering\n        - doubt-driven-development")
+    (stage / "apm.yml").write_text(prefix + old + suffix)
+    opencode = (stage / "opencode.json").read_bytes()
+    env["APM_NO_SCRIPTS"] = "1"
+    run([apm, "install", "--no-trust-bin"], stage, env)
+    assert_review_roles(stage, local=False)
+    assert_discovery(stage, {target: ADDY_SKILLS for target in TARGETS[:2]})
+    candidate = prefix + assert_addy_manifest(manifest) + suffix
+    (stage / "apm.yml").write_text(candidate)
+    shutil.copytree(ROOT / ".apm/agents", stage / ".apm/agents")
+    run([apm, "install", "--no-trust-bin"], stage, env)
+    assert (stage / "apm.yml").read_text() == candidate
+    assert_review_roles(stage)
+    assert_discovery(stage, {target: ADDY_SKILLS for target in TARGETS[:2]})
+    assert_addy_support(stage)
+    assert_no_automatic_plugin_output(stage, opencode)
+    run([apm, "audit", "--ci"], stage, env)
+    print("Addy 0.6.13 migration: both skills and all four project-owned roles reconciled without force.")
 
 
 def qualify_lifecycle(base, apm):
@@ -257,6 +325,7 @@ def main():
             qualify_lifecycle(base / "lifecycle", apm)
             if not args.lifecycle_only:
                 qualify_pinned_install(base / "pinned", apm)
+                qualify_addy_migration(base / "addy-migration", apm)
 
 
 if __name__ == "__main__":
