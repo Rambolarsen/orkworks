@@ -127,6 +127,21 @@ The collector runs `apm update --dry-run --verbose` with a disposable manifest
 and isolated APM home, with `APM_NO_SCRIPTS=1` enforced. The report distinguishes proposed ref changes from
 retained pins; a missing eligible upstream tag is not evidence of freshness.
 
+The Ponytail standalone skill group is checked separately against the latest
+published stable GitHub release and its resolved commit. APM 0.39.4 ignores
+lightweight release tags: [the v5.3.3 qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47376310237)
+proposed the older annotated v4.2.0 commit, which lacks three of the new skill
+paths. The current immutable v5.3.3 pin installs and audits successfully; the
+proposed downgrade is not a valid update. The report partitions only the six
+explicit Ponytail standalone declarations out of the disposable APM update plan,
+retains the filtered manifest and raw release/tag evidence, and compares exact
+commit identities without applying any changes. A different published commit is
+for manual review, not proof of compatibility. Invalid metadata, mixed pins or
+an unavailable release source fail collection; this does not suppress a finding
+or permit tag-based automatic updates. Review the exception when APM's resolver
+or upstream tag practice changes. All other dependencies retain the guarded APM
+dry-run path. Full installation, including Ponytail, remains separately gated.
+
 Desktop collection runs `pnpm with 12.18.0 audit --json` against the committed
 lockfile. The [explicit version invocation](https://pnpm.io/cli/with) bypasses
 package-manager bootstrapping that can otherwise rewrite the lockfile; no dependency install or native build is required. Resolved pnpm
@@ -219,14 +234,42 @@ Do not force an installation or weaken APM's executable and integrity gates.
 
 ## Ponytail
 
-[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) — minimalist ruleset that enforces YAGNI: check necessity, stdlib, platform feature, dependency, one-liner before writing code.
+[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) provides
+minimalist development guidance. The manifest pins six standalone skill paths
+at [v5.3.3](https://github.com/DietrichGebert/ponytail/releases/tag/v5.3.3),
+commit `7801d061243d7b753bad0e0b3c057cd250b11755`:
 
-Ponytail is intentionally deployed for the Copilot and OpenCode targets in
-`apm.yml`; other APM targets do not receive this plugin.
+- `ponytail`, `ponytail-help`, `ponytail-review` — minimal solutions, reference
+  help and review of changed code (the new review scope is broader than just
+  over-engineering).
+- `ponytail-audit`, `ponytail-debt`, `ponytail-gain` — explicit whole-repo audit,
+  shortcut/debt inventory and upstream benchmark report. These are skill
+  invocations, not automatic monitoring or proof of local savings.
 
-Same OpenCode 2 blocker as Superpowers: the vendored `ponytail.mjs` is a single V1-style plugin file, and OpenCode 2 only loads plugin directories through config with the V2 plugin API. It is **not wired into OpenCode 2** until upstream ships a V2 plugin (or the repo maintains a V2 adapter); the Copilot target keeps working.
+All six retain `targets: [copilot, opencode]` in `apm.yml`. APM deploys loose
+skills in the shared `.agents/skills` directory; that target declaration is not
+an isolation guarantee against other harnesses reading the same directory.
+No Claude-specific Ponytail skills, native plugin, bootstrap hooks, automatic
+ledger, webhook or band integration are delivered by the new manifest.
+Upstream v5.3.3 provides an OpenCode 2 entrypoint, but the repository intentionally
+does not install or activate it; the qualified scope is file-path discovery,
+not a claim about native invocation. The upstream plugin defines automatic
+ledger writes and optional webhook configuration, so switching to the root
+plugin would require separate scope review and approval.
 
-Ponytail also ships its own `AGENTS.md` — if cross-referenced from this repo's clone, OpenCode loads both automatically.
+Root `AGENTS.md` governs concrete skill triggers, preparation sizing, immutable
+pins, pnpm and review/approval gates. Use the skills when relevant; do not follow
+`ponytail-help` instructions for automatic plugin updates, global installs or
+native commands not delivered by this manifest. `ponytail-review` does not
+replace the repository's required code review. Existing developer checkouts
+must reconcile any stale APM-owned Ponytail native plugin declarations using
+matching lockfile ownership; do not modify unrelated user settings. A rollback
+restores the previous manifest and matching CLI/lockfile pair, rather than
+force-installing executable plugin content.
+
+The manual full-manifest fixture checks the six immutable skill-only declarations,
+exact shared/Claude skill inventories, absence of automatic plugin/hook output,
+APM integrity audit and repository-owned sync.
 
 ## Claude Mem
 
@@ -385,7 +428,7 @@ OpenCode must load the project-level `opencode.json` at the repo root. Start Ope
 opencode /Users/froomiebot/workspace/orkworks
 ```
 
-Do not use `--pure` for development work in this repo; it disables external plugins. The root `opencode.json` exposes both `.agents/skills` and committed repo skills from `skills/`. Superpowers is skill-only, so no Superpowers plugin is wired; the APM-managed Ponytail plugin is not wired into OpenCode 2 — see the corresponding sections above.
+Do not use `--pure` for development work in this repo; it disables external plugins. The root `opencode.json` exposes both `.agents/skills` and committed repo skills from `skills/`. Superpowers and Ponytail are deliberately skill-only; no framework bootstrap or native plugin is wired by the APM manifest — see the corresponding sections above.
 
 Before OpenCode implementation work, verify that the skill tool lists Superpowers skills such as `using-superpowers` and `brainstorming`. If they are missing, stop, run `apm install` from the repo root, restart OpenCode from the repo root, and verify again before editing code.
 

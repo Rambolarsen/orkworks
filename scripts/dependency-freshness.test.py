@@ -120,6 +120,58 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("guarded", f.collect_apm(root, output, str(binary)))
             self.assertEqual((root / "apm.yml").read_text(), "name: fixture\n")
 
+    def test_ponytail_release_partition_preserves_other_pins_and_rejects_malformed_scope(self):
+        pin = "a" * 40
+        block = f"    - git: DietrichGebert/ponytail\n      path: skills/ponytail\n      ref: {pin}\n      targets: [copilot, opencode]\n"
+        original = "dependencies:\n  apm:\n" + block + "    - example/stable#" + "b" * 40 + "\n"
+        filtered, found = f.partition_ponytail(original)
+        self.assertEqual(found, pin)
+        self.assertNotIn("DietrichGebert/ponytail", filtered)
+        self.assertIn("example/stable#" + "b" * 40, filtered)
+        self.assertEqual(f.partition_ponytail("name: fixture\n"), ("name: fixture\n", None))
+        for malformed in (original + block.replace(pin, "c" * 40), original.replace("[copilot, opencode]", "[claude]")):
+            with self.assertRaises(ValueError):
+                f.partition_ponytail(malformed)
+
+    def test_ponytail_release_evidence_resolves_lightweight_and_annotated_tags_without_auto_update(self):
+        from unittest.mock import patch
+        pin, candidate, tag = "a" * 40, "b" * 40, "c" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / "apm.yml").write_text(f"dependencies:\n  apm:\n    - git: DietrichGebert/ponytail\n      path: skills/ponytail\n      ref: {pin}\n      targets: [copilot, opencode]\n")
+            output = root / "output"; output.mkdir()
+            release = {"tag_name": "v5.3.3", "draft": False, "prerelease": False}
+            with patch.object(f, "github_json", side_effect=[release, {"object": {"type": "commit", "sha": pin}}]):
+                result = f.collect_ponytail_release(root, output)
+                self.assertIn("matches published stable release", result)
+                self.assertIn(pin, result)
+            with patch.object(f, "github_json", side_effect=[release, {"object": {"type": "tag", "sha": tag}}, {"object": {"type": "commit", "sha": candidate}}]):
+                result = f.collect_ponytail_release(root, output)
+                self.assertIn("MANUAL REVIEW", result)
+                self.assertIn(candidate, result)
+            with patch.object(f, "github_json", side_effect=[release, {"object": {"type": "blob", "sha": candidate}}]):
+                with self.assertRaises(ValueError):
+                    f.collect_ponytail_release(root, output)
+            with patch.object(f, "github_json", side_effect=OSError("upstream unavailable")):
+                with self.assertRaises(OSError):
+                    f.collect_ponytail_release(root, output)
+            self.assertIn(pin, (root / "apm.yml").read_text())
+
+    def test_apm_collector_records_filtered_manifest_and_reports_separate_ponytail_scope(self):
+        pin = "a" * 40
+        original = f"dependencies:\n  apm:\n    - git: DietrichGebert/ponytail\n      path: skills/ponytail\n      ref: {pin}\n      targets: [copilot, opencode]\n    - example/stable#{'b' * 40}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / "apm.yml").write_text(original)
+            binary = root / "apm"
+            binary.write_text('#!/bin/sh\nif grep -q DietrichGebert/ponytail apm.yml || ! grep -q example/stable apm.yml || [ "$APM_NO_SCRIPTS" != "1" ]; then exit 1; fi\necho guarded\n')
+            binary.chmod(0o755)
+            output = root / "output"; output.mkdir()
+            result = f.collect_apm(root, output, str(binary))
+            self.assertIn("separate published-release section", result)
+            self.assertIn("guarded", result)
+            self.assertNotIn("DietrichGebert/ponytail", (output / "apm-manifest.yml").read_text())
+            self.assertIn("example/stable", (output / "apm-manifest.yml").read_text())
+            self.assertEqual((root / "apm.yml").read_text(), original)
+
     def test_command_timeout_preserves_partial_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             started = time.monotonic()
@@ -166,7 +218,11 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "checkout"; stage.mkdir()
             source = Path(__file__).resolve().parent.parent / "apm.yml"
-            manifest = source.read_text().split("\nlifecycle:", 1)[0]
+            filtered, ponytail_pin = f.partition_ponytail(source.read_text())
+            if ponytail_pin:
+                release_output = Path(tmp) / "release-evidence"; release_output.mkdir()
+                print("Ponytail published-release qualification:\n" + f.collect_ponytail_release(source.parent, release_output))
+            manifest = filtered.split("\nlifecycle:", 1)[0]
             marker = Path(tmp) / "lifecycle-ran"
             manifest += "\nlifecycle:\n"
             for event in ("pre-install", "post-install", "pre-update", "post-update"):
