@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { normalize } from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +20,9 @@ function contractDiagnostics(source) {
   };
   const host = ts.createCompilerHost(options);
   const getSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (path, languageVersion, ...rest) => path === filename
+  const canonical = path => host.getCanonicalFileName(normalize(path));
+  const virtualFilename = canonical(filename);
+  host.getSourceFile = (path, languageVersion, ...rest) => canonical(path) === virtualFilename
     ? ts.createSourceFile(path, source, languageVersion, true)
     : getSourceFile(path, languageVersion, ...rest);
   return ts.getPreEmitDiagnostics(ts.createProgram([filename], options, host));

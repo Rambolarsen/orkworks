@@ -5,7 +5,7 @@ import path from "node:path";
 import { preloadBuildOptions } from "../scripts/preloadBuildConfig.mjs";
 
 test("preload bundle inlines local imports but keeps electron external", () => {
-  const root = path.join("/tmp", "orkworks", "apps", "desktop");
+  const root = path.resolve("orkworks", "apps", "desktop");
   const options = preloadBuildOptions(root);
 
   assert.deepEqual(options.entryPoints, [path.join(root, "electron/preload.ts")]);
