@@ -432,4 +432,4 @@ Dated design records; these do not establish current product behavior.
 
 - [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
 
-- [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Proposed source-only native-origin and initialization gate after #2952; no live budget or runtime activation.
+- [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Accepted source-only preparation after #2952 reviewed terminal evidence; no live budget or runtime activation.
