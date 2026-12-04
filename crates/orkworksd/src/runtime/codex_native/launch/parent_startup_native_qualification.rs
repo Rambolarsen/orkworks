@@ -373,23 +373,23 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
     result
 }
 
-#[tokio::test]
-#[ignore = "requires separate owner approval of exact packet; one native startup only"]
-async fn native_parent_startup_qualification_one_batch() {
-    let dir = packet_dir().expect("fixed private packet directory");
-    consume(&dir).expect("exact separately approved one-use packet");
-    let root = tempfile::Builder::new()
-        .prefix("native-startup-")
-        .tempdir_in(&dir)
-        .expect("new private fixture root");
+// In particular, a spent packet with a failed root allocation still gets a
+// fixed stopped receipt. The synthetic test supplies an error, not a root.
+async fn run_batch(dir: &Path, root: std::io::Result<tempfile::TempDir>) -> Result<&'static str> {
     let mut obs = Observation::default();
-    let result = live_once(&dir, root.path(), &mut obs).await;
-    // Never claim cleanup when process ownership could not be settled.
-    if !obs.spawned || obs.group_gone {
-        obs.roots_removed = root.close().is_ok();
-    } else {
-        let _ = root.keep();
-    }
+    let result = match root {
+        Ok(root) => {
+            let result = live_once(dir, root.path(), &mut obs).await;
+            // Never claim cleanup when process ownership could not be settled.
+            if !obs.spawned || obs.group_gone {
+                obs.roots_removed = root.close().is_ok();
+            } else {
+                let _ = root.keep();
+            }
+            result
+        }
+        Err(_) => Err("private-root"),
+    };
     let outcome = if result.is_ok() && obs.roots_removed {
         "observed-unverified-startup"
     } else {
@@ -398,7 +398,34 @@ async fn native_parent_startup_qualification_one_batch() {
     let receipt = fixed_bytes(
         &json!({"outcome":outcome,"reason":result.err(),"nativeAttempted":obs.attempted,"nativeSpawned":obs.spawned,"groupGone":obs.group_gone,"providerConnections":obs.provider_connections,"rawRootsRemoved":obs.roots_removed,"turnsRequested":0,"childLaunchesRequested":0}),
     );
-    create_new(&dir.join("receipt.json"), &receipt).expect("new sanitized receipt");
+    create_new(&dir.join("receipt.json"), &receipt)?;
+    Ok(outcome)
+}
+
+#[tokio::test]
+async fn native_parent_root_failure_records_stopped_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = run_batch(dir.path(), Err(std::io::ErrorKind::PermissionDenied.into()))
+        .await
+        .unwrap();
+    assert_eq!(outcome, "stopped-unverified");
+    let receipt: Value =
+        serde_json::from_slice(&bounded_read(&dir.path().join("receipt.json")).unwrap()).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"outcome":"stopped-unverified","reason":"private-root","nativeAttempted":false,"nativeSpawned":false,"groupGone":false,"providerConnections":0,"rawRootsRemoved":false,"turnsRequested":0,"childLaunchesRequested":0})
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires separate owner approval of exact packet; one native startup only"]
+async fn native_parent_startup_qualification_one_batch() {
+    let dir = packet_dir().expect("fixed private packet directory");
+    consume(&dir).expect("exact separately approved one-use packet");
+    let root = tempfile::Builder::new()
+        .prefix("native-startup-")
+        .tempdir_in(&dir);
+    let outcome = run_batch(&dir, root).await.expect("new sanitized receipt");
     assert_eq!(
         outcome, "observed-unverified-startup",
         "bounded native batch stopped; see sanitized receipt"

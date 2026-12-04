@@ -17,6 +17,7 @@ pub(super) struct OwnedParentStartupTransport<'a> {
     owner: &'a OwnedProcess,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    initialize_attempted: bool,
     initialized: bool,
 }
 
@@ -37,6 +38,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
             owner,
             input,
             output: BufReader::new(output),
+            initialize_attempted: false,
             initialized: false,
         })
     }
@@ -89,9 +91,10 @@ impl<'a> OwnedParentStartupTransport<'a> {
         &mut self,
         codex_home: &str,
     ) -> Result<(), NativeError> {
-        if self.initialized {
+        if self.initialize_attempted {
             return Err(NativeError::Shape);
         }
+        self.initialize_attempted = true;
         tokio::time::timeout(TIMEOUT, async {
             self.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex_app_server_daemon","version":"0.0.1"},"capabilities":{"experimentalApi":false}}})).await?;
             let reply: InitReply = self.receive().await?;

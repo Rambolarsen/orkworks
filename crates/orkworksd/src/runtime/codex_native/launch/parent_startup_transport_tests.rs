@@ -6,11 +6,18 @@ use std::process::{Command, Stdio};
 const PEER: &str = r#"
 import hashlib,json,sys
 mode=sys.argv[1]
-if mode=='init':
+if mode=='init' or mode.startswith('init-'):
     initialize=json.loads(sys.stdin.readline())
     assert initialize['id']==1 and initialize['method']=='initialize'
     assert initialize['params']['clientInfo']['name']=='codex_app_server_daemon'
-    sys.stdout.write(json.dumps({'id':1,'result':{'platformOs':'macos','platformFamily':'unix','codexHome':'/fixture/home','userAgent':'fixture/0.173.0'}})+'\n');sys.stdout.flush()
+    response={'id':1,'result':{'platformOs':'macos','platformFamily':'unix','codexHome':'/fixture/home','userAgent':'fixture/0.173.0'}}
+    if mode=='init-id':response['id']=2
+    if mode=='init-home':response['result']['codexHome']='/other/home'
+    if mode=='init-os':response['result']['platformOs']='linux'
+    if mode=='init-family':response['result']['platformFamily']='windows'
+    if mode=='init-version':response['result']['userAgent']='fixture/0.174.0'
+    sys.stdout.write(json.dumps(response)+'\n');sys.stdout.flush()
+    if mode!='init':sys.stdin.read();sys.exit(0)
     assert json.loads(sys.stdin.readline())=={'method':'initialized'}
 request=json.loads(sys.stdin.readline())
 assert set(request)=={'id','method','params'} and request['id']==7 and request['method']=='thread/start'
@@ -125,5 +132,55 @@ async fn parent_startup_owned_pipe_initialization_is_fixed_and_uses_same_pipes()
         result.classification(),
         "unverified-parent-startup-match-only"
     );
+    owner.shutdown().await;
+}
+
+#[tokio::test]
+async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() {
+    for mode in [
+        "init-id",
+        "init-home",
+        "init-os",
+        "init-family",
+        "init-version",
+    ] {
+        let mut owner = peer(mode);
+        let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+        assert_eq!(
+            transport
+                .initialize_for_qualification("/fixture/home")
+                .await,
+            Err(NativeError::Shape),
+            "{mode}"
+        );
+        assert_eq!(
+            transport
+                .initialize_for_qualification("/fixture/home")
+                .await,
+            Err(NativeError::Shape),
+            "{mode} repeated"
+        );
+        assert!(transport
+            .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+            .await
+            .is_err());
+        owner.shutdown().await;
+    }
+    let mut owner = peer("init");
+    let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+    transport
+        .initialize_for_qualification("/fixture/home")
+        .await
+        .unwrap();
+    assert_eq!(
+        transport
+            .initialize_for_qualification("/fixture/home")
+            .await,
+        Err(NativeError::Shape)
+    );
+    transport
+        .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+        .await
+        .unwrap();
     owner.shutdown().await;
 }
