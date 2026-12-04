@@ -203,3 +203,10 @@ substitute a newer executable. A future host-only fingerprint assessment
 for the installed QEMU/OVMF build and a separately reviewed profile baseline
 are prerequisites to proposing a new paused run budget. Actual provisioning,
 qualification boot and native Claude execution remain separately gated.
+
+The [subsequent host-only refresh](2026-12-01-claude-structured-review-windows-trial.md#host-only-fingerprint-refresh--2026-12-04)
+measured the changed QEMU executable and all three unchanged OVMF hashes.
+It supports a proposed new toolchain candidate, not a restart inventory
+result or a rerun authorization. Any later paused diagnostic must separately
+re-establish the installer-first and qualification observations on the changed
+binary as well as the disk-first configuration.
