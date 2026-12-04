@@ -250,7 +250,7 @@ def qualify_addy_migration(base, apm):
     _, suffix = remainder.split("includes: auto", 1)
     prefix += "dependencies:\n  apm:\n"
     suffix = "\nincludes: auto" + suffix
-    # Recreate the previous 0.6.13 deployment, then reconcile it in place.
+    # Recreate 0.6.13, then remove its old deployment claims before adopting local roles.
     old = ("    - git: addyosmani/agent-skills#aeac41d4d005999432bb7312f7ff06383a91d59d\n"
            "      skills:\n        - context-engineering\n        - doubt-driven-development")
     (stage / "apm.yml").write_text(prefix + old + suffix)
@@ -259,6 +259,13 @@ def qualify_addy_migration(base, apm):
     run([apm, "install", "--no-trust-bin"], stage, env)
     assert_review_roles(stage, local=False)
     assert_discovery(stage, {target: ADDY_SKILLS for target in TARGETS[:2]})
+    # Direct replacement rendered the roles but left their old dependency ownership
+    # in the audit ledger. Use the supported uninstall path, not force or hand edits.
+    run([apm, "uninstall", "addyosmani/agent-skills"], stage, env)
+    for target, extension in ROLE_TARGETS.items():
+        assert not any((stage / target / (name + extension)).exists() for name in REVIEW_ROLES), target
+    for target in TARGETS[:2]:
+        assert not any((stage / target / name / "SKILL.md").exists() for name in ADDY_SKILLS), target
     candidate = prefix + assert_addy_manifest(manifest) + suffix
     (stage / "apm.yml").write_text(candidate)
     shutil.copytree(ROOT / ".apm/agents", stage / ".apm/agents")
@@ -270,7 +277,7 @@ def qualify_addy_migration(base, apm):
     assert_addy_support(stage)
     assert_no_automatic_plugin_output(stage, opencode)
     run([apm, "audit", "--ci"], stage, env)
-    print("Addy 0.6.13 migration: both skills and all four project-owned roles reconciled without force.")
+    print("Addy 0.6.13 migration: prior deployment uninstalled; both skills and all four project-owned roles adopted without force.")
 
 
 def qualify_lifecycle(base, apm):

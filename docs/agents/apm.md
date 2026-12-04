@@ -374,12 +374,24 @@ commit, push or merge. The additional upstream accessibility role is not
 part of the selected scope. Maintain the local definitions as source rather
 than editing generated target files. They do not replace required PR review.
 
+Existing checkouts need an ownership transition, not just a new manifest:
+a direct reinstall rendered the local roles but left the prior dependency's
+claims in the audit ledger. In a clean, owned checkout using the matching APM
+0.39.4 CLI, back up the prior manifest and local lockfile and inspect any local
+role/skill edits. While the old 0.6.13 declaration is still present, run
+`apm uninstall addyosmani/agent-skills` (with package lifecycle commands
+reviewed or disabled). Then adopt the committed new manifest and role sources,
+run `apm install` and `apm audit --ci`, and check repository skill sync.
+Do not run uninstall against another session's checkout, discard local edits,
+hand-edit the ledger, or force overwrite. In CI use `--no-frozen` only for the
+intentional manifest change, not as an integrity-check bypass.
+
 The full-manifest qualification checks exact external skill names, the Rust
 rule index, Matt Pocock support files, Addy's skill-local shared references,
-and exactly four rendered roles per target. It also checks an isolated upgrade
-from the prior 0.6.13 bundle to the standalone pins and local roles without
-force, runs APM audit and verifies absence of project plugin/hook output. Native
-role/skill invocation and adherence are not established by these tests.
+and exactly four rendered roles per target. It also verifies the isolated
+uninstall-and-reinstall transition, audits the result and checks for absence
+of automatic plugin/hook output. Native role/skill invocation and adherence
+are not established by these tests.
 
 ## MCP servers
 
