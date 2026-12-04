@@ -80,6 +80,7 @@ impl InputManifest {
                         self.prompt_version.as_str(),
                         "taskmaster-readiness-v3"
                             | "taskmaster-readiness-v4"
+                            | "taskmaster-readiness-v5"
                             | super::readiness::PROMPT_VERSION
                     )
                 } else {
@@ -106,6 +107,7 @@ impl InputManifest {
                     self.prompt_version.as_str(),
                     "taskmaster-readiness-v3"
                         | "taskmaster-readiness-v4"
+                        | "taskmaster-readiness-v5"
                         | super::readiness::PROMPT_VERSION
                 )
                 || self.preferred_file_ids.len() > 8

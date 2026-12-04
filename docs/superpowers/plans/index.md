@@ -457,3 +457,5 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Recover interrupted ordinary text session drafts](2026-12-02-session-creation-draft-recovery.md) — Accepted bounded renderer recovery plan for #1009.
 
 - [Lifecycle-aware Recommendations inbox](2026-12-02-recommendation-lifecycle-inbox.md) - Accepted scoped recommendation lifecycle read, bounded history and renderer delivery plan for #2760.
+
+- [Deliver inert readiness prose](2026-12-04-inert-readiness-prose.md) - Accepted bounded text-policy and focus isolation plan for #2905.

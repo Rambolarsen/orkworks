@@ -1912,3 +1912,11 @@ in direct response to the implementation approval question for PR #2024.
 This is the first bounded slice only; semantic-quality and same-window incident
 counting remain outside its acceptance. Source implementation and verification
 are tracked in #1077; published installers require normal release/update.
+
+### Readiness prose authority (accepted #2905)
+
+The [readiness v6 contract](repository-agent-readiness.md#accepted-inert-readiness-prose-2905)
+keeps bounded generated explanations as untrusted display text, not execution
+authority or further recommendation instructions. Recommendation focus uses typed
+ratings, identifiers and signed criteria; fresh evidence remains required. No new
+handoff, action, provider or evidence authority is introduced.
