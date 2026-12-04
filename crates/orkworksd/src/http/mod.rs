@@ -5,6 +5,7 @@ pub(crate) mod api_auth;
 pub(crate) mod harness_handlers;
 pub(crate) mod inference_trust_handlers;
 pub(crate) mod integration_handlers;
+pub(crate) mod privacy_authority_handlers;
 pub(crate) mod provider_handlers;
 pub(crate) mod retention_handlers;
 pub(crate) mod session_handlers;

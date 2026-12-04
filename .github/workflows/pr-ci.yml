@@ -475,6 +475,7 @@ jobs:
             "privacy_authority::tests::cross_process_lock_and_recovery",
             "privacy_authority::tests::captured_workspace_identity_rejects_replacement_and_foreign_origin",
             "privacy_authority::tests::malformed_state_has_revision_checked_deny_all_recovery",
+            "privacy_authority_api_tests::privacy_authority_routes_are_desktop_only_and_revision_checked",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
             "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
             "repository_identity::platform::windows_tests::retained_handle_distinguishes_relocation_from_same_path_replacement",
@@ -552,7 +553,7 @@ jobs:
       - name: Test inference trust persistence and identity
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml inference_trust
       - name: Test private provider authorization storage on Windows
-        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::tests
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority
       - name: Test Windows context exclusions and workspace settings
         run: |
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::context

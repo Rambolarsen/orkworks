@@ -174,8 +174,16 @@ the observed interrupted or bounded corrupt state, never replay an older grant.
 Unreadable/oversized state requires explicit repair before dispatch can be
 qualified. A failed local revoke fences that instance until the matching retry
 or explicit deny-all recovery; unrelated mutations cannot clear that fence.
-This slice is not connected to provider transport or desktop API yet. Native
-Windows qualification and the dependent admission/UI tests remain gates.
+The profile-wide inspection and revoke-all API uses the existing privileged
+desktop credential and a shared running store. `GET /privacy/authority` returns
+the stored document revision, grants and local denial status;
+`POST /privacy/authority/revoke-all` requires the explicitly observed revision
+(including explicit null for an unconfigured store). These operations are global,
+not tied to the currently selected workspace. Private responses are not cacheable.
+Conflict or unavailable storage
+never acknowledges a durable revoke. No grant creation, scoped mutation, recovery
+mutation, preference integration, desktop UI or transport admission is enabled
+by this API slice. Dependent admission/UI qualification remains required.
 
 ## Dispatch admission
 

@@ -414,6 +414,14 @@ async fn run_sidecar() {
     tokio::spawn(gc_stale_workspaces_task());
 
     let app = build_router_with_access(state.clone(), http::api_auth::ApiAccess::from_env());
+    // The profile-wide authority has one running owner; never derive it from
+    // the selected workspace or construct a fresh store per HTTP request.
+    let app = match dirs::home_dir() {
+        Some(home) => app.layer(axum::Extension(Arc::new(privacy_authority::Store::new(
+            home.join(".orkworks"),
+        )))),
+        None => app,
+    };
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
@@ -480,6 +488,7 @@ pub(crate) fn build_router_with_access(
         .route("/workspace/updates", get(workspace_updates::subscribe))
         .route("/session-image-context", get(image_context::capabilities))
         .route("/providers", get(get_providers))
+        .merge(http::privacy_authority_handlers::routes())
         .route("/settings/providers", post(set_provider_settings))
         .route(
             "/settings/providers/ollama/verify",
@@ -1654,5 +1663,196 @@ mod tests {
             custody.revalidate(project_codex_fragment_for_worker, deadline),
             Err(DenialCategory::ConcurrentChangeObserved)
         );
+    }
+}
+
+#[cfg(test)]
+mod privacy_authority_api_tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        Extension,
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn privacy_authority_routes_are_desktop_only_and_revision_checked() {
+        let _token = test_support::open_plan_token::set("privacy-desktop-test").await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let workspace_a = dir.path().join("workspace-a");
+        let workspace_b = dir.path().join("workspace-b");
+        for path in [&profile, &workspace_a, &workspace_b] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let authority = Arc::new(privacy_authority::Store::new(profile.clone()));
+        let state = test_support::test_app_state_with_workspace(&workspace_a);
+        let router = build_router_with_access(
+            state.clone(),
+            http::api_auth::ApiAccess::enforced("privacy-renderer-test".into()),
+        )
+        .layer(Extension(authority.clone()));
+        let request = |method: &str, path: &str, credential: Option<(&str, &str)>, body: Value| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json");
+            if let Some((header, value)) = credential {
+                builder = builder.header(header, value);
+            }
+            router
+                .clone()
+                .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        };
+        let desktop = Some(("x-orkworks-open-plan-token", "privacy-desktop-test"));
+        let renderer = Some(("x-orkworks-renderer-token", "privacy-renderer-test"));
+        let inspect = "/privacy/authority";
+        let revoke = "/privacy/authority/revoke-all";
+        let report_id = "privacy-authority-api-test";
+        runtime::terminal_runtime::set_workflow_report_token(
+            report_id,
+            "privacy-report-test".into(),
+        );
+        let report = Some(("authorization", "Bearer privacy-report-test"));
+        for credential in [
+            None,
+            renderer,
+            report,
+            Some(("x-orkworks-open-plan-token", "wrong")),
+        ] {
+            assert_eq!(
+                request("GET", inspect, credential, Value::Null)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                request("POST", revoke, credential, json!({"revision": null}))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        runtime::terminal_runtime::clear_workflow_report_token(report_id);
+        let response = request("GET", inspect, desktop, Value::Null).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["revision"], Value::Null);
+        assert_eq!(body["grants"], json!([]));
+        assert_eq!(
+            request("POST", revoke, desktop, json!({}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let response = request("POST", revoke, desktop, json!({"revision": null}))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let empty = authority.inspect().unwrap();
+        assert!(empty.revision.is_some());
+        assert!(empty.grants.is_empty());
+        let identity = workspace_runtime::WorkspaceIdentity::resolve(&workspace_a).unwrap();
+        let metadata_root = workspace_a.join("origin");
+        std::fs::create_dir(&metadata_root).unwrap();
+        workspace_runtime::write_origin_file_if_absent(&metadata_root, identity.canonical_path());
+        let binding = privacy_authority::Binding {
+            workspace: privacy_authority::WorkspaceScope::capture(&identity, &metadata_root)
+                .unwrap(),
+            purpose: privacy_authority::Purpose::Peon,
+            provider: "ollama".into(),
+            transport_fingerprint: "a".repeat(64),
+            model: "synthetic-model".into(),
+            endpoint: Some("http://127.0.0.1:12345".into()),
+            execution: privacy_authority::Execution::Unknown,
+            context: privacy_authority::Context::PeonTerminal,
+            exclusions: vec![],
+            disclosure_version: 1,
+        };
+        let first = authority.approve(empty.revision, binding.clone()).unwrap();
+        let identity_b = workspace_runtime::WorkspaceIdentity::resolve(&workspace_b).unwrap();
+        let metadata_b = workspace_b.join("origin");
+        std::fs::create_dir(&metadata_b).unwrap();
+        workspace_runtime::write_origin_file_if_absent(&metadata_b, identity_b.canonical_path());
+        let other_binding = privacy_authority::Binding {
+            workspace: privacy_authority::WorkspaceScope::capture(&identity_b, &metadata_b)
+                .unwrap(),
+            purpose: privacy_authority::Purpose::TaskmasterManual,
+            context: privacy_authority::Context::Workflow,
+            ..binding.clone()
+        };
+        authority
+            .approve(first.revision, other_binding.clone())
+            .unwrap();
+        let response = request("GET", inspect, desktop, Value::Null).await.unwrap();
+        let observed: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(observed["grants"].as_array().unwrap().len(), 2);
+        assert_eq!(observed["grants"][0]["binding"]["model"], "synthetic-model");
+        assert_eq!(observed["locallyDenied"], false);
+        assert_eq!(
+            request(
+                "POST",
+                revoke,
+                renderer,
+                json!({"revision": observed["revision"]})
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(authority.capture(&binding).unwrap().is_some());
+        assert!(authority.capture(&other_binding).unwrap().is_some());
+        // Global revocation must not depend on a selected workspace.
+        *state.workspace.lock().unwrap() = None;
+        assert_eq!(
+            request("POST", revoke, desktop, json!({"revision": null}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let response = request("GET", inspect, desktop, Value::Null).await.unwrap();
+        let fenced: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(fenced["locallyDenied"], true);
+        assert_eq!(fenced["revision"], observed["revision"]);
+        let response = request(
+            "POST",
+            revoke,
+            desktop,
+            json!({"revision": observed["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_ne!(result["revision"], observed["revision"]);
+        assert_eq!(result["grants"], json!([]));
+        assert_eq!(result["locallyDenied"], false);
+        let independent = privacy_authority::Store::new(profile.clone());
+        for revoked in [&binding, &other_binding] {
+            assert_eq!(independent.capture(revoked), Ok(None));
+            assert_eq!(authority.capture(revoked), Ok(None));
+        }
+        std::fs::write(
+            profile.join("privacy").join(".publication-pending"),
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+        let response = request("GET", inspect, desktop, Value::Null).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let failure: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(failure["error"], "recovery_required");
     }
 }

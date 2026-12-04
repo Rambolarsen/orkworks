@@ -136,6 +136,14 @@ fn desktop_token_matches(headers: &HeaderMap) -> bool {
         .is_some_and(|token| header_matches(headers, DESKTOP_TOKEN_HEADER, &token))
 }
 
+/// Additional authorization for profile-wide privacy authority routes.
+pub(crate) async fn require_desktop_access(request: Request, next: Next) -> Response {
+    if !desktop_token_matches(request.headers()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(request).await
+}
+
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?

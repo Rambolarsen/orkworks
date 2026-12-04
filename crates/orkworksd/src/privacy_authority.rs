@@ -1,4 +1,4 @@
-//! Source-only provider authorization store (GDPR provider controls, #2174).
+//! Provider authorization store (GDPR provider controls, #2174).
 //! No production route creates grants or relies on them until admission wiring
 //! has been independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
@@ -337,7 +337,7 @@ impl Store {
         )
     }
 
-    fn locally_denied(&self) -> bool {
+    pub(crate) fn locally_denied(&self) -> bool {
         // Observe intent completion first: a failed revoke publishes its
         // fence before dropping the intent's release count.
         self.denial_intents.load(Ordering::Acquire) != 0
