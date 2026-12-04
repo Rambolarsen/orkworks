@@ -7300,6 +7300,45 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         ws.as_ref().unwrap().metadata.write_session(&meta);
     }
 
+    // Only inspect fixed receipt names in the owned temporary directory. Absence
+    // means a receipt was not observed, not proof that the stage never ran.
+    fn hard_wrap_prepare_evidence(cwd: &std::path::Path, elapsed: Duration) -> String {
+        format!(
+            "elapsed_ms={}, script_started={}, compile_started={}, compile_returned={}, assembly_present={}",
+            elapsed.as_millis(),
+            cwd.join("wrap-prepare-script-started").is_file(),
+            cwd.join("wrap-prepare-compile-started").is_file(),
+            cwd.join("wrap-prepare-compile-returned").is_file(),
+            cwd.join("wrap-fixture.dll").is_file(),
+        )
+    }
+
+    #[test]
+    fn hard_wrap_prepare_evidence_retains_only_fixed_stage_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let elapsed = Duration::from_secs(30);
+        assert_eq!(
+            hard_wrap_prepare_evidence(dir.path(), elapsed),
+            "elapsed_ms=30000, script_started=false, compile_started=false, compile_returned=false, assembly_present=false"
+        );
+        std::fs::write(dir.path().join("wrap-prepare-script-started"), "").unwrap();
+        std::fs::write(
+            dir.path().join("wrap-prepare-compile-started"),
+            "ignored bytes",
+        )
+        .unwrap();
+        assert_eq!(
+            hard_wrap_prepare_evidence(dir.path(), elapsed),
+            "elapsed_ms=30000, script_started=true, compile_started=true, compile_returned=false, assembly_present=false"
+        );
+        std::fs::write(dir.path().join("wrap-prepare-compile-returned"), "").unwrap();
+        std::fs::write(dir.path().join("wrap-fixture.dll"), "").unwrap();
+        assert_eq!(
+            hard_wrap_prepare_evidence(dir.path(), elapsed),
+            "elapsed_ms=30000, script_started=true, compile_started=true, compile_returned=true, assembly_present=true"
+        );
+    }
+
     #[cfg(windows)]
     async fn windows_hard_wrap_fixture(
         cwd: &std::path::Path,
@@ -7328,6 +7367,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         // Prepare the owned fixture DLL outside the PTY with bounded cleanup.
         let mut prepare = std::process::Command::new(&program);
         prepare.args(&args).arg("-Prepare").current_dir(cwd);
+        let started = std::time::Instant::now();
         let (output, prepared) = crate::probe_process::run_allowing_failure(
             &mut prepare,
             crate::probe_process::ProbePolicy {
@@ -7338,12 +7378,18 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             Duration::from_secs(30),
         )
         .await
-        .expect("prepare hard-wrap fixture assembly outside the PTY");
+        .unwrap_or_else(|error| {
+            panic!(
+                "prepare hard-wrap fixture assembly outside the PTY: probe={error:?}, {}",
+                hard_wrap_prepare_evidence(cwd, started.elapsed()),
+            )
+        });
         assert!(
             prepared && cwd.join("wrap-fixture.dll").is_file(),
-            "hard-wrap fixture assembly preparation failed: {} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
+            "hard-wrap fixture assembly preparation failed: exit_success={prepared}, stdout_bytes={}, stderr_bytes={}, {}",
+            output.stdout.len(),
+            output.stderr.len(),
+            hard_wrap_prepare_evidence(cwd, started.elapsed()),
         );
         if hold_open {
             args.push("-HoldOpen".into());
@@ -7361,6 +7407,9 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let dir = tempfile::tempdir().unwrap();
         let command = windows_hard_wrap_fixture(dir.path(), "fixture", false).await;
         assert!(dir.path().join("wrap-fixture.dll").is_file());
+        for stage in ["script-started", "compile-started", "compile-returned"] {
+            assert!(dir.path().join(format!("wrap-prepare-{stage}")).is_file());
+        }
         assert!(!dir.path().join("wrap-progress.txt").exists());
         assert!(!command.args.iter().any(|arg| arg == "-Prepare"));
     }

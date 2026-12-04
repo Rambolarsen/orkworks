@@ -143,3 +143,24 @@ of compiling source; its progress records `type-loaded` before the unchanged
 payload and exit stages. A preparation-specific test checks the DLL exists
 before launch and no child progress has been written. The three native
 transport assertions and their existing time budgets remain unchanged.
+
+
+## Pre-PTY preparation timeout diagnostics
+
+The [Windows custom inference job on PR #2945](https://github.com/Rambolarsen/orkworks/actions/runs/47379746702/job/145204468016)
+reported four preparation timeouts at the separate 30-second boundary: the
+assembly-only test and all three transport fixtures. None reached its terminal
+transport assertions. The fixture source was unchanged by that PR. Issue
+[#2948](https://github.com/Rambolarsen/orkworks/issues/2948) tracks the unclassified delay.
+
+Preparation now writes three fixed, separate receipts in the owned temporary
+directory: script entry into preparation, invocation of `Add-Type`, and
+successful return from `Add-Type`. Failure messages report observed receipt
+presence, DLL presence, parent elapsed milliseconds, and the bounded probe
+outcome (or exit success and captured byte counts). Receipt absence is not
+proof that a stage never executed; DLL presence alone is not proof of a
+successful compile or exit. No compiler or terminal contents are included in
+the preparation diagnostic. The 30-second budget, process owner and child
+transport tests remain unchanged. The receipts help distinguish a delay before
+compilation, during compilation, or after the compile returns; they do not
+identify its underlying cause.

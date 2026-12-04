@@ -5,7 +5,11 @@ $directory = [Environment]::CurrentDirectory
 $assemblyPath = [IO.Path]::Combine($directory, 'wrap-fixture.dll')
 
 if ($Prepare) {
+    # Separate receipts from the ConPTY child's progress and payload. The test
+    # parent only checks these fixed names, never compiler or terminal contents.
+    [IO.File]::WriteAllText([IO.Path]::Combine($directory, 'wrap-prepare-script-started'), '')
     # Compile outside the timed ConPTY child; setup has its own bounded owner.
+    [IO.File]::WriteAllText([IO.Path]::Combine($directory, 'wrap-prepare-compile-started'), '')
     Add-Type -OutputAssembly $assemblyPath -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -57,6 +61,7 @@ public static class TerminalWrapFixture
     }
 }
 '@
+    [IO.File]::WriteAllText([IO.Path]::Combine($directory, 'wrap-prepare-compile-returned'), '')
     return
 }
 
