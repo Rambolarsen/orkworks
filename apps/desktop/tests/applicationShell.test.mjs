@@ -4882,10 +4882,10 @@ if (process.versions.electron) {
         } else if (scenario === 'sidebar-controls') {
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions] [data-shell-command=recommendations]")'),true,'workspace navigation belongs to the sidebar');
           const scrollbar = await evaluate(`(()=>{
-            const list=document.getElementById('sessions-list').parentElement;
+            const list=document.getElementById('sessions-list');
             list.scrollTop=0;
             const r=list.getBoundingClientRect();
-            return {color:getComputedStyle(list).scrollbarColor,width:list.offsetWidth-list.clientWidth,x:Math.floor(r.right-4),y:Math.ceil(r.top+8)};
+            return {color:getComputedStyle(list).scrollbarColor,width:list.offsetWidth-list.clientWidth,x:Math.floor(r.right-4),y:Math.ceil(r.top+8),filterTop:document.querySelector(".session-state-filter").getBoundingClientRect().top};
           })()`);
           if (process.env.ORKWORKS_CAPTURE_SIDEBAR) {
             await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
@@ -4898,22 +4898,30 @@ if (process.versions.electron) {
           win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x,y});
           win.webContents.sendInputEvent({type:'mouseMove',x,y:y+30,modifiers:['leftbuttondown']});
           win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x,y:y+30});
-          await waitFor('document.getElementById("sessions-list").parentElement.scrollTop>0');
+          await waitFor('document.getElementById("sessions-list").scrollTop>0');
           const anchors = await evaluate(`(()=>{
             const sidebar=document.querySelector('[data-shell-region=sessions]');
-            const list=document.getElementById('sessions-list').parentElement;
+            const list=document.getElementById('sessions-list');
             const footer=sidebar.querySelector('footer');
             const recommendations=sidebar.querySelector('[data-shell-command=recommendations]');
             list.scrollTop=list.scrollHeight;
             return {recommendations:recommendations.getBoundingClientRect().bottom,list:list.getBoundingClientRect().top,
               listBottom:list.getBoundingClientRect().bottom,footer:footer.getBoundingClientRect().top,
               footerBottom:footer.getBoundingClientRect().bottom,sidebarBottom:sidebar.getBoundingClientRect().bottom,
+              filterTop:sidebar.querySelector('.session-state-filter').getBoundingClientRect().top,
               scrolled:list.scrollTop>0};
           })()`);
           assert.ok(anchors.recommendations<=anchors.list,'navigation stays above history');
           assert.ok(anchors.listBottom<=anchors.footer,'history cannot cover Settings');
           assert.ok(anchors.footerBottom<=anchors.sidebarBottom,'footer stays in the viewport');
           assert.ok(anchors.scrolled,'long history actually scrolls');
+          assert.equal(anchors.filterTop,scrollbar.filterTop,'State filter stays in view above scrolling history');
+          assert.equal(await evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');const r=select.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===select})()`),true,'State filter remains unobscured and clickable');
+          await evaluate('const list=document.getElementById("sessions-list");list.focus();list.scrollTop=list.scrollHeight');
+          assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
+          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
+          await waitFor('fixture.activeSessionId==="other"');
+          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const filter=document.querySelector('.session-state-filter').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();return row.top>=filter.bottom && row.bottom<=panel.bottom})()`);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-settings]").click()');
           assert.equal(await evaluate('fixture.settingsOpened'),1);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-create]").click()');
@@ -4925,7 +4933,7 @@ if (process.versions.electron) {
           await evaluate('document.querySelector(".titlebar-switch-button").click()');
           await click('recommendations');
           await waitFor('document.querySelector("[data-shell-region=utility]")');
-          assert.equal(await evaluate('fixture.selections'),0,'sidebar utility navigation preserves selected session');
+          assert.equal(await evaluate('fixture.selections'),1,'sidebar utility navigation preserves the keyboard-selected session');
           await click('recommendations');
           await click('recommendations');
           await waitFor('document.querySelector("[data-shell-region=utility]")');
