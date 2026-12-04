@@ -193,3 +193,69 @@ Synthetic controls establish boundary mechanics, not model accuracy.
 The original [quality corpus](workflow-observation-quality.md) remains
 unchanged. #1077 stays open; a new admission policy requires the accepted
 specification-review and implementation-approval process.
+
+## Observed forge control packet (not live Peon captures)
+
+On 2026-12-04 at 16:14 UTC a bounded read-only collection inspected eight
+open PR numbers from the repository's PR list and two previously merged
+control PRs. The [observed forge packet](pr-gate-observed-forge-packet.json)
+preserves only fixed-field GitHub GraphQL projections of the PR, last commit
+and matching required check runs. The packet SHA-256 is
+`ed3813fd7e4d64182e5bc2a50cbd1e21831fe5fecea790bcecccdf2c1c364d1a`.
+The first multi-command CLI collection stopped on an auxiliary
+`cafe.github.com` sandbox denial. No partial packet was published. A separate
+authorized GitHub API read succeeded; this was not a bypass or a retry of
+the auxiliary transport.
+
+The queried main branch required-check configuration identified Desktop, Rust
+and No relevant code changes, all attributed to app ID 15368. The GraphQL
+query obtained each PR's `headRefOid`, last commit OID and check-rollup
+context page in a single response. All ten last commit OIDs agreed with their
+PR heads. Nine base-main cases included the three configured contexts from
+the matching app and a complete context page. Draft #2737 targeted a different
+base and had no rollup: main's policy must not be projected onto it.
+
+| Observed state at collection | PRs | Factual support, not a usefulness label |
+| --- | --- | --- |
+| Mergeable, blocked, review required, checks settled | 2928, 2899 | Expected review requirement is visible; no failed required check shown. |
+| Mergeable, blocked, review required, Rust check in progress | 2927 | Pending CI and review; no failed check shown. |
+| Conflicting/dirty, review required, checks settled | 2818, 2768, 2424 | A genuine merge conflict is reported; avoidable friction or a new workflow improvement is not established. |
+| Draft, main base, review required, checks settled | 2378 | Draft and review are present; no failed required check shown. |
+| Draft, different base, no rollup | 2737 | Check requirements unverified; unknown rather than false empty success. |
+| Merged | 2901, 2862 | Terminal state is independently visible; a retained review decision does not prove a current block. |
+
+This is real repository-state data, not a deployed Peon scan or the exact
+original terminal rows. It adds ten candidate control snapshots, zero
+independently adjudicated useful incidents, and zero historical replay-ready
+Peon capture windows. There is no verified failed required-check or review
+service error in this bounded collection. No other session or PR was modified.
+The packet can be used for factual adjudication and a separately labelled
+controlled comparison; it cannot fill the missing independent positive,
+capture-provenance or actual-current-usefulness strata. Do not enlarge the
+sample, invoke providers, or infer a workflow defect merely to meet a quota.
+
+### Exact-window acquisition boundary
+
+The inspected source retains a Peon output capture in the runtime handle,
+tied to input generation and output revisions. The observation loop uses its
+snapshot and columns to reassemble rows, then supplies those rows to provider
+inference and evidence validation; durable observations store the accepted
+candidate and evidence rather than that complete input. Raw replay is separately
+bounded and cannot recover the exact scan/revision/window identity. Neither the
+current session-reporting capability nor existing replay tools authorize
+exporting another session's original scan. A later source-derived capture
+mechanism needs an explicit owner-approved privacy and retention contract.
+
+Proposed minimal prospective option for review: an opt-in, one-shot diagnostic
+capture for the selected current session only, bound to the actual attempt
+identity and the already-authorized inference. Freeze the exact prepared
+rows, provider prompt input digest, revision range, source/provider identity
+and candidate output in an owner-local evaluation packet. Refuse sensitive
+windows and ambiguous attempt identity; allow the user to review or discard
+the packet before sharing. No default logging, background collection,
+cross-session access, extra model call, or write to durable session/recommendation
+stores. This is a design proposal, not an existing capability or authorization
+to change production. Any implementation requires a reviewed specification,
+explicit disclosure/retention/deletion decisions, and approval of the precise
+capture seam and bounds. Independent support/currentness/usefulness labels
+remain separate from capture provenance.
