@@ -28,7 +28,30 @@ dependencies:
     - obra/superpowers/skills/verification-before-completion#22f0b463e7a5e579904dd6211a520321035526f7
     - obra/superpowers/skills/writing-plans#22f0b463e7a5e579904dd6211a520321035526f7
     - obra/superpowers/skills/writing-skills#22f0b463e7a5e579904dd6211a520321035526f7
-    - git: DietrichGebert/ponytail#24b0b98e16f5c66de296654f2cb480c22ea8debc # v4.2.0
+    # Ponytail v5.3.3: standalone skills only, with the existing target subset.
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
+      targets: [copilot, opencode]
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail-audit
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
+      targets: [copilot, opencode]
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail-debt
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
+      targets: [copilot, opencode]
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail-gain
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
+      targets: [copilot, opencode]
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail-help
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
+      targets: [copilot, opencode]
+    - git: DietrichGebert/ponytail
+      path: skills/ponytail-review
+      ref: 7801d061243d7b753bad0e0b3c057cd250b11755
       targets: [copilot, opencode]
     - leonardomso/rust-skills#0e94a9e517cb2539bfd30694f5d785f610c27374 # v1.7.0
     - git: mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0 # v1.3.2

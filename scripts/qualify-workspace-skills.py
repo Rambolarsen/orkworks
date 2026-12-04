@@ -26,7 +26,8 @@ SUPERPOWERS = ("brainstorming", "diagnosing-superpowers", "dispatching-parallel-
 SHARED_EXTERNAL = SUPERPOWERS + ("rust-skills", "codebase-design", "grilling",
                                 "improve-codebase-architecture", "context-engineering",
                                 "doubt-driven-development")
-PONYTAIL = ("ponytail", "ponytail-help", "ponytail-review")
+PONYTAIL = ("ponytail", "ponytail-audit", "ponytail-debt", "ponytail-gain",
+            "ponytail-help", "ponytail-review")
 
 
 def run(args, directory, env, timeout=300):
@@ -113,6 +114,19 @@ def assert_superpowers_delivery(stage):
             assert (root / support).is_file(), (target, support)
 
 
+def assert_no_automatic_plugin_output(stage, opencode):
+    # Fresh, isolated project: no third-party automatic hook/plugin delivery.
+    for directory in (".claude/hooks", ".codex/hooks", ".github/hooks", ".opencode/plugins",
+                      ".agents/plugins", ".claude/plugins", ".codex/plugins"):
+        assert not any(path.is_file() for path in (stage / directory).rglob("*")), directory
+    for config in (".claude/settings.json", ".codex/hooks.json", ".github/copilot/settings.json"):
+        path = stage / config
+        if path.exists():
+            data = json.loads(path.read_text())
+            assert not any(data.get(key) for key in ("hooks", "enabledPlugins", "plugins")), config
+    assert (stage / "opencode.json").read_bytes() == opencode, "OpenCode plugin configuration changed"
+
+
 def qualify_superpowers(base, apm):
     stage, env = stage_fixture(base)
     manifest = superpowers_manifest((stage / "apm.yml").read_text())
@@ -122,17 +136,7 @@ def qualify_superpowers(base, apm):
     run([apm, "install", "--no-trust-bin"], stage, env)
     assert (stage / "apm.yml").read_text() == manifest, "install changed the skill-only manifest"
     assert_superpowers_delivery(stage)
-    # This isolated fixture has no other external packages; any hook/plugin
-    # output would contradict the approved skill-only scope.
-    for directory in (".claude/hooks", ".codex/hooks", ".github/hooks", ".opencode/plugins",
-                      ".agents/plugins", ".claude/plugins", ".codex/plugins"):
-        assert not any(path.is_file() for path in (stage / directory).rglob("*")), directory
-    for config in (".claude/settings.json", ".codex/hooks.json"):
-        path = stage / config
-        if path.exists():
-            data = json.loads(path.read_text())
-            assert not any(data.get(key) for key in ("hooks", "enabledPlugins", "plugins")), config
-    assert (stage / "opencode.json").read_bytes() == opencode, "OpenCode plugin configuration changed"
+    assert_no_automatic_plugin_output(stage, opencode)
     run([apm, "audit", "--ci"], stage, env)
     before = external_snapshot(stage)
     sync(stage, env)
@@ -164,9 +168,22 @@ def assert_selected_skill_support(stage):
             assert (root / path).is_file(), (target, path)
 
 
+def assert_ponytail_manifest(manifest):
+    blocks = re.findall(r"(?m)^    - git: DietrichGebert/ponytail[^\n]*(?:\n      [^\n]*)*", manifest)
+    matches = [re.fullmatch(r"    - git: DietrichGebert/ponytail\n"
+                            r"      path: skills/([a-z-]+)\n"
+                            r"      ref: ([0-9a-f]{40})\n"
+                            r"      targets: \[copilot, opencode\]", block) for block in blocks]
+    assert all(matches), "Ponytail must use standalone pinned skills for Copilot/OpenCode only"
+    assert sorted(match[1] for match in matches) == sorted(PONYTAIL), "missing or duplicate Ponytail skills"
+    assert len({match[2] for match in matches}) == 1, "Ponytail skills must share one immutable pin"
+
+
 def qualify_pinned_install(base, apm):
     stage, env = stage_fixture(base)
     manifest = (stage / "apm.yml").read_bytes()
+    assert_ponytail_manifest(manifest.decode())
+    opencode = (stage / "opencode.json").read_bytes()
     env["APM_NO_SCRIPTS"] = "1"
     run([apm, "install", "--no-trust-bin"], stage, env)
     assert (stage / "apm.yml").read_bytes() == manifest, "install rewrote the pinned manifest"
@@ -175,6 +192,7 @@ def qualify_pinned_install(base, apm):
                              ".claude/skills": SHARED_EXTERNAL})
     assert_exact_external_inventory(stage)
     assert_selected_skill_support(stage)
+    assert_no_automatic_plugin_output(stage, opencode)
     run([apm, "audit", "--ci"], stage, env)
     before = external_snapshot(stage)
     assert before, "no external skill files"
