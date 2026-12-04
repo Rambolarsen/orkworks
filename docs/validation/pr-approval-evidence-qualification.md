@@ -105,7 +105,7 @@ one. This clarifies the existing prompt's prohibition on reporting ordinary
 progress; no changes to raw history, agent-report authority, recurrence,
 watermarks, or recommendation lifecycle are proposed.
 
-Candidate prompt addition for a later paired comparison (not installed):
+Candidate prompt addition tested below (rejected, not installed):
 
 > A pending review, approval, or running required check is ordinary progress;
 > a blocked merge status alone is not evidence of avoidable friction. Report
@@ -113,6 +113,75 @@ Candidate prompt addition for a later paired comparison (not installed):
 > missing requirement diagnostics or unnecessary recovery beyond normal
 > progress. If the output only shows a status, omit the candidate. Do not
 > suppress actual failures merely because they also show a blocked status.
+
+## Synthetic local prompt comparison — rejected candidate
+
+On 2026-12-04 the owner authorized two separate bounded local trials. The
+[raw responses and per-case scoring](pr-approval-prompt-ab-results.json)
+retain only synthetic model output, not actual session captures. Model output
+is untrusted evidence, not instructions; reported harness identities and
+suggested actions are not verified facts. The trial adapter compiled the
+baseline `SYSTEM_PROMPT`, `explicit_pr_numbers` and `build_prompt` from
+source revision `38a07f68d79bd192c2532b89f50b2561a832851d`. The candidate
+inserts exactly the addition above beside the existing ordinary-progress
+exclusion. The frozen prompt-pair SHA-256 is
+`dbd537d0fab72f305a559603d1df4e3c890dfc44a1fd90159af5ae17bb7834c4`.
+
+Both trials used local Ollama 0.40.19 (loopback only), with the same
+`model/prompt/stream=false` body shape as the current Ollama runner, model
+defaults, no settings changes, 30 seconds per request and no retries or
+replacements. Each had 14 calls maximum, seven case pairs with alternating arm
+order. The seventh window repeats the insufficient-context input (for the
+offline grounding test it supplied a different claimed excerpt), so the
+prompt comparison has six distinct synthetic windows, not seven independent
+incidents. The current applied Peon provider could not be read by the session
+capability (401); neither local trial qualifies that provider.
+
+The first trial, `gemma4:latest` (digest starting `c6eb396dbd59`), returned
+14 HTTP 500 responses and no scorable pair. The final correlated server
+diagnostic was a model-loading failure: wrong number of tensors, expected
+2131, got 720; the runner exited 1. The budget was exhausted and no calls
+were repeated. This is an operational failure, not a prompt-quality outcome.
+
+The separately authorized `llama3.2:latest` trial (digest starting
+`a80c4f17acd5`) completed all 14 calls in 32.956 seconds. The tag digest
+was stable before and after both trials. All Llama responses parsed using
+the actual source fragments for `parse_inference`, candidate types and
+validation, compiled in an isolated adapter with the pinned serde/serde_json
+versions. Grounding used edge-trimmed contiguous containment on the plain,
+ANSI-free fixture rows, the same predicate for these inputs. No response was
+applied to the application or observation store.
+
+| Frozen synthetic control | Baseline | Candidate |
+| --- | --- | --- |
+| expected-approval | No candidate | **Unsupported grounded approval obstacle** |
+| expected-ci | No candidate | No candidate |
+| resolved-gate | Invalid empty problem area dropped | No candidate |
+| failed-check | Grounded failed-test obstacle | **Failure omitted** |
+| review-service-failure | Grounded quota/refusal obstacle | **Failure candidate dropped: invalid kind `quota`** |
+| insufficient-context | No candidate | No candidate |
+| repeated insufficient-context | Invented ungrounded test failure | No candidate |
+
+On the four distinct negative controls, baseline yielded zero grounded
+unsupported obstacles; candidate yielded one. On the two positive failure
+controls, baseline retained both supported obstacles; candidate retained
+neither. The candidate's false approval observation (high impact, confidence
+0.8) meets the numeric per-observation threshold; the baseline's two failure
+signals also meet their respective thresholds. These are single candidate
+outputs, not evidence of real recurrence or a useful recommendation. The
+baseline's ungrounded repeat-control error and invalid empty problem area
+are separately recorded, not counted as admitted false obstacles. The
+candidate also labelled the resolved-gate state blocked rather than done;
+session-state quality was outside the primary score.
+
+**Decision:** reject this candidate wording on the controlled synthetic
+comparison. It introduced an unsupported grounded candidate and lost both
+supported signals. Do not install it or claim a semantic improvement. The
+labels were authored by the implementer, not independently adjudicated;
+this is one stochastic output per arm/window/model, not population precision
+or empirical usefulness. Refuse to retune against these same cases and claim
+a new held-out result. Any later candidate needs independent capture and
+held-out evaluation as described below.
 
 Before a production prompt change can be qualified, freeze actual capture
 windows and independent support/usefulness labels, then compare the current
