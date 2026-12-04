@@ -58,7 +58,10 @@ fixture (`python3 scripts/qualify-workspace-skills.py --lifecycle-only --apm /pa
 on macOS and Linux through
 [APM compatibility](../../.github/workflows/apm-compatibility.yml). It exercises
 the repository's trusted install lifecycle and no-op update recovery without
-third-party packages. This is independent of the daily desktop install contract.
+third-party packages, verifies the committed Claude Stop hooks remain intact,
+and refuses automatic SessionStart bootstrap registrations. The standalone
+Superpowers fixture separately checks for unexpected generated hook/plugin output
+in a pristine project. This is independent of the daily desktop install contract.
 
 For full dependency qualification, run the same script without
 `--lifecycle-only`, or manually dispatch APM compatibility on the candidate
@@ -99,11 +102,16 @@ skills plus 17 repo-owned skills give the verified file-discovery inventory:
 
 These are workspace file counts, not usage telemetry or proof of native
 invocation. The four project-owned role definitions per configured target are
-separate from the skill counts. Pending maintenance remains tracked in
-[#2914](https://github.com/Rambolarsen/orkworks/issues/2914) (Claude Mem
-requalification) and [#2865](https://github.com/Rambolarsen/orkworks/issues/2865)
-(native discovery in user-started harness sessions). The local developer CLI
-and its disposable-checkout installation have been qualified separately (see
+separate from the skill counts. The subsequent [#2865 native qualification](https://github.com/Rambolarsen/orkworks/issues/2865)
+verified discovery and explicit skill loading in Claude Code, Codex, Copilot
+and OpenCode using isolated native clients and local-only endpoints. Claude
+project hooks were suppressed for those probes; automatic startup behavior,
+external inference and model adherence were not qualified. The committed Claude
+settings retain the repository Stop hooks and unrelated plugin setting, not the
+obsolete Addy or Superpowers SessionStart registrations. Root `AGENTS.md` still
+routes explicitly to `using-superpowers`. Pending Claude Mem requalification is
+tracked in [#2914](https://github.com/Rambolarsen/orkworks/issues/2914). The local
+developer CLI and its disposable-checkout installation have been qualified separately (see
 [upgrade and rollback](#development-cli-upgrade-and-rollback)).
 
 ## Product skill management
