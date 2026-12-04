@@ -100,20 +100,9 @@ Even with all three met, a mid-task entry by another session stays possible — 
 
 ## Decide where the work lives
 
-Pick the lowest-overhead option that satisfies the rules in `AGENTS.md`.
+Use a worktree on your own branch for any change, including docs. The only primary-checkout exception is a branch you own or are explicitly authorized to use, with **all** shared-checkout exception preconditions above satisfied. Foreign residue rules still apply; flag it and touch nothing. Change size or type does not waive those checks.
 
-| Change shape | Where to work |
-| ------------ | ------------- |
-| Any change (code or docs), default | Worktree on your own branch (see "Detect a shared checkout" above) |
-| Docs-only or trivial code fix <~20 lines, all exception preconditions met | Branch in the primary checkout |
-| Code change in `apps/desktop/` or `crates/orkworksd/`, all exception preconditions met, branch is **yours or explicitly authorized by its owner** | Branch in the primary checkout |
-| Code change while the active branch in the primary checkout is **not yours and not explicitly authorized by its owner** | Worktree (do not add commits to someone else's branch) |
-| Any residue of another session found (foreign branches, unfamiliar reflog entries, untracked files you didn't create) | Worktree — treat the checkout as possibly-shared; flag the residue, touch nothing |
-| Parallel agents on independent tasks | One worktree per agent, always |
-
-If the work itself is a multi-agent effort being planned or dispatched (not just this skill's one-checkout-per-agent isolation), structure it with the `orchestrating-task-graphs` skill first — it decides whether to fan out at all and how to verify and merge the results.
-
-The triggers for a worktree are **concurrency**, **shared-checkout risk**, and **foreign-branch ownership**. If the primary checkout is on a branch you didn't create and its owner has not explicitly authorized your work, use a worktree — don't stack commits on branches you don't own. The point of the ownership rule is preventing two writers on one branch, not blocking legitimate changes: with the branch owner's explicit permission (e.g. they ask you to land review fixes on their PR branch), pushing to their branch is fine. See "Branch and PR workflow" in `AGENTS.md`.
+Parallel independent tasks always require separate worktrees. If planning or dispatching multi-agent work, use `orchestrating-task-graphs` first to decide whether to fan out and how to verify and merge the results.
 
 ## Path and naming convention
 
