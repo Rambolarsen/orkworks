@@ -692,12 +692,14 @@ orchestrator's declared-plan failure and new-revision rules are unchanged.
 
 ### Review findings
 
-```text
-WHEN a review session reports actionable findings
-THEN recommend resume_source_session or start_fix_session
-```
-
-Prefer returning findings to the source implementation session when it is available and suitable for the work. Prefer a fresh fix session when the source session is ended or evidence shows it is unsuitable for the findings; conversation size, age, compaction, or suspected stale context alone is not such evidence.
+The proposed #69 review-result follow-up remains deferred pending the
+[structured review result qualification](#structured-review-result). After
+qualification, current actionable findings may justify advising
+`resume_source_session` or `start_fix_session`. Prefer returning findings
+to the source when available and suitable; a separate fix session requires
+its own evidence and approval under #68. Conversation size, age or compaction
+is not a reason to replace it. No finding is sent automatically and no
+orchestration task is scheduled by ordinary advice.
 
 ### User-owned decisions
 
@@ -739,13 +741,12 @@ Taskmaster may explain that a separate worktree would reduce risk, but v1 does n
 
 ### Completion after review
 
-```text
-WHEN implementation and independent review are complete
-AND no unresolved findings remain
-THEN surface the work as ready for user acceptance
-```
-
-Taskmaster may say that the work is ready for the user. It must not mark the work accepted or merge it.
+A future qualified #69 result consumer may indicate readiness for user
+acceptance only when current independent review, the exact implementation
+subject and all applicable required verification evidence are established
+and no unresolved required findings or conflicts remain. A clean report
+alone is insufficient. This is read-only advice, not user acceptance or
+merge approval; no new readiness producer is enabled by this rule.
 
 ## Workflow-improvement recommendations
 
@@ -1278,7 +1279,11 @@ The review session should normally start in the source session's working directo
 
 ## Structured review result
 
-A review Peon should normalize review output into fields such as:
+The historical illustrative result vocabulary below is retained for proposed
+review qualification fixtures (including the focused Copilot plan-review
+proposal). It is not an implemented or approved generic Peon report schema.
+Do not add a competing review-result ledger or normalize arbitrary terminal
+text into verified findings for #69.
 
 ```json
 {
@@ -1297,7 +1302,7 @@ A review Peon should normalize review output into fields such as:
 }
 ```
 
-Valid review statuses:
+Illustrative review statuses:
 
 - `approved`
 - `approved_with_notes`
@@ -1306,6 +1311,53 @@ Valid review statuses:
 - `inconclusive`
 
 A review approval is an agent opinion. It does not equal user acceptance.
+
+### Ordinary review follow-up evidence audit (#69)
+
+[#69](https://github.com/Rambolarsen/orkworks/issues/69) consumes qualified
+current review results; it does not own a new result producer. Current
+sources do not establish the required ordinary implementation review join:
+
+| Source | What it establishes | Why not a #69 producer |
+| --- | --- | --- |
+| Guided `CompletionPacket` | Source-authenticated supplied subject/revision and binary review outcome, with packet lifecycle. Existing detail displays it. | No independently authenticated reviewer result, exact actionable findings or proof of current content; packet attachment remains restricted to eligible existing improvements. |
+| [Session Plan Review](session-plan-review.md) | Selected, validated plan/spec and explicitly approved fixed review-prompt delivery. | Delivery is not a completed attributable review result; plan/spec findings do not review an implementation change. The proposed saved-review/SDK attribution routes remain separately gated. |
+| [Git Changes](session-git-changes.md) | Read-only current worktree/branch comparison. | Not session/assignment authorship, review execution, or result identity. |
+| [#1899 review handoff preview](../docs/superpowers/specs/2026-11-19-review-handoff-binding-design.md) and native review qualification proposals | Proposed exact plan/source/attempt bindings, with their own bounded fixtures. | Inspection, launch inputs and synthetic/partial qualification are not current independent implementation-review results. |
+| [#744 assignment evaluation](../docs/superpowers/specs/2026-10-04-assignment-evaluation-design.md) | Reviewed exact-result, correction, conflict and quality/completeness vocabulary for approved assignments. | Its accepted component contracts do not activate a producer for ordinary sessions or transfer run-owned result/launch authority. |
+| [PR-gate control evidence](../docs/validation/pr-approval-evidence-qualification.md) | Observed forge facts for repository evidence-quality investigation. | Research/validation artifacts are not a production ordinary review result source and do not prove current session subject or actionable findings. |
+
+Before selecting #69 runtime work, qualify an already supported result source
+against one exact current ordinary implementation change and settled
+ownership, independently attributable completed review attempt, current
+result revision and applicable verification evidence. Actionable findings
+must identify the reviewed subject and the actual findings, not binary
+status, prose inference or a clean-but-unconfirmed result. Reuse applicable
+review result correction and invalidation semantics under #744 rather than
+create a new schema; an ordinary mapping must be reviewed on its own merits.
+
+| Qualification case | Read-only follow-up disposition |
+| --- | --- |
+| Current exact ordinary result with verified actionable findings | At most one explained current follow-up suggestion; user chooses source work or, separately under #68, an editable new session. |
+| Current independent clean result and all required evidence | Readiness for user inspection only; never acceptance or merge. |
+| Missing/ambiguous identity or applicability, stale/corrected or conflicting result, raw prose, source-only binary packet | Withhold unsupported follow-up/readiness; preserve known evidence and surface unresolved user judgment through result disposition when qualified. |
+| Repeated observation, equivalent existing detail, or dismissal of unchanged evidence | No duplicate suggestion or review/fix loop. |
+| Run-owned or unsettled ownership | No ordinary transition; only exact approved-plan result/obligation rules apply. |
+
+Material subject, result revision, evidence, ownership or proposed-action
+changes invalidate any prepared follow-up before display/preparation.
+Inspection and explicit session selection do not run checks, approve work or
+submit findings. Preserve existing packet/plan-review behavior and direct
+attention without a fabricated **Needs you** wait.
+
+**Current producer qualification: not established; defer Phase 5 ordinary
+automation.** Revisit only when a supported existing source qualifies
+without another review tracker. No new data producer, report schema,
+runtime route, launch, automatic review/fix chain or readiness producer is
+approved here. Precise result qualification, finite bounds, scoped
+implementation plan and approval remain required. Concentrate implementation
+on the separately gated orchestration contracts, not duplicate ordinary
+evaluation infrastructure.
 
 ## Recommendation contract
 
@@ -2066,12 +2118,12 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - link child session to recommendation chain
 - lifecycle updates
 
-### Phase 5 — Review and fix chains
+### Phase 5 — Review and fix chains (deferred ordinary follow-up, #69)
 
-- structured review result
-- resume-source and start-fix recommendations
-- completion/supersession handling
-- ready-for-user-acceptance state
+- qualify an existing exact current review result; no second result producer
+- only after qualification, propose resume-source/start-fix and completion/supersession handling
+- readiness for user inspection only, with all applicable evidence and no unresolved findings
+- preserve explicit approval and separately gated orchestration obligations
 
 ### Phase 6 — Optional model enrichment
 
@@ -2090,8 +2142,8 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - [ ] The review session is linked to the source session, recommendation, chain, and coordination role.
 - [ ] The same unchanged evidence does not create duplicate recommendations.
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
-- [ ] Review findings can produce a fix or resume-source recommendation.
-- [ ] A current completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
+- [ ] After separate #69 result-source qualification, current actionable findings can produce a fix or source-session follow-up recommendation without automatic execution.
+- [ ] After separate #69 result-source qualification, a current independent completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
 - [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation. No duplicate user-decision or automatic stronger-model-retry producer in Phase 2.
 - [ ] Chain depth and review-count limits prevent indefinite session spawning.
 - [ ] Capacity changes can supersede or rerank a proposed recommendation.
