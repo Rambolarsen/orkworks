@@ -489,6 +489,12 @@ installed base and final run packet remain unresolved. Separate express
 approval is required for provisioning, qualification boot and native Claude
 execution; the structured review design review in #2570 remains open.
 
+The [separate disk-first paused-inventory packet](2026-12-04-claude-disk-first-paused-inventory.md)
+records the narrow approved diagnostic and its single attempt. The host
+pin gate rejected the newer QEMU package before QEMU launch; the restart
+inventory remains unavailable. A new toolchain assessment and separately
+approved diagnostic are required. No guest boot is authorized.
+
 #### Qualification evidence
 
 The qualification controller would start one guest with the merged
