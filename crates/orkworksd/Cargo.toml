@@ -26,8 +26,6 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["clock"] }
 dirs = "5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-# Same locked proxy matcher used by reqwest; do not independently interpret routes.
-hyper-util = { version = "0.1", default-features = false, features = ["client-proxy"] }
 git2 = "0.20"
 sha2 = "0.10"
 # Already present transitively; streaming Git-blob equality without buffering large files.

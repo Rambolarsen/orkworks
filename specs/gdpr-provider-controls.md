@@ -183,9 +183,11 @@ Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
 canonical origin and direct application-level POST `/api/generate` transport.
-It rejects configured or matching proxy routes (including NO_PROXY exemptions
-in this conservative first slice) rather than bypassing them; the qualified
-client disallows redirects and reqwest request-policy retries; underlying
+The reviewed locked reqwest/hyper-util graph supports ambient environment
+proxy matching only. A local/CI preflight rejects unreviewed versions or
+OS-level proxy discovery; preserve frozen dependency inputs. The initial
+policy rejects every nonempty conventional proxy setting (including NO_PROXY
+exemptions) rather than bypassing it. The qualified client disallows redirects and reqwest request-policy retries; underlying
 pre-transmission connection recovery remains an activation qualification gate.
 The sidecar captures the
 versioned transport fingerprint with the exact origin and treats execution as

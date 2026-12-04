@@ -3,14 +3,16 @@
 //! current route policy and existing workspace/provider/grant fences on every
 //! request-start decision (including pending HTTP polls).
 use super::Execution;
-use axum::http::Uri;
-use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::{Client, Request, Url};
 use sha2::{Digest, Sha256};
 
 // The initial direct-only policy deliberately rejects even NO_PROXY-exempt
 // configurations. A configured but malformed or ambiguous proxy must not
 // silently qualify as direct. Do not retain or disclose proxy values.
+// The frozen reqwest/hyper-util graph has ambient-env matching only; the
+// repository's check-ollama-route-policy.sh rejects a graph with OS proxy
+// discovery or unreviewed versions. No dispatch is qualified by this source
+// alone; the activated build must preserve that verified graph.
 const PROXY_VARS: [&str; 6] = [
     "HTTP_PROXY",
     "http_proxy",
@@ -35,22 +37,18 @@ pub(crate) enum RouteError {
 pub(crate) struct QualifiedRoute {
     origin: String,
     endpoint: Url,
-    uri: Uri,
     fingerprint: String,
     client: Client,
 }
 
 impl QualifiedRoute {
     pub(crate) fn prepare(origin: &str) -> Result<Self, RouteError> {
-        if configured_proxy() {
-            return Err(RouteError::ProxyUnqualified);
-        }
-        let route = Self::prepare_with(origin, false, &Matcher::from_system())?;
+        let route = Self::prepare_with(origin, configured_proxy())?;
         route.check_current()?;
         Ok(route)
     }
 
-    fn prepare_with(origin: &str, configured: bool, matcher: &Matcher) -> Result<Self, RouteError> {
+    fn prepare_with(origin: &str, configured: bool) -> Result<Self, RouteError> {
         let canonical = crate::providers::normalize_ollama_base_url(origin)
             .map_err(|_| RouteError::InvalidEndpoint)?;
         if canonical != origin {
@@ -58,13 +56,10 @@ impl QualifiedRoute {
         }
         let endpoint = Url::parse(&format!("{canonical}/api/generate"))
             .map_err(|_| RouteError::InvalidEndpoint)?;
-        let uri = endpoint
-            .as_str()
-            .parse::<Uri>()
-            .map_err(|_| RouteError::InvalidEndpoint)?;
-        check_proxy(&uri, configured, matcher)?;
+        check_proxy(configured)?;
         // Pin the already qualified direct route. This isn't a fallback from
-        // a proxy: any configured or matching proxy was rejected above.
+        // a proxy: every proxy candidate in the qualified locked graph was
+        // rejected above.
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -77,7 +72,6 @@ impl QualifiedRoute {
         Ok(Self {
             origin: canonical,
             endpoint,
-            uri,
             fingerprint: hex::encode(hash.finalize()),
             client,
         })
@@ -98,14 +92,7 @@ impl QualifiedRoute {
     }
 
     pub(crate) fn check_current(&self) -> Result<(), RouteError> {
-        if configured_proxy() {
-            return Err(RouteError::ProxyUnqualified);
-        }
-        self.check_proxy_policy(false, &Matcher::from_system())
-    }
-
-    fn check_proxy_policy(&self, configured: bool, matcher: &Matcher) -> Result<(), RouteError> {
-        check_proxy(&self.uri, configured, matcher)
+        check_proxy(configured_proxy())
     }
 
     /// Construct, but do not send, the only request qualified by this owner.
@@ -133,8 +120,8 @@ fn configured_proxy() -> bool {
         .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
 }
 
-fn check_proxy(uri: &Uri, configured: bool, matcher: &Matcher) -> Result<(), RouteError> {
-    if configured || matcher.intercept(uri).is_some() {
+fn check_proxy(configured: bool) -> Result<(), RouteError> {
+    if configured {
         Err(RouteError::ProxyUnqualified)
     } else {
         Ok(())
@@ -148,7 +135,6 @@ mod tests {
 
     #[test]
     fn fixed_route_rejects_noncanonical_origins_and_unknown_execution_is_explicit() {
-        let direct = Matcher::builder().build();
         for invalid in [
             "http://localhost:11434/",
             "http://localhost:11434/api/generate",
@@ -157,11 +143,11 @@ mod tests {
             "http://localhost/?token=value",
         ] {
             assert!(matches!(
-                QualifiedRoute::prepare_with(invalid, false, &direct),
+                QualifiedRoute::prepare_with(invalid, false),
                 Err(RouteError::InvalidEndpoint)
             ));
         }
-        let route = QualifiedRoute::prepare_with("http://127.0.0.1:11434", false, &direct).unwrap();
+        let route = QualifiedRoute::prepare_with("http://127.0.0.1:11434", false).unwrap();
         assert_eq!(route.origin(), "http://127.0.0.1:11434");
         assert_eq!(route.execution(), Execution::Unknown);
         let request = route
@@ -179,42 +165,25 @@ mod tests {
             serde_json::json!({"model": "synthetic-model", "prompt": "synthetic prompt", "stream": false})
         );
         assert_eq!(route.transport_fingerprint().len(), 64);
-        let same = QualifiedRoute::prepare_with("http://127.0.0.1:11434", false, &direct).unwrap();
-        let changed =
-            QualifiedRoute::prepare_with("http://127.0.0.1:11435", false, &direct).unwrap();
+        let same = QualifiedRoute::prepare_with("http://127.0.0.1:11434", false).unwrap();
+        let changed = QualifiedRoute::prepare_with("http://127.0.0.1:11435", false).unwrap();
         assert_eq!(route.transport_fingerprint(), same.transport_fingerprint());
         assert_ne!(
             route.transport_fingerprint(),
             changed.transport_fingerprint()
         );
-        let tls = QualifiedRoute::prepare_with("https://127.0.0.1:11434", false, &direct).unwrap();
+        let tls = QualifiedRoute::prepare_with("https://127.0.0.1:11434", false).unwrap();
         assert_ne!(route.transport_fingerprint(), tls.transport_fingerprint());
     }
 
     #[test]
-    fn configured_or_matched_proxy_is_not_qualified_as_direct() {
-        let direct = Matcher::builder().build();
-        let matched = Matcher::builder().all("http://127.0.0.1:8").build();
-        let exempt = Matcher::builder()
-            .all("http://127.0.0.1:8")
-            .no("127.0.0.1")
-            .build();
-        for (configured, matcher) in [(true, &direct), (false, &matched), (true, &exempt)] {
-            assert!(matches!(
-                QualifiedRoute::prepare_with("http://127.0.0.1:11434", configured, matcher),
-                Err(RouteError::ProxyUnqualified)
-            ));
-        }
-        let route = QualifiedRoute::prepare_with("http://127.0.0.1:11434", false, &direct).unwrap();
-        assert_eq!(
-            route.check_proxy_policy(true, &direct),
+    fn configured_proxy_is_not_qualified_as_direct() {
+        assert!(matches!(
+            QualifiedRoute::prepare_with("http://127.0.0.1:11434", true),
             Err(RouteError::ProxyUnqualified)
-        );
-        assert_eq!(
-            route.check_proxy_policy(false, &matched),
-            Err(RouteError::ProxyUnqualified)
-        );
-        assert_eq!(route.check_proxy_policy(false, &direct), Ok(()));
+        ));
+        assert_eq!(check_proxy(true), Err(RouteError::ProxyUnqualified));
+        assert_eq!(check_proxy(false), Ok(()));
     }
 
     #[test]

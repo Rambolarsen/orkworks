@@ -24,8 +24,8 @@ configured proxies on 2026-12-04.
   environment matching. No change to current live dispatch or setup probes.
 - For an initial qualified route, require the exact canonical configured origin
   and fixed POST `/api/generate` URL. Reject any nonempty conventional proxy
-  setting, including a NO_PROXY-exempt route, and any match from the same
-  hyper-util system matcher used by reqwest. This conservative subset never
+  setting, including a NO_PROXY-exempt route, because the reviewed locked reqwest/hyper-util graph has ambient-env
+  matching only. Reject an unreviewed graph with OS-level proxy discovery. This conservative subset never
   silently chooses direct instead of a configured proxy. More nuanced proxy
   support requires independently qualified transport identity and disclosure.
 - Only after that check build a private client pinned to direct/no redirects/no reqwest request-policy retries;
@@ -35,10 +35,13 @@ configured proxies on 2026-12-04.
   construction. Keep detached requests private; verify lower-level connection
   recovery as part of the admission gate. Future dispatch gates must recheck at each start/poll along
   with the existing live provider/workspace fences. This slice does not send.
-- Use the existing locked hyper-util dependency as a direct dependency rather
-  than duplicating its proxy matcher. Test only synthetic non-network route
-  construction and matcher inputs, canonical origin rejection, fingerprint
-  sensitivity, configured/matched proxy denial and unknown execution.
+- Hosted CI confirmed the manifest and lockfile are frozen Windows
+  qualification inputs. Preserve them byte-for-byte, rather than adding a
+  direct dependency or changing frozen evidence. A local/CI graph guard
+  verifies the reviewed versions and lack of OS-level proxy discovery.
+  Test only synthetic non-network route
+  construction and environment inputs, canonical origin rejection, fingerprint
+  sensitivity, configured proxy denial and unknown execution.
 - Preserve all current provider calls, preference/authority mutations, setup
   probes and IPC. The full effective route, workspace binding, approval flow
   and all actual dispatch gates remain outstanding. Run focused tests,
@@ -49,7 +52,7 @@ configured proxies on 2026-12-04.
 Dependencies 2: existing locked HTTP implementation and origin validator.
 Blast radius 1: isolated source-only code until a separate activation gate.
 State changes 1: no authority/prefs writes. Reversibility 1: additive code.
-Uncertainty 2: locked matcher behavior inspected; direct-route classification
+Uncertainty 2: locked matcher behavior inspected and graph guarded; direct-route classification
 is intentionally conservative; actual receiver/poll and platform qualification
 are still required before live use. Total 7. Ready for this slice only; no
 new network route, existing provider calls or privacy grants are authorized.

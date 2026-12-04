@@ -231,8 +231,8 @@ one store across its clones; desktop-main-only `GET/POST /settings/privacy/autho
 allow stored-grant inspection, exact revision-bound removal, and explicit empty
 recovery. The API does not issue grants, connect to renderer UI, or enforce
 inference admission. The source-only `privacy_authority/ollama_route.rs` owner
-qualifies a fixed canonical direct Ollama origin with the existing locked proxy
-matcher, rejects configured or matched proxies, and pins a client without
+qualifies a fixed canonical direct Ollama origin, rejects configured proxies
+under a verified ambient-env-only dependency graph, and pins a client without
 redirects or reqwest request-policy retries. Execution classification remains
 unknown. Current live transports are unchanged; exact workspace/model binding,
 explicit approval, transport-start/retry qualification and native platform
