@@ -489,6 +489,10 @@ installed base and final run packet remain unresolved. Separate express
 approval is required for provisioning, qualification boot and native Claude
 execution; the structured review design review in #2570 remains open.
 
+The [separate disk-first paused-inventory packet](2026-12-04-claude-disk-first-paused-inventory.md)
+proposes the narrow diagnostic delta and evidence required for the unsampled
+restart configuration. It does not authorize the diagnostic job or a boot.
+
 #### Qualification evidence
 
 The qualification controller would start one guest with the merged
