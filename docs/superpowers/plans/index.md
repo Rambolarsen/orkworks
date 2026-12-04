@@ -464,6 +464,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 - [Lifecycle-aware Recommendations inbox](2026-12-02-recommendation-lifecycle-inbox.md) - Accepted scoped recommendation lifecycle read, bounded history and renderer delivery plan for #2760.
 
+- [Bridge stored provider authority through desktop main](2026-12-04-desktop-privacy-authority-bridge.md) — Narrow authenticated stored-grant IPC prerequisite.
+
 - [Deliver inert readiness prose](2026-12-04-inert-readiness-prose.md) - Accepted bounded text-policy and focus isolation plan for #2905.
 
 - [Qualify ordinary JSON observation continuity](2026-12-04-ordinary-observation-continuity.md) — Accepted reviewed prerequisite plan for #2763; receipts and activation remain gated.
