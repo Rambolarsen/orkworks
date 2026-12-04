@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 /// One in-memory transaction. No durable replay or process ownership claim.
 /// Retained source bytes bind the intent, not current filesystem identity.
-pub(in crate::taskmaster) struct CodexParentStartup {
+pub(crate) struct CodexParentStartup {
     preview: CodexRolePreview,
     cwd: String,
     request_id: u64,
@@ -44,13 +44,13 @@ impl CodexParentStartup {
         })
     }
 
-    pub(in crate::taskmaster) fn request_id(&self) -> u64 {
+    pub(crate) fn request_id(&self) -> u64 {
         self.request_id
     }
 
     /// Intended pinned ThreadStartParams subset, not a sendable command or
     /// authorization. A future approved transport owns any actual dispatch.
-    pub(in crate::taskmaster) fn request_params(&self) -> Value {
+    pub(crate) fn request_params(&self) -> Value {
         let settings = &self.preview.expected_projection()["nativeSettings"];
         json!({
             "approvalPolicy": settings["approvalPolicy"],
@@ -61,14 +61,16 @@ impl CodexParentStartup {
         })
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn source_binding(&self) -> &Value {
+        &self.preview.expected_projection()["sourceBinding"]
+    }
+
     /// Consume this specific intent once. The caller supplies a closed
     /// nonsecret projection, not a full native response. Equality does not
     /// establish that it came from an owned process or that instructions and
     /// native catalog were delivered. No raw reply or instructions survive.
-    pub(in crate::taskmaster) fn finish(
-        self,
-        reply: &Value,
-    ) -> Result<UnverifiedParentStartupObservation> {
+    pub(crate) fn finish(self, reply: &Value) -> Result<UnverifiedParentStartupObservation> {
         wire::exact(reply, "id sourceBinding startup cwd thread")?;
         wire::ensure(
             reply["id"].as_u64() == Some(self.request_id),
@@ -109,7 +111,7 @@ impl CodexParentStartup {
 }
 
 /// Fixed unverified result only; not a persisted receipt or authority token.
-pub(in crate::taskmaster) struct UnverifiedParentStartupObservation {
+pub(crate) struct UnverifiedParentStartupObservation {
     thread_id: String,
     session_id: String,
     bootstrap_digest: String,
@@ -117,19 +119,19 @@ pub(in crate::taskmaster) struct UnverifiedParentStartupObservation {
 }
 
 impl UnverifiedParentStartupObservation {
-    pub(in crate::taskmaster) fn thread_id(&self) -> &str {
+    pub(crate) fn thread_id(&self) -> &str {
         &self.thread_id
     }
-    pub(in crate::taskmaster) fn session_id(&self) -> &str {
+    pub(crate) fn session_id(&self) -> &str {
         &self.session_id
     }
     pub(in crate::taskmaster) fn bootstrap_digest(&self) -> &str {
         &self.bootstrap_digest
     }
-    pub(in crate::taskmaster) fn request_id(&self) -> u64 {
+    pub(crate) fn request_id(&self) -> u64 {
         self.request_id
     }
-    pub(in crate::taskmaster) fn classification(&self) -> &'static str {
+    pub(crate) fn classification(&self) -> &'static str {
         "unverified-parent-startup-match-only"
     }
 }
