@@ -462,11 +462,13 @@ future registry admission. Ordinary file effects use the original
 descriptor, not a path resolved after admission. No existing legacy or
 SQL write/read path is redirected to this adapter.
 
-The six synthetic controls cover bounded read, ordinary byte-preserving
+The seven synthetic controls cover bounded read, ordinary byte-preserving
 append/replacement, segment recovery truncation and deletion, unsupported
 inputs, exact lease/root/child currentness, and a held original-directory
-publication versus replacement plus refusal of a changed staged target.
-The source-only primitives check regular single-link files, preserve the
+publication versus replacement, refusal of a changed staged target, and
+pre-open classification of ordinary single-link entries.
+The source-only primitives classify regular single-link entries before opening existing
+operands and recheck the descriptor identity/type, preserve the
 ordinary creation mode/umask, use exclusive same-directory staging,
 explicit file/directory sync, and return errors on detected uncertainty.
 An error after a publication is not a rollback claim. The future domain
@@ -478,7 +480,10 @@ an isolated Rust stable 1.100.1 toolchain and OpenSSL development inputs.
 RED: the new test module failed compilation because the adapter was
 missing (E0432). GREEN: first three native tests passed, followed by the
 full observation group including all six controls: 139 passed, zero
-failed. Rust formatting passed.
+failed. Independent review requested pre-open classification; the new
+regression first failed with E0425 (missing classification helper), then
+the final observation group passed 140 tests, including all seven adapter
+controls. Rust formatting passed.
 
 ```sh
 cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
@@ -494,7 +499,7 @@ adapter-test failures. The full repository verifier stopped at those
 missing desktop dependencies. No full-green local claim is made.
 
 The existing hosted macOS arm64 proof job now explicitly discovers and
-runs the six adapter controls; actual macOS results must be recorded
+runs the seven adapter controls; actual macOS results must be recorded
 before treating this adapter as tested on that host.
 
 This is partial implementation evidence, not qualification of the new

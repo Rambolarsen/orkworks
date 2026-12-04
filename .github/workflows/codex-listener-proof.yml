@@ -70,6 +70,7 @@ jobs:
             workflow_observations::ordinary_io_tests::physical_binding_rejects_an_unrelated_lease_and_replaced_directory \
             workflow_observations::ordinary_io_tests::physical_binding_rejects_reopened_metadata_root \
             workflow_observations::ordinary_io::tests::held_directory_publication_never_adopts_a_replacement_directory \
+            workflow_observations::ordinary_io::tests::preclassify_only_regular_single_link_operands \
             workflow_observations::ordinary_io::tests::refused_scratch_publication_preserves_current_contents; do
             printf '%s\n' "$listed" | grep -Fqx "$test: test" || exit 1
           done

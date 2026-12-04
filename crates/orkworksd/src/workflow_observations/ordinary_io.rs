@@ -219,7 +219,40 @@ fn stamp(file: &File) -> io::Result<Stamp> {
         changed: (m.ctime(), m.ctime_nsec()),
     })
 }
+fn classify_existing(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the directory is retained, the name is one component, and the
+    // metadata buffer is writable. Never follow a leaf link while classifying.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            metadata.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful fstatat initialized the complete struct.
+    let metadata = unsafe { metadata.assume_init() };
+    if metadata.st_mode & libc::S_IFMT != libc::S_IFREG || metadata.st_nlink != 1 {
+        return Err(invalid(
+            "observation entry is not a singly linked regular file",
+        ));
+    }
+    Ok((metadata.st_dev as u64, metadata.st_ino as u64))
+}
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    // Reject unsupported existing entries before opening them. Exclusive
+    // creation cannot open an existing operand; still check its new handle.
+    let expected = if flags & libc::O_CREAT == 0 {
+        Some(classify_existing(dir, name)?)
+    } else if flags & libc::O_EXCL != 0 {
+        None
+    } else {
+        return Err(invalid("observation creation must be exclusive"));
+    };
     // SAFETY: retained directory descriptor and validated single component;
     // openat returns a new owned descriptor. Existing ordinary creation mode
     // is preserved (the process umask still applies).
@@ -235,7 +268,12 @@ fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: successful openat returned a fresh descriptor owned exactly once.
-    Ok(unsafe { File::from_raw_fd(fd) })
+    let file = unsafe { File::from_raw_fd(fd) };
+    let actual = stamp(&file)?;
+    if expected.is_some_and(|identity| identity != actual.identity) {
+        return Err(invalid("observation entry changed while opening"));
+    }
+    Ok(file)
 }
 fn inspect(dir: &File, name: &CStr) -> io::Result<Option<Stamp>> {
     match open_at(dir, name, libc::O_RDONLY) {
@@ -353,6 +391,34 @@ mod tests {
         assert!(io.validate().is_err());
         assert_eq!(fs::read(original.join("sequence")).unwrap(), b"2");
         assert_eq!(fs::read(directory.join("sequence")).unwrap(), b"9");
+    }
+
+    #[test]
+    fn preclassify_only_regular_single_link_operands() {
+        let (root, io) = fixture();
+        let directory = root.path().join("workflow-observations");
+        let dir = io.directory().unwrap();
+        let identity = classify_existing(&dir, c"sequence").unwrap();
+        assert_eq!(
+            identity,
+            stamp(&open_at(&dir, c"sequence", libc::O_RDONLY).unwrap())
+                .unwrap()
+                .identity
+        );
+        fs::create_dir(directory.join("ordinary-directory.ndjson")).unwrap();
+        assert!(classify_existing(&dir, c"ordinary-directory.ndjson").is_err());
+
+        fs::hard_link(directory.join("sequence"), directory.join("linked.ndjson")).unwrap();
+        assert!(classify_existing(&dir, c"linked.ndjson").is_err());
+        assert!(classify_existing(&dir, c"sequence").is_err());
+        let linked = Entry::Segment("linked");
+        assert!(io.read(linked, 16).is_err());
+        assert!(io.append(linked, b"2").is_err());
+        assert!(io.replace(linked, b"2").is_err());
+        assert!(io.truncate(linked, 0).is_err());
+        assert!(io.remove(linked).is_err());
+        assert_eq!(fs::read(directory.join("sequence")).unwrap(), b"1");
+        assert_eq!(fs::read(directory.join("linked.ndjson")).unwrap(), b"1");
     }
 
     #[test]
