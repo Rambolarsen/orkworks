@@ -1,0 +1,377 @@
+//! Source-only ordinary JSON file effects for ADR 0130. This is not an
+//! admission grant: callers must hold the original domain and inner
+//! synchronization across each operation, then invalidate on uncertain I/O.
+use super::deletion::Anchor;
+use crate::workspace_runtime::WorkspaceLease;
+use std::{
+    ffi::{CStr, CString},
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::MetadataExt,
+    },
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Entry<'a> {
+    Counter,
+    Segment(&'a str),
+}
+
+impl Entry<'_> {
+    fn segment_name(self) -> io::Result<CString> {
+        match self {
+            Self::Segment(_) => self.name(),
+            Self::Counter => Err(invalid("only observation segments support this operation")),
+        }
+    }
+
+    fn name(self) -> io::Result<CString> {
+        match self {
+            Self::Counter => Ok(c"sequence".to_owned()),
+            Self::Segment(id)
+                if !id.is_empty()
+                    && id.len() <= 256
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)) =>
+            {
+                CString::new(format!("{id}.ndjson")).map_err(io::Error::other)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid observation identity",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PhysicalIdentity {
+    pub(super) root: (u64, u64),
+    pub(super) directory: (u64, u64),
+}
+
+pub(super) struct OrdinaryIo {
+    root: PathBuf,
+    lease: Arc<WorkspaceLease>,
+    anchor: Anchor,
+    identity: PhysicalIdentity,
+}
+
+impl OrdinaryIo {
+    pub(super) fn open(root: &Path, lease: Arc<WorkspaceLease>) -> io::Result<Self> {
+        let root = fs::canonicalize(root)?;
+        let anchor = Anchor::open(&root)?;
+        anchor.checked_current_directory(&root, &lease)?;
+        let (root_id, directory) = anchor.physical_identity()?;
+        Ok(Self {
+            root,
+            lease,
+            anchor,
+            identity: PhysicalIdentity {
+                root: root_id,
+                directory,
+            },
+        })
+    }
+
+    pub(super) fn identity(&self) -> PhysicalIdentity {
+        self.identity
+    }
+
+    fn directory(&self) -> io::Result<File> {
+        self.anchor
+            .checked_current_directory(&self.root, &self.lease)
+    }
+
+    pub(super) fn validate(&self) -> io::Result<()> {
+        self.directory().map(|_| ())
+    }
+
+    pub(super) fn read(&self, entry: Entry<'_>, limit: usize) -> io::Result<Vec<u8>> {
+        let name = entry.name()?;
+        let dir = self.directory()?;
+        let mut file = open_at(&dir, &name, libc::O_RDONLY)?;
+        let original = stamp(&file)?;
+        let cap = u64::try_from(limit).map_err(io::Error::other)?;
+        if original.len > cap {
+            return Err(invalid("observation file exceeds read limit"));
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(
+                cap.checked_add(1)
+                    .ok_or_else(|| invalid("read limit overflow"))?,
+            )
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit
+            || stamp(&file)? != original
+            || u64::try_from(bytes.len()).ok() != Some(original.len)
+        {
+            return Err(invalid("observation changed or exceeded read limit"));
+        }
+        verify(&dir, &name, Some(original))?;
+        self.validate()?;
+        Ok(bytes)
+    }
+
+    pub(super) fn append(&self, entry: Entry<'_>, bytes: &[u8]) -> io::Result<()> {
+        let name = entry.segment_name()?;
+        let dir = self.directory()?;
+        let previous = inspect(&dir, &name)?;
+        let flags = libc::O_WRONLY
+            | libc::O_APPEND
+            | if previous.is_none() {
+                libc::O_CREAT | libc::O_EXCL
+            } else {
+                0
+            };
+        let mut file = open_at(&dir, &name, flags)?;
+        let before = stamp(&file)?;
+        if previous.is_some_and(|old| old != before) || (previous.is_none() && before.len != 0) {
+            return Err(invalid("observation changed before append"));
+        }
+        let length = before
+            .len
+            .checked_add(u64::try_from(bytes.len()).map_err(io::Error::other)?)
+            .ok_or_else(|| invalid("observation length overflow"))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        let after = stamp(&file)?;
+        if after.len != length {
+            return Err(invalid("observation changed during append"));
+        }
+        if previous.is_none() {
+            dir.sync_all()?;
+        }
+        verify(&dir, &name, Some(after))?;
+        self.validate()
+    }
+
+    pub(super) fn replace(&self, entry: Entry<'_>, bytes: &[u8]) -> io::Result<()> {
+        let name = entry.name()?;
+        let dir = self.directory()?;
+        let previous = inspect(&dir, &name)?;
+        let mut scratch = Scratch::create(&dir)?;
+        scratch.file.write_all(bytes)?;
+        scratch.file.sync_all()?;
+        scratch.publish(&name, previous)?;
+        self.validate()
+    }
+
+    pub(super) fn truncate(&self, entry: Entry<'_>, length: u64) -> io::Result<()> {
+        let name = entry.segment_name()?;
+        let dir = self.directory()?;
+        let file = open_at(&dir, &name, libc::O_WRONLY)?;
+        let before = stamp(&file)?;
+        verify(&dir, &name, Some(before))?;
+        if length > before.len {
+            return Err(invalid("observation recovery cannot extend a file"));
+        }
+        file.set_len(length)?;
+        file.sync_all()?;
+        let after = stamp(&file)?;
+        if after.len != length {
+            return Err(invalid("observation changed during truncation"));
+        }
+        verify(&dir, &name, Some(after))?;
+        self.validate()
+    }
+
+    pub(super) fn remove(&self, entry: Entry<'_>) -> io::Result<()> {
+        let name = entry.segment_name()?;
+        let dir = self.directory()?;
+        if inspect(&dir, &name)?.is_some() {
+            unlink(&dir, &name)?;
+        }
+        dir.sync_all()?;
+        verify(&dir, &name, None)?;
+        self.validate()
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    identity: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+fn stamp(file: &File) -> io::Result<Stamp> {
+    let m = file.metadata()?;
+    if !m.is_file() || m.nlink() != 1 {
+        return Err(invalid(
+            "observation entry is not a singly linked regular file",
+        ));
+    }
+    Ok(Stamp {
+        identity: (m.dev(), m.ino()),
+        len: m.len(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
+}
+fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    // SAFETY: retained directory descriptor and validated single component;
+    // openat returns a new owned descriptor. Existing ordinary creation mode
+    // is preserved (the process umask still applies).
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0o666,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful openat returned a fresh descriptor owned exactly once.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+fn inspect(dir: &File, name: &CStr) -> io::Result<Option<Stamp>> {
+    match open_at(dir, name, libc::O_RDONLY) {
+        Ok(file) => stamp(&file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+fn verify(dir: &File, name: &CStr, expected: Option<Stamp>) -> io::Result<()> {
+    if inspect(dir, name)? != expected {
+        return Err(invalid("observation entry changed"));
+    }
+    Ok(())
+}
+fn unlink(dir: &File, name: &CStr) -> io::Result<()> {
+    // SAFETY: live original directory and single component; flags 0 never
+    // follows a link or removes a directory.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+struct Scratch<'a> {
+    dir: &'a File,
+    name: CString,
+    file: File,
+    live: bool,
+}
+impl<'a> Scratch<'a> {
+    fn create(dir: &'a File) -> io::Result<Self> {
+        let name = CString::new(format!(
+            ".ordinary-observation-{}.tmp",
+            uuid::Uuid::new_v4()
+        ))
+        .map_err(io::Error::other)?;
+        let file = open_at(dir, &name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)?;
+        let scratch = Self {
+            dir,
+            name,
+            file,
+            live: true,
+        };
+        stamp(&scratch.file)?;
+        Ok(scratch)
+    }
+
+    fn publish(mut self, name: &CStr, previous: Option<Stamp>) -> io::Result<()> {
+        verify(self.dir, &self.name, Some(stamp(&self.file)?))?;
+        verify(self.dir, name, previous)?;
+        // SAFETY: both names are validated components relative to the same
+        // retained original directory; never route effects via a replaced root.
+        if unsafe {
+            libc::renameat(
+                self.dir.as_raw_fd(),
+                self.name.as_ptr(),
+                self.dir.as_raw_fd(),
+                name.as_ptr(),
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        self.live = false;
+        // An error after rename is uncertain; callers must invalidate, not
+        // retry from stale state or assume the original file was restored.
+        self.dir.sync_all()?;
+        verify(self.dir, name, Some(stamp(&self.file)?))
+    }
+}
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        if self.live {
+            if let (Ok(own), Ok(Some(current))) = (stamp(&self.file), inspect(self.dir, &self.name))
+            {
+                if own.identity == current.identity {
+                    let _ = unlink(self.dir, &self.name);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, OrdinaryIo) {
+        let root = tempfile::tempdir().unwrap();
+        let lease = Arc::new(WorkspaceLease::acquire(root.path()).unwrap());
+        fs::create_dir(root.path().join("workflow-observations")).unwrap();
+        let io = OrdinaryIo::open(root.path(), lease).unwrap();
+        io.replace(Entry::Counter, b"1").unwrap();
+        (root, io)
+    }
+
+    #[test]
+    fn held_directory_publication_never_adopts_a_replacement_directory() {
+        let (root, io) = fixture();
+        let dir = io.directory().unwrap();
+        let previous = inspect(&dir, c"sequence").unwrap();
+        let mut scratch = Scratch::create(&dir).unwrap();
+        scratch.file.write_all(b"2").unwrap();
+        scratch.file.sync_all().unwrap();
+
+        let directory = root.path().join("workflow-observations");
+        let original = root.path().join("retired-observations");
+        fs::rename(&directory, &original).unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("sequence"), b"9").unwrap();
+
+        // This is an already-held file-operation control, not a new current
+        // admission. It can publish only in its original physical directory.
+        scratch.publish(c"sequence", previous).unwrap();
+        assert!(io.validate().is_err());
+        assert_eq!(fs::read(original.join("sequence")).unwrap(), b"2");
+        assert_eq!(fs::read(directory.join("sequence")).unwrap(), b"9");
+    }
+
+    #[test]
+    fn refused_scratch_publication_preserves_current_contents() {
+        let (root, io) = fixture();
+        let dir = io.directory().unwrap();
+        let previous = inspect(&dir, c"sequence").unwrap();
+        let mut scratch = Scratch::create(&dir).unwrap();
+        scratch.file.write_all(b"2").unwrap();
+        scratch.file.sync_all().unwrap();
+
+        io.replace(Entry::Counter, b"3").unwrap();
+        assert!(scratch.publish(c"sequence", previous).is_err());
+        assert_eq!(io.read(Entry::Counter, 16).unwrap(), b"3");
+        assert_eq!(
+            fs::read_dir(root.path().join("workflow-observations"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}

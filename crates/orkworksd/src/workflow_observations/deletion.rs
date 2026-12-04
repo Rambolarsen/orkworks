@@ -46,6 +46,32 @@ impl Anchor {
         }
         self.directory.try_clone()
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[allow(dead_code)] // Source-only ordinary domain prerequisite.
+    pub(super) fn physical_identity(&self) -> std::io::Result<((u64, u64), (u64, u64))> {
+        use std::os::unix::fs::MetadataExt;
+        let root = self.root.metadata()?;
+        let directory = self.directory.metadata()?;
+        Ok(((root.dev(), root.ino()), (directory.dev(), directory.ino())))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[allow(dead_code)] // Source-only ordinary domain prerequisite.
+    pub(super) fn checked_current_directory(
+        &self,
+        canonical_root: &std::path::Path,
+        lease: &crate::workspace_runtime::WorkspaceLease,
+    ) -> std::io::Result<std::fs::File> {
+        let current = Self::open(canonical_root)?;
+        if self.physical_identity()? != current.physical_identity()? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "original workflow root or directory replaced",
+            ));
+        }
+        self.checked_directory(lease)
+    }
+
     // Retain original directories for the shared store lifetime, even if their
     // paths are renamed/replaced. An error disables only this new durable path.
     pub(super) fn open(root: &std::path::Path) -> std::io::Result<Self> {
