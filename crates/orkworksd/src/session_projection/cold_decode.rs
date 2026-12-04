@@ -1,6 +1,7 @@
 //! Optional preparation for a cold remembered-session listing. The listing
 //! still reads the current bytes under its own fence.
 use super::{metadata, AppState, CapacityWorkspace};
+use crate::session_archive::PreparedOrganization;
 use metadata::session_reader::SessionReader;
 use metadata::session_transactions::PreparedSessionRecord;
 use std::{collections::HashMap, path::PathBuf, sync::Weak};
@@ -10,6 +11,7 @@ pub(super) struct PreparedHistory {
     reader: Weak<SessionReader>,
     root: PathBuf,
     records: HashMap<String, PreparedSessionRecord>,
+    organization: Option<PreparedOrganization>,
 }
 
 impl PreparedHistory {
@@ -27,6 +29,10 @@ impl PreparedHistory {
     pub(super) fn take(&mut self, id: &str) -> Option<PreparedSessionRecord> {
         self.records.remove(id)
     }
+
+    pub(super) fn organization_mut(&mut self) -> Option<&mut PreparedOrganization> {
+        self.organization.as_mut()
+    }
 }
 
 #[cfg(unix)]
@@ -35,7 +41,7 @@ pub(super) fn prepare(
     expected: Option<&CapacityWorkspace>,
     before_scan: impl FnOnce(),
 ) -> PreparedHistory {
-    let (root, reader, lease) = {
+    let (root, reader, organization_owner, lease) = {
         let guard = state.workspace.lock().unwrap();
         let Some(workspace) = guard
             .as_ref()
@@ -49,6 +55,7 @@ pub(super) fn prepare(
         (
             workspace.metadata.root_path(),
             std::sync::Arc::downgrade(&workspace.metadata.session_reader()),
+            std::sync::Arc::downgrade(&workspace.metadata.organization),
             std::sync::Arc::downgrade(lease),
         )
     };
@@ -60,7 +67,7 @@ pub(super) fn prepare(
             return PreparedHistory::default();
         }
     }
-    let Some(directory) = unix::open_sessions(&root, lease) else {
+    let Some((directory, organization_directory)) = unix::open_directories(&root, lease) else {
         return PreparedHistory::default();
     };
     let live_ids = state.sessions.lock().unwrap().keys().cloned().collect();
@@ -69,6 +76,12 @@ pub(super) fn prepare(
         reader,
         root,
         records: unix::prepare_records(directory, &live_ids),
+        organization: organization_directory.map(|directory| {
+            PreparedOrganization::new(
+                organization_owner,
+                unix::prepare_organization_records(directory, &live_ids),
+            )
+        }),
     }
 }
 
@@ -85,6 +98,7 @@ pub(super) fn prepare(
 mod unix {
     use super::PreparedSessionRecord;
     use crate::metadata::STRICT_METADATA_MAX_BYTES;
+    use crate::session_archive::{self, PreparedOrganizationRecord};
     use crate::session_projection::SessionFileStamp;
     use crate::workspace_runtime::WorkspaceLease;
     use std::{
@@ -103,15 +117,68 @@ mod unix {
 
     const ENTRY_LIMIT: usize = 800;
     const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+    const ORGANIZATION_ENTRY_LIMIT: usize = 800;
+    const ORGANIZATION_BYTE_LIMIT: usize = 1024 * 1024;
 
-    pub(super) fn open_sessions(root: &Path, lease: Weak<WorkspaceLease>) -> Option<File> {
+    #[derive(Clone, Copy)]
+    enum RecordKind {
+        History,
+        Organization,
+    }
+    impl RecordKind {
+        fn entry_limit(self) -> usize {
+            match self {
+                Self::History => ENTRY_LIMIT,
+                Self::Organization => ORGANIZATION_ENTRY_LIMIT,
+            }
+        }
+        fn byte_limit(self) -> usize {
+            match self {
+                Self::History => BYTE_LIMIT,
+                Self::Organization => ORGANIZATION_BYTE_LIMIT,
+            }
+        }
+        fn record_limit(self) -> usize {
+            match self {
+                Self::History => STRICT_METADATA_MAX_BYTES,
+                Self::Organization => session_archive::MAX_RECORD_BYTES as usize,
+            }
+        }
+        fn valid_id(self, id: &str) -> bool {
+            match self {
+                Self::History => !id.is_empty(),
+                Self::Organization => session_archive::is_valid_session_id(id),
+            }
+        }
+        #[cfg(test)]
+        fn record_read(self, bytes: usize) {
+            match self {
+                Self::History => super::testing::record_extra_read(bytes),
+                Self::Organization => super::testing::record_organization_read(bytes),
+            }
+        }
+        #[cfg(test)]
+        fn record_retained(self, bytes: usize) {
+            match self {
+                Self::History => super::testing::record_retained(bytes),
+                Self::Organization => super::testing::record_organization_retained(bytes),
+            }
+        }
+    }
+
+    pub(super) fn open_directories(
+        root: &Path,
+        lease: Weak<WorkspaceLease>,
+    ) -> Option<(File, Option<File>)> {
         let root = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(root)
             .ok()?;
         lease.upgrade()?.validate_directory(&root).ok()?;
-        open_child(root.as_raw_fd(), c"sessions", libc::O_DIRECTORY)
+        let sessions = open_child(root.as_raw_fd(), c"sessions", libc::O_DIRECTORY)?;
+        let organization = open_child(root.as_raw_fd(), c"session-state", libc::O_DIRECTORY);
+        Some((sessions, organization))
     }
 
     fn open_child(parent: libc::c_int, name: &CStr, flags: libc::c_int) -> Option<File> {
@@ -166,6 +233,32 @@ mod unix {
         directory: File,
         live_ids: &HashSet<String>,
     ) -> HashMap<String, PreparedSessionRecord> {
+        scan_records(
+            directory,
+            live_ids,
+            RecordKind::History,
+            PreparedSessionRecord::decode,
+        )
+    }
+
+    pub(super) fn prepare_organization_records(
+        directory: File,
+        live_ids: &HashSet<String>,
+    ) -> HashMap<String, PreparedOrganizationRecord> {
+        scan_records(
+            directory,
+            live_ids,
+            RecordKind::Organization,
+            PreparedOrganizationRecord::decode,
+        )
+    }
+
+    fn scan_records<R>(
+        directory: File,
+        live_ids: &HashSet<String>,
+        kind: RecordKind,
+        decode: impl Fn(Vec<u8>, &str) -> std::io::Result<R>,
+    ) -> HashMap<String, R> {
         let mut records = HashMap::new();
         let Some(mut stream) = DirectoryStream::open(directory) else {
             return records;
@@ -173,8 +266,8 @@ mod unix {
         // SAFETY: stream owns a live descriptor until closedir.
         let parent = unsafe { libc::dirfd(stream.0) };
         let now = SystemTime::now();
-        let mut remaining = BYTE_LIMIT;
-        for _ in 0..ENTRY_LIMIT {
+        let mut remaining = kind.byte_limit();
+        for _ in 0..kind.entry_limit() {
             if remaining <= 1 {
                 break;
             }
@@ -185,43 +278,47 @@ mod unix {
                 .to_str()
                 .ok()
                 .and_then(|name| name.strip_suffix(".json"))
-                .filter(|id| !id.is_empty())
+                .filter(|id| kind.valid_id(id))
             else {
                 continue;
             };
             if live_ids.contains(id) {
                 continue;
             }
-            if let Some(record) = prepare_record(parent, name, id, now, &mut remaining) {
+            if let Some(record) =
+                prepare_record(parent, name, id, now, &mut remaining, kind, &decode)
+            {
                 records.insert(id.to_owned(), record);
             }
         }
         records
     }
 
-    fn prepare_record(
+    fn prepare_record<R>(
         parent: libc::c_int,
         name: &CStr,
         id: &str,
         now: SystemTime,
         remaining: &mut usize,
-    ) -> Option<PreparedSessionRecord> {
+        kind: RecordKind,
+        decode: &impl Fn(Vec<u8>, &str) -> std::io::Result<R>,
+    ) -> Option<R> {
         let file = open_child(parent, name, 0)?;
         let before = file.metadata().ok()?;
-        let limit = STRICT_METADATA_MAX_BYTES.min(*remaining - 1);
+        let limit = kind.record_limit().min(*remaining - 1);
         if !SessionFileStamp::is_cache_eligible(&before, now) || before.len() > limit as u64 {
             return None;
         }
-        let bytes = read_within_budget(&file, limit, remaining)?;
+        let bytes = read_within_budget(&file, limit, remaining, kind)?;
         let after = file.metadata().ok()?;
         if SessionFileStamp::from_metadata(&before) != SessionFileStamp::from_metadata(&after) {
             return None;
         }
         #[cfg(test)]
         let bytes_len = bytes.len();
-        let record = PreparedSessionRecord::decode(bytes, id).ok()?;
+        let record = decode(bytes, id).ok()?;
         #[cfg(test)]
-        super::testing::record_retained(bytes_len);
+        kind.record_retained(bytes_len);
         Some(record)
     }
 
@@ -229,12 +326,13 @@ mod unix {
         reader: impl Read,
         limit: usize,
         remaining: &mut usize,
+        _kind: RecordKind,
     ) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         let result = reader.take(limit as u64 + 1).read_to_end(&mut bytes);
         *remaining -= bytes.len();
         #[cfg(test)]
-        super::testing::record_extra_read(bytes.len());
+        _kind.record_read(bytes.len());
         result.ok()?;
         (bytes.len() <= limit).then_some(bytes)
     }
@@ -306,6 +404,94 @@ mod unix {
         }
 
         #[test]
+        fn organization_preparation_skips_ineligible_files_and_retains_independent_limits() {
+            use crate::session_archive::{OrganizationStore, SessionState};
+            let dir = tempfile::tempdir().unwrap();
+            let store = OrganizationStore::new(dir.path());
+            for id in ["aged", "young", "live"] {
+                store
+                    .write_at(
+                        id,
+                        "2026-11-30T10:00:00Z",
+                        SessionState::Archived,
+                        "2026-12-01T00:00:00Z",
+                    )
+                    .unwrap();
+            }
+            let root = dir.path().join("session-state");
+            let aged = root.join("aged.json");
+            age(&aged);
+            age(&root.join("live.json"));
+            std::os::unix::fs::symlink(&aged, root.join("link.json")).unwrap();
+            fs::create_dir(root.join("directory.json")).unwrap();
+            let invalid = root.join("invalid.json");
+            fs::write(&invalid, b"{").unwrap();
+            age(&invalid);
+            let oversized = root.join("oversized.json");
+            fs::write(
+                &oversized,
+                vec![b' '; session_archive::MAX_RECORD_BYTES as usize + 1],
+            )
+            .unwrap();
+            age(&oversized);
+            let records = prepare_organization_records(
+                File::open(&root).unwrap(),
+                &HashSet::from([String::from("live")]),
+            );
+            assert_eq!(records.len(), 1);
+            assert!(records.contains_key("aged"));
+            let bytes = fs::metadata(&aged).unwrap().len() as usize;
+            assert_eq!(
+                super::super::testing::take_organization_reads(),
+                (2, bytes + 1, bytes)
+            );
+            assert_eq!(super::super::testing::take_reads(), (0, 0, 0));
+            let cap_dir = tempfile::tempdir().unwrap();
+            let size = session_archive::MAX_RECORD_BYTES as usize;
+            let max_reads = (ORGANIZATION_BYTE_LIMIT - 1) / size;
+            for i in 0..max_reads + 3 {
+                let path = cap_dir.path().join(format!("record-{i}.json"));
+                fs::write(&path, vec![b' '; size]).unwrap();
+                age(&path);
+            }
+            assert!(prepare_organization_records(
+                File::open(cap_dir.path()).unwrap(),
+                &HashSet::new()
+            )
+            .is_empty());
+            assert_eq!(
+                super::super::testing::take_organization_reads(),
+                (max_reads, max_reads * size, 0)
+            );
+            let entry_dir = tempfile::tempdir().unwrap();
+            for i in 0..ORGANIZATION_ENTRY_LIMIT + 5 {
+                let path = entry_dir.path().join(format!("record-{i}.json"));
+                fs::write(&path, b"{").unwrap();
+                age(&path);
+            }
+            assert!(prepare_organization_records(
+                File::open(entry_dir.path()).unwrap(),
+                &HashSet::new()
+            )
+            .is_empty());
+            let (reads, total, retained) = super::super::testing::take_organization_reads();
+            assert!((ORGANIZATION_ENTRY_LIMIT - 2..=ORGANIZATION_ENTRY_LIMIT).contains(&reads));
+            assert_eq!(total, reads);
+            assert_eq!(retained, 0);
+            let mut remaining = 5;
+            let mut data = &b"abcdef"[..];
+            assert!(read_within_budget(
+                &mut data,
+                remaining - 1,
+                &mut remaining,
+                RecordKind::Organization
+            )
+            .is_none());
+            assert_eq!(remaining, 0);
+            assert_eq!(super::super::testing::take_organization_reads(), (1, 5, 0));
+        }
+
+        #[test]
         fn preparation_bounds_directory_entries_and_preflights_remaining_bytes() {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
@@ -320,7 +506,9 @@ mod unix {
                 c"sample.json",
                 "sample",
                 SystemTime::now(),
-                &mut remaining
+                &mut remaining,
+                RecordKind::History,
+                &PreparedSessionRecord::decode
             )
             .is_none());
             assert_eq!(remaining, sample.len());
@@ -330,7 +518,9 @@ mod unix {
                 c"sample.json",
                 "sample",
                 SystemTime::now(),
-                &mut remaining
+                &mut remaining,
+                RecordKind::History,
+                &PreparedSessionRecord::decode
             )
             .is_some());
             assert_eq!(remaining, 1);
@@ -374,7 +564,13 @@ mod unix {
         fn oversized_read_charges_the_detection_byte_to_the_budget() {
             let mut remaining = 5;
             let mut data = &b"abcdef"[..];
-            assert!(read_within_budget(&mut data, remaining - 1, &mut remaining).is_none());
+            assert!(read_within_budget(
+                &mut data,
+                remaining - 1,
+                &mut remaining,
+                RecordKind::History
+            )
+            .is_none());
             assert_eq!(remaining, 0);
             assert_eq!(data, b"f");
             assert_eq!(super::super::testing::take_reads(), (1, 5, 0));
@@ -389,6 +585,7 @@ pub(super) mod testing {
     thread_local! {
         static RETAINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static EXTRA_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        static ORG_READS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
     }
 
     pub(super) fn record_extra_read(bytes: usize) {
@@ -400,6 +597,24 @@ pub(super) mod testing {
 
     pub(super) fn record_retained(bytes: usize) {
         RETAINED.with(|retained| retained.set(retained.get() + bytes));
+    }
+
+    pub(super) fn record_organization_read(bytes: usize) {
+        ORG_READS.with(|counts| {
+            let (reads, total, retained) = counts.get();
+            counts.set((reads + 1, total + bytes, retained));
+        });
+    }
+
+    pub(super) fn record_organization_retained(bytes: usize) {
+        ORG_READS.with(|counts| {
+            let (reads, total, retained) = counts.get();
+            counts.set((reads, total, retained + bytes));
+        });
+    }
+
+    pub(crate) fn take_organization_reads() -> (usize, usize, usize) {
+        ORG_READS.with(|counts| counts.replace((0, 0, 0)))
     }
 
     pub(crate) fn take_reads() -> (usize, usize, usize) {
