@@ -1,10 +1,10 @@
 ---
-type: Design Proposal
+type: Accepted Design
 title: Codex parent native-origin qualification boundary
-description: Proposed source-only next gate for exact parent initialization and startup-response provenance, conditional on the owned-pipe fixture.
+description: Accepted source-only preparation boundary for exact parent initialization and startup-response provenance, conditional on the owned-pipe fixture.
 tags: [orkworks, taskmaster, codex, orchestration, qualification]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: accepted-source-only-preparation
 ---
 
 # Codex parent native-origin qualification boundary
@@ -13,6 +13,16 @@ Tracking: [#2953](https://github.com/Rambolarsen/orkworks/issues/2953), a
 source-only follow-up under [#610](https://github.com/Rambolarsen/orkworks/issues/610)
 and #738. The owner requested preparation of this written boundary, not
 native execution or dependent implementation. **Live budget remains zero.**
+
+## Scoped owner acceptance — 2026-12-04
+
+After [#2956](https://github.com/Rambolarsen/orkworks/pull/2956) merged the
+draft, the owner replied “keep going” to the explicitly conditional next
+step. This accepts this exact design for bounded source-only packet
+preparation **after #2952's reviewed terminal result and current source
+checks**. At acceptance #2952 was still open; no dependent packet work,
+native execution, fresh probe allowance, implementation or production
+activation is authorized. Retain all evidence and authority gates below.
 
 ## Why this gate
 
@@ -97,9 +107,9 @@ with native-origin evidence.
 
 ## Owner decision and non-goals
 
-Review this proposed boundary independently of #2952. Acceptance would
-authorize only the next bounded source-only packet preparation after the
-dependency and source checks. It would not authorize native execution,
+The scoped owner acceptance above authorizes only the next bounded
+source-only packet preparation after the dependency and source checks. It
+does not authorize native execution,
 dependent runtime code, continuous parent events, role/catalog/delivery
 qualification, actual provider behavior, production configuration,
 orchestrator admission, storage/authority changes, or #610 activation.
