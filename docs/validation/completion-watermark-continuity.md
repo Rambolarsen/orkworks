@@ -347,3 +347,104 @@ identity, compatible leaf operations and invalidation at all mutation,
 adoption and read boundaries remain unqualified. A receipt or feedback
 projection must remain unavailable until the owner-lifetime architecture
 is reviewed and its interleaving and privacy/coverage tests pass.
+
+## Approved restricted architecture and macOS baseline — 2026-12-04
+
+The project owner approved the
+[restricted Linux/macOS ordinary JSON continuity proposal](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7403663668).
+The architecture is now recorded in [ADR 0130](../adr/0130-ordinary-observation-continuity.md),
+the [Taskmaster spec](../../specs/taskmaster.md#conditional-post-completion-follow-up-pilot-2763),
+and the [reviewed implementation plan](../superpowers/plans/2026-12-04-ordinary-observation-continuity.md).
+The approval gate for that architecture is satisfied; the storage implementation
+and its qualification gates are not. The receipt expiry decision is still separate.
+
+Reviewed and tested `06e16f705c0c1084140409a13c84b70772075d82` on
+macOS arm64 27.2.1 (build 26B131). This is current main at the start of this
+task; there are four intervening commits after #2890 and no intervening
+observation-store or session-application source changes. The Rust binary is
+unchanged source. Tests used synthetic temporary stores only. By integration
+base `92b65564`, #2907 and #2913 had added the independent Windows controls
+above and a Windows-only test; no Linux/macOS runtime source changed. This
+Unix qualification work neither extends nor replaces that Windows profile.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exit 0: **130 passed, 0 failed**. Includes cloned/captured ordering,
+intentional sequence gaps, reopen/corruption, retention, durable unlink against
+retired physical directories, independent legacy admissions, and source-only
+SQL refusal and checked descriptor reader/writer controls. SQL tests are
+compatibility controls, not qualification or activation of SQL feedback.
+
+The following filters were run individually with the same cargo command
+substituting the filter for `workflow_observations::` (exit 0 each):
+
+| Filter | Passed |
+|---|---:|
+| `evaluation_close_workspace_reload_preserves_observation_recorded_during_cutoff` | 1 |
+| `evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation` | 1 |
+| `checked_workspace_open_revokes_independent_legacy_instances_and_never_adopts_state` | 1 |
+| `evidence_original_owner_replacements_cannot_capture_or_publish` | 1 |
+| `evidence_admitted_old_owner_returns_detached_without_scheduling_replacement` | 1 |
+| `evidence_composition_cannot_adopt_store_replaced_since_original_capture` | 1 |
+| `complete_recommendation` | 2 |
+
+The first test is a permanent application-level ordinary reopen control: a
+report accepted during the evaluation cutoff survives adoption, the duplicate
+retry retains its identity, and the next accepted report advances sequence.
+The other tests preserve lease currentness, detached evidence and completion
+failure behavior. They do not certify the new lifetime authority.
+
+### Native operation compatibility control
+
+A separate Python 3 temporary-directory fixture used the actual macOS
+filesystem and descriptor-relative operations, not an OrkWorks store or
+mock. It retained metadata root, child directory and exact locked
+`.sidecar.lock` descriptors (`os.open` with `O_DIRECTORY | O_NOFOLLOW` for
+directories; `fcntl.flock(LOCK_EX | LOCK_NB)` for the lease). Identity
+comparison used `os.fstat(fd)` versus `os.stat(name, dir_fd=parent,
+follow_symlinks=False)` and the device/inode pair. Created each temporary
+counter with `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, mode 0600, wrote and
+fsynced it, then used `os.replace(temp, "sequence", src_dir_fd=directory,
+dst_dir_fd=directory)` and `os.fsync(directory)`.
+
+Exit 0, four assertions/groups passed:
+
+1. Replacing counter bytes `1` with `2` changes the retained old counter
+   inode but leaves the pinned directory identity unchanged.
+2. Rename the observation child aside, create a replacement child with
+   sentinel counter bytes, and perform the same descriptor-relative replace
+   to `3`. Only the original directory changes; the replacement sentinel
+   survives. Checking the current child against the pinned descriptor
+   detects the change.
+3. Rename the metadata root aside and create a replacement root and lock.
+   The original root's lock still validates against the held lease, while
+   comparing the original root descriptor with the current root path fails.
+   Thus a checked lease alone does not establish current canonical root.
+4. Rename the original lock entry and create a different entry inside the
+   original root. Comparing the held lease to the new entry fails.
+
+This verifies necessary physical operation semantics for the local macOS
+fixture. It does not prove crash/power-loss persistence, every filesystem,
+actual Rust ordinary-file effect routing, or Linux behavior. No live records,
+test source, or runtime behavior were changed.
+
+### Qualification matrix disposition
+
+| Required arm | Baseline / disposition |
+|---|---|
+| Independent opens and clone ordering | Existing shared-clone ordering passes; the documented independent-cache gap remains. New generation admission and retirement not implemented/tested. |
+| App reopen, admitted and delayed old writers; failed preflight | Ordinary cutoff case passes; old-owner detachment controls pass for source-only SQL. New ordinary owner replacement, delayed admission, preflight and failure-after-retirement tests pending. |
+| Physical root/child/lease replacement while operation is held | macOS descriptor/lock primitive fixture and existing durable deletion/SQL controls pass. Ordinary anchored append/counter/repair/trim effects pending. |
+| Missing/malformed/regressed counter, uncertain persistence | Existing malformed counter degradation and recovery/gap controls pass; permanent feedback invalidation and fault-injection matrix pending. |
+| Intentional counter replacement/gap/trim/deletion | Native replace and existing retention tests pass; coherent lifetime H and bounded accepted-slot projection pending. |
+| Source-only SQL refusal / unsupported platform | Existing SQL refusal controls pass on macOS; no Windows activation or qualification. Linux execution of the new storage implementation remains required. |
+| Completion and publication | Existing two completion controls pass. First-success ordered post-event capture, privacy/access, and publication remain a separate reviewed step. |
+
+Disposition: **baseline passed; new ordinary continuity domain remains
+unqualified and unavailable**. The next runtime change must implement and
+test the reviewed plan rather than rely on these controls as proof. No
+receipts, API, expiry policy, history read, retention or completion changes.
+Keep #2763 open.
