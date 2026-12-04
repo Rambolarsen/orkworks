@@ -151,6 +151,7 @@ def qualify_pinned_install(base, apm):
     assert (stage / "apm.lock.yaml").is_file(), "missing resolved lockfile"
     assert_discovery(stage, {".agents/skills": SHARED_EXTERNAL + PONYTAIL,
                              ".claude/skills": SHARED_EXTERNAL})
+    run([apm, "audit", "--ci"], stage, env)
     before = external_snapshot(stage)
     assert before, "no external skill files"
     run(["bash", "scripts/repair-codex-session-start-hooks.sh"], stage, env)

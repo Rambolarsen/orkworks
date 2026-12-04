@@ -323,8 +323,10 @@ opencode /Users/froomiebot/workspace/orkworks
 | ------ | ----------- |
 | [obra/superpowers](https://github.com/obra/superpowers) | Agentic skills framework & methodology |
 | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | YAGNI-minimalist ruleset |
-| [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) | Persistent memory for Claude |
 | [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) | Rust coding rules for work under `crates/` |
+
+Claude Mem is deferred from the default workspace manifest pending compatible
+APM integrity and data-policy qualification; see the [APM guide](docs/agents/apm.md#claude-mem).
 
 ## MCP servers
 
