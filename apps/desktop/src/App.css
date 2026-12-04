@@ -2747,6 +2747,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   pointer-events: none;
 }
 .shell-region { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-0); }
+/* Let the Sessions scrollports use the themed WebKit thumb instead of the inherited native scrollbar. */
+.shell-region--sessions { scrollbar-color: auto; }
 .shell-region--central { position: relative; isolation: isolate; }
 .shell-region--inspector { background: var(--surface-1); }
 .shell-layout:not([data-mode="compact"]) :is(.shell-region--sessions, .shell-sidebar-rail) {
