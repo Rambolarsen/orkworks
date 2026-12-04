@@ -12,7 +12,11 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub(super) const PROMPT_VERSION: &str = "taskmaster-readiness-v5";
+pub(super) const INERT_PROMPT_VERSION: &str = "taskmaster-readiness-v6";
+pub(super) const PROMPT_VERSION: &str = INERT_PROMPT_VERSION;
+pub(super) fn inert_versions() -> Value {
+    json!({"collector":4,"discoverySchema":2,"finalSchema":1,"prompt":INERT_PROMPT_VERSION,"scoring":1})
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Admission {
@@ -75,7 +79,7 @@ fn identity(
         collector: Collector::Readiness(repository.manifest()),
         observations_digest: hash(&observations)?,
     };
-    let versions = json!({"collector":super::assessment_context::READINESS_COLLECTOR_VERSION,"discoverySchema":2,"finalSchema":1,"prompt":PROMPT_VERSION,"scoring":1});
+    let versions = inert_versions();
     let full = inference_identity(e);
     let stable_custom=full["custom"].as_object().map(|custom|json!({"adapter":custom.get("adapter"),"capability":custom.get("capability"),"trustGeneration":custom.get("trust_generation")}));
     let guidance = e.knowledge.as_ref().map(|b| {
@@ -1075,7 +1079,7 @@ mod tests {
             assert!(historical.validate().is_ok());
         }
         let mut unsupported = manifest.clone();
-        unsupported.prompt_version = "taskmaster-readiness-v6".into();
+        unsupported.prompt_version = "taskmaster-readiness-v7".into();
         assert!(unsupported.validate().is_err());
         unsupported.prompt_version = manifest.prompt_version.clone();
         unsupported.purpose = None;
@@ -1429,7 +1433,7 @@ mod integration_tests {
         );
         assert_eq!(
             final_prompt["readinessPromptVersion"],
-            "taskmaster-readiness-focus-v3"
+            "taskmaster-readiness-focus-v4"
         );
         assert!(final_prompt["repositoryFacts"]
             .as_array()
@@ -1595,6 +1599,11 @@ mod integration_tests {
         let focus =
             super::super::readiness_focus::ReadinessFocus::capture(w, &c.0.evaluation, &reference)
                 .unwrap();
+        assert!(focus.context["areas"][1].get("nextTransition").is_none());
+        assert_eq!(
+            focus.context["areas"][1]["nextLevelCriterion"],
+            json!(c.0.rubric.concepts[1].levels[3])
+        );
         assert!(focus.context["areas"][0]["maturity"].is_null());
         assert!(focus.context["areas"][0]["nextLevelCriterion"].is_null());
         assert_eq!(focus.context["areas"][13]["maturity"], 4);
@@ -2366,6 +2375,7 @@ mod integration_tests {
             (2, "taskmaster-readiness-v2", 1),
             (4, "taskmaster-readiness-v3", 2),
             (4, "taskmaster-readiness-v4", 2),
+            (4, "taskmaster-readiness-v5", 2),
         ]
         .into_iter()
         .enumerate()
@@ -2574,9 +2584,9 @@ mod integration_tests {
                 "confidence": "medium",
                 "repositoryFactIds": [0],
                 "rubricPageId": concept.page_id,
-                "rationale": "Currentness and use across common tasks are not established.",
+                "rationale": "The documented pnpm test invocation does not establish runtime behavior.",
                 "limits": ["This is just documentation", "Make workflow ownership explicit"],
-                "nextTransition": "Evidence of verified build reliability",
+                "nextTransition": "Evidence of pnpm test integration",
                 "unassessedReason": null,
             })).collect::<Vec<_>>(),
         });
@@ -2598,13 +2608,34 @@ mod integration_tests {
         assert_eq!(saved.overall_score, Some(50));
         assert_eq!(
             saved.concepts[0].next_transition,
-            "Evidence of verified build reliability"
+            "Evidence of pnpm test integration"
+        );
+        assert_eq!(saved.identity.versions["prompt"], "taskmaster-readiness-v6");
+        assert_eq!(
+            saved.concepts[0].rationale,
+            "The documented pnpm test invocation does not establish runtime behavior."
         );
         let mut invalid = reloaded.snapshots[0].clone();
         invalid.id = uuid::Uuid::new_v4().to_string();
         invalid.data.as_mut().unwrap().concepts[0].next_transition =
             "Evidence of verified tests, which passed".into();
         assert!(store.append(invalid).is_err());
+        for bad in [
+            "The tests passed.",
+            "Line\nbreak",
+            "Hidden \u{202e} text",
+            &"x".repeat(501),
+        ] {
+            let mut invalid = reloaded.snapshots[0].clone();
+            invalid.id = uuid::Uuid::new_v4().to_string();
+            invalid.data.as_mut().unwrap().concepts[0].rationale = bad.into();
+            assert!(store.append(invalid).is_err(), "rejected {bad:?}");
+        }
+        let mut mismatched = reloaded.snapshots[0].clone();
+        mismatched.id = uuid::Uuid::new_v4().to_string();
+        mismatched.data.as_mut().unwrap().identity.versions["prompt"] =
+            json!("taskmaster-readiness-v5");
+        assert!(store.append(mismatched).is_err());
         assert_eq!(store.history().unwrap().snapshots.len(), 1);
     }
 

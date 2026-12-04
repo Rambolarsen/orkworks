@@ -50,3 +50,8 @@ prose safety or usefulness. The static schema introduces no repository-derived
 retention and lives only with the existing owned inference temporary directory.
 A code-owned contract marker makes the new input distinguishable without a record
 migration; existing accepted/executing and pending-publication protections remain.
+
+## Readiness-specific amendment, 2026-12-04
+
+[ADR 0129](0129-inert-readiness-prose.md) supersedes lexical command rejection for
+new readiness v6 prose only, retaining the other response and authority constraints.

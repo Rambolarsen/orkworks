@@ -182,3 +182,5 @@ Decision records and their original rationale and consequences.
 - [Bind terminal launch color to the live runtime](0127-runtime-terminal-launch-color.md) — Accepted launch and attachment protocol for #2348, with production qualification pending.
 
 - [Give the live PTY sole ownership of managed color replies](0128-live-pty-color-reply-ownership.md) — Accepted fixed OSC 10/11 reply exception for #2348, with implementation and production qualification pending.
+
+- [Version inert readiness assessment prose](0129-inert-readiness-prose.md) - Accepted bounded readiness text-policy change for #2905; source delivery and usefulness verification pending.

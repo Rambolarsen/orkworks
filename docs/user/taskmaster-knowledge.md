@@ -132,6 +132,13 @@ instruction coverage, inaccessible or excluded evidence, sensitive-content
 rejection, and invalid text prefixes during evidence admission. The failed run
 retains no new score; the reason contains no rejected file contents or paths.
 
+Current source readiness v6 accepts bounded explanations as plain reference text,
+including references to documented checks, without treating them as instructions.
+Evidence, score and verification-claim validation still apply. Suggested improvements
+use fresh evidence and signed rubric criteria rather than generated transitions.
+Prior readiness scores remain readable but are not directly comparable to v6;
+no live model qualification or guarantee of a score follows from this change.
+
 Interrupted publication is recovered before a pending recommendation becomes
 visible or actionable. After an assessment report exists, recovery uses a fixed
 newer build while keeping privacy and freshness checks enabled. Binary downgrade
