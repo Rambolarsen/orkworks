@@ -1617,6 +1617,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* A heading has one space-4 line plus space-4/space-1 vertical padding. */
+  scroll-padding-top: calc(2 * var(--space-4) + var(--space-1));
   list-style: none;
   padding: 0;
   margin: 0;
@@ -1634,7 +1636,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
-  scroll-margin-top: 26px;
   scroll-margin-bottom: var(--space-2);
   content-visibility: auto;
   contain-intrinsic-block-size: auto 20px;
@@ -1865,19 +1866,19 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-row-forget:focus-visible { opacity: 1; pointer-events: auto; }
 
 .session-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: block;
   padding: var(--space-4) var(--space-5) var(--space-1);
   font-size: var(--text-xs);
+  line-height: var(--space-4);
+  background: var(--surface-0);
   font-weight: 600;
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   color: var(--text-faint);
   cursor: default;
-  pointer-events: none;
-}
-
-.session-group-header:hover {
-  background: transparent;
 }
 
 
