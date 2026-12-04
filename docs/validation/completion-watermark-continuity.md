@@ -462,16 +462,20 @@ future registry admission. Ordinary file effects use the original
 descriptor, not a path resolved after admission. No existing legacy or
 SQL write/read path is redirected to this adapter.
 
-The seven synthetic controls cover bounded read, ordinary byte-preserving
+The eight synthetic controls cover bounded read, ordinary byte-preserving
 append/replacement, segment recovery truncation and deletion, unsupported
 inputs, exact lease/root/child currentness, and a held original-directory
 publication versus replacement, refusal of a changed staged target, and
-pre-open classification of ordinary single-link entries.
+pre-open classification of ordinary single-link entries and refusal of an
+expected deletion when the current entry changed.
 The source-only primitives classify regular single-link entries before opening existing
 operands and recheck the descriptor identity/type, preserve the
 ordinary creation mode/umask, use exclusive same-directory staging,
 explicit file/directory sync, and return errors on detected uncertainty.
-An error after a publication is not a rollback claim. The future domain
+An error after a publication is not a rollback claim. Deletion retains the expected handle, revalidates immediately before
+unlink and requires its post-removal unlinked state. This is not an
+atomic POSIX inode comparison; the future exclusive managed domain is
+still required. The future domain
 must invalidate continuity on uncertainty and provide its own exclusive
 admission and inner synchronization; the adapter alone is not a grant.
 
@@ -483,7 +487,10 @@ full observation group including all six controls: 139 passed, zero
 failed. Independent review requested pre-open classification; the new
 regression first failed with E0425 (missing classification helper), then
 the final observation group passed 140 tests, including all seven adapter
-controls. Rust formatting passed.
+controls. A hosted review then requested retaining the expected deletion
+handle; the new expected-deletion test failed with E0425 before the helper
+and the final group passed 141 tests including eight adapter controls.
+Rust formatting and the final build passed.
 
 ```sh
 cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
@@ -499,7 +506,7 @@ adapter-test failures. The full repository verifier stopped at those
 missing desktop dependencies. No full-green local claim is made.
 
 The existing hosted macOS arm64 proof job now explicitly discovers and
-runs the seven adapter controls; actual macOS results must be recorded
+runs the eight adapter controls; actual macOS results must be recorded
 before treating this adapter as tested on that host.
 
 This is partial implementation evidence, not qualification of the new

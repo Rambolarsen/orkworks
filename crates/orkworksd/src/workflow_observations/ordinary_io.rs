@@ -185,8 +185,13 @@ impl OrdinaryIo {
     pub(super) fn remove(&self, entry: Entry<'_>) -> io::Result<()> {
         let name = entry.segment_name()?;
         let dir = self.directory()?;
-        if inspect(&dir, &name)?.is_some() {
-            unlink(&dir, &name)?;
+        match open_at(&dir, &name, libc::O_RDONLY) {
+            Ok(original) => {
+                let expected = stamp(&original)?;
+                remove_expected(&dir, &name, &original, expected)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         dir.sync_all()?;
         verify(&dir, &name, None)?;
@@ -288,6 +293,21 @@ fn verify(dir: &File, name: &CStr, expected: Option<Stamp>) -> io::Result<()> {
     }
     Ok(())
 }
+// The caller must serialize managed effects in the original exclusive domain.
+// POSIX unlink is not a compare-and-swap on an inode; recheck the expected
+// entry and retained handle, then reject an uncertain outcome.
+fn remove_expected(dir: &File, name: &CStr, original: &File, expected: Stamp) -> io::Result<()> {
+    if stamp(original)? != expected {
+        return Err(invalid("observation changed before removal"));
+    }
+    verify(dir, name, Some(expected))?;
+    unlink(dir, name)?;
+    let after = original.metadata()?;
+    if (after.dev(), after.ino()) != expected.identity || after.nlink() != 0 {
+        return Err(invalid("expected observation removal is uncertain"));
+    }
+    Ok(())
+}
 fn unlink(dir: &File, name: &CStr) -> io::Result<()> {
     // SAFETY: live original directory and single component; flags 0 never
     // follows a link or removes a directory.
@@ -347,11 +367,8 @@ impl<'a> Scratch<'a> {
 impl Drop for Scratch<'_> {
     fn drop(&mut self) {
         if self.live {
-            if let (Ok(own), Ok(Some(current))) = (stamp(&self.file), inspect(self.dir, &self.name))
-            {
-                if own.identity == current.identity {
-                    let _ = unlink(self.dir, &self.name);
-                }
+            if let Ok(own) = stamp(&self.file) {
+                let _ = remove_expected(self.dir, &self.name, &self.file, own);
             }
         }
     }
@@ -419,6 +436,34 @@ mod tests {
         assert!(io.remove(linked).is_err());
         assert_eq!(fs::read(directory.join("sequence")).unwrap(), b"1");
         assert_eq!(fs::read(directory.join("linked.ndjson")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn expected_deletion_refuses_changed_entry() {
+        let (root, io) = fixture();
+        let segment = Entry::Segment("synthetic-session");
+        io.replace(segment, b"first").unwrap();
+        let dir = io.directory().unwrap();
+        let name = segment.name().unwrap();
+        let original = open_at(&dir, &name, libc::O_RDONLY).unwrap();
+        let expected = stamp(&original).unwrap();
+
+        io.replace(segment, b"current").unwrap();
+        assert!(remove_expected(&dir, &name, &original, expected).is_err());
+        assert_eq!(io.read(segment, 16).unwrap(), b"current");
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join("workflow-observations/synthetic-session.ndjson")
+            )
+            .unwrap(),
+            b"current"
+        );
+        io.remove(segment).unwrap();
+        assert_eq!(
+            io.read(segment, 16).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
