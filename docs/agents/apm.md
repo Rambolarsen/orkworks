@@ -258,11 +258,23 @@ and rollback qualification. Do not use force to override the scanner.
 
 ## rust-skills
 
-[leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) — 265 Rust coding rules across 26 categories (ownership, error handling, async/tokio, unsafe, API design, memory, concurrency, serde, observability, performance, anti-patterns, and more). Current for Rust 1.96 / 2024 edition. Invoke with `/rust-skills` when writing, reviewing, or refactoring any code under `crates/`.
+[leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) is pinned at
+[1.7.0](https://github.com/leonardomso/rust-skills/commit/0e94a9e517cb2539bfd30694f5d785f610c27374):
+268 rules across 26 categories, with merged duplicate rules, a task-to-category
+index and support for Rust 1.100 / edition 2024. Invoke `/rust-skills` for Rust
+work under `crates/`. Check the installed `rustc --version` and the affected
+crate's edition before applying examples: the observed local toolchain on
+2026-12-04 was Rust 1.96.0 and `orkworksd` uses edition 2021. The repository
+tracks stable Rust; this skill update does not change the toolchain or edition.
+Do not assume APIs or lint advice for newer compilers/editions are available.
+Use the installed, pinned `rules/` files rather than falling back to a mutable
+upstream branch if a reference is missing.
 
 ## mattpocock/skills (pinned subset)
 
-[mattpocock/skills](https://github.com/mattpocock/skills) — a multi-skill bundle repo; only three skills are pinned via `apm.yml`'s `skills:` list rather than the whole ~17-skill bundle:
+[mattpocock/skills](https://github.com/mattpocock/skills) at
+[v1.3.2](https://github.com/mattpocock/skills/releases/tag/v1.3.2) retains exactly
+three selected skills in `apm.yml` rather than the entire bundle:
 
 - `improve-codebase-architecture` — scans for deepening opportunities, presents them as a visual HTML report, then hands off to `grilling` for the one picked
 - `codebase-design` — shared deep-module vocabulary (module, interface, seam, adapter, leverage, locality) the above skill designs against
@@ -270,10 +282,33 @@ and rollback qualification. Do not use force to override the scanner.
 
 ## addyosmani/agent-skills (pinned subset)
 
-[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) — a multi-skill bundle repo; only two skills are pinned via `apm.yml`'s `skills:` list rather than the whole bundle:
+[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) remains at
+0.6.13 for now, with exactly two selected skills in `apm.yml` rather than the
+entire bundle:
 
 - `context-engineering` — optimizes agent context setup: rules files, project context, and session/task-switch hygiene
 - `doubt-driven-development` — subjects non-trivial decisions to a fresh-context adversarial review before they stand
+
+The current package also delivers four agent-role definitions across configured
+targets; `skills:` is not a filter on every other primitive. The 0.6.19
+candidate adds an Agent Plugins v1 schema to its root `plugin.json`. In the
+[2026-12-04 candidate qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47372206724),
+APM 0.39.4 registered that root as a native plugin for Copilot and did not
+materialize the two selected loose skills. Native plugins also have upstream
+reported worktree/loading limitations. Preserve the known 0.6.13 delivery until
+[#2867](https://github.com/Rambolarsen/orkworks/issues/2867) resolves a scoped
+replacement that preserves the intended roles and skills without broadening
+hook or plugin execution. A newer pin alone is not sufficient. The older
+`doubt-driven-development` references to a package-root shared document are not
+established as usable in every deployed layout; the newer package's shipped
+skill-local references remain unqualified until this migration is resolved.
+The root repository rules govern agent dispatch and prohibit launching another
+coding harness, even when an upstream skill shows such commands.
+
+The manual full-manifest qualification verifies the exact expected external
+skill names before repository-owned sync, the complete linked Rust rule index,
+and support files for the selected Matt Pocock architecture skills. The APM
+audit checks the immutable resolved dependencies and managed files.
 
 ## MCP servers
 
