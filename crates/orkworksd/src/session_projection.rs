@@ -1325,7 +1325,13 @@ impl SessionProjection {
             cold_history.as_mut().filter(|_| prepared_is_current),
         )?;
         let mut infos = self.project_capacity(infos, &prepared)?;
-        self.project_organization(&mut infos);
+        self.project_organization_prepared(
+            &mut infos,
+            cold_history
+                .as_mut()
+                .filter(|_| prepared_is_current)
+                .and_then(cold_decode::PreparedHistory::organization_mut),
+        );
         let documents = self
             .state
             .workspace
@@ -1478,12 +1484,28 @@ impl SessionProjection {
     }
 
     pub(crate) fn project_organization(&self, infos: &mut [SessionInfo]) {
+        self.project_organization_prepared(infos, None);
+    }
+
+    fn project_organization_prepared(
+        &self,
+        infos: &mut [SessionInfo],
+        mut preparation: Option<&mut crate::session_archive::PreparedOrganization>,
+    ) {
         let use_snapshot = infos.len() > 1;
         let mut snapshot = None;
         self.project_organization_with(infos, |store, info, closed, active, key| {
             let directory = use_snapshot
                 .then(|| snapshot.get_or_insert_with(|| store.snapshot_directory()) as &_);
-            store.project_with_snapshot(&info.id, &info.created_at, closed, active, key, directory)
+            store.project_with_snapshot(
+                &info.id,
+                &info.created_at,
+                closed,
+                active,
+                key,
+                directory,
+                preparation.as_deref_mut(),
+            )
         });
     }
 
@@ -2430,6 +2452,215 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn cold_organization_record(state: &AppState, root: &std::path::Path) -> std::path::PathBuf {
+        cold_record(state, root);
+        let workspace = state.workspace.lock().unwrap();
+        let metadata = &workspace.as_ref().unwrap().metadata;
+        metadata
+            .organization
+            .write_at(
+                "cold-record",
+                "2026-11-30T10:00:00Z",
+                crate::session_archive::SessionState::Archived,
+                "2026-12-01T00:00:00Z",
+            )
+            .unwrap();
+        let path = metadata.root_path().join("session-state/cold-record.json");
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                ),
+            )
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_organization_prepares_exact_current_record_and_skips_warm_refresh() {
+        use crate::session_archive::{take_prepared_organization_reuses, SessionState};
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_organization_record(&state, dir.path());
+        let projection = SessionProjection::new(state);
+        crate::session_archive::take_organization_file_opens();
+        let first = projection.stream_projection(false).unwrap();
+        assert_eq!(crate::session_archive::take_organization_file_opens(), 1);
+        let (reads, bytes, retained) = super::cold_decode::testing::take_organization_reads();
+        assert_eq!(reads, 1);
+        assert!(bytes > 0);
+        assert_eq!(bytes, retained);
+        assert_eq!(
+            first.infos[0].organization.session_state,
+            Some(SessionState::Archived)
+        );
+        assert_eq!(
+            take_prepared_organization_reuses(),
+            1,
+            "cold organization decode should be reused only after authoritative read"
+        );
+        let warm = projection.stream_projection(false).unwrap();
+        assert_eq!(warm.infos[0].organization, first.infos[0].organization);
+        assert_eq!(take_prepared_organization_reuses(), 0);
+        assert_eq!(
+            super::cold_decode::testing::take_organization_reads(),
+            (0, 0, 0)
+        );
+        assert_eq!(crate::session_archive::take_organization_file_opens(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_organization_uses_authoritative_bytes_cache_and_owner() {
+        use crate::session_archive::{
+            take_organization_file_opens, take_prepared_organization_reuses, SessionState,
+        };
+        for case in [
+            "revision",
+            "deleted",
+            "malformed",
+            "creation",
+            "owner",
+            "reader",
+            "cached",
+            "young",
+            "unleased",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(dir.path());
+            let path = cold_organization_record(&state, dir.path());
+            let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+            if case == "young" {
+                std::fs::File::open(&path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+                    .unwrap();
+            }
+            if case == "unleased" {
+                state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+            }
+            take_organization_file_opens();
+            let projection = SessionProjection::new(state.clone());
+            let result = projection
+                .prepare_projection_with_cold_hook(
+                    |_, _| Default::default(),
+                    false,
+                    |_| {
+                        let (reads, bytes, retained) =
+                            super::cold_decode::testing::take_organization_reads();
+                        assert_eq!(
+                            reads,
+                            usize::from(!["young", "unleased"].contains(&case)),
+                            "{case} preparation"
+                        );
+                        assert_eq!(bytes, retained, "only valid candidates in this fixture");
+                        match case {
+                            "revision" | "creation" => {
+                                let before = std::fs::read_to_string(&path).unwrap();
+                                let after = if case == "revision" {
+                                    before.replacen("\"revision\":1", "\"revision\":2", 1)
+                                } else {
+                                    before.replacen(
+                                        "2026-11-30T10:00:00Z",
+                                        "2026-11-29T10:00:00Z",
+                                        1,
+                                    )
+                                };
+                                assert_ne!(before, after);
+                                assert_eq!(before.len(), after.len());
+                                std::fs::write(&path, after).unwrap();
+                                std::fs::File::open(&path)
+                                    .unwrap()
+                                    .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                                    .unwrap();
+                            }
+                            "deleted" => std::fs::remove_file(&path).unwrap(),
+                            "malformed" => std::fs::write(&path, b"{").unwrap(),
+                            "owner" => {
+                                let mut workspace = state.workspace.lock().unwrap();
+                                let ws = workspace.as_mut().unwrap();
+                                ws.metadata.organization =
+                                    Arc::new(crate::session_archive::OrganizationStore::new(
+                                        &ws.metadata.root_path(),
+                                    ));
+                            }
+                            "reader" => {
+                                let mut workspace = state.workspace.lock().unwrap();
+                                let ws = workspace.as_mut().unwrap();
+                                ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                            }
+                            "cached" => {
+                                let workspace = state.workspace.lock().unwrap();
+                                let store = &workspace.as_ref().unwrap().metadata.organization;
+                                assert_eq!(
+                                    store
+                                        .project(
+                                            "cold-record",
+                                            "2026-11-30T10:00:00Z",
+                                            true,
+                                            false,
+                                            "remembered"
+                                        )
+                                        .session_state,
+                                    Some(SessionState::Archived)
+                                );
+                            }
+                            _ => {}
+                        }
+                    },
+                )
+                .unwrap();
+            let opens = take_organization_file_opens();
+            assert_eq!(take_prepared_organization_reuses(), 0, "{case} reuse");
+            let projected = &result.infos[0].organization;
+            let store = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .organization
+                .clone();
+            let expected = store.project(
+                "cold-record",
+                "2026-11-30T10:00:00Z",
+                true,
+                false,
+                "remembered",
+            );
+            assert!(
+                projected == &expected,
+                "{case} current action precondition and state"
+            );
+            if case == "malformed" {
+                assert!(
+                    projected.session_state_error.is_some()
+                        && projected.session_action_token.is_none()
+                );
+            } else if ["deleted", "creation"].contains(&case) {
+                assert_eq!(projected.session_state, Some(SessionState::Closed));
+            } else {
+                assert_eq!(projected.session_state, Some(SessionState::Archived));
+            }
+            if case == "revision" {
+                assert_eq!(
+                    store
+                        .read_details("cold-record", "2026-11-30T10:00:00Z", true, false)
+                        .unwrap()
+                        .revision,
+                    2
+                );
+            }
+            if case == "cached" {
+                assert_eq!(opens, 1, "one open by observe, none by projection");
+            }
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn cold_preparation_uses_current_bytes_after_same_length_and_mtime_edit() {
         let dir = tempfile::tempdir().unwrap();
@@ -2541,7 +2772,7 @@ mod tests {
     #[test]
     fn cold_preparation_leaves_new_live_runtime_authoritative() {
         let (dir, state, _commands) = input_fixture();
-        cold_record(&state, dir.path());
+        cold_organization_record(&state, dir.path());
         let identity = state.sessions.lock().unwrap()["lag-test"]
             .runtime
             .identity();
@@ -2551,6 +2782,7 @@ mod tests {
                 false,
                 |prepared| {
                     assert_eq!(prepared, 1);
+                    assert_eq!(super::cold_decode::testing::take_organization_reads().0, 1);
                     {
                         let mut sessions = state.sessions.lock().unwrap();
                         let mut handle = sessions.remove("lag-test").unwrap();
@@ -2575,6 +2807,28 @@ mod tests {
             .unwrap();
         assert_eq!(result.infos.len(), 1);
         assert_eq!(result.infos[0].memory_state, MemoryState::Live);
+        assert_eq!(
+            crate::session_archive::take_prepared_organization_reuses(),
+            1
+        );
+        assert_eq!(
+            result.infos[0].organization.session_state,
+            Some(crate::session_archive::SessionState::Active)
+        );
+        let workspace = state.workspace.lock().unwrap();
+        let sessions = state.sessions.lock().unwrap();
+        let key =
+            crate::session_application::session_actions::runtime_key(sessions.get("cold-record"));
+        assert!(
+            result.infos[0].organization
+                == workspace.as_ref().unwrap().metadata.organization.project(
+                    "cold-record",
+                    &result.infos[0].created_at,
+                    false,
+                    true,
+                    &key
+                )
+        );
         assert_eq!(super::cold_decode::testing::take_reuses(), 0);
         assert_eq!(
             result.locations["cold-record"]
@@ -2639,7 +2893,17 @@ mod tests {
     #[tokio::test]
     async fn cold_preparation_busy_fallback_preserves_input_and_new_workspace_refresh() {
         let (dir, state, mut commands) = input_fixture();
-        cold_record(&state, dir.path());
+        cold_organization_record(&state, dir.path());
+        let old_org = Arc::downgrade(
+            &state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .organization,
+        );
         let old_lease = {
             let workspace = state.workspace.lock().unwrap();
             Arc::downgrade(workspace.as_ref().unwrap().lease.as_ref().unwrap())
@@ -2656,7 +2920,10 @@ mod tests {
                     entered.send(()).unwrap();
                     let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
                 },
-                |prepared| assert_eq!(prepared, 1),
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    assert_eq!(super::cold_decode::testing::take_organization_reads().0, 1);
+                },
             )
         });
         let limit = std::time::Duration::from_secs(4);
@@ -2702,6 +2969,10 @@ mod tests {
             old_lease.upgrade().is_none(),
             "optional read must release its lease"
         );
+        assert!(
+            old_org.upgrade().is_none(),
+            "optional preparation must not retain organization owner"
+        );
         let path = cold_record(&state, dir.path());
         let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
@@ -2717,7 +2988,13 @@ mod tests {
             SessionProjection::new(new_state).prepare_projection_with_cold_hook(
                 |_, _| Default::default(),
                 false,
-                |prepared| assert_eq!(prepared, 0),
+                |prepared| {
+                    assert_eq!(prepared, 0);
+                    assert_eq!(
+                        super::cold_decode::testing::take_organization_reads(),
+                        (0, 0, 0)
+                    );
+                },
             )
         });
         let current = tokio::time::timeout(limit, fallback)
@@ -2725,10 +3002,10 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(current
-            .infos
-            .iter()
-            .any(|info| info.id == "cold-record" && info.label == "Latest"));
+        assert!(current.infos.iter().any(|info| info.id == "cold-record"
+            && info.label == "Latest"
+            && info.organization.session_state
+                == Some(crate::session_archive::SessionState::Archived)));
         release.send(()).unwrap();
         assert!(matches!(
             original.await.unwrap(),
