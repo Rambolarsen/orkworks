@@ -220,6 +220,39 @@ preserve it and report the path. When the owned worktree is clean, rerun
 
 Because parallel agents each see only their own worktree, none of them individually notices the fleet-wide sprawl this creates — see the [worktree currency check](#worktree-currency-check) below, which runs at the end of every session and reports on all worktrees, not just the current one.
 
+### When worktree cleanup fails
+
+Retain the exact error and exit status from `finish-pr.sh` or `git worktree
+remove`. On Windows, distinguish these reported symptoms before deciding how to
+recover:
+
+- **Permission denied:** do not infer a file lock or an authentication failure
+  from this message alone. Respect sandbox and filesystem access boundaries;
+  request owner intervention if access is required.
+- **File or directory in use:** identify whether an owned process still holds
+  the path. Close only processes you own when safe; ask the owner if another
+  process or session is involved. Do not kill unrelated processes.
+- **Filename too long:** report the affected path and the path-length error.
+  Leave system/Git configuration changes and alternate cleanup to the owner.
+
+From an authorized checkout, recheck `git worktree list --porcelain` and match
+both the exact owned absolute path and branch. Separately check whether that
+path still exists (on Windows, `Test-Path -LiteralPath '<worktree-path>'`).
+Check command results; an inaccessible path or failed listing means the state
+is unknown, not absent. Git registration and filesystem residue are independent:
+
+- If still registered, confirm ownership and clean state again. Retry the guarded
+  helper for the same merged PR only after the identified obstacle is resolved.
+- If unregistered but files remain, report the exact residual path and leave
+  cleanup to the owner. The helper cannot remove an unregistered directory.
+- If both registration and directory are absent, report that separately from
+  local branch state; check the exact branch before claiming complete cleanup.
+
+Do not widen deletion scope, use force removal or broad pruning, change access
+permissions, or modify another session to recover from a failed cleanup.
+Report unresolved or uncertain state with the merged PR, exact path, branch and
+observed error rather than claiming cleanup succeeded.
+
 ## Taskmaster recommendation tie-off
 
 Recommendations go stale when the work they propose lands through a PR that
