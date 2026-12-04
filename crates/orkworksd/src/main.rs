@@ -35,6 +35,7 @@ mod metadata;
 mod migration;
 mod opencode_session_store;
 mod peon;
+mod peon_evaluation_capture;
 mod plan_handoff;
 mod privacy_authority;
 mod probe_process;

@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture.md) — Proposed gated sidecar, desktop export and privacy qualification plan for #1077.
+- [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture.md) — Accepted gated implementation plan; source-only prerequisite before live integration.
 
 - [Qualify and deliver verified installed Codex reuse](2026-12-02-taskmaster-installed-codex.md) — Proposed phase gates for #2769; no production admission before qualification.
 
