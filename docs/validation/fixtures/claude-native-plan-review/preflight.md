@@ -88,6 +88,14 @@ and 15 native Windows checks for the harmless launcher. After launcher
 death, the observer confirms both retained process handles have exited.
 The independent observer has no Job census in this case.
 
+The [independent archived-inventory review](../../../superpowers/plans/2026-12-01-claude-structured-review-windows-trial.md#independent-archived-inventory-review--2026-12-04)
+recounted both observed device multisets and replayed the actual paused
+qualification QMP responses through the verifier. The configured-channel
+boundary is proposed for owner adoption, not qualified for boot. The
+installer-first profile is distinct from the still-unsampled disk-first
+provisioning restart profile. No provisioning, qualification boot or native
+execution is authorized by this evidence.
+
 The checks prepare the isolation and launcher boundaries. The reviewed
 guest media, actual no-NIC boot, SDK adapter binding, native child-input
 evidence and execution decision remain required before the Claude trial.

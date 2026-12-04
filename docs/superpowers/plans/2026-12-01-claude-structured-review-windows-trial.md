@@ -428,6 +428,65 @@ receipt, so they prepare the qualification verifier. The exact
 provisioning profiles, disk-first inventory, installer derivative and
 installed base image still require evidence before the guest run.
 
+#### Independent archived-inventory review — 2026-12-04
+
+A fresh offline review used the [original inventory job](https://github.com/Rambolarsen/orkworks/actions/runs/46822795558/job/143260401860)
+and its [exact diagnostic source](https://github.com/Rambolarsen/orkworks/blob/61ec0bd96386eed0d1c304b8508caf33ddedf935/.github/workflows/claude-paused-inventory.yml),
+not just the summarized receipt or the fabricated Python fixtures. The local
+copy of the job log had SHA-256
+`52e4534138eeced613ae8161e9b6ba78e1ea7a43ce0c50b3b21b8ce60d394ae2`.
+Recounting the raw `QTREE` rows matched the published multiset exactly for
+both profiles (38 and 37 devices). The logged effective qualification argv
+matched the current command builder byte for byte; replaying the archived
+QMP responses through the current inventory parser and verifier passed using
+the independently recounted candidate devices. This is a compatibility check
+with historical observations, not an approval or live isolation check.
+
+| Boundary reviewed | Archived observation | Proposed disposition |
+| --- | --- | --- |
+| Machine and implicit devices | Pinned q35/KVM profile, complete counts above, including firmware configuration, mouse compatibility, clocks, interrupt controllers, DMA and eight EEPROMs | Retain exactly this machine-generated multiset; do not infer that every emulated interface is absent or harmless. |
+| Firmware configuration and compatibility I/O | One `fw_cfg_io`, one `vmport`, one `vmmouse`; no explicit external firmware item or added communication device in argv | Accept only the observed implicit interfaces for this profile; no additional file-backed firmware configuration, shared-device or remote-display configuration. |
+| Storage and secure flash | Two secure flash devices. Initial provisioning: five raw attachments and ten raw/file nodes; qualification: four and eight. All reported backing depths zero; code and CD media read-only, boot and variables writable. Attached raw node identities agree with named nodes. | Allow only the staged roles and access modes above, bound to private scratch or the pinned firmware. Generated flash node names are not stable identifiers. |
+| Host and guest channels | Empty network inventory in both instances. Exactly two open character backends: private Unix QMP and file COM1. Effective argv specifies no display server, NIC, host share or additional backend. | QMP is controller-only; COM1 is bounded guest output, not a terminal or host command channel. No general-purpose guest/host data exchange or external network backend is authorized. |
+| Lifecycle | KVM present and enabled, both status checks `prelaunch`/not running, clean exit, unchanged synthetic media and empty COM1 | Evidence applies only to these paused instances; no observations of running firmware, Windows or teardown after a boot. |
+
+The review supports proposing the 37-device qualification multiset together
+with the exact measured command and backend constraints for owner adoption.
+It also supports the 38-device inventory as the **initial installer-first**
+provisioning candidate only. The disk-first provisioning restart profile is
+not qualified: changing boot order is a separate effective configuration even
+if the device counts remain unchanged. Require its own paused inventory and
+review before approving a provisioning controller or any provisioning boot.
+
+These are configured-channel constraints for a disposable, cooperative test,
+not a claim of a hardened hypervisor, absence of side channels, or containment
+of arbitrary hostile guest code. Firmware configuration is guest-visible
+machine data ([QEMU firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html));
+the observed implicit compatibility devices remain part of the trusted
+virtualization boundary. A trusted, fingerprinted host, QEMU/KVM and firmware,
+private staged media and no real credentials remain prerequisites. The
+archived receipt does not establish the content of all firmware configuration
+items, Secure Boot enforcement or the absence of host-side defects.
+
+The verifier checks the supplied evidence, not the provenance of live handles,
+filesystem identity, input digests or process settlement. In particular, its
+qualification backend check is not a provisioning verifier, and matching
+counts alone neither binds the disk roles nor verifies the controller owns
+the observations. The proposed controller must retain process/QMP ownership,
+verify the actual staged inputs and host capacity, check the full approved
+configuration before release and at teardown, and collect the independent
+canary and Windows witnesses specified below. Missing or changed evidence
+leaves the result unavailable. No new code, media, guest or native invocation
+was needed for this review.
+
+**Owner decision requested — adopt the archived device/backend boundary as a
+candidate for further offline preparation only.** Adoption would allow the
+reviewed initial and qualification shapes to serve as expected configuration
+inputs, not release vCPUs. The disk-first profile, installer derivative,
+installed base and final run packet remain unresolved. Separate express
+approval is required for provisioning, qualification boot and native Claude
+execution; the structured review design review in #2570 remains open.
+
 #### Qualification evidence
 
 The qualification controller would start one guest with the merged
