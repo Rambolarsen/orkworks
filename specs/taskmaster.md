@@ -212,7 +212,11 @@ It should still involve the user immediately for:
 
 ## Scope for v1
 
-Taskmaster v1 is a recommendation engine with one-click, user-approved session transitions.
+Taskmaster v1 is a recommendation engine with user-approved ordinary-session
+transitions. For a proposed new ordinary session, preparing or inspecting a
+recommendation is not launch approval; the user reviews or edits the existing
+New session composer and explicitly chooses Start under the separately gated
+[#68](https://github.com/Rambolarsen/orkworks/issues/68) contract.
 
 It includes:
 
@@ -522,11 +526,59 @@ Recommendation types describe intent. The shared recommendation engine selects t
 
 The first implementation should be deterministic and testable.
 
+### Transition ownership (#66)
+
+The following transition rules are proposed **ordinary-session advice** under
+[#66](https://github.com/Rambolarsen/orkworks/issues/66), not a second
+orchestrator. They do not create obligations, execute work or give a session
+new authority. The [ordinary-child orchestration extension](#proposed-ordinary-child-orchestration-extension)
+is the sole owner of declared run tasks and dependency advancement.
+
+| Intent | Ordinary session advice | Approved orchestrator obligation |
+| --- | --- | --- |
+| Independent review | Recommend a read-only review of the current change when eligible evidence supports it and no current review satisfies the need. | The orchestrator schedules only the review task and subject declared by its exact approved plan; assignment evaluation remains separate from coordination success. |
+| Verification | Propose a verification pass when required current evidence is missing or insufficient. The user can verify in the source session rather than launch another. | Only declared verification tasks and their evidence/result obligations may satisfy plan dependencies; inadequate evidence cannot be treated as success. |
+| User decision | Surface the blocker and enable explicit focus of the exact session; never delegate a user-owned decision. | Surface the run's mandatory user escalation through its existing plan/approval workflow; no ordinary recommendation resolves or bypasses it. |
+| Stronger-model escalation | Recommend an explicitly approved retry only when repeated failure evidence supports escalation, using shared selection advice. | Failure or blockage pauses launches. Any added/retried task or changed model requires the applicable new exact plan revision and its own approval; no ordinary retry or replacement. |
+| Review findings / fix | Propose source-session follow-up or a fresh fix session from current actionable findings, without submitting findings automatically. | A declared fix dependency may proceed only under the exact plan/result contract; undeclared remediation requires a new approved revision. |
+
+For subjects currently governed by a run or with unsettled run ownership,
+do not also propose an ordinary launch, resume, fix or retry for that work.
+Use the authoritative ownership and result bindings; a session label, branch,
+process exit, or inferred parent link is not ownership or completion proof.
+If ownership is unknown or conflicting, withhold an ordinary transition until
+it is resolved. Existing direct attention and read-only evidence remain
+available; this scope does not change their contracts. Run children remain
+eligible for ordinary management after the run according to its existing
+ownership and terminal-state rules.
+
+Responsibility follows the existing issues: #66 selects evidence-backed
+ordinary intents; [#9](https://github.com/Rambolarsen/orkworks/issues/9)
+owns shared tool/model selection;
+[#67](https://github.com/Rambolarsen/orkworks/issues/67) owns applicable
+recommendation presentation; #68 owns editable preparation and explicit Start;
+[#69](https://github.com/Rambolarsen/orkworks/issues/69) owns review-result
+follow-up from the applicable current result and correction/invalidation
+contract in [#744](https://github.com/Rambolarsen/orkworks/issues/744).
+[#610](https://github.com/Rambolarsen/orkworks/issues/610) and
+[#738](https://github.com/Rambolarsen/orkworks/issues/738) own orchestration
+and its gated component contracts. Do not duplicate the result schema,
+selection engine, launch path or coordinator. The existing improve_workflow
+and cleanup producers and their type-specific approval effects remain
+unchanged.
+
+This scope mapping authorizes no runtime implementation. Each retained intent
+still needs a reviewed exact evidence/identity, confidence/unknown,
+eligibility, invalidation, explanation and finite chain/retry/deduplication
+contract before implementation. Ordinary advice requires per-action approval;
+a recommendation or readiness indication alone cannot advance a declared
+dependency, accept results or approve a merge.
+
 ### Independent review
 
 ```text
 WHEN an implementation session reports review-ready or completed work
-AND tests are not known to be failing
+AND applicable current verification evidence is sufficient (or verification is demonstrably not required)
 AND no independent review is active or completed for the current change
 THEN recommend start_review_session
 ```
@@ -541,7 +593,12 @@ AND tests were not run or evidence is insufficient
 THEN recommend start_verification_session
 ```
 
-A verification session may use a cheaper model unless the change is high risk.
+Verification advice takes precedence over implementation-review advice when
+required evidence is missing or insufficient. Known failing tests are failure
+evidence, not review readiness. A reported completion or absent test failure is
+not positive verification evidence. This rule concerns implementation review,
+not the separately scoped plan/spec review contract. If a new verification
+session is chosen, it may use a cheaper model unless the change is high risk.
 
 ### Escalation after repeated failure
 
@@ -1248,7 +1305,7 @@ Additional scoring inputs for workflow transitions:
 - risk level
 - independence from source model/harness
 - prior attempts and failures
-- context-window suitability
+- suitability for the proposed task's bounded input, not the source conversation's size or age
 - capacity and reset time
 - cost tier
 - active-session load
@@ -1691,7 +1748,7 @@ Proposed HTTP endpoints:
 
 - `GET /taskmaster/recommendations` — list recommendations for the active workspace
 - `GET /taskmaster/recommendations/:id` — get one recommendation
-- `POST /taskmaster/recommendations/:id/accept` — approve and execute the proposed action
+- `POST /taskmaster/recommendations/:id/accept` — perform the type-specific approved action; the proposed ordinary new-session Start contract remains separately gated
 - `POST /taskmaster/audit/recommendations` — run one recommendation-audit pass and return the proposed `cleanup` card, or `null` when every proposed card is healthy (see "Recommendation audit" below)
 - `POST /taskmaster/recommendations/:id/complete` — authenticated target-agent completion report
 - `POST /taskmaster/recommendations/:id/dismiss` — dismiss with an optional reason
@@ -1710,7 +1767,7 @@ Workflow observations reach Taskmaster through a session-scoped sidecar route ra
 
 - `POST /sessions/:id/workflow-observations` — authenticated, harness-neutral explicit workflow-observation report (see `specs/orkworks-mvp.md`)
 
-`improve_workflow` recommendations use `GET /taskmaster/recommendations` (list), `POST /taskmaster/recommendations/:id/dismiss`, and `POST /taskmaster/recommendations/:id/accept` from the API above — `refresh` has no effect for this passive variant, since Taskmaster's five-second correlation debounce drives its own reevaluation. Unlike the general `accept` contract below (which starts a session), `improve_workflow`'s `accept` takes a caller-supplied `sessionId` identifying the user's currently active session and submits a generated fix prompt into it through the same mechanism as a live keystroke — it starts no session. `cleanup` cards use the same accept route from the desktop panel's `Run cleanup` action with an empty body (no `sessionId`); see "Recommendation audit" above for the type-dispatched contract and the atomic bulk dismissal.
+`improve_workflow` recommendations use `GET /taskmaster/recommendations` (list), `POST /taskmaster/recommendations/:id/dismiss`, and `POST /taskmaster/recommendations/:id/accept` from the API above — `refresh` has no effect for this passive variant, since Taskmaster's five-second correlation debounce drives its own reevaluation. Unlike the proposed ordinary new-session handoff, `improve_workflow`'s `accept` takes a caller-supplied `sessionId` identifying the user's currently active session and submits a generated fix prompt into it through the same mechanism as a live keystroke — it starts no session. `cleanup` cards use the same accept route from the desktop panel's `Run cleanup` action with an empty body (no `sessionId`); see "Recommendation audit" above for the type-dispatched contract and the atomic bulk dismissal.
 
 The `complete` action is separate from user acceptance: the agent uses its
 current session's `ORKWORKS_REPORT_TOKEN` and supplies only an optional bounded
@@ -1718,7 +1775,10 @@ summary. The sidecar resolves the token to the session, verifies the
 recommendation target and `accepted` status, and transitions it to
 `completed`.
 
-Accepting a recommendation that starts a session should use the existing session creation path. The created session records:
+Under the proposed #68 contract, a recommendation for a new ordinary session
+prepares the existing composer; only an explicit, revalidated Start launches
+it. The eventual created session records the following linkage, which is not
+orchestration ownership or launch authority:
 
 - `parentSessionId`
 - `sourceRecommendationId`
@@ -1851,6 +1911,7 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ### Phase 2 — Deterministic evaluator
 
+- ordinary-session intent ownership and evidence gates under [#66](#transition-ownership-66); no orchestrated dependency scheduling
 - metadata/event triggers
 - independent-review rule
 - verification rule
@@ -1868,9 +1929,9 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ### Phase 4 — Approved session launch
 
-- one-click accept
-- edit prompt/model before launch
-- start through existing session creation path
+- prepare the existing New session composer from eligible ordinary advice (#68)
+- review/edit prompt, coding tool and model before launch
+- explicit Start through the existing session creation path, with fresh validation; inspection/acceptance alone does not launch work
 - link child session to recommendation chain
 - lifecycle updates
 
@@ -1890,16 +1951,16 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ## Acceptance criteria
 
-- [ ] A Peon transition to review-ready state can produce one `start_review_session` recommendation.
+- [ ] An eligible ordinary Peon transition to review-ready state can produce one `start_review_session` recommendation for the current change with sufficient applicable verification evidence; missing evidence instead permits verification advice. No competing ordinary transition is proposed for run-owned work.
 - [ ] The recommendation explains which session evidence triggered it.
 - [ ] A healthy review-capable harness/model is suggested using shared recommendation scoring.
-- [ ] No session starts until the user explicitly accepts the recommendation.
+- [ ] Proposed ordinary recommendation inspection or preparation launches nothing; the user must explicitly choose Start after reviewing the prepared session and current eligibility.
 - [ ] The user can edit the prompt and change the model before starting.
 - [ ] The review session is linked to the source session, recommendation, chain, and coordination role.
 - [ ] The same unchanged evidence does not create duplicate recommendations.
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
 - [ ] Review findings can produce a fix or resume-source recommendation.
-- [ ] A completed review with no unresolved findings surfaces work as ready for user acceptance, not automatically accepted.
+- [ ] A current completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
 - [ ] Product decisions, credentials, destructive actions, and merge approval are always routed to the user.
 - [ ] Chain depth and review-count limits prevent indefinite session spawning.
 - [ ] Capacity changes can supersede or rerank a proposed recommendation.
