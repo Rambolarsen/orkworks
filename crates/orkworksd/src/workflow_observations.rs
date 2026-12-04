@@ -2920,6 +2920,83 @@ mod tests {
         }
     }
 
+    // A compatibility control only: the real legacy store, with its original
+    // publication semantics, can operate under the existing Windows pins.
+    // This does not qualify an exclusive observation-authority lifetime.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_pinned_namespace_preserves_legacy_observation_file_effects() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = crate::workspace_runtime::WorkspaceLease::acquire(root.path()).unwrap();
+        let store = open_store(root.path());
+        let _root_pins =
+            crate::workspace_runtime::pin_metadata_root(root.path(), Some(&lease)).unwrap();
+        let _directory_pin = crate::windows_fs::Anchor::open(store.dir.as_ref()).unwrap();
+
+        let t0 = Utc::now();
+        let first = record_fingerprint_hit(&store, "session-1", t0, 0);
+        let middle = record_fingerprint_hit(&store, "session-1", t0, 10);
+        let middle2 = record_fingerprint_hit(&store, "session-1", t0, 20);
+        store.test_set_clock(t0 + chrono::Duration::minutes(25));
+        let capture = store.capture_writer("session-1".into(), "synthetic-creation".into());
+        let mut records = capture
+            .record_batch(
+                &FileClaim::new(),
+                1,
+                vec![(
+                    0,
+                    ObservationCandidate {
+                        kind: ObservationKind::Obstacle,
+                        description: "model detection".into(),
+                        evidence: "synthetic latest evidence".into(),
+                        problem_area: None,
+                        reported_impact: Impact::Medium,
+                        confidence: Some(0.8),
+                    },
+                )],
+            )
+            .unwrap();
+        let (_, result) = records.pop().unwrap();
+        let RecordOutcome::Accepted(latest) = result.unwrap() else {
+            panic!("expected an accepted synthetic observation");
+        };
+        assert_eq!(latest.sequence, 4);
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        assert_eq!(store.workspace_observations().unwrap().len(), 4);
+
+        let removed = store
+            .trim_redundant_occurrences(t0 + chrono::Duration::minutes(30), &HashSet::new())
+            .unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&middle));
+        assert!(removed.contains(&middle2));
+        let remaining = store.workspace_observations().unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, first.as_str()), (4, latest.id.as_str())]
+        );
+
+        store.delete_session_observations("session-1").unwrap();
+        assert!(store.workspace_observations().unwrap().is_empty());
+        assert!(!store.segment_path("session-1").exists());
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        let next = record_fingerprint_hit(&store, "session-2", t0, 35);
+        assert_eq!(
+            store
+                .workspace_observations()
+                .unwrap()
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(5, next.as_str())]
+        );
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "5");
+        assert_eq!(store.inner.lock().unwrap().last_issued_sequence, 5);
+    }
+
     #[test]
     fn trim_keeps_first_and_latest_and_drops_close_gap_rehashes() {
         let dir = tempfile::tempdir().unwrap();

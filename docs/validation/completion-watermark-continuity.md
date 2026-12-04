@@ -319,3 +319,31 @@ dependent integration. A separate Unix-first qualification remains an
 alternative. Neither introduces permission to activate SQL origins or
 changes the approved 128-receipt / 256-issued-slot bounds. No completion
 receipt, new projection, or feedback feature has been enabled.
+
+## Windows pinned-namespace compatibility control - 2026-12-04
+
+Following the failed publication-compatibility arm, the next Windows control
+retains the actual existing observation-store file operations. At
+`c0d768ca3dee8f68e4962a4c6e5b20e33a87b146`, the Windows x64 test
+`workflow_observations::tests::windows_pinned_namespace_preserves_legacy_observation_file_effects`
+acquires a real lease in a synthetic temporary metadata root, opens the
+ordinary store, and holds the existing lease-bound metadata-root pins and
+native observation-directory anchor throughout the fixture.
+
+Direct and captured writers accepted sequence slots 1-4. A trim retained
+the exact first and latest observation identities (1 and 4), deletion
+removed the segment without changing the issued counter, and the next
+accepted report advanced both the durable and in-memory counter to 5.
+This ran the legacy counter replacement, segment append/rewrite, and
+deletion paths unchanged. The test passed on the Windows host (one passed,
+zero failed); it is retained as a compatibility control, not a new
+production ownership grant.
+
+The control supports preserving the existing publication primitive rather
+than substituting the incompatible candidate. It does **not** establish
+lifetime qualification: directory pins were held by the test, not the
+application; independently opened caches can still coexist; physical
+identity, compatible leaf operations and invalidation at all mutation,
+adoption and read boundaries remain unqualified. A receipt or feedback
+projection must remain unavailable until the owner-lifetime architecture
+is reviewed and its interleaving and privacy/coverage tests pass.
