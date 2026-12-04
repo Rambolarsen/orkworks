@@ -193,3 +193,36 @@ profile provenance, filesystem confinement or network/tool exclusion. This
 unit neither observes nor retains full native responses, paths, provider/model
 routing details or actual tool registries. It adds no collection class, process,
 launch path, eligibility decision, or change to the #610 gates.
+
+
+## Parent-only startup transaction boundary — 2026-12-04
+
+Owner-approved [#2932](https://github.com/Rambolarsen/orkworks/issues/2932)
+adds a dormant, one-shot startup transaction beside the existing pure preview.
+It does not widen the ADR 0076 status observer, whose protocol has a different
+purpose and currently has no verified activation entry. The startup transaction
+consumes the same validated unverified root. Its only startup intent is the
+pinned `ThreadStartParams` subset: exact rendered `developerInstructions`,
+model, `approvalPolicy`, `sandbox`, and exact supplied root `cwd`. A Unix-byte
+root must decode to UTF-8 without normalization or lossy conversion; the source
+binding is retained, not a fresh filesystem identity proof. The request ID is a
+positive safe JSON integer; actual uniqueness and transport ownership remain
+the responsibility of a separately approved transport. No generic RPC method
+selector, sending, process creation or runtime consumer is introduced.
+
+The consuming reply check accepts a closed caller-projected subset of the
+pinned `ThreadStartResponse`: response ID, source binding, startup metadata,
+reported cwd, and bounded thread identity (`id`, `sessionId`, `cliVersion`,
+`cwd`, explicit null `parentThreadId`/`forkedFromId`, empty `turns`). The latter
+are normalized fields, not an assertion that omitted native fields are null.
+Compare the exact root source and startup metadata using the existing preview
+check; reject mismatch, extra fields, fork/subagent relation, nonempty turns or
+unsupported identity. Return only bounded native IDs, bootstrap digest, request
+ID and an unverified classification. A consumed intent cannot be reused, but
+this is not a durable replay fence, actual owned-process provenance or a
+complete native response decoder. Never retain a full response or raw prompt.
+
+Model-free tests cover exact intent fields, response correlation, path/identity
+drift, missing or non-root data and unverified outcome. Keep all live execution,
+transport ownership, catalog/delivery qualification and #610 authority/storage
+admission gates separate. No product activation or new probe budget follows.

@@ -1086,3 +1086,135 @@ fn codex_preview_checks_supplied_startup_shape_and_exact_bytes() {
         "unverified-configuration-preview-only"
     );
 }
+
+#[test]
+fn codex_parent_startup_intent_and_single_reply_are_bound() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    let startup = codex_startup::CodexParentStartup::prepare(&root, 7).unwrap();
+    assert_eq!(startup.request_id(), 7);
+    assert_eq!(
+        startup.request_params(),
+        json!({
+            "approvalPolicy": "never", "sandbox": "read-only",
+            "model": b["model"]["modelId"], "cwd": "/fixture/main",
+            "developerInstructions": b["renderedInstructions"]
+        })
+    );
+    let reply = json!({
+        "id": 7,
+        "sourceBinding": preview.expected_projection()["sourceBinding"],
+        "startup": {"approvalPolicy": "never", "model": b["model"]["modelId"], "sandbox": {"type": "readOnly", "networkAccess": false}},
+        "cwd": "/fixture/main",
+        "thread": {"id": "native-thread", "sessionId": "native-session", "cliVersion": "0.173.0", "cwd": "/fixture/main", "parentThreadId": null, "forkedFromId": null, "turns": []}
+    });
+    let matched = startup.finish(&reply).unwrap();
+    assert_eq!(matched.thread_id(), "native-thread");
+    assert_eq!(matched.session_id(), "native-session");
+    assert_eq!(matched.bootstrap_digest(), root.bootstrap_digest());
+    assert_eq!(matched.request_id(), 7);
+    assert_eq!(
+        matched.classification(),
+        "unverified-parent-startup-match-only"
+    );
+}
+
+#[test]
+fn codex_parent_startup_rejects_wrong_or_incomplete_reply() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    for id in [0, 9_007_199_254_740_992] {
+        assert!(codex_startup::CodexParentStartup::prepare(&root, id).is_err());
+    }
+    let reply = json!({
+        "id": 7,
+        "sourceBinding": preview.expected_projection()["sourceBinding"],
+        "startup": {"approvalPolicy": "never", "model": b["model"]["modelId"], "sandbox": {"type": "readOnly", "networkAccess": false}},
+        "cwd": "/fixture/main",
+        "thread": {"id": "native-thread", "sessionId": "native-session", "cliVersion": "0.173.0", "cwd": "/fixture/main", "parentThreadId": null, "forkedFromId": null, "turns": []}
+    });
+    for (path, value) in [
+        ("/id", json!(8)),
+        ("/id", json!("7")),
+        ("/sourceBinding/bootstrapDigest", json!("0".repeat(64))),
+        ("/startup/sandbox/networkAccess", json!(true)),
+        ("/cwd", json!("/foreign")),
+        ("/thread/cwd", json!("/foreign")),
+        ("/thread/cliVersion", json!("0.174.0")),
+        ("/thread/parentThreadId", json!("parent")),
+        ("/thread/forkedFromId", json!("fork")),
+        ("/thread/turns", json!([{}])),
+        ("/thread/id", json!("")),
+        ("/thread/sessionId", json!("x".repeat(129))),
+    ] {
+        let mut changed = reply.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            codex_startup::CodexParentStartup::prepare(&root, 7)
+                .unwrap()
+                .finish(&changed)
+                .is_err(),
+            "{path}"
+        );
+    }
+    for key in ["id", "sourceBinding", "startup", "cwd", "thread"] {
+        let mut missing = reply.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(
+            codex_startup::CodexParentStartup::prepare(&root, 7)
+                .unwrap()
+                .finish(&missing)
+                .is_err(),
+            "{key}"
+        );
+    }
+    let mut missing = reply.clone();
+    missing["thread"]
+        .as_object_mut()
+        .unwrap()
+        .remove("parentThreadId");
+    assert!(codex_startup::CodexParentStartup::prepare(&root, 7)
+        .unwrap()
+        .finish(&missing)
+        .is_err());
+    let mut extra = reply.clone();
+    extra["thread"]["preview"] = json!("not retained");
+    assert!(codex_startup::CodexParentStartup::prepare(&root, 7)
+        .unwrap()
+        .finish(&extra)
+        .is_err());
+}
+
+#[test]
+fn codex_parent_startup_rejects_non_utf8_or_non_unix_source_root() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    for (encoding, bytes) in [
+        ("unix-bytes", vec![b'/', 0xff]),
+        (
+            "windows-utf16le",
+            [67u16, 58, 92, 120]
+                .iter()
+                .flat_map(|n| n.to_le_bytes())
+                .collect(),
+        ),
+    ] {
+        let (mut b, mut r, a, g) = codex_preview_fixture();
+        let old_assignment = assignment_bytes(&b);
+        b["sourceWorktreeBinding"]["canonicalRoot"] =
+            json!({"encoding":encoding,"base64":STANDARD.encode(bytes)});
+        seal(
+            &mut b["sourceWorktreeBinding"],
+            "worktreeBindingDigest",
+            "orkworks.worktree-binding.v1",
+        );
+        r["sourceWorktreeBindingDigest"] =
+            b["sourceWorktreeBinding"]["worktreeBindingDigest"].clone();
+        b["assignment"]["worktreeScope"]["sourceWorktreeBindingDigest"] =
+            r["sourceWorktreeBindingDigest"].clone();
+        refresh_assignment(&mut b, &mut r, &old_assignment);
+        let root = validate(&canon(&b), &r, &a, &g).unwrap();
+        assert!(codex_startup::CodexParentStartup::prepare(&root, 1).is_err());
+    }
+}
