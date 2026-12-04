@@ -1158,7 +1158,8 @@ mod tests {
     async fn adaptive_reconnect_uses_new_owner_while_old_inspection_is_blocked() {
         use futures_util::StreamExt;
 
-        let (dir, state, _) = fixture();
+        let (dir, mut state, _) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let (replacement_dir, replacement, metadata) = fixture();
         let mut record = metadata
             .try_read_revisioned_session("row-0")
@@ -1185,6 +1186,25 @@ mod tests {
         })
         .await
         .unwrap();
+
+        // Establish the old owner's independent recommendation event before
+        // replacing it. A valid frame sent before replacement may otherwise
+        // still be queued when the client begins checking for unavailable.
+        state.updates.recommendations_changed();
+        let invalidation: Value = serde_json::from_str(
+            tokio::time::timeout(Duration::from_secs(8), old.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .to_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invalidation["type"], "recommendations-invalidated");
+        assert_eq!(invalidation["generation"], 0);
+        assert_eq!(invalidation["base"], 0);
+        assert_eq!(invalidation["sequence"], 1);
 
         *state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
         state
@@ -1223,7 +1243,8 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_captures_status_without_invalidating_shared_enrichment() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let workspace = dir.path().display().to_string();
         tokio::time::pause();
         let (_, _, mut first) =
@@ -1261,7 +1282,8 @@ mod tests {
 
     #[tokio::test]
     async fn subscribers_share_inspection_and_persisted_output_only_updates_status() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let root = metadata.root_path();
         tokio::time::pause();
         let (_, _, mut first) = subscribe_shared(
