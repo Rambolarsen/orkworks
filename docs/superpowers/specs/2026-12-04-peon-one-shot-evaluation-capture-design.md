@@ -1,16 +1,19 @@
 ---
-type: Design Proposal
+type: Accepted Design
 title: One-shot Peon evaluation capture
-description: Proposed owner-selected, ephemeral capture of one existing Peon output inference for independent workflow-evidence evaluation.
+description: Accepted owner-selected, ephemeral capture of one existing Peon output inference for independent workflow-evidence evaluation.
 tags: [peon, taskmaster, evaluation, privacy, diagnostics]
 status: draft
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # One-shot Peon evaluation capture
 
-**Approval state:** proposed, not an accepted product contract or permission
-to implement. [#1077](https://github.com/Rambolarsen/orkworks/issues/1077)
+**Approval state:** the owner explicitly approved this concrete design on
+2026-12-04 ("go ahead" in response to the implementation approval question).
+Implementation may proceed within scope; activation remains gated by #2174
+and privacy/platform qualification. See [ADR 0131](../../adr/0131-ephemeral-peon-evaluation-capture.md).
+[#1077](https://github.com/Rambolarsen/orkworks/issues/1077)
 tracks the evidence-quality investigation. The
 [observed-control qualification](../../validation/pr-approval-evidence-qualification.md)
 explains why retained observations, bounded terminal replay and synthetic
@@ -197,6 +200,7 @@ assessment, source-group partition and separately authorized held-out
 comparison remain #1077 research gates. Do not retune against the previously
 rejected synthetic test set.
 
-**Implementation gate:** owner approval of this concrete design, then accepted
-ADR and authoritative spec linkage before dependent code. See the
+**Implementation gate:** accepted design and ADR; implement in bounded slices.
+Live integration and activation require qualified #2174 dispatch authority,
+privacy inventory and platform export evidence. See the
 [implementation plan](../plans/2026-12-04-peon-one-shot-evaluation-capture.md).

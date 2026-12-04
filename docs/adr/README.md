@@ -192,3 +192,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Version inert readiness assessment prose](0129-inert-readiness-prose.md) - Accepted bounded readiness text-policy change for #2905; source delivery and usefulness verification pending.
 
 - [One physically anchored ordinary observation continuity domain](0130-ordinary-observation-continuity.md) — Accepted restricted Linux/macOS prerequisite for #2763; implementation and activation gated.
+
+- [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Accepted one-shot local diagnostic design; live dispatch integration and activation remain gated.

@@ -1,10 +1,10 @@
 ---
 type: Implementation Plan
 title: Deliver one-shot Peon evaluation capture
-description: Proposed delivery gates for ephemeral selected-session capture, desktop consent/export, and privacy qualification.
+description: Approved delivery gates for ephemeral selected-session capture, desktop consent/export, and privacy qualification.
 tags: [peon, evaluation, privacy, implementation]
 status: draft
-workflow_status: proposed
+workflow_status: active
 ---
 
 # One-shot Peon evaluation capture implementation plan
@@ -12,10 +12,11 @@ workflow_status: proposed
 **Goal:** allow the owner to deliberately capture one existing Peon output
 inference for local review without extending normal retention or dispatch.
 
-**Design:** [proposed capture contract](../specs/2026-12-04-peon-one-shot-evaluation-capture-design.md),
-[#1077](https://github.com/Rambolarsen/orkworks/issues/1077). No implementation
-until owner approves that concrete privacy/security design. Record its
-accepted ADR and authoritative MVP linkage before dependent code. Current
+**Design:** [accepted capture contract](../specs/2026-12-04-peon-one-shot-evaluation-capture-design.md),
+[#1077](https://github.com/Rambolarsen/orkworks/issues/1077). The owner approved
+this concrete privacy/security design on 2026-12-04.
+[ADR 0131](../../adr/0131-ephemeral-peon-evaluation-capture.md) and the
+authoritative MVP link record acceptance before dependent code. Current
 provider-control integration [#2174](https://github.com/Rambolarsen/orkworks/issues/2174)
 must be checked rather than assumed; activation requires its dispatch gates.
 
@@ -117,9 +118,50 @@ must be checked rather than assumed; activation requires its dispatch gates.
 | Uncertainty | 4/5: identity/selection racing, dispatch-grant integration and private cross-platform publication not yet qualified |
 
 Scope, module boundaries, privacy/recovery gates and matching tests cover the
-design. **Disposition: ready for owner decision, not implementation.** Block
+design. **Proposal-time disposition: ready for owner decision, not implementation.** Block
 dependent work until design is approved, ADR/spec state accepted, and provider
 integration/private publication questions resolved at the corresponding
 delivery gates. Do not broaden into general capture or independently score
 the old synthetic test set. No provider dispatch, code or product changes
 were made in this planning increment.
+
+## Execution ruling — 2026-12-04
+
+At source `cec6487a8956`, `privacy_authority.rs` is explicitly source-only
+and the normal Peon provider invocation does not yet consult its grants.
+#2174 remains open. Do not compete with its independent implementation or
+invent a dispatch-proof adapter. Deliver the bounded capture owner and
+packet-validation mechanics independently, with no production wiring or
+routes; the actual runtime claim, provider digest/proof join, lifecycle
+hooks, desktop control/export and activation remain gated. This is a
+source-only prerequisite, not a usable capture feature or capture evidence.
+
+
+### Source-only prerequisite verification
+
+- [x] Implemented the private `peon_evaluation_capture` owner (one synchronized
+  volatile slot, exact scope/attempt/range checks, expiry and atomic consume,
+  fail-closed sensitivity/encoding cap, exact rows/parsed candidate packet,
+  digest and known provider/model consistency). No live caller instantiates
+  the owner. The test adapter's builder digest does not prove a real dispatch.
+- [x] Eleven synthetic owner tests passed, including RED/GREEN proof mismatch
+  and credential-marker regressions, 64 KiB encoded bound, expiry and
+  consume/revoke race. Medium-effort fresh-context code review required
+  additional renderer/desktop environment-token and quoted credential-key
+  screening; regression reproduced, fixed and re-reviewed without actionable
+  findings.
+- [ ] Implement the actual authorized runtime/attempt and provider digest
+  join, real lifecycle expiry/revocation, main-only authorization, desktop
+  preview/save and privacy/platform qualification when #2174 is ready.
+
+Final local full verifier was attempted twice. Final Rust unit run had
+4,042 passed, three unrelated workspace-publisher failures, 27 ignored and
+one separately passed publisher test. All eleven capture tests passed.
+[Issue #2950](https://github.com/Rambolarsen/orkworks/issues/2950) records
+the same three failure assertions reproduced on the clean archived base
+`cec6487a8956` binary (zero capture tests); no publisher fix or full verifier
+pass claimed. Remaining integration binaries, reporter, desktop typecheck,
+native ABI repair, desktop tests/build, documentation validation/build and
+close-out checks were individually run and passed. Live capture remains
+unavailable; this is not an activated feature, a captured window or a model
+quality result.

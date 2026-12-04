@@ -411,7 +411,7 @@ pub fn looks_like_password_prompt(recent_lines: &[String]) -> bool {
         .any(|line| password_prompt_line(line))
 }
 
-fn password_prompt_line(line: &str) -> bool {
+pub(crate) fn password_prompt_line(line: &str) -> bool {
     let lower = strip_ansi(line).to_lowercase();
     let compact = lower.split_whitespace().collect::<String>();
     ["password", "passphrase", "pin:"]
