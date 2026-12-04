@@ -393,6 +393,9 @@ The required and full inventories are separate reads, not an atomic check
 transaction; statuses may advance between them even with the same head.
 Use this only within the existing bounded monitoring cadence; it does not
 watch, schedule or retry a denied request.
+When the CLI snapshot is blocked by an auxiliary-host denial, the
+[authorized connector evidence fallback](https://github.com/Rambolarsen/orkworks/blob/main/skills/troubleshooting-github-connectivity/SKILL.md#preserve-partial-status-evidence-through-a-connector)
+can preserve head-bound partial evidence without assuming complete required checks.
 
 ### When GitHub CLI reports no required checks
 
