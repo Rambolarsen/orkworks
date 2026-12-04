@@ -284,6 +284,66 @@ The observed QEMU build advertised KVM and listed `q35` aliases for both
 sampled runner. Recheck them on the job selected for provisioning or
 qualification.
 
+#### Host-only fingerprint refresh — 2026-12-04
+
+After the [disk-first diagnostic refused the changed package](2026-12-04-claude-disk-first-paused-inventory.md#authorized-attempt-and-result--2026-12-04),
+the owner replied “keep going” to the recommendation to refresh host-only
+fingerprints and review a new toolchain baseline. This authorized a separate
+host-only assessment, not a rerun of the consumed paused diagnostic.
+
+The [one-shot host job](https://github.com/Rambolarsen/orkworks/actions/runs/47400540774/job/145277470866)
+completed successfully on attempt 1 in 12 seconds from
+[commit `cc676da7f5d98aa8f044dccf331e0744a2a4ad00`](https://github.com/Rambolarsen/orkworks/blob/cc676da7f5d98aa8f044dccf331e0744a2a4ad00/.github/workflows/claude-guest-host-evidence.yml).
+Its source SHA-256 was
+`f43b65fce9e36af336aa2de487af5d9048d8645822bd2a66f608a6a4ea229404`.
+The exact source of the [previous host diagnostic](https://github.com/Rambolarsen/orkworks/blob/20564dd4c5ab264b8f14a65eb766b76a0fc9e7d3/.github/workflows/claude-guest-host-evidence.yml)
+was reused except for the workflow name, a separate unused narrow push
+trigger, and the machine help filter to include explicit `pc-q35-8.2`.
+YAML parsing and shell syntax checks passed. QEMU was invoked only for
+version, machine help and accelerator help; the retained KVM probe queries
+API version and two capabilities and never creates a VM. No unrelated push
+workflow matched the chosen branch and path. The exact-job check API and
+GitHub connector's decoded job log corroborated the result.
+
+| Host input | Observed value | Comparison to archived baseline |
+| --- | --- | --- |
+| Runner | `ubuntu24`, image `20261129.29.1`, kernel `7.0.0-1020-azure` | Image changed; kernel matches the previous paused runner. |
+| QEMU packages (`qemu-system-x86`, `qemu-system-common`, `qemu-system-data`) | `1:8.2.2+ds-0ubuntu1.20` | All three match the version listing in the refused run; x86 package differs from the approved `0ubuntu1.18` pin. |
+| `/usr/bin/qemu-system-x86_64` SHA-256 | `774bfda7b6e41beece5b3abff3568b08b268e0df126eb3b301c1d533a25f2510` | Changed from `8a35ccba41582fc6c38b9df85fc9e35fa1d42f414d2d7d8090ee9b2f5e7c0854`. |
+| OVMF package | `2024.02-2ubuntu0.10` | Unchanged. |
+| `OVMF_CODE_4M.secboot.fd` | 3,653,632 bytes; `1286f2a3217d09b374d05951355d7a561c8bacecd74845c8a1fbb71a48c0de8d` | SHA-256 matches archived pin. |
+| `OVMF_VARS_4M.fd` | 540,672 bytes; `5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e` | SHA-256 matches archived pin. |
+| `OVMF_VARS_4M.ms.fd` | 540,672 bytes; `a9b2b13aba3d4629593913471af7545bd8eef1d414f33cab4c86fff7d5bc09b9` | SHA-256 matches archived pin. |
+| Machine and accelerator help | `pc-q35-8.2` listed explicitly, `q35` alias for it, `kvm` and `tcg` listed | Machine name remains available; no device or backend observation. |
+| KVM host API | `/dev/kvm` `root:kvm`, mode `0660`; non-root UID 1001, effective GID 993, API 12, user memory 1, IRQ chip 1 | Host capability checks match; no VM creation. |
+| Capacity | Four host CPUs, 16,367,500 KiB RAM; runner scratch and `/mnt` on `/` with 90,974,412,800 bytes free after package installation; 16 MiB pre-install scratch allocation succeeded | Sampled host only, not provisioning capacity qualification. |
+
+**Review disposition — proposed refreshed host baseline; guest profile approval
+pending.** The package and executable identity changed despite the same
+upstream QEMU version and advertised machine name. The unchanged firmware
+hashes and successful KVM host checks support proposing the observed
+`0ubuntu1.20` toolchain as a new candidate, not assuming equivalence with
+the archived `0ubuntu1.18` configuration. No source-diff audit or running
+firmware observation is asserted. Keep the old pins and device inventory as
+historical evidence, and require all three newly observed QEMU package
+versions, the new executable hash and the existing firmware hashes before
+any new paused observation. Do not relax the version or digest gate.
+
+Propose a separately reviewed, bounded synthetic paused diagnostic on this
+candidate that re-observes **all three** exact configurations: the original
+installer-first and installed-image qualification profiles and the unsampled
+disk-first provisioning restart. Compare the complete device multisets,
+argv, flash, block and character backends and empty network inventory to
+the archived approved shapes and the proposed restart shape. An expected
+multiset is a comparison input, not self-approval. A new executable, package,
+firmware, configuration or run-budget change requires renewed review.
+Capacity and KVM accessibility must be rechecked for the selected job. No
+paused diagnostic, VM, guest boot, provisioning, native Claude invocation
+or model-provider request was performed in this host assessment. Separate
+owner adoption of the candidate and authorization of the precise diagnostic
+packet remain required; actual provisioning, guest qualification boot and
+native Claude execution remain separately gated.
+
 #### Proposed machine and firmware profile
 
 Use the explicit `pc-q35-8.2` machine from the fingerprinted QEMU build in
