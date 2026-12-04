@@ -1379,6 +1379,7 @@ dependencies = [
  "getrandom 0.3.4",
  "git2",
  "hex",
+ "hyper-util",
  "image",
  "libc",
  "notify",

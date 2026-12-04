@@ -181,6 +181,20 @@ of stored entries does not derive a new workspace binding and does not approve
 a grant. The management view explicitly reports that dispatch is not integrated.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
+The owner-approved initial Ollama qualification policy permits only a fixed
+canonical origin and direct application-level POST `/api/generate` transport.
+It rejects configured or matching proxy routes (including NO_PROXY exemptions
+in this conservative first slice) rather than bypassing them; the qualified
+client disallows redirects and reqwest request-policy retries; underlying
+pre-transmission connection recovery remains an activation qualification gate.
+The sidecar captures the
+versioned transport fingerprint with the exact origin and treats execution as
+unknown, even on loopback. Future admission must recheck current qualification
+at each guarded start/poll and use this same transport owner. The policy is
+source-only until those gates are wired; existing live calls and setup probes
+remain unchanged. More nuanced proxy support requires explicit qualification
+and disclosure, not a silent direct fallback.
+
 ## Dispatch admission
 
 Reuse the existing sidecar provider and context boundaries; a UI toggle
