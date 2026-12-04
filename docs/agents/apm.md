@@ -12,6 +12,7 @@ Dependencies are managed by [APM](https://github.com/microsoft/apm) at the repo 
 
 | Path | Contents |
 | ---- | -------- |
+| `.apm/agents/` | Committed project-owned role source definitions (not generated) |
 | `apm_modules/` | Cloned dependency sources (gitignored) |
 | `apm.lock.yaml` | Resolved lock file (gitignored) |
 | `.agents/skills/` | Skills for all targets (APM external skills plus synced repo-owned skills) |
@@ -85,10 +86,11 @@ launches harnesses or establishes native invocation, adherence or plugin
 activation.
 
 The [2026-12-04 full qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47377943355)
-passed on both platforms with APM 0.39.4 and the current qualified pins:
+passed on both platforms with APM 0.39.4 and the previous qualified pins:
 Superpowers 7.0.2 (15), Ponytail 5.3.3 (6), Rust Skills 1.7.0 (1),
-Matt Pocock 1.3.2 (3), and Addy Osmani 0.6.13 (2). The 27 distinct external
-skills plus 17 repo-owned skills give the following file-discovery inventory:
+Matt Pocock 1.3.2 (3), and Addy Osmani 0.6.13 (2). The standalone Addy 0.6.19
+migration retains the same two skill IDs. The 27 distinct external skills
+plus 17 repo-owned skills give the expected file-discovery inventory:
 
 | Discovery directory | External | Repo-owned | Total |
 | --- | ---: | ---: | ---: |
@@ -97,9 +99,8 @@ skills plus 17 repo-owned skills give the following file-discovery inventory:
 | `.github/skills/` | 0 | 17 | 17 |
 
 These are workspace file counts, not usage telemetry or proof of native
-invocation. Addy's four role definitions per configured target are separate
-from the skill counts. Pending maintenance remains tracked in
-[#2867](https://github.com/Rambolarsen/orkworks/issues/2867) (Addy migration),
+invocation. The four project-owned role definitions per configured target are
+separate from the skill counts. Pending maintenance remains tracked in
 [#2914](https://github.com/Rambolarsen/orkworks/issues/2914) (Claude Mem
 requalification), and [#2865](https://github.com/Rambolarsen/orkworks/issues/2865)
 (local CLI and discovery recovery; 0.35.0 was still installed on the maintainer's
@@ -347,33 +348,50 @@ three selected skills in `apm.yml` rather than the entire bundle:
 
 ## addyosmani/agent-skills (pinned subset)
 
-[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) remains at
-0.6.13 for now, with exactly two selected skills in `apm.yml` rather than the
-entire bundle:
+[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) at
+[0.6.19](https://github.com/addyosmani/agent-skills/releases/tag/0.6.19) is pinned
+as two standalone skill directories at commit
+`57d90c8b288b6d87787e6451f24af6e095ef4488`:
 
 - `context-engineering` — optimizes agent context setup: rules files, project context, and session/task-switch hygiene
 - `doubt-driven-development` — subjects non-trivial decisions to a fresh-context adversarial review before they stand
 
-The current package also delivers four agent-role definitions across configured
-targets; `skills:` is not a filter on every other primitive. The 0.6.19
-candidate adds an Agent Plugins v1 schema to its root `plugin.json`. In the
-[2026-12-04 candidate qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47372206724),
-APM 0.39.4 registered that root as a native plugin for Copilot and did not
-materialize the two selected loose skills. Native plugins also have upstream
-reported worktree/loading limitations. Preserve the known 0.6.13 delivery until
-[#2867](https://github.com/Rambolarsen/orkworks/issues/2867) resolves a scoped
-replacement that preserves the intended roles and skills without broadening
-hook or plugin execution. A newer pin alone is not sufficient. The older
-`doubt-driven-development` references to a package-root shared document are not
-established as usable in every deployed layout; the newer package's shipped
-skill-local references remain unqualified until this migration is resolved.
-The root repository rules govern agent dispatch and prohibit launching another
-coding harness, even when an upstream skill shows such commands.
+The old 0.6.13 bundle also delivered four review roles. Its `skills:` subset
+was not a filter on other primitives. The 0.6.19 root adds an Agent Plugins v1
+schema; the [failed root-package qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47372206724)
+registered a native Copilot plugin instead of materializing the two selected
+loose skills. APM 0.39.4 supports standalone skill directories and individual
+`.agent.md` packages, but Addy's upstream agent files are plain `.md` and the
+`agents/` directory is not a standalone APM package.
 
-The manual full-manifest qualification verifies the exact expected external
-skill names before repository-owned sync, the complete linked Rust rule index,
-and support files for the selected Matt Pocock architecture skills. The APM
-audit checks the immutable resolved dependencies and managed files.
+To retain the same four review role IDs and responsibilities without native
+plugin delivery, OrkWorks owns the concise source definitions in
+`.apm/agents/`. APM renders them for Claude, Codex, Copilot
+and OpenCode. These are local adaptations, not byte-identical upstream prompts;
+the owner session controls dispatch, scope and any test implementation.
+Security review is defensive and review roles do not launch another harness,
+commit, push or merge. The additional upstream accessibility role is not
+part of the selected scope. Maintain the local definitions as source rather
+than editing generated target files. They do not replace required PR review.
+
+Existing checkouts need an ownership transition, not just a new manifest:
+a direct reinstall rendered the local roles but left the prior dependency's
+claims in the audit ledger. In a clean, owned checkout using the matching APM
+0.39.4 CLI, back up the prior manifest and local lockfile and inspect any local
+role/skill edits. While the old 0.6.13 declaration is still present, run
+`apm uninstall addyosmani/agent-skills` (with package lifecycle commands
+reviewed or disabled). Then adopt the committed new manifest and role sources,
+run `apm install` and `apm audit --ci`, and check repository skill sync.
+Do not run uninstall against another session's checkout, discard local edits,
+hand-edit the ledger, or force overwrite. In CI use `--no-frozen` only for the
+intentional manifest change, not as an integrity-check bypass.
+
+The full-manifest qualification checks exact external skill names, the Rust
+rule index, Matt Pocock support files, Addy's skill-local shared references,
+and exactly four rendered roles per target. It also verifies the isolated
+uninstall-and-reinstall transition, audits the result and checks for absence
+of automatic plugin/hook output. Native role/skill invocation and adherence
+are not established by these tests.
 
 ## MCP servers
 
