@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Proposed exact renewed diagnostic delta, strict pins and bounded approval for #2570.
+- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt; adoption pending for #2570.
 
 - [Paused disk-first provisioning restart inventory](2026-12-04-claude-disk-first-paused-inventory.md) — Exact one-shot diagnostic delta and host-pin refusal evidence for #2570.
 

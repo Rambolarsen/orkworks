@@ -4,7 +4,7 @@ title: Refreshed three-profile paused inventory
 description: Proposed exact synthetic paused diagnostic for the newly measured QEMU build, with independent comparison and an explicit one-job approval gate.
 tags: [orkworks, claude, review, qualification, windows]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: observed-pending-profile-adoption
 ---
 
 # Refreshed three-profile paused inventory
@@ -105,30 +105,30 @@ host-only fingerprint receipt.
 
 ## Admission and review checks
 
-- [ ] Owner approves the exact candidate hash, one job and the maximum three
+- [x] Owner approves the exact candidate hash, one job and the maximum three
   sequential synthetic paused instances with no vCPU release or reruns.
   Record this separately from adoption of the host fingerprints.
-- [ ] Reconstruct the candidate from the exact source and delta in a separate
+- [x] Reconstruct the candidate from the exact source and delta in a separate
   owned one-shot checkout; verify both hashes, syntax, all three calls and
   exact arguments. Verify the trigger branch is unused and no other push
   workflow on the selected base would be activated. Any material change to
   these bytes, pins, profile configuration, runner or allowance needs renewed
   scoped review. Do not merge the runnable diagnostic into `main`.
-- [ ] After approval, trigger once and identify exactly one matching job and
+- [x] After approval, trigger once and identify exactly one matching job and
   attempt by branch, revision and workflow. At admission require the three
   QEMU package versions, OVMF package version and four file digests; record
   actual runner image, kernel, CPUs, memory, free capacity and KVM access.
   These are host readiness checks for the synthetic diagnostic, not capacity
   approval for Windows provisioning. A mismatch or incomplete pin step
   refuses launch; no automatic retries or fallback toolchain.
-- [ ] For every profile require a distinct retained process, exact effective
+- [x] For every profile require a distinct retained process, exact effective
   argv, KVM present/enabled, raw `QTREE`, `NETWORK`, `COUNTS`, `BLOCKS`,
   `NODES`, `CHARS` plus both `STATUS_BEFORE` and `STATUS_AFTER` recording
   `prelaunch` and `running: false`. The existing controller issues only
   its observational QMP requests, negotiation and `quit`. Record clean exit,
   unchanged media/variables via the controller digest assertion, empty COM1,
   and scratch cleanup. Missing, malformed or partial evidence is unavailable.
-- [ ] Independently recount full `QTREE` rows against the archived approved
+- [x] Independently recount full `QTREE` rows against the archived approved
   per-profile multisets, using installer-first as the comparison for the
   restart hypothesis. Compare each attachment and node identity/access,
   zero backing depth, both secure flash properties, the two character
@@ -146,9 +146,9 @@ host-only fingerprint receipt.
   installed base, provisioning controller, provisioning, qualification boot
   and native Claude execution remain separate gates.
 
-## Review disposition
+## Proposal review disposition
 
-**Ready for scoped owner review, not execution.** A three-profile packet is
+**Was ready for scoped owner review, not unapproved execution.** A three-profile packet is
 needed because measuring the missing restart alone would leave the two
 previously approved profiles tied to the old executable. Reusing the exact
 controller minimizes the review surface; strict package and digest checks
@@ -167,3 +167,82 @@ inferred from the new device observation itself.
 | Uncertainty | 3 | New binary unobserved; device counts and backend match are hypotheses. |
 
 The host-only evidence is durable; all guest-related gates remain intact.
+
+## Authorized observation and independent review — 2026-12-04
+
+**Owner decision:** The owner replied “keep going” to the explicit request
+in [PR #2965](https://github.com/Rambolarsen/orkworks/pull/2965) to run the
+exact one-job candidate with at most three sequential paused synthetic
+instances, no vCPU release and no reruns. The reviewed source SHA-256 above
+was reconstructed and rechecked before the single create-only push. The
+selected base was `5f9ec5e06f83f9cddd56a2f34ff1ac1bd40b9f25`; inspection
+found no other matching push-triggered workflow. The trigger branch was
+unused before the push.
+
+The [exact diagnostic](https://github.com/Rambolarsen/orkworks/blob/f422ebe57405a13e8e7484ad44dcd583a2a34011/.github/workflows/claude-paused-inventory.yml)
+ran once in [run 47426084933, job 145366839365, attempt 1](https://github.com/Rambolarsen/orkworks/actions/runs/47426084933/job/145366839365).
+The exact-job evidence helper reported success of both pin and observation
+steps, and the authorized GitHub connector returned the decoded job log.
+The job completed in 41 seconds. Runner image `20261129.29.1`, kernel
+`7.0.0-1018-aws`, four CPUs, 16,078,396 KiB RAM and 94,544,547,840 bytes
+free on the root filesystem were observed. All three QEMU package versions
+matched `1:8.2.2+ds-0ubuntu1.20`; OVMF matched `2024.02-2ubuntu0.10`.
+All four file hashes passed. The non-root UID 1001 with effective KVM group
+993 opened `/dev/kvm`. These are sampled host observations, not a capacity
+qualification for the installed image.
+
+| Observed property | Installer-first | Disk-first restart | Qualification |
+| --- | ---: | ---: | ---: |
+| Full device multiset, independently recounted | 38 | 38 | 37 |
+| Attached raw media | 5 | 5 | 4 |
+| Named raw/file nodes | 10 | 10 | 8 |
+| Secure flash devices | 2 | 2 | 2 |
+| Character backends | 2 | 2 | 2 |
+| Network backend rows | 0 | 0 | 0 |
+| Status before and after | `prelaunch`, not running | `prelaunch`, not running | `prelaunch`, not running |
+| Retained process exit | 0 | 0 | 0 |
+
+The locally extracted profile spans (including timestamps, raw QMP evidence
+and exit statements) had SHA-256
+`9d0251a1c8b7629ce04f0aa79b395e230bf94673495d245f1407207a925d7718`;
+this is not a hash of the full job log. Independent comparison against the
+[original archive](https://github.com/Rambolarsen/orkworks/actions/runs/46822795558/job/143260401860)
+confirmed the following:
+
+- The full `QTREE` text for each refreshed profile matched its corresponding
+  archived comparison after normalizing only private paths. The disk-first
+  comparison was the installer-first tree. Every raw device-row recount
+  matched the logged `COUNTS` and the archived complete multiset; the new
+  binary did not add a device type or change a count in these observations.
+- Effective argv matched the archived installer-first and qualification
+  vectors after private-path normalization. Disk-first differed from
+  installer-first only in the two expected boot priorities. This binds the
+  configured priorities, not actual UEFI boot order.
+- Two secure flash properties, attached media roles and `qdev` identities,
+  raw/file path and access pairs, zero backing depth and attached-raw-node
+  identity all matched. Generated firmware node names may differ; the
+  explicitly named boot and CD nodes matched their role names. Both
+  character backends were open: private QMP and file COM1. Network replies
+  were empty. The current qualification-only verifier replayed the actual
+  qualification QMP responses against the archival comparison multiset and
+  passed; the two provisioning profiles were checked independently rather
+  than forced through the qualification verifier.
+- All three distinct scratch paths, KVM present/enabled observations, both
+  prelaunch states and zero exits were present in order. Each controller
+  asserted unchanged synthetic disk and variables digests and empty COM1.
+  The existing scratch cleanup trap and hosted job teardown completed;
+  the receipt does not independently enumerate the removed filesystem paths.
+
+**Review disposition — observed candidates match; owner adoption pending.**
+The complete observed device and backend configuration of all three
+profiles on the newly fingerprinted toolchain is suitable for proposing
+an offline-preparation allowlist, subject to owner adoption. These are
+configured-channel observations of synthetic paused instances, not proof of
+runtime isolation, firmware execution, Setup transition behavior or a
+bootable base. The single job allowance is consumed; no rerun, provisioning,
+qualification boot, native Claude execution or model-provider request
+occurred. The provisioning controller, private installer derivative and
+resulting installed base/phase evidence remain separate unresolved
+deliverables. Actual provisioning, qualification boot and native execution
+require their own approvals. A new input or profile
+drift requires renewed scoped review.

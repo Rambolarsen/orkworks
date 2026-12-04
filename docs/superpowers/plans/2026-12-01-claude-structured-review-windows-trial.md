@@ -348,8 +348,10 @@ separately gated.
 The owner replied “keep going” to the recommendation following #2961 to
 adopt the refreshed baseline and prepare a bounded packet. The
 [three-profile paused diagnostic](2026-12-04-claude-three-profile-paused-inventory.md)
-proposes exact pins, source delta and evidence requirements for the new
-binary. No paused launch or guest profile adoption has been authorized.
+records exact pins, source delta and the separately approved one-job
+observation. All three paused configurations matched their comparison shapes
+on the refreshed binary; the independent review is pending owner adoption.
+No guest boot or provisioning is authorized.
 
 #### Proposed machine and firmware profile
 
