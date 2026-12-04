@@ -85,12 +85,11 @@ Both fixtures check files and OpenCode's configured search paths; neither
 launches harnesses or establishes native invocation, adherence or plugin
 activation.
 
-The [2026-12-04 full qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47377943355)
-passed on both platforms with APM 0.39.4 and the previous qualified pins:
+The [2026-12-04 full qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47398494301)
+passed on both platforms with APM 0.39.4 and the qualified pins:
 Superpowers 7.0.2 (15), Ponytail 5.3.3 (6), Rust Skills 1.7.0 (1),
-Matt Pocock 1.3.2 (3), and Addy Osmani 0.6.13 (2). The standalone Addy 0.6.19
-migration retains the same two skill IDs. The 27 distinct external skills
-plus 17 repo-owned skills give the expected file-discovery inventory:
+Matt Pocock 1.3.2 (3), and Addy Osmani 0.6.19 (2). The 27 distinct external
+skills plus 17 repo-owned skills give the verified file-discovery inventory:
 
 | Discovery directory | External | Repo-owned | Total |
 | --- | ---: | ---: | ---: |
@@ -102,10 +101,10 @@ These are workspace file counts, not usage telemetry or proof of native
 invocation. The four project-owned role definitions per configured target are
 separate from the skill counts. Pending maintenance remains tracked in
 [#2914](https://github.com/Rambolarsen/orkworks/issues/2914) (Claude Mem
-requalification), and [#2865](https://github.com/Rambolarsen/orkworks/issues/2865)
-(local CLI and discovery recovery; 0.35.0 was still installed on the maintainer's
-machine on 2026-12-04). Do not interpret the qualified baseline as completion
-of those migrations.
+requalification) and [#2865](https://github.com/Rambolarsen/orkworks/issues/2865)
+(native discovery in user-started harness sessions). The local developer CLI
+and its disposable-checkout installation have been qualified separately (see
+[upgrade and rollback](#development-cli-upgrade-and-rollback)).
 
 ## Product skill management
 
@@ -219,6 +218,27 @@ Retain the pre-upgrade CLI and its matching local lockfile until qualification i
 complete; if rollback is needed, restore that matching pair and regenerate
 assets with the unchanged manifest in an owned checkout. Do not use this
 procedure to update the desktop user’s APM installation automatically.
+
+On 2026-12-04 the maintainer qualified the Homebrew `apm` 0.39.4 formula
+on Apple Silicon with `python3 scripts/qualify-workspace-skills.py --apm
+/opt/homebrew/bin/apm` from a disposable checkout at `576f5863`. The isolated
+lifecycle/install/update, full 25-dependency install and APM audit (15 checks),
+17 repo-owned skills across all three directories, and prior Addy bundle
+uninstall/reinstall all passed. No third-party lifecycle scripts or binaries
+were activated. The older root-owned `/usr/local/bin/apm` (0.35.0) was retained;
+`~/.local/bin/apm` was linked to `/opt/homebrew/bin/apm`. Fresh interactive zsh
+resolved 0.39.4. Managed non-interactive shells can still order `/usr/local/bin`
+first: check `command -v apm` and `apm --version` in each actual context or
+use the qualified executable explicitly. Homebrew reported a Certifi link
+collision with pre-existing Python files; those files were not overwritten,
+and APM's linkage and full qualification passed. Do not force-link that
+unrelated formula.
+
+This does not migrate an existing shared checkout, its lockfile, or its live
+harness sessions. Use the matching old CLI/lockfile pair when rolling back;
+remove only an owned user-local selection link if it still points to the
+qualified Homebrew executable. Native skill discovery and invocation must be
+observed in user-started harness sessions; file checks alone are insufficient.
 
 ## Superpowers
 
