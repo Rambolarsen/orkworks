@@ -62,7 +62,7 @@ third-party packages. This is independent of the daily desktop install contract.
 For full dependency qualification, run the same script without
 `--lifecycle-only`, or manually dispatch APM compatibility on the candidate
 branch. It installs the pinned manifest in an isolated home with lifecycle and
-bin deployment disabled, checks the external skill paths, repairs/syncs the
+bin deployment disabled, checks the external skill paths and APM integrity audit, repairs/syncs the
 repository-owned files, and verifies that existing external skill documents are
 preserved. A failed full run remains a blocker for the manifest and for local
 CLI migration; an inert-fixture pass cannot substitute for it. Require a passing
@@ -72,12 +72,13 @@ On 2026-12-03, [full qualification with APM 0.39.4](https://github.com/Rambolars
 failed on both Linux and macOS: Superpowers 7.0.0's legacy filename-based hook
 routing would broaden execution to an unintended target, and Claude Mem 14.0.1
 was blocked by APM's critical hidden-character scan. APM rolled back installation.
-The inert lifecycle fixture passed. Resolve these independently in
-[#2866](https://github.com/Rambolarsen/orkworks/issues/2866) and
-[#2869](https://github.com/Rambolarsen/orkworks/issues/2869); do not disable
+The inert lifecycle fixture passed. The Superpowers blocker was resolved by
+[#2866](https://github.com/Rambolarsen/orkworks/issues/2866) with standalone
+skills. The rejected Claude Mem integration is deferred under
+[#2869](https://github.com/Rambolarsen/orkworks/issues/2869); its latest candidate
+also failed qualification (see [Claude Mem](#claude-mem)). Do not disable
 security checks or force installation. The full qualification remains an
-explicit manual gate while the existing pins are incompatible. No successful
-local CLI upgrade is claimed by that evidence.
+explicit manual gate. No successful local CLI upgrade is claimed by CI evidence.
 
 Both fixtures check files and OpenCode's configured search paths; neither
 launches harnesses or establishes native invocation, adherence or plugin
@@ -229,7 +230,31 @@ Ponytail also ships its own `AGENTS.md` — if cross-referenced from this repo's
 
 ## Claude Mem
 
-[thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) — persistent memory for Claude using simple YAML files.
+[thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) is a persistent
+memory integration, **deferred from the default APM workspace manifest**. APM
+0.39.4 rejected the old v14.0.1 package and independently rejected
+[v17.2.2](https://github.com/thedotmack/claude-mem/releases/tag/v17.2.2)
+at immutable commit `0f31e4d29772958e7886bfaaf5546d0f0720fa3a` on both macOS and
+Linux in [the 2026-12-04 qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47285924302).
+The guarded install reported critical hidden-character findings and committed no
+installation transaction. This is an integrity-gate result, not a determination
+that the package is malicious.
+
+The candidate also expands data handling: its [README at the pinned commit](https://github.com/thedotmack/claude-mem/blob/0f31e4d29772958e7886bfaaf5546d0f0720fa3a/README.md)
+describes default screenshot retention and optional cloud sync; the SQLite memory
+store and associated data need a separate compatibility, retention and rollback
+review before activation. No hooks, memory worker, cloud connection, screenshot
+capture, migration or live data access were exercised during qualification.
+
+The manifest removal changes future default workspace installs, not the user's
+existing memory store or separately managed installation. Do not uninstall,
+delete, migrate or alter user-owned memory data or configuration as part of this
+repository change. On an existing checkout, inspect APM-owned stale declarations
+and reconcile them only within the owned workspace. Reintroduction is tracked
+in [#2914](https://github.com/Rambolarsen/orkworks/issues/2914): require a clean
+immutable candidate, unchanged security gates, documented capture/data policy,
+explicit approval of material new capture behavior, and disposable-data upgrade
+and rollback qualification. Do not use force to override the scanner.
 
 ## rust-skills
 

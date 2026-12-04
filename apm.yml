@@ -30,7 +30,6 @@ dependencies:
     - obra/superpowers/skills/writing-skills#22f0b463e7a5e579904dd6211a520321035526f7
     - git: DietrichGebert/ponytail#24b0b98e16f5c66de296654f2cb480c22ea8debc # v4.2.0
       targets: [copilot, opencode]
-    - thedotmack/claude-mem#0f31e4d29772958e7886bfaaf5546d0f0720fa3a # v17.2.2
     - leonardomso/rust-skills#fd2a861ab0406a4ac536a55274d14ea6fd1ca9c9
     - git: mattpocock/skills#24fe0ef7737efae15c87225755e9f6f5965e4888 # v1.3.1
       skills:
