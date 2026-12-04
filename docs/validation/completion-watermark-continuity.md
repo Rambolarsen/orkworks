@@ -254,3 +254,68 @@ synthetic application-level interleaving qualification:
 
 No production behavior, authority, schema, or spec semantics changed in this
 qualification packet. Keep #2763 open.
+
+## Windows-first native file compatibility - 2026-12-04
+
+The owner approved first qualifying a single ordinary JSON owner lifetime on
+Windows x64/local NTFS in [#2763](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7404520255).
+Source pinned to `bd8044ff46f686787a59c4b33c07035a6a4de507`. No live
+workspace, production observation records, or provider access were used.
+
+### Existing native seams
+
+The crate already exposes the image storage native primitives as
+`windows_fs`. Taskmaster's
+[Windows rollup journal](https://github.com/Rambolarsen/orkworks/blob/bd8044ff46f686787a59c4b33c07035a6a4de507/crates/orkworksd/src/taskmaster/store/rollup_windows.rs)
+uses inherited-ACL child opens and handle-relative publication, including
+replace-existing mode. The ordinary observation writer still uses its
+path-based counter and segment operations; in particular the existing-file
+replacement calls the harness atomic replacement primitive (Windows
+`ReplaceFileW`). A shared native primitive is not itself a shared ownership,
+durability, or access contract.
+
+The earlier Windows baseline at `06e16f70` ran 19 successful image storage
+tests (one subprocess helper ignored) and nine workspace runtime tests,
+including directory identity and lease exclusivity. Those controls do not
+establish ordinary observation publication compatibility.
+
+### Native compatibility witness
+
+Two temporary unit tests in the existing native module used only synthetic
+temporary-directory files. They checked ordinary inherited-file creation and
+read, append with explicit successful flush, staged counter and segment
+replacement, removal, and preservation of original and staged bytes when
+replacement was refused. Both passed. A third temporary compatibility check
+compared the existing Windows replacement primitive and handle-relative
+replacement on synthetic files with a protected owner-only ACL. The existing
+primitive preserved the tested ACL; the candidate did not pass the existing
+ACL verification. This is a file-publication compatibility failure, not
+evidence of a live observation-store incident.
+
+The combined command, after adding the compatibility check, was:
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd \
+  windows_fs::observation_file_qualification:: -- --nocapture
+```
+
+Observed: 2 passed, 1 failed, 0 ignored, exit 101. The first isolated
+two-test run exited 0. Both runs used the same Windows host and temporary
+synthetic files. The temporary fixture source SHA-256 was
+`08015a45dbdf8f97e9646d4b612b5f9fc715896d755d1a7a7102a7a009de2ee6`;
+the source was restored, so the temporary failed test is not retained and
+the product build is unchanged. The successful flush and content checks are
+not a power-loss/durability guarantee.
+
+### Disposition
+
+Do not replace the ordinary observation writer's existing publication
+primitive with the candidate native rename. The current Windows candidate
+is not qualified for an observation continuity receipt; preserve existing
+storage, ACL, ownership and completion semantics. The next design must
+retain the existing replacement guarantees, provide exact physical
+ownership and compatible file effects, and pass native qualification before
+dependent integration. A separate Unix-first qualification remains an
+alternative. Neither introduces permission to activate SQL origins or
+changes the approved 128-receipt / 256-issued-slot bounds. No completion
+receipt, new projection, or feedback feature has been enabled.
