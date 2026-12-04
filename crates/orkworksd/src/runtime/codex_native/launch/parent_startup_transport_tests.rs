@@ -6,6 +6,12 @@ use std::process::{Command, Stdio};
 const PEER: &str = r#"
 import hashlib,json,sys
 mode=sys.argv[1]
+if mode=='init':
+    initialize=json.loads(sys.stdin.readline())
+    assert initialize['id']==1 and initialize['method']=='initialize'
+    assert initialize['params']['clientInfo']['name']=='codex_app_server_daemon'
+    sys.stdout.write(json.dumps({'id':1,'result':{'platformOs':'macos','platformFamily':'unix','codexHome':'/fixture/home','userAgent':'fixture/0.173.0'}})+'\n');sys.stdout.flush()
+    assert json.loads(sys.stdin.readline())=={'method':'initialized'}
 request=json.loads(sys.stdin.readline())
 assert set(request)=={'id','method','params'} and request['id']==7 and request['method']=='thread/start'
 p=request['params']
@@ -14,6 +20,7 @@ assert p['approvalPolicy']=='never' and p['sandbox']=='read-only' and p['model']
 assert hashlib.sha256(p['developerInstructions'].encode()).hexdigest()=='10e7e36996018b1e1aae8a5d1209aa8b0642f19d74e95019165c000f343cba5d'
 thread={'id':'native-thread','sessionId':'native-session','cliVersion':'0.173.0','cwd':'/fixture/main','parentThreadId':None,'forkedFromId':None,'turns':[],'preview':''}
 result={'approvalPolicy':'never','sandbox':{'type':'readOnly','networkAccess':False},'model':'fixture-model','cwd':'/fixture/main','thread':thread}
+if mode=='init': result['modelProvider']='ork610-local';thread['modelProvider']='ork610-local'
 reply={'id':7,'result':result}
 if mode=='wrong-id': reply['id']=8
 if mode=='callback': reply={'id':7,'method':'server/request','params':{}}
@@ -100,4 +107,23 @@ async fn parent_startup_owned_pipe_bounds_timeout_and_frame() {
         assert!(matches!(result, Err(error) if error == expected), "{mode}");
         owner.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn parent_startup_owned_pipe_initialization_is_fixed_and_uses_same_pipes() {
+    let mut owner = peer("init");
+    let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+    transport
+        .initialize_for_qualification("/fixture/home")
+        .await
+        .unwrap();
+    let result = transport
+        .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.classification(),
+        "unverified-parent-startup-match-only"
+    );
+    owner.shutdown().await;
 }

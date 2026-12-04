@@ -1,5 +1,5 @@
 //! Test-gated, fixed parent-startup exchange on an already-owned child pipe.
-//! Never compiled into the production runtime. The owner is a local fake peer.
+//! Never compiled into the production runtime. Native use requires the opt-in packet.
 use super::{NativeError, OwnedProcess};
 use crate::taskmaster::{CodexParentStartup, UnverifiedParentStartupObservation};
 use serde::{de::IgnoredAny, Deserialize};
@@ -16,7 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) struct OwnedParentStartupTransport<'a> {
     owner: &'a OwnedProcess,
     input: ChildStdin,
-    output: ChildStdout,
+    output: BufReader<ChildStdout>,
+    initialized: bool,
 }
 
 impl<'a> OwnedParentStartupTransport<'a> {
@@ -35,70 +36,126 @@ impl<'a> OwnedParentStartupTransport<'a> {
         Ok(Self {
             owner,
             input,
-            output,
+            output: BufReader::new(output),
+            initialized: false,
         })
     }
 
-    /// Exactly one parent-startup request on an already-initialized fixture
-    /// channel; this API cannot initialize, retry, submit a turn or answer a
-    /// callback. It retains no raw request or reply after the exchange.
-    pub(super) async fn exchange(
-        self,
-        transaction: CodexParentStartup,
-    ) -> Result<UnverifiedParentStartupObservation, NativeError> {
-        let Self {
-            owner,
-            mut input,
-            output,
-        } = self;
-        if !owner.is_alive() {
+    async fn send(&mut self, value: Value) -> Result<(), NativeError> {
+        if !self.owner.is_alive() {
             return Err(NativeError::Unavailable);
         }
-        let mut request = serde_json::to_vec(&json!({
-            "id": transaction.request_id(),
-            "method": "thread/start",
-            "params": transaction.request_params(),
-        }))
-        .map_err(|_| NativeError::Shape)?;
+        let mut request = serde_json::to_vec(&value).map_err(|_| NativeError::Shape)?;
         if request.len() >= LIMIT {
             return Err(NativeError::Limit);
         }
         request.push(b'\n');
+        self.input
+            .write_all(&request)
+            .await
+            .map_err(|_| NativeError::Disconnected)?;
+        self.input
+            .flush()
+            .await
+            .map_err(|_| NativeError::Disconnected)
+    }
+
+    async fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, NativeError> {
+        let mut bytes = Vec::new();
+        let mut bounded = (&mut self.output).take((LIMIT + 1) as u64);
+        let size = bounded
+            .read_until(b'\n', &mut bytes)
+            .await
+            .map_err(|_| NativeError::Disconnected)?;
+        if size > LIMIT {
+            return Err(NativeError::Limit);
+        }
+        if size == 0 {
+            return Err(NativeError::Disconnected);
+        }
+        if bytes.last() != Some(&b'\n') {
+            return Err(NativeError::Shape);
+        }
+        let reply = serde_json::from_slice(&bytes).map_err(|_| NativeError::Shape)?;
+        if !self.owner.is_alive() {
+            return Err(NativeError::Unavailable);
+        }
+        Ok(reply)
+    }
+
+    /// Fixed non-originating initialization for the qualification fixture.
+    /// No generic method selection, callbacks or implicit login request.
+    pub(super) async fn initialize_for_qualification(
+        &mut self,
+        codex_home: &str,
+    ) -> Result<(), NativeError> {
+        if self.initialized {
+            return Err(NativeError::Shape);
+        }
         tokio::time::timeout(TIMEOUT, async {
-            input
-                .write_all(&request)
-                .await
-                .map_err(|_| NativeError::Disconnected)?;
-            input.flush().await.map_err(|_| NativeError::Disconnected)?;
-            drop(request);
-            let mut bytes = Vec::new();
-            let mut bounded = BufReader::new(output).take((LIMIT + 1) as u64);
-            let size = bounded
-                .read_until(b'\n', &mut bytes)
-                .await
-                .map_err(|_| NativeError::Disconnected)?;
-            if size > LIMIT {
-                return Err(NativeError::Limit);
-            }
-            if size == 0 {
-                return Err(NativeError::Disconnected);
-            }
-            if bytes.last() != Some(&b'\n') {
+            self.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex_app_server_daemon","version":"0.0.1"},"capabilities":{"experimentalApi":false}}})).await?;
+            let reply: InitReply = self.receive().await?;
+            let r = reply.result;
+            if reply.id != 1 || r.codex_home != codex_home || r.platform_os != "macos" || r.platform_family != "unix"
+                || r.user_agent.len() > 512 || !r.user_agent.contains("0.173.0") {
                 return Err(NativeError::Shape);
             }
-            let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| NativeError::Shape)?;
-            drop(bytes);
-            if !owner.is_alive() {
-                return Err(NativeError::Unavailable);
+            self.send(json!({"method":"initialized"})).await?;
+            self.initialized = true;
+            Ok(())
+        }).await.map_err(|_| NativeError::Timeout)?
+    }
+
+    /// Pre-initialized model-free peer path retained for the existing tests.
+    pub(super) async fn exchange(
+        self,
+        transaction: CodexParentStartup,
+    ) -> Result<UnverifiedParentStartupObservation, NativeError> {
+        self.exchange_checked(transaction, false).await
+    }
+
+    /// The qualification path additionally requires the fixed local provider
+    /// on the returned startup and thread metadata. It still proves no origin.
+    pub(super) async fn exchange_for_qualification(
+        self,
+        transaction: CodexParentStartup,
+    ) -> Result<UnverifiedParentStartupObservation, NativeError> {
+        if !self.initialized || transaction.request_id() == 1 {
+            return Err(NativeError::Shape);
+        }
+        self.exchange_checked(transaction, true).await
+    }
+
+    async fn exchange_checked(
+        mut self,
+        transaction: CodexParentStartup,
+        require_provider: bool,
+    ) -> Result<UnverifiedParentStartupObservation, NativeError> {
+        tokio::time::timeout(TIMEOUT, async {
+            self.send(json!({"id": transaction.request_id(), "method":"thread/start", "params":transaction.request_params()})).await?;
+            let reply: Reply = self.receive().await?;
+            if require_provider && (reply.result.model_provider.as_deref() != Some("ork610-local") || reply.result.thread.model_provider.as_deref() != Some("ork610-local")) {
+                return Err(NativeError::Shape);
             }
             let projected = reply.project(transaction.source_binding())?;
-            transaction
-                .finish(&projected)
-                .map_err(|_| NativeError::Shape)
-        })
-        .await
-        .map_err(|_| NativeError::Timeout)?
+            transaction.finish(&projected).map_err(|_| NativeError::Shape)
+        }).await.map_err(|_| NativeError::Timeout)?
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitReply {
+    id: u64,
+    result: InitResult,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InitResult {
+    codex_home: String,
+    platform_os: String,
+    platform_family: String,
+    user_agent: String,
 }
 
 // Closed outer envelope rejects callbacks, RPC errors and duplicate IDs.
@@ -117,6 +174,7 @@ struct StartupSubset {
     approval_policy: String,
     sandbox: SandboxSubset,
     model: String,
+    model_provider: Option<String>,
     cwd: String,
     thread: ThreadSubset,
 }
@@ -135,6 +193,7 @@ struct ThreadSubset {
     id: String,
     session_id: String,
     cli_version: String,
+    model_provider: Option<String>,
     cwd: String,
     parent_thread_id: Value,
     forked_from_id: Value,
