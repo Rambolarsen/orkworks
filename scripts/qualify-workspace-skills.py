@@ -142,6 +142,30 @@ def qualify_superpowers(base, apm):
     print("Superpowers: 15 skill-only dependencies, deployed references, no hook/plugin output, audit and repo sync passed.")
 
 
+def assert_exact_external_inventory(stage):
+    expected = {".agents/skills": set(SHARED_EXTERNAL + PONYTAIL),
+                ".claude/skills": set(SHARED_EXTERNAL), ".github/skills": set()}
+    for target, names in expected.items():
+        actual = {path.parent.name for path in (stage / target).glob("*/SKILL.md") if path.is_file()}
+        assert actual == names, (target, "missing", sorted(names - actual), "unexpected", sorted(actual - names))
+
+
+def assert_selected_skill_support(stage):
+    for target in (".agents/skills", ".claude/skills"):
+        root = stage / target
+        rust = root / "rust-skills"
+        index = (rust / "SKILL.md").read_text()
+        declared = re.search(r"(\d+) rules across \d+ categories", index)
+        linked = set(re.findall(r"\]\(rules/([^\s)]+\.md)\)", index))
+        installed = {path.name for path in (rust / "rules").glob("*.md") if path.is_file()}
+        assert declared and len(linked) == int(declared[1]) and linked == installed, (target, "Rust rule coverage", len(linked), len(installed))
+        for path in ("codebase-design/DEEPENING.md", "codebase-design/DESIGN-IT-TWICE.md",
+                     "improve-codebase-architecture/HTML-REPORT.md",
+                     "context-engineering/references/shared/agent-first-clis.md",
+                     "doubt-driven-development/references/shared/orchestration-patterns.md"):
+            assert (root / path).is_file(), (target, path)
+
+
 def qualify_pinned_install(base, apm):
     stage, env = stage_fixture(base)
     manifest = (stage / "apm.yml").read_bytes()
@@ -151,6 +175,8 @@ def qualify_pinned_install(base, apm):
     assert (stage / "apm.lock.yaml").is_file(), "missing resolved lockfile"
     assert_discovery(stage, {".agents/skills": SHARED_EXTERNAL + PONYTAIL,
                              ".claude/skills": SHARED_EXTERNAL})
+    assert_exact_external_inventory(stage)
+    assert_selected_skill_support(stage)
     run([apm, "audit", "--ci"], stage, env)
     before = external_snapshot(stage)
     assert before, "no external skill files"

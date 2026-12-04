@@ -30,13 +30,13 @@ dependencies:
     - obra/superpowers/skills/writing-skills#22f0b463e7a5e579904dd6211a520321035526f7
     - git: DietrichGebert/ponytail#24b0b98e16f5c66de296654f2cb480c22ea8debc # v4.2.0
       targets: [copilot, opencode]
-    - leonardomso/rust-skills#fd2a861ab0406a4ac536a55274d14ea6fd1ca9c9
-    - git: mattpocock/skills#24fe0ef7737efae15c87225755e9f6f5965e4888 # v1.3.1
+    - leonardomso/rust-skills#0e94a9e517cb2539bfd30694f5d785f610c27374 # v1.7.0
+    - git: mattpocock/skills#d1478fcb140db0b93c0c8df17bcfd311844749d0 # v1.3.2
       skills:
         - codebase-design
         - grilling
         - improve-codebase-architecture
-    - git: addyosmani/agent-skills#aeac41d4d005999432bb7312f7ff06383a91d59d # 0.6.13
+    - git: addyosmani/agent-skills#57d90c8b288b6d87787e6451f24af6e095ef4488 # 0.6.19
       skills:
         - context-engineering
         - doubt-driven-development

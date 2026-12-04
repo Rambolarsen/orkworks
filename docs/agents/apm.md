@@ -258,11 +258,23 @@ and rollback qualification. Do not use force to override the scanner.
 
 ## rust-skills
 
-[leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) — 265 Rust coding rules across 26 categories (ownership, error handling, async/tokio, unsafe, API design, memory, concurrency, serde, observability, performance, anti-patterns, and more). Current for Rust 1.96 / 2024 edition. Invoke with `/rust-skills` when writing, reviewing, or refactoring any code under `crates/`.
+[leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) is pinned at
+[1.7.0](https://github.com/leonardomso/rust-skills/commit/0e94a9e517cb2539bfd30694f5d785f610c27374):
+268 rules across 26 categories, with merged duplicate rules, a task-to-category
+index and support for Rust 1.100 / edition 2024. Invoke `/rust-skills` for Rust
+work under `crates/`. Check the installed `rustc --version` and the affected
+crate's edition before applying examples: the observed local toolchain on
+2026-12-04 was Rust 1.96.0 and `orkworksd` uses edition 2021. The repository
+tracks stable Rust; this skill update does not change the toolchain or edition.
+Do not assume APIs or lint advice for newer compilers/editions are available.
+Use the installed, pinned `rules/` files rather than falling back to a mutable
+upstream branch if a reference is missing.
 
 ## mattpocock/skills (pinned subset)
 
-[mattpocock/skills](https://github.com/mattpocock/skills) — a multi-skill bundle repo; only three skills are pinned via `apm.yml`'s `skills:` list rather than the whole ~17-skill bundle:
+[mattpocock/skills](https://github.com/mattpocock/skills) at
+[v1.3.2](https://github.com/mattpocock/skills/releases/tag/v1.3.2) retains exactly
+three selected skills in `apm.yml` rather than the entire bundle:
 
 - `improve-codebase-architecture` — scans for deepening opportunities, presents them as a visual HTML report, then hands off to `grilling` for the one picked
 - `codebase-design` — shared deep-module vocabulary (module, interface, seam, adapter, leverage, locality) the above skill designs against
@@ -270,10 +282,23 @@ and rollback qualification. Do not use force to override the scanner.
 
 ## addyosmani/agent-skills (pinned subset)
 
-[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) — a multi-skill bundle repo; only two skills are pinned via `apm.yml`'s `skills:` list rather than the whole bundle:
+[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) at
+[0.6.19](https://github.com/addyosmani/agent-skills/releases/tag/0.6.19) retains
+exactly two selected skills in `apm.yml` rather than the entire bundle:
 
 - `context-engineering` — optimizes agent context setup: rules files, project context, and session/task-switch hygiene
 - `doubt-driven-development` — subjects non-trivial decisions to a fresh-context adversarial review before they stand
+
+Both selected skills now have shipped shared references. The package also
+contains agent-role definitions (including the release's accessibility-auditor
+addition); `skills:` selects skills, not every other package primitive. The
+root repository rules govern agent dispatch and prohibit launching another coding
+harness, even when an upstream skill shows such commands.
+
+The manual full-manifest qualification verifies the exact expected external
+skill names before repository-owned sync, the complete linked Rust rule index,
+and support files for the selected architecture/context skills. The APM audit
+checks the immutable resolved dependencies and managed files.
 
 ## MCP servers
 
