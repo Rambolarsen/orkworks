@@ -647,7 +647,7 @@ export default function NewSessionDialog({
                           aria-label="Base branch"
                           title={baseBranch ? branchLabel(baseBranch) : undefined}
                           value={baseRef}
-                          disabled={confirmBusy || branchCatalog.refs.length === 0}
+                          disabled={confirmBusy || branchCatalog.refs.length < 2}
                           onChange={(event) => setBaseRef(event.target.value)}
                         >
                           {branchCatalog.refs.map((branch: WorkspaceGitBranchOption) => (
@@ -656,7 +656,7 @@ export default function NewSessionDialog({
                             </option>
                           ))}
                         </select>
-                        <ChevronDown size={16} aria-hidden="true" />
+                        {branchCatalog.refs.length > 1 && <ChevronDown size={16} aria-hidden="true" />}
                       </span>.
                     </span>
                   </>
