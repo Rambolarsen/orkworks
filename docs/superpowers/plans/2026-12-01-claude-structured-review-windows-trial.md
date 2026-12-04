@@ -340,9 +340,16 @@ firmware, configuration or run-budget change requires renewed review.
 Capacity and KVM accessibility must be rechecked for the selected job. No
 paused diagnostic, VM, guest boot, provisioning, native Claude invocation
 or model-provider request was performed in this host assessment. Separate
-owner adoption of the candidate and authorization of the precise diagnostic
-packet remain required; actual provisioning, guest qualification boot and
-native Claude execution remain separately gated.
+owner authorization of the precise diagnostic packet remains required; actual
+provisioning, guest qualification boot and native Claude execution remain
+separately gated.
+
+**Owner decision — refreshed toolchain adopted for offline preparation.**
+The owner replied “keep going” to the recommendation following #2961 to
+adopt the refreshed baseline and prepare a bounded packet. The
+[three-profile paused diagnostic](2026-12-04-claude-three-profile-paused-inventory.md)
+proposes exact pins, source delta and evidence requirements for the new
+binary. No paused launch or guest profile adoption has been authorized.
 
 #### Proposed machine and firmware profile
 
