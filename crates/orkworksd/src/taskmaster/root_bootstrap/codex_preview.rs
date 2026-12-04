@@ -82,6 +82,44 @@ impl CodexRolePreview {
         wire::ensure(observed == &self.expected, "codex preview projection drift")
     }
 
+    /// Compare only a caller-projected subset of the pinned native startup
+    /// response, exact supplied instruction bytes and logical catalog. No raw
+    /// response parsing, native-origin proof, collection or eligibility update.
+    pub(in crate::taskmaster) fn check_supplied_observation(
+        &self,
+        source_binding: &Value,
+        startup: &Value,
+        instructions: &str,
+        catalog: &Value,
+    ) -> Result<()> {
+        wire::ensure(
+            source_binding == &self.expected["sourceBinding"],
+            "codex preview source drift",
+        )?;
+        wire::exact(startup, "approvalPolicy sandbox model")?;
+        wire::exact(&startup["sandbox"], "type networkAccess")?;
+        let settings = &self.expected["nativeSettings"];
+        // ThreadStartResponse returns a legacy policy object, not the request
+        // string. Do not infer the default network flag or profile enforcement.
+        wire::ensure(
+            startup["approvalPolicy"] == settings["approvalPolicy"]
+                && startup["model"] == settings["model"]
+                && startup["sandbox"]["type"] == "readOnly"
+                && startup["sandbox"]["networkAccess"] == false,
+            "codex preview startup drift",
+        )?;
+        wire::ensure(
+            instructions == self.instructions,
+            "codex preview instruction drift",
+        )?;
+        wire::exact(catalog, "coordinationActionIds additionalNativeTools")?;
+        wire::ensure(
+            catalog["coordinationActionIds"] == self.expected["coordinationActionIds"]
+                && catalog["additionalNativeTools"] == self.expected["additionalNativeTools"],
+            "codex preview catalog drift",
+        )
+    }
+
     pub(in crate::taskmaster) fn classification(&self) -> &'static str {
         "unverified-configuration-preview-only"
     }
