@@ -104,6 +104,43 @@ Record an errored or partial search as unresolved, not as absence of evidence.
 For a broader search, remove the glob filter and keep the validated directory
 argument.
 
+## Interpreting compound command failures
+
+A nonzero exit status identifies an unsuccessful command, not its cause. For
+an investigation probe, keep the exact failing stage, command, actual working
+directory, exit status and sanitized error together. Separate dependent
+commands rather than attributing the final status of a compound command to
+an earlier search, request or test. Even with `pipefail`, a producer and a
+consumer can both fail, and the pipeline returns the rightmost nonzero status.
+For example, a rejected HTTP request can leave an empty response that also
+causes a JSON-decoding error. The parser error is not the request's root cause.
+
+Prefer separate tool calls with the verified working directory. If a staged
+shell read is appropriate, validate the producer's exit before decoding its
+output (substitute the concrete commands and apply the required runtime wrapper):
+
+```bash
+(
+  payload=$(mktemp) || exit 1
+  trap 'rm -f "$payload"' EXIT
+  if producer > "$payload"; then
+    consumer < "$payload"
+  else
+    rc=$?
+    printf 'Producer failed (exit %s)\n' "$rc" >&2
+    exit "$rc"
+  fi
+)
+```
+
+Do not retain credentials or raw private payloads in logs or durable artifacts.
+A filesystem `EPERM` during a tool's temporary-file creation is evidence of
+that failed write, not proof of an application behavior bug. Check the exact
+operation and authorized execution context; distinguish sandbox/permission
+errors, transport failures, parse failures and documented nonzero outcomes
+(such as no search matches or pending checks). Do not rerun denied operations
+blindly, switch identities, or weaken restrictions to make a probe pass.
+
 ## Branch and PR workflow
 
 `main` is the trunk, not the workspace. All changes — code and docs alike — land through branches and PRs.
