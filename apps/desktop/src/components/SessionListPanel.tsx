@@ -167,7 +167,7 @@ const SessionListRow = memo(function SessionListRow({
             label={attentionAccessibleLabel(attn, waitReason)}
             variant={unread ? "unread" : "status"}
           />
-          <span className="session-row-label">{s.label}</span>
+          <span className="session-row-label" title={s.label}>{s.label}</span>
           {s.favorited === true && (
             <Star size={12} className="session-row-favorite" aria-label="Favorited" />
           )}
