@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt; adoption pending for #2570.
+
 - [Paused disk-first provisioning restart inventory](2026-12-04-claude-disk-first-paused-inventory.md) — Exact one-shot diagnostic delta and host-pin refusal evidence for #2570.
 
 - [Desktop-only provider authority management](2026-12-04-privacy-authority-management.md) — Bounded #2174 inspection, revocation and recovery; no dispatch activation.
