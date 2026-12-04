@@ -221,7 +221,16 @@ Electron-only authority and strict revision-bound requests. Electron's
 `inferenceTrust.ts` re-inspects before native confirmation; its narrow preload
 methods expose inspect, approve, and revoke without exposing credentials or
 arbitrary URLs. Recommendations settings lists these capabilities independently
-of Peon. `providers/custom_inference.rs` implements the isolated command transport:
+of Peon.
+
+The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
+adds the source-only `privacy_authority` store. It binds explicit purpose,
+workspace identity and effective route, with bounded durable publication,
+revision-checked revocation and fail-closed recovery. It is not connected to
+any desktop API or inference admission yet and does not replace custom adapter
+trust; native platform qualification is still required before activation.
+
+`providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
 CLI login configuration with OrkWorks capabilities stripped, and strict bounded
 UTF-8/JSON response validation. It reuses the existing process runner with opt-in
