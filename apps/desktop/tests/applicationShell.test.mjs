@@ -4410,6 +4410,12 @@ if (process.versions.electron) {
           assert.deepEqual(await evaluate('fixture.errors'),[]);
         } else if (scenario === 'actions') {
           await waitFor('document.querySelector("[data-shell-command=actions]")?.getAttribute("aria-description").includes("Session attention: 1")');
+          const longTitle = await evaluate(`(()=>{
+            const label=document.querySelector('[data-session-id=other] .session-row-label');
+            return {truncated:label.clientWidth>0&&label.scrollWidth>label.clientWidth,text:label.textContent,tooltip:label.getAttribute('title')};
+          })()`);
+          assert.equal(longTitle.truncated,true,'the long session title is visibly truncated');
+          assert.equal(longTitle.tooltip,longTitle.text,'the native tooltip exposes the full untruncated title');
           await evaluate('fixture.setSessionState({detectedQuestion:["First?","","Second?"].join(String.fromCharCode(10))})');
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
           const attentionBefore = await evaluate('document.querySelectorAll(".session-row--unread.session-row--loud").length');
