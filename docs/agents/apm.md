@@ -282,23 +282,33 @@ three selected skills in `apm.yml` rather than the entire bundle:
 
 ## addyosmani/agent-skills (pinned subset)
 
-[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) at
-[0.6.19](https://github.com/addyosmani/agent-skills/releases/tag/0.6.19) retains
-exactly two selected skills in `apm.yml` rather than the entire bundle:
+[addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) remains at
+0.6.13 for now, with exactly two selected skills in `apm.yml` rather than the
+entire bundle:
 
 - `context-engineering` — optimizes agent context setup: rules files, project context, and session/task-switch hygiene
 - `doubt-driven-development` — subjects non-trivial decisions to a fresh-context adversarial review before they stand
 
-Both selected skills now have shipped shared references. The package also
-contains agent-role definitions (including the release's accessibility-auditor
-addition); `skills:` selects skills, not every other package primitive. The
-root repository rules govern agent dispatch and prohibit launching another coding
-harness, even when an upstream skill shows such commands.
+The current package also delivers four agent-role definitions across configured
+targets; `skills:` is not a filter on every other primitive. The 0.6.19
+candidate adds an Agent Plugins v1 schema to its root `plugin.json`. In the
+[2026-12-04 candidate qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47372206724),
+APM 0.39.4 registered that root as a native plugin for Copilot and did not
+materialize the two selected loose skills. Native plugins also have upstream
+reported worktree/loading limitations. Preserve the known 0.6.13 delivery until
+[#2867](https://github.com/Rambolarsen/orkworks/issues/2867) resolves a scoped
+replacement that preserves the intended roles and skills without broadening
+hook or plugin execution. A newer pin alone is not sufficient. The older
+`doubt-driven-development` references to a package-root shared document are not
+established as usable in every deployed layout; the newer package's shipped
+skill-local references remain unqualified until this migration is resolved.
+The root repository rules govern agent dispatch and prohibit launching another
+coding harness, even when an upstream skill shows such commands.
 
 The manual full-manifest qualification verifies the exact expected external
 skill names before repository-owned sync, the complete linked Rust rule index,
-and support files for the selected architecture/context skills. The APM audit
-checks the immutable resolved dependencies and managed files.
+and support files for the selected Matt Pocock architecture skills. The APM
+audit checks the immutable resolved dependencies and managed files.
 
 ## MCP servers
 

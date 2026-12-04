@@ -160,9 +160,7 @@ def assert_selected_skill_support(stage):
         installed = {path.name for path in (rust / "rules").glob("*.md") if path.is_file()}
         assert declared and len(linked) == int(declared[1]) and linked == installed, (target, "Rust rule coverage", len(linked), len(installed))
         for path in ("codebase-design/DEEPENING.md", "codebase-design/DESIGN-IT-TWICE.md",
-                     "improve-codebase-architecture/HTML-REPORT.md",
-                     "context-engineering/references/shared/agent-first-clis.md",
-                     "doubt-driven-development/references/shared/orchestration-patterns.md"):
+                     "improve-codebase-architecture/HTML-REPORT.md"):
             assert (root / path).is_file(), (target, path)
 
 
