@@ -4881,6 +4881,24 @@ if (process.versions.electron) {
           assert.deepEqual(await evaluate('fixture.errors'),[]);
         } else if (scenario === 'sidebar-controls') {
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions] [data-shell-command=recommendations]")'),true,'workspace navigation belongs to the sidebar');
+          const scrollbar = await evaluate(`(()=>{
+            const list=document.getElementById('sessions-list').parentElement;
+            list.scrollTop=0;
+            const r=list.getBoundingClientRect();
+            return {color:getComputedStyle(list).scrollbarColor,width:list.offsetWidth-list.clientWidth,x:Math.floor(r.right-4),y:Math.ceil(r.top+8)};
+          })()`);
+          if (process.env.ORKWORKS_CAPTURE_SIDEBAR) {
+            await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+            const {writeFileSync}=await import('node:fs');
+            writeFileSync(process.env.ORKWORKS_CAPTURE_SIDEBAR,(await win.webContents.capturePage()).toPNG());
+          }
+          assert.equal(scrollbar.color,'auto','Sessions uses the existing themed scrollbar rather than the inherited native color');
+          assert.equal(scrollbar.width,8,'the scrollbar keeps its eight-pixel hit area');
+          const {x,y}=scrollbar;
+          win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x,y});
+          win.webContents.sendInputEvent({type:'mouseMove',x,y:y+30,modifiers:['leftbuttondown']});
+          win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x,y:y+30});
+          await waitFor('document.getElementById("sessions-list").parentElement.scrollTop>0');
           const anchors = await evaluate(`(()=>{
             const sidebar=document.querySelector('[data-shell-region=sessions]');
             const list=document.getElementById('sessions-list').parentElement;
