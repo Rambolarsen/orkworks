@@ -114,3 +114,43 @@ fn physical_binding_rejects_reopened_metadata_root() {
         b"1"
     );
 }
+
+#[test]
+fn ordinary_replacement_preserves_existing_posix_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, _lease, io) = fixture();
+    let entry = Entry::Segment("metadata-mode");
+    io.replace(entry, b"initial").unwrap();
+    let path = root
+        .path()
+        .join("workflow-observations/metadata-mode.ndjson");
+    let initial = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let restricted = if initial == 0o600 { 0o400 } else { 0o600 };
+    fs::set_permissions(&path, fs::Permissions::from_mode(restricted)).unwrap();
+
+    io.replace(entry, b"updated").unwrap();
+    assert_eq!(io.read(entry, 16).unwrap(), b"updated");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        restricted
+    );
+}
+
+#[test]
+fn ordinary_filename_limit_includes_segment_suffix() {
+    let (root, _lease, io) = fixture();
+    let dir = root.path().join("workflow-observations");
+    use std::os::fd::AsRawFd;
+    let parent = fs::File::open(&dir).unwrap();
+    // SAFETY: live directory descriptor and fixed component-limit selector.
+    let limit = usize::try_from(unsafe { libc::fpathconf(parent.as_raw_fd(), libc::_PC_NAME_MAX) })
+        .unwrap();
+    let max_id = limit.checked_sub(".ndjson".len()).unwrap().min(256);
+    let boundary = "a".repeat(max_id);
+    io.replace(Entry::Segment(&boundary), b"valid").unwrap();
+    io.remove(Entry::Segment(&boundary)).unwrap();
+    let id = "a".repeat(max_id + 1);
+    let error = io.replace(Entry::Segment(&id), b"invalid").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}

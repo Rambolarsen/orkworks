@@ -1,6 +1,8 @@
 //! Source-only ordinary JSON file effects for ADR 0130. This is not an
 //! admission grant: callers must hold the original domain and inner
 //! synchronization across each operation, then invalidate on uncertain I/O.
+//! Replacement preserves basic POSIX mode and owner/group, not a certificate
+//! of extended ACLs or other metadata; admission must qualify the profile.
 use super::deletion::Anchor;
 use crate::workspace_runtime::WorkspaceLease;
 use std::{
@@ -9,7 +11,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::fs::MetadataExt,
+        unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     sync::Arc,
@@ -156,9 +158,8 @@ impl OrdinaryIo {
         let name = entry.name()?;
         let dir = self.directory()?;
         let previous = inspect(&dir, &name)?;
-        let mut scratch = Scratch::create(&dir)?;
+        let mut scratch = Scratch::create(&dir, previous)?;
         scratch.file.write_all(bytes)?;
-        scratch.file.sync_all()?;
         scratch.publish(&name, previous)?;
         self.validate()
     }
@@ -207,6 +208,9 @@ fn invalid(message: &'static str) -> io::Error {
 struct Stamp {
     identity: (u64, u64),
     len: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
     modified: (i64, i64),
     changed: (i64, i64),
 }
@@ -220,6 +224,9 @@ fn stamp(file: &File) -> io::Result<Stamp> {
     Ok(Stamp {
         identity: (m.dev(), m.ino()),
         len: m.len(),
+        mode: m.mode() & 0o7777,
+        uid: m.uid(),
+        gid: m.gid(),
         modified: (m.mtime(), m.mtime_nsec()),
         changed: (m.ctime(), m.ctime_nsec()),
     })
@@ -248,7 +255,33 @@ fn classify_existing(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
     }
     Ok((metadata.st_dev as u64, metadata.st_ino as u64))
 }
+fn validate_component_length(dir: &File, name: &CStr) -> io::Result<()> {
+    // SAFETY: retained directory descriptor and fixed component-limit selector.
+    let limit = unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_NAME_MAX) };
+    let limit = usize::try_from(limit)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "observation filename limit unavailable",
+            )
+        })?;
+    if name.to_bytes().len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "observation filename exceeds directory limit",
+        ));
+    }
+    Ok(())
+}
+
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    open_at_mode(dir, name, flags, 0o666)
+}
+
+fn open_at_mode(dir: &File, name: &CStr, flags: libc::c_int, mode: u32) -> io::Result<File> {
+    validate_component_length(dir, name)?;
     // Reject unsupported existing entries before opening them. Exclusive
     // creation cannot open an existing operand; still check its new handle.
     let expected = if flags & libc::O_CREAT == 0 {
@@ -266,7 +299,7 @@ fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
             dir.as_raw_fd(),
             name.as_ptr(),
             flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o666,
+            mode,
         )
     };
     if fd < 0 {
@@ -324,24 +357,49 @@ struct Scratch<'a> {
     live: bool,
 }
 impl<'a> Scratch<'a> {
-    fn create(dir: &'a File) -> io::Result<Self> {
+    fn create(dir: &'a File, previous: Option<Stamp>) -> io::Result<Self> {
+        if previous.is_some_and(|old| old.mode & 0o7000 != 0) {
+            return Err(invalid("unsupported special observation permission bits"));
+        }
+        // A replacement is never initially staged with broader POSIX mode
+        // bits than its target. New entries retain ordinary creation mode.
+        let mode = previous.map_or(0o666, |old| old.mode);
         let name = CString::new(format!(
             ".ordinary-observation-{}.tmp",
             uuid::Uuid::new_v4()
         ))
         .map_err(io::Error::other)?;
-        let file = open_at(dir, &name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)?;
+        let file = open_at_mode(
+            dir,
+            &name,
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+            mode,
+        )?;
         let scratch = Self {
             dir,
             name,
             file,
             live: true,
         };
-        stamp(&scratch.file)?;
+        let created = stamp(&scratch.file)?;
+        if previous.is_some_and(|old| (old.uid, old.gid) != (created.uid, created.gid)) {
+            return Err(invalid("observation replacement ownership differs"));
+        }
         Ok(scratch)
     }
 
     fn publish(mut self, name: &CStr, previous: Option<Stamp>) -> io::Result<()> {
+        if let Some(old) = previous {
+            self.file
+                .set_permissions(fs::Permissions::from_mode(old.mode))?;
+            let staged = stamp(&self.file)?;
+            if (staged.mode, staged.uid, staged.gid) != (old.mode, old.uid, old.gid) {
+                return Err(invalid(
+                    "observation replacement permission or ownership differs",
+                ));
+            }
+        }
+        self.file.sync_all()?;
         verify(self.dir, &self.name, Some(stamp(&self.file)?))?;
         verify(self.dir, name, previous)?;
         // SAFETY: both names are validated components relative to the same
@@ -392,7 +450,7 @@ mod tests {
         let (root, io) = fixture();
         let dir = io.directory().unwrap();
         let previous = inspect(&dir, c"sequence").unwrap();
-        let mut scratch = Scratch::create(&dir).unwrap();
+        let mut scratch = Scratch::create(&dir, previous).unwrap();
         scratch.file.write_all(b"2").unwrap();
         scratch.file.sync_all().unwrap();
 
@@ -471,7 +529,7 @@ mod tests {
         let (root, io) = fixture();
         let dir = io.directory().unwrap();
         let previous = inspect(&dir, c"sequence").unwrap();
-        let mut scratch = Scratch::create(&dir).unwrap();
+        let mut scratch = Scratch::create(&dir, previous).unwrap();
         scratch.file.write_all(b"2").unwrap();
         scratch.file.sync_all().unwrap();
 
