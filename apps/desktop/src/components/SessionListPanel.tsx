@@ -428,7 +428,7 @@ function SessionListPanel({
       {error && <p role="alert" className="session-action-error">{error}</p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
-        <EmptyState message={sessions.length ? "No sessions in this state." : "No sessions yet. Press ⌘N to start one."} />
+        <EmptyState message={sessions.length ? "No sessions in this state." : "No sessions yet. Select New session to get started."} />
       ) : (
         <ul
           id="sessions-list"
