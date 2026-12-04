@@ -1,0 +1,125 @@
+---
+type: Implementation Plan
+title: Deliver one-shot Peon evaluation capture
+description: Proposed delivery gates for ephemeral selected-session capture, desktop consent/export, and privacy qualification.
+tags: [peon, evaluation, privacy, implementation]
+status: draft
+workflow_status: proposed
+---
+
+# One-shot Peon evaluation capture implementation plan
+
+**Goal:** allow the owner to deliberately capture one existing Peon output
+inference for local review without extending normal retention or dispatch.
+
+**Design:** [proposed capture contract](../specs/2026-12-04-peon-one-shot-evaluation-capture-design.md),
+[#1077](https://github.com/Rambolarsen/orkworks/issues/1077). No implementation
+until owner approves that concrete privacy/security design. Record its
+accepted ADR and authoritative MVP linkage before dependent code. Current
+provider-control integration [#2174](https://github.com/Rambolarsen/orkworks/issues/2174)
+must be checked rather than assumed; activation requires its dispatch gates.
+
+## Deliverables
+
+### 1. Transient capture owner and exact-attempt join
+
+- [ ] Implement one in-memory, expiry-aware slot in the sidecar with narrow
+  claim, complete, revoke, preview and consume operations. Reuse the existing
+  workspace/session creation and output-attempt identity fences; enforce
+  the five-/ten-minute deadlines, no queue, and content-free states. No
+  schema/store mutation. Connect lifecycle cancellation at the actual owners.
+- [ ] In `runtime/peon_runtime.rs` claim only a newly prepared matching
+  normal output attempt; feed optional capture identity/digest through the
+  actual `providers.rs` builder and successful parsed result, preserving
+  ordinary recording and dispatch authority. Retain exact rows and parsed
+  candidates, not raw stdout. Fail closed on size, sensitive strings,
+  missing identity, blocked dispatch and stale completion.
+- [ ] Focused Rust TDD: fake provider proves one matching real prompt hash
+  and candidate array, empty success vs unavailable, off/no-copy/no-extra-call,
+  wrong/session/title/final/prior attempts, all revocation/schema/64 KiB/
+  sensitive-data races. Assert no durable observation or metadata alteration
+  from capture itself; synthetic marker absent from diagnostics and files.
+
+### 2. Trusted selected-session desktop control and local export
+
+- [ ] Narrow sidecar desktop-token checked handlers and Electron main
+  IPC; no direct renderer/session-token capture authority. Debug inspector
+  arm action only for selected live session. Native confirmation, selected
+  identity recheck, status/expiry/cancel, plain exact preview, explicit
+  second export action. Main owns path selection and revocation on
+  selection/window invalidation.
+- [ ] Use qualified private atomic no-clobber export. After the native
+  dialog, main rechecks selection; sidecar atomically rechecks and consumes
+  the packet as the export linearization point. Revocation-before-consume
+  returns no bytes; revocation-after-consume cannot retract the deliberate
+  owner copy. Main aborts if locally invalidated before publication. Cancelled
+  dialog retains an unexpired preview; a failed post-consume save publishes
+  nothing and never restores it. Clear preview on discard/expiry; no auto-copy,
+  retry or hidden capture. If private ACL/atomic behavior is unqualified on a
+  platform, disable export there rather than weaken it.
+- [ ] Auth/IPC tests deny reporter/renderer-direct/wrong-frame/origin and
+  cross-session requests; Electron tests exercise selection, confirm/decline,
+  preview escaping, timer/discard, race with lifecycle, save cancel/collision/
+  permissions/atomic failure and explicit export. Prove no content in logs,
+  regular stores or automatic support bundles.
+
+### 3. Privacy and platform qualification, then independent evidence
+
+- [ ] Update the accepted processing inventory and user/debug documentation:
+  capture purpose, one-shot default, sensitive-data limitations, volatile
+  expiry, output scope, user-selected private file, external copy/deletion
+  responsibility. No promise of memory secure erase or historical recovery.
+- [ ] Verify the current GDPR dispatch-control integration and normal provider
+  paths with synthetic markers. Qualify macOS and Windows private save/revoke/
+  deletion behavior and check packaged build identity before claiming
+  activation. Run focused tests, `bash scripts/verify-repo.sh`, docs and
+  worktree checks, current-diff repository code review, required CI.
+- [ ] Only after qualification, owner can explicitly select individual fresh
+  captures; run the independent labels/partition pilot in #1077 separately,
+  with its own finite trial authorization. No implicit production rollout
+  of a candidate prompt.
+
+## Planning review — one pass
+
+**Investigated uncertainties and mitigations (surfacing-blind-spots):**
+
+- The live owner freezes an in-memory snapshot by runtime/input/revision
+  identity, then reassembles before dispatch and records parsed candidates
+  using that range. Retained replay lacks that join. Capture at the owner;
+  no reconstruction or access expansion.
+- `ProviderRunResult` currently returns parsed inference, not raw stdout.
+  The existing builder is inside the provider output inference path. Return
+  only an armed-path digest from the same invocation; collecting stdout
+  would expand content unnecessarily. No new dispatch authority.
+- Existing sensitivity code checks password prompts and size, not arbitrary
+  secrets. Conservative reject, exact inert preview, explicit export,
+  no claims of complete secret screening. Do not conflate redaction with
+  exact provenance.
+- Current listener separates renderer, desktop main and reporting tokens.
+  Native confirm/main-only handlers preserve existing authority; binding
+  and revoke fences are needed independently of UI selection. No session
+  reporter capability expansion.
+- Cross-process recheck is not an atomic publication fence. Sidecar atomic
+  consume-for-export decides a revoke/expiry race; export after that decision
+  is an already authorized external copy, and failed saves never restore it.
+- Export creates a deliberately separate owner copy; automatic history
+  deletion cannot claim to remove it. Private publication/ACL behavior is
+  unverified across both platforms; gate export and activation on evidence.
+  The accepted GDPR design requires distinct dispatch permission; do not
+  race or bypass #2174. Capture grants no new outbound request.
+
+| Risk dimension | Rating and basis |
+| --- | --- |
+| Dependencies | 4/5: provider grant integration, sidecar, main IPC and platform save owners |
+| Blast radius | 4/5: touches the shared inference path and new content disclosure; minimize with single armed path and no raw logging |
+| State changes | 2/5: one ephemeral slot, no persistent schema; optional explicit external file |
+| Reversibility | 2/5: remove the opt-in code without migration; saved owner files remain outside rollback and are disclosed |
+| Uncertainty | 4/5: identity/selection racing, dispatch-grant integration and private cross-platform publication not yet qualified |
+
+Scope, module boundaries, privacy/recovery gates and matching tests cover the
+design. **Disposition: ready for owner decision, not implementation.** Block
+dependent work until design is approved, ADR/spec state accepted, and provider
+integration/private publication questions resolved at the corresponding
+delivery gates. Do not broaden into general capture or independently score
+the old synthetic test set. No provider dispatch, code or product changes
+were made in this planning increment.

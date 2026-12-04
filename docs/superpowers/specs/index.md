@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture-design.md) — Proposed selected-session ephemeral capture and privacy/approval gates for #1077.
+
 - [Verified installed Codex reuse for Taskmaster](2026-12-02-taskmaster-installed-codex-design.md) — Proposed Windows app-package discovery and executable qualification for #2769.
 
 - [Structured Claude plan review](2026-12-01-claude-structured-review-design.md) — Proposed separate approved snapshot review and native qualification boundary for #2570.

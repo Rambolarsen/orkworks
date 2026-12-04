@@ -848,6 +848,9 @@ original validated evidence; do not normalize the candidate or alter terminal
 replay, situation/label/capacity inference or explicit agent-report validation.
 The [accepted first #1077 policy slice](../docs/superpowers/specs/2026-11-23-workflow-evidence-policy-design.md)
 records parser limits and preservation of existing observation history.
+The [proposed one-shot evaluation capture](../docs/superpowers/specs/2026-12-04-peon-one-shot-evaluation-capture-design.md)
+is pending owner approval; it does not authorize a capture, retention change
+or production implementation.
 
 ### Explicit agent reporting
 
