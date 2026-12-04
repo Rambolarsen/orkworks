@@ -387,7 +387,7 @@ controller sent only observational QMP requests after negotiation, then
 zero; the synthetic disks and variables retained their original SHA-256
 digests and COM1 stayed empty. The job removed its scratch directory.
 
-**Result — paused observation passed; profile approval pending.** No NIC,
+**Result at observation — paused inventory passed; profile approval was pending.** No NIC,
 network backend, vsock or host-share device was observed. Review the full
 inventory and backend configuration, including the machine's implicit
 `fw_cfg_io`, `vmport` and `vmmouse` interfaces, before adopting an
@@ -422,7 +422,8 @@ vary, and the attached raw node must have a corresponding named node.
 An unexpected attachment, access mode, backing chain, node identity or
 character backend yields unavailable even when device counts match.
 
-The device multiset remains an independently reviewed run-packet input.
+The device multiset is an independently reviewed run-packet input (see the
+owner decision below).
 These local checks use fabricated QMP replies shaped from the paused
 receipt, so they prepare the qualification verifier. The exact
 provisioning profiles, disk-first inventory, installer derivative and
@@ -479,10 +480,11 @@ canary and Windows witnesses specified below. Missing or changed evidence
 leaves the result unavailable. No new code, media, guest or native invocation
 was needed for this review.
 
-**Owner decision requested — adopt the archived device/backend boundary as a
-candidate for further offline preparation only.** Adoption would allow the
-reviewed initial and qualification shapes to serve as expected configuration
-inputs, not release vCPUs. The disk-first profile, installer derivative,
+**Owner decision — approved 2026-12-04 for further offline preparation only.**
+In response to the explicit adoption request in the review conversation for
+[PR #2931](https://github.com/Rambolarsen/orkworks/pull/2931), the owner replied
+“approved.” The reviewed initial and qualification shapes may serve as
+expected configuration inputs, not as permission to release vCPUs. The disk-first profile, installer derivative,
 installed base and final run packet remain unresolved. Separate express
 approval is required for provisioning, qualification boot and native Claude
 execution; the structured review design review in #2570 remains open.
@@ -516,9 +518,10 @@ teardown, with no reruns.
 **Disposition — Investigate.** The ISO bytes and source image are pinned.
 A host-only run measured runner capacity, KVM access, and toolchain
 fingerprints. The machine, variables template, and installer boot image
-are proposed for review. The initial paused inventories are observed;
-their approval, the installed image, and capacity recheck on the selected
-provisioning runner remain pending. Dependencies **4**
+are proposed for review. The initial paused inventories are observed and their configured-channel
+boundary is approved for offline preparation only. The disk-first inventory,
+installed image, and capacity recheck on the selected provisioning runner
+remain pending. Dependencies **4**
 and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
