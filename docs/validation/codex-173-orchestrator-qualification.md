@@ -175,3 +175,21 @@ Review disposition: ready for the isolated data-only implementation, not for
 native qualification or launch. Existing source/authority/storage dependencies
 are not imported or preempted; the output has no runtime consumer. The owner
 approved this narrow non-launching boundary, not a new capability verdict.
+
+
+## Supplied startup observation boundary — 2026-12-04
+
+[#2892](https://github.com/Rambolarsen/orkworks/issues/2892) extends only the
+pure preview. The [0.173.0 ThreadStartResponse schema](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/schema/json/v2/ThreadStartResponse.json)
+returns `sandbox` as a policy object, unlike the request's sandbox string.
+Compare the caller-supplied closed subset `approvalPolicy`, `sandbox`, `model`;
+for this preview require exactly `type: readOnly` and explicit
+`networkAccess: false`. Reject absent/defaulted, expanded or differing fields;
+this is intentionally narrower than vendor parsing, not a general wire decoder.
+Bind the same source and compare the supplied instruction bytes (not a claimed
+hash) and complete logical catalog projection. Check only equality of these
+supplied inputs. The legacy sandbox policy is not proof of active permission
+profile provenance, filesystem confinement or network/tool exclusion. This
+unit neither observes nor retains full native responses, paths, provider/model
+routing details or actual tool registries. It adds no collection class, process,
+launch path, eligibility decision, or change to the #610 gates.

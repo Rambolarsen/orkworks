@@ -985,3 +985,104 @@ fn codex_preview_rejects_tool_managed_model_without_fallback() {
         "codex preview model policy"
     );
 }
+
+#[test]
+fn codex_preview_checks_supplied_startup_shape_and_exact_bytes() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    let source = &preview.expected_projection()["sourceBinding"];
+    let startup = json!({
+        "approvalPolicy": "never",
+        "sandbox": {"type": "readOnly", "networkAccess": false},
+        "model": b["model"]["modelId"]
+    });
+    let catalog = json!({
+        "coordinationActionIds": b["permissions"]["requested"]["tools"],
+        "additionalNativeTools": []
+    });
+    let instructions = b["renderedInstructions"].as_str().unwrap();
+    assert!(preview
+        .check_supplied_observation(source, &startup, instructions, &catalog)
+        .is_ok());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+
+    for path in ["/approvalPolicy", "/sandbox", "/model"] {
+        let mut missing = startup.clone();
+        missing.as_object_mut().unwrap().remove(&path[1..]);
+        assert!(
+            preview
+                .check_supplied_observation(source, &missing, instructions, &catalog)
+                .is_err(),
+            "{path}"
+        );
+    }
+    for (path, value) in [
+        ("/approvalPolicy", json!("on-request")),
+        ("/sandbox", json!("read-only")),
+        ("/sandbox/type", json!("workspaceWrite")),
+        ("/sandbox/networkAccess", json!(true)),
+        ("/sandbox/networkAccess", json!("false")),
+        ("/model", json!("other-model")),
+    ] {
+        let mut changed = startup.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            preview
+                .check_supplied_observation(source, &changed, instructions, &catalog)
+                .is_err(),
+            "{path}"
+        );
+    }
+    let mut missing_network = startup.clone();
+    missing_network["sandbox"]
+        .as_object_mut()
+        .unwrap()
+        .remove("networkAccess");
+    assert!(preview
+        .check_supplied_observation(source, &missing_network, instructions, &catalog)
+        .is_err());
+    for path in ["/sandbox", ""] {
+        let mut extra = startup.clone();
+        extra.pointer_mut(path).unwrap()["unknown"] = json!(true);
+        assert!(preview
+            .check_supplied_observation(source, &extra, instructions, &catalog)
+            .is_err());
+    }
+
+    let mut wrong_source = source.clone();
+    wrong_source["model"]["policyDigest"] = json!("0".repeat(64));
+    assert!(preview
+        .check_supplied_observation(&wrong_source, &startup, instructions, &catalog)
+        .is_err());
+    assert!(preview
+        .check_supplied_observation(source, &startup, &format!("{instructions}\n"), &catalog)
+        .is_err());
+    for key in ["coordinationActionIds", "additionalNativeTools"] {
+        let mut changed = catalog.clone();
+        changed[key]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("unexpected"));
+        assert!(preview
+            .check_supplied_observation(source, &startup, instructions, &changed)
+            .is_err());
+        let mut missing = catalog.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(preview
+            .check_supplied_observation(source, &startup, instructions, &missing)
+            .is_err());
+    }
+    let mut extra = catalog.clone();
+    extra["unknown"] = json!(true);
+    assert!(preview
+        .check_supplied_observation(source, &startup, instructions, &extra)
+        .is_err());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+}
