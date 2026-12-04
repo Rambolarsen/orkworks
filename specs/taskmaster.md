@@ -38,7 +38,6 @@ A Peon may report:
 - tests passed
 - the session is waiting for review
 - a command failed repeatedly
-- the model is near its context limit
 - the session needs a product decision
 
 Without a coordination layer, the user must interpret every report, choose the next workflow step, select a harness/model, create the next session, and write the handoff prompt.
@@ -78,7 +77,7 @@ Taskmaster answers:
 - What should happen next across the workspace?
 - Does completed work need independent review or verification?
 - Should the next action use a cheap model or a strong model?
-- Should work continue in the existing session or move to a fresh session?
+- Does the next action require a separate session for independent review, verification, or an evidence-backed escalation?
 - Is a session blocked on the user, or can another agent perform the next pass first?
 - Can another session safely start in parallel?
 - Is the suggested action still relevant, or has it been superseded?
@@ -240,6 +239,7 @@ Taskmaster v1 does not:
 - perform arbitrary task decomposition
 - maintain a Jira-style task board
 - replace Peon session observation
+- manage the coding tool’s conversation context, compaction, or refresh, or recommend a replacement session merely because of conversation size, age, compaction, or suspected stale context
 - parse all raw terminal output independently of Peon
 - run an unrestricted autonomous multi-agent swarm
 - create or clean up Git worktrees outside the separately gated proposed ordinary-child orchestration extension
@@ -508,7 +508,6 @@ Initial recommendation types:
 - `retry_with_stronger_model` — retry failed or stuck work with a stronger model
 - `start_fix_session` — address findings from a review or verification session
 - `resume_source_session` — return findings to the original session for continued work
-- `start_fresh_handoff_session` — continue work in a new context when the existing session is exhausted or stale
 - `focus_session` — bring an existing session requiring user input to the foreground
 - `request_user_decision` — surface a question that should not be delegated
 - `wait_for_capacity` — postpone a model-specific action until capacity resets
@@ -561,7 +560,7 @@ WHEN a review session reports actionable findings
 THEN recommend resume_source_session or start_fix_session
 ```
 
-Prefer resuming the source implementation session when it still has usable context and is available. Prefer a fresh fix session when the source session is ended, near its context limit, or unsuitable for the findings.
+Prefer returning findings to the source implementation session when it is available and suitable for the work. Prefer a fresh fix session when the source session is ended or evidence shows it is unsuitable for the findings; conversation size, age, compaction, or suspected stale context alone is not such evidence.
 
 ### User-owned decisions
 
@@ -572,15 +571,20 @@ THEN recommend request_user_decision or focus_session
 
 Taskmaster must not route these decisions to another coding agent as though they were implementation work.
 
-### Context exhaustion
+### Conversation context
 
-```text
-WHEN a session is near its context limit
-AND meaningful work remains
-THEN recommend start_fresh_handoff_session
-```
+The coding tool manages its own conversation history and context refresh. An
+ordinary session can take a new user-authorized task after the previous task
+is complete or explicitly handed off; users may still choose a new session.
+Taskmaster does not monitor context exhaustion or recommend a replacement
+session for context renewal. The historical
+`start_fresh_handoff_session` proposal is withdrawn under
+[#66](https://github.com/Rambolarsen/orkworks/issues/66) and was not implemented.
 
-The handoff should include the source summary, current state, tests, files touched, unresolved questions, and next action.
+Independent review, verification, actionable findings and repeated failures
+can still justify the separate-session intents above, based on their own
+evidence and per-action approval. Explicit dependency handoffs in an approved
+orchestration plan remain subject to the separate ordinary-child contract.
 
 ### Shared workspace risk
 

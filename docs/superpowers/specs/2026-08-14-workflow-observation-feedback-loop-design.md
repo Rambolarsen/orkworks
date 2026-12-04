@@ -98,6 +98,13 @@ does not expire by wall-clock age: clearing on the next descriptive instruction
 defines the turn boundary, and the last summary of an ended session remains
 useful handoff context. It is never treated as workflow-friction evidence.
 
+**Scope note (2026-12-04):** the historical
+`start_fresh_handoff_session` intent above was withdrawn under
+[#66](https://github.com/Rambolarsen/orkworks/issues/66). See the
+[authoritative Taskmaster specification](../../../specs/taskmaster.md#conversation-context).
+The remaining handoff evidence rules for other intents are unchanged; this
+record grants no context-renewal or launch authority.
+
 ## Observation model
 
 The persisted record has the following logical shape. Rust uses snake_case and
