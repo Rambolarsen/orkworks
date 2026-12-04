@@ -523,3 +523,72 @@ application adoption and coherent snapshot interleavings remain gates.
 No Windows qualification, SQL activation, completion behavior, new wire
 or storage format, API, receipt, access, retention or inference changed.
 Keep #2763 open.
+
+## Source-only strict ordinary reconstruction - 2026-12-04
+
+Independent prerequisite from merged base
+`6610d1458aea3fb58fb03b7fea78b1feafdaae62` under ADR 0130:
+`workflow_observations/ordinary_reconstruction.rs` reconstructs a candidate
+counter, sorted per-session ordinary cache and live retry map from borrowed
+complete inventory bytes. It has no file effects, admission, cache publication
+or production caller. It does not qualify inventory completeness, exclusive
+creation, physical identity, counter currentness or the lifetime itself.
+
+Strict decoding refuses a missing, empty, zero, noncanonical, overflowed or
+exhausted counter, a retained slot above the counter, duplicate segment/slot/ID
+(including tombstone identity), conflicting live retry keys, unsupported
+record tags or fields, duplicate JSON fields, invalid record identities,
+times, sources, fingerprints and payload hashes, and incomplete or malformed
+lines. A gap or a counter above the retained maximum is not itself an error.
+The existing 15-minute retry test is reused, including legitimate expired
+key reuse. Legacy missing `problemArea` remains supported; exact capped
+trailing-space areas produced by normalize-then-truncate are accepted by
+proving a writer preimage, without changing the retained value or its
+identity. Other representations whose canonical origin cannot be established
+conservatively refuse qualification; this does not change ordinary recovery.
+The decoder cannot establish zero: separate exclusive empty-store
+initialization proof remains required.
+
+The candidate is all-or-nothing under a 4,096-segment, 64 MiB total byte
+(including counter), 65,536-line, 64 KiB line (excluding terminator), 64-byte
+counter and existing 2 MiB/1,000-observation/1,024-tombstone per-segment
+envelope. A monotonic caller deadline, capped at two seconds, is checked
+between segments, before and after bounded record decode and after sorting.
+This is a cooperative work cap, not a hard real-time guarantee. No partial
+state is returned on failure; ordinary tolerant parse/recovery remains
+unchanged.
+
+Local macOS arm64, Rust 1.96.0, isolated synthetic fixtures only. Initial RED
+failed compilation for the absent reconstruction API (E0422/E0425); GREEN
+passed all seven initial contract tests. Independent source review identified
+the normalize-then-truncate boundary, and a real temporary-store ordinary
+writer fixture failed with InvalidData before the correction. The reviewer
+rechecked the revised source and found no remaining required changes.
+
+Final focused command, exit 0: 151 passed, zero failed (including all eight
+reconstruction controls and unchanged observation, retention and SQL controls).
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested module SHA-256:
+`d055260a87c6726820f224e723593badf2f074fef2910508e43166f0ad576685`;
+test module SHA-256:
+`133070accc8a875db77bbbf97e280eecc5056a679f3e0f14f4ee871f6815e523`.
+Linux execution of this new fixture matrix, native admission/inventory
+integration, uncertainty invalidation, retirement/adoption, and coherent
+snapshot/publication checks remain qualification gates. No Windows
+qualification, new history or wire format, SQL activation, completion
+change, receipt or expiry implementation, or effectiveness inference.
+The pilot remains inactive; keep #2763 open.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting and Rust build;
+4,064 bulk Rust tests passed, zero failed, 27 ignored, plus one separately
+run unit test and all integration arms; reporter, desktop type/native ABI,
+2,073 desktop tests passed (five skipped), desktop build, 2,798 docs checks
+passed, docs build, diff, documentation and worktree checks. Documentation
+currency warned about public claims; no user-facing behavior or installer
+changed, so no public page adjustment is warranted. Worktree warnings
+concerned other tasks, which were not modified.

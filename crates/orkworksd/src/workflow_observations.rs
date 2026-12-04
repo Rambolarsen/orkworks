@@ -3492,3 +3492,6 @@ mod ordinary_io_tests;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod ordinary_io;
+
+// Strict reconstruction is staged independently of ordinary tolerant recovery.
+mod ordinary_reconstruction;
