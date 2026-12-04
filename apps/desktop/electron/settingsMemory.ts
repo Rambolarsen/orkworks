@@ -630,19 +630,22 @@ export function writeSettings(userDataPath: string, settings: AppSettings): void
         providerDefinitionsForStoredSettings(settings.providers),
       ), null, 2)}\n`,
     );
-    try {
-      renameSync(temporary, target);
-    } catch (error) {
-      // Windows refuses to rename over an existing file. Copying over the
-      // target avoids deleting the live settings file or sharing a backup
-      // path between concurrent writers; Unix keeps the atomic rename path.
-      const code = error && typeof error === "object" && "code" in error
-        ? (error as { code?: string }).code
-        : undefined;
-      if (process.platform !== "win32" || !["EEXIST", "EPERM", "EBUSY"].includes(code ?? "")) throw error;
-      copyFileSync(target, `${target}.backup`);
-      copyFileSync(temporary, target);
-      rmSync(`${target}.backup`, { force: true });
+    // Windows may briefly reject replacement while another process holds
+    // the file. Retry the atomic rename, never copy over the live record
+    // or share a backup pathname with concurrent writers.
+    const deadline = performance.now() + 500;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        renameSync(temporary, target);
+        break;
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error
+          ? (error as NodeJS.ErrnoException).code : undefined;
+        const remaining = deadline - performance.now();
+        if (process.platform !== "win32" || attempt >= 50 || remaining <= 0
+          || !["EEXIST", "EPERM", "EBUSY"].includes(code ?? "")) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10, remaining));
+      }
     }
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
