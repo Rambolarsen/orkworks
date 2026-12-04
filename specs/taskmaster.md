@@ -694,6 +694,52 @@ single-active-context and explicit-approval rules. The authenticated
 `completion-packet` report only updates an existing recommendation; it cannot
 start a session, focus a terminal, edit files, mutate Git, or delegate work.
 
+#### Ordinary transition evidence audit (#66)
+
+The existing guided packet is a useful evidence vocabulary, not a new
+session-transition producer. In current source, `CompletionPacket` in
+`crates/orkworksd/src/taskmaster/completion.rs` validates the supplied
+workspace, source, snapshot, verification/review revisions, evidence
+fingerprint and derived readiness. The source-authenticated report
+(`SessionApplication::report_completion_packet`) only attaches or supersedes a
+packet on an eligible existing single-source `improve_workflow`
+recommendation; it rejects version-2/3 inert improvement references and
+cannot create an ordinary recommendation or a session. Preserve those
+constraints and existing packet readers.
+
+Reuse the existing concepts where independently qualified for the current
+ordinary subject; do not add a parallel completion ledger or promote a
+source-authenticated report into a verified command/reviewer receipt. A
+matching supplied snapshot/revision and digest establish internal
+consistency, not that the changed worktree still matches that snapshot.
+Packet revision and mutation idempotency protect packet lifecycle, not
+ordinary launch/retry chain limits or orchestration ownership.
+
+| Remaining decision | Reusable evidence | Limitation before producing advice |
+| --- | --- | --- |
+| Verification | Attributed change subject, command, result, applicable revision, missing/conflicting evidence. | `verification_needed` conflates missing/not-run/failed verification, inconclusive attribution and conflicts; it does not prove tests are required or safe to run. Establish a current exact subject and distinguish the reason. A v1 packet has no explicit verification-not-required result. |
+| Independent review | `review_ready` reflects supplied passing verification and absent review for an attributed, internally consistent packet. | Require a current subject, qualifying applicable verification evidence (or independently established non-applicability), source readiness and no current active/satisfactory review. The packet alone does not authenticate the verification execution or supply the separate plan/spec-review preview binding. |
+| Findings / fix / user review | Review outcome and reviewer identity, applicable revision, `findings_need_fix`, `ready_for_user_review`. | V1 findings are binary, not exact actionable findings; the findings branch does not require independent reviewer identity. A source report of independence is not independently authenticated reviewer evidence. Reuse #69's applicable current result/correction contract under #744; preserve conflicting/unknown states. Readiness for user review is not acceptance. |
+| User decision | Current exact-session attention and optional live approval/question reason, not completion-packet readiness. | The direct Needs you surface already exists. A generic wait or summary cannot establish a concrete product/permission decision or grant authority; surface the known blocker without inferring its answer or starting another session. |
+| Stronger-model escalation | Existing current failure/blockage observations, exact work identity and prior verified tool/model facts where available. | A packet has no correlated same-task attempt history. Repeated failures, actual model/cost identity, distinct attempts and current subject must be established; a workflow-friction report, summary, old completion or repeated status poll is not that evidence. Withhold escalation when correlation is unknown. |
+
+The proposed ordinary advice consumer must remain conservative when current
+subject, source authority, ownership, evidence applicability or confidence is
+unknown, without changing the existing packet readiness projection. Do not
+infer either verified success or a specific action from a coarse readiness label. A material subject, result, source/ownership or
+proposed-action change invalidates a previously prepared transition; reuse
+the existing applicable revision/correction and explicit approval contracts
+rather than copying packet approval to a different action. In particular
+the separate orchestration dependency contract and #68 launch gate are
+unchanged.
+
+This audit narrows #66's remaining work: identify qualified current evidence
+for each intent, reuse the existing exact evidence vocabulary and reviewed
+bindings, and document only the missing intent-specific semantics. It does not
+approve a schema extension, packet eligibility change, automatic producer,
+launch route or runtime implementation. Finite transition/retry guards,
+precise evidence qualifications and scoped implementation review remain open.
+
 Recursive coordination is outside the proposed ordinary-child slice.
 Child-session orchestration remains deferred behind the
 [Coordinator design gate](#coordinator-design-gate) and proposed
