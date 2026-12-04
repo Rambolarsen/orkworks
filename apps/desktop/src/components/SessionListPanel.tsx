@@ -419,7 +419,7 @@ function SessionListPanel({
 
 
   return (
-    <div className="panel-content">
+    <div className="panel-content session-list-panel">
       <label className="session-state-filter">State
         <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { (onFilterChange ?? setLocalFilter)(event.target.value as SessionListFilter); menuRef.current = null; setMenu(null); }}>
           <option value="all">All unarchived</option><option value="active">Active</option><option value="closed">Closed</option><option value="archived">Archived</option><option value="favorites">Favorites</option>
