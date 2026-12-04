@@ -509,11 +509,8 @@ Initial recommendation types:
 
 - `start_review_session` — create an independent, read-only review pass
 - `start_verification_session` — run tests, checks, or evidence gathering without changing implementation
-- `retry_with_stronger_model` — retry failed or stuck work with a stronger model
 - `start_fix_session` — address findings from a review or verification session
 - `resume_source_session` — return findings to the original session for continued work
-- `focus_session` — bring an existing session requiring user input to the foreground
-- `request_user_decision` — surface a question that should not be delegated
 - `wait_for_capacity` — postpone a model-specific action until capacity resets
 - `avoid_parallel_session` — warn against starting more work in a shared dirty workspace
 - `archive_completed_session` — suggest clearing completed runtime clutter after downstream work is complete
@@ -524,7 +521,11 @@ Recommendation types describe intent. The shared recommendation engine selects t
 
 ## Initial coordination rules
 
-The first implementation should be deterministic and testable.
+The first implementation should be deterministic and testable. The remaining
+Phase 2 ordinary advice scope under #66 is verification and independent
+review only. Findings/fix and readiness follow-up remain under #69 and its
+separate result contract. Existing direct attention handles live user
+blockers; automatic stronger-model retry advice is deferred.
 
 ### Transition ownership (#66)
 
@@ -538,8 +539,8 @@ is the sole owner of declared run tasks and dependency advancement.
 | --- | --- | --- |
 | Independent review | Recommend a read-only review of the current change when eligible evidence supports it and no current review satisfies the need. | The orchestrator schedules only the review task and subject declared by its exact approved plan; assignment evaluation remains separate from coordination success. |
 | Verification | Propose a verification pass when required current evidence is missing or insufficient. The user can verify in the source session rather than launch another. | Only declared verification tasks and their evidence/result obligations may satisfy plan dependencies; inadequate evidence cannot be treated as success. |
-| User decision | Surface the blocker and enable explicit focus of the exact session; never delegate a user-owned decision. | Surface the run's mandatory user escalation through its existing plan/approval workflow; no ordinary recommendation resolves or bypasses it. |
-| Stronger-model escalation | Recommend an explicitly approved retry only when repeated failure evidence supports escalation, using shared selection advice. | Failure or blockage pauses launches. Any added/retried task or changed model requires the applicable new exact plan revision and its own approval; no ordinary retry or replacement. |
+| User decision | Existing direct Needs you attention and explicit focus of the exact session; no separate #66 recommendation producer. | Surface the run's mandatory user escalation through its existing plan/approval workflow; no ordinary recommendation resolves or bypasses it. |
+| Stronger-model escalation (deferred) | Show existing observed blockage; the user may choose a different model through normal controls. No automatic retry advice in #66. | Failure or blockage pauses launches. Any added/retried task or changed model requires the applicable new exact plan revision and its own approval; no ordinary retry or replacement. |
 | Review findings / fix | Propose source-session follow-up or a fresh fix session from current actionable findings, without submitting findings automatically. | A declared fix dependency may proceed only under the exact plan/result contract; undeclared remediation requires a new approved revision. |
 
 For subjects currently governed by a run or with unsettled run ownership,
@@ -553,7 +554,7 @@ eligible for ordinary management after the run according to its existing
 ownership and terminal-state rules.
 
 Responsibility follows the existing issues: #66 selects evidence-backed
-ordinary intents; [#9](https://github.com/Rambolarsen/orkworks/issues/9)
+ordinary verification and independent-review intents; [#9](https://github.com/Rambolarsen/orkworks/issues/9)
 owns shared tool/model selection;
 [#67](https://github.com/Rambolarsen/orkworks/issues/67) owns applicable
 recommendation presentation; #68 owns editable preparation and explicit Start;
@@ -600,15 +601,18 @@ not positive verification evidence. This rule concerns implementation review,
 not the separately scoped plan/spec review contract. If a new verification
 session is chosen, it may use a cheaper model unless the change is high risk.
 
-### Escalation after repeated failure
+### Deferred stronger-model escalation
 
-```text
-WHEN the same work has failed or become blocked repeatedly
-AND previous attempts used a low-cost model
-THEN recommend retry_with_stronger_model
-```
-
-The reason must identify the failed attempts and explain why escalation is justified.
+The historical `retry_with_stronger_model` rule is deferred outside #66.
+The audit found no qualified correlated same-task attempt history. Do not
+introduce a new attempt ledger, use repeated status polls as attempt evidence,
+or automatically recommend a retry/model change. Users can still choose a
+different coding tool or model; shared selection advice for the retained
+review and verification intents remains under #9. Revisit automatic
+escalation only if existing evidence can establish distinct failures of the
+same current work, actual tool/model identity and the reason escalation is
+justified, with a separately reviewed scope and approval contract. The
+orchestrator's declared-plan failure and new-revision rules are unchanged.
 
 ### Review findings
 
@@ -621,12 +625,16 @@ Prefer returning findings to the source implementation session when it is availa
 
 ### User-owned decisions
 
-```text
-WHEN a session is waiting on product intent, architecture approval, credentials, permissions, or a destructive action
-THEN recommend request_user_decision or focus_session
-```
-
-Taskmaster must not route these decisions to another coding agent as though they were implementation work.
+The existing direct **Needs you** attention and explicit session selection
+surface current live blockers. Do not create duplicate
+`request_user_decision` or `focus_session` recommendation producers under
+#66, infer a specific decision from a generic wait, or fabricate a live wait
+from a retained review result. Current conflicting review findings can still
+require the user's judgment through #69's evidence/result disposition; an
+orchestrator's mandatory escalation remains in its plan/approval workflow.
+Product and architecture decisions, credentials, permissions, destructive
+actions, merge approval and result acceptance remain user-owned. Taskmaster
+must not route these decisions to another coding agent as implementation work.
 
 ### Conversation context
 
@@ -638,10 +646,11 @@ session for context renewal. The historical
 `start_fresh_handoff_session` proposal is withdrawn under
 [#66](https://github.com/Rambolarsen/orkworks/issues/66) and was not implemented.
 
-Independent review, verification, actionable findings and repeated failures
-can still justify the separate-session intents above, based on their own
-evidence and per-action approval. Explicit dependency handoffs in an approved
-orchestration plan remain subject to the separate ordinary-child contract.
+Independent review, verification and actionable findings can still justify
+the separately gated session-transition intents above, based on their own
+evidence and per-action approval. Repeated-failure escalation is deferred.
+Explicit dependency handoffs in an approved orchestration plan remain subject
+to the separate ordinary-child contract.
 
 ### Shared workspace risk
 
@@ -715,13 +724,13 @@ consistency, not that the changed worktree still matches that snapshot.
 Packet revision and mutation idempotency protect packet lifecycle, not
 ordinary launch/retry chain limits or orchestration ownership.
 
-| Remaining decision | Reusable evidence | Limitation before producing advice |
+| Audited decision | Reusable evidence | Limitation / scope |
 | --- | --- | --- |
 | Verification | Attributed change subject, command, result, applicable revision, missing/conflicting evidence. | `verification_needed` conflates missing/not-run/failed verification, inconclusive attribution and conflicts; it does not prove tests are required or safe to run. Establish a current exact subject and distinguish the reason. A v1 packet has no explicit verification-not-required result. |
 | Independent review | `review_ready` reflects supplied passing verification and absent review for an attributed, internally consistent packet. | Require a current subject, qualifying applicable verification evidence (or independently established non-applicability), source readiness and no current active/satisfactory review. The packet alone does not authenticate the verification execution or supply the separate plan/spec-review preview binding. |
 | Findings / fix / user review | Review outcome and reviewer identity, applicable revision, `findings_need_fix`, `ready_for_user_review`. | V1 findings are binary, not exact actionable findings; the findings branch does not require independent reviewer identity. A source report of independence is not independently authenticated reviewer evidence. Reuse #69's applicable current result/correction contract under #744; preserve conflicting/unknown states. Readiness for user review is not acceptance. |
-| User decision | Current exact-session attention and optional live approval/question reason, not completion-packet readiness. | The direct Needs you surface already exists. A generic wait or summary cannot establish a concrete product/permission decision or grant authority; surface the known blocker without inferring its answer or starting another session. |
-| Stronger-model escalation | Existing current failure/blockage observations, exact work identity and prior verified tool/model facts where available. | A packet has no correlated same-task attempt history. Repeated failures, actual model/cost identity, distinct attempts and current subject must be established; a workflow-friction report, summary, old completion or repeated status poll is not that evidence. Withhold escalation when correlation is unknown. |
+| User decision (existing surface) | Current exact-session attention and optional live approval/question reason, not completion-packet readiness. | The direct Needs you surface already exists. A generic wait or summary cannot establish a concrete product/permission decision or grant authority; surface the known blocker without inferring its answer or starting another session. |
+| Stronger-model escalation (deferred) | Existing current failure/blockage observations, exact work identity and prior verified tool/model facts where available. | A packet has no correlated same-task attempt history. Repeated failures, actual model/cost identity, distinct attempts and current subject must be established; a workflow-friction report, summary, old completion or repeated status poll is not that evidence. Do not produce escalation advice in #66; revisit only with qualified existing evidence and separate approval. |
 
 The proposed ordinary advice consumer must remain conservative when current
 subject, source authority, ownership, evidence applicability or confidence is
@@ -1961,8 +1970,8 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - metadata/event triggers
 - independent-review rule
 - verification rule
-- user-decision rule
-- stronger-model escalation rule
+- reuse direct Needs you attention for live user blockers; no new user-decision producer
+- stronger-model retry advice deferred; no new attempt-history subsystem
 - loop guards
 
 ### Phase 3 — Desktop recommendation surface
@@ -2007,7 +2016,7 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
 - [ ] Review findings can produce a fix or resume-source recommendation.
 - [ ] A current completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
-- [ ] Product decisions, credentials, destructive actions, and merge approval are always routed to the user.
+- [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation. No duplicate user-decision or automatic stronger-model-retry producer in Phase 2.
 - [ ] Chain depth and review-count limits prevent indefinite session spawning.
 - [ ] Capacity changes can supersede or rerank a proposed recommendation.
 - [ ] Taskmaster never writes terminal input, modifies source files, or performs Git workflow actions directly, except through the user-confirmed `improve_workflow` `accept` action, which submits a generated prompt into the user's own active session (never a session Taskmaster chose or started) and never edits files itself.
