@@ -84,6 +84,28 @@ Both fixtures check files and OpenCode's configured search paths; neither
 launches harnesses or establishes native invocation, adherence or plugin
 activation.
 
+The [2026-12-04 full qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47377943355)
+passed on both platforms with APM 0.39.4 and the current qualified pins:
+Superpowers 7.0.2 (15), Ponytail 5.3.3 (6), Rust Skills 1.7.0 (1),
+Matt Pocock 1.3.2 (3), and Addy Osmani 0.6.13 (2). The 27 distinct external
+skills plus 17 repo-owned skills give the following file-discovery inventory:
+
+| Discovery directory | External | Repo-owned | Total |
+| --- | ---: | ---: | ---: |
+| `.agents/skills/` | 27 | 17 | 44 |
+| `.claude/skills/` | 21 | 17 | 38 |
+| `.github/skills/` | 0 | 17 | 17 |
+
+These are workspace file counts, not usage telemetry or proof of native
+invocation. Addy's four role definitions per configured target are separate
+from the skill counts. Pending maintenance remains tracked in
+[#2867](https://github.com/Rambolarsen/orkworks/issues/2867) (Addy migration),
+[#2914](https://github.com/Rambolarsen/orkworks/issues/2914) (Claude Mem
+requalification), and [#2865](https://github.com/Rambolarsen/orkworks/issues/2865)
+(local CLI and discovery recovery; 0.35.0 was still installed on the maintainer's
+machine on 2026-12-04). Do not interpret the qualified baseline as completion
+of those migrations.
+
 ## Product skill management
 
 The [workspace and personal skills proposal](../../specs/workspace-skills.md)
@@ -374,7 +396,7 @@ Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/s
 | `reviewing-plans` | Delivery complexity assessment and scope, simplicity, clarity, and verification checks before plan handoff |
 | `reviewing-maintainability` | On-demand diff review for needless indirection, complexity, dependencies, and recurring fixes |
 | `troubleshooting-github-connectivity` | Separates stale RTK output, network failures, and GitHub authentication errors |
-| `clean-ddd-hexagonal` | Clean Architecture + DDD + Hexagonal patterns, language-agnostic |
+| `clean-ddd-hexagonal` | Backend domain and dependency boundary decisions; not routine CRUD |
 | `surfacing-blind-spots` | Planning checkpoint, end-of-session self-critique, and quality-improvement audit for investigated quality risks |
 | `babysitting-pull-requests` | Repo-owned post-PR workflow for complete comment, CI, and review-state inventories |
 | `auditing-test-honesty` | Finds passing tests that would survive the bug they're named after |
