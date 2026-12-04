@@ -2339,6 +2339,7 @@ pub struct ProviderManager {
     session_checking: Arc<RwLock<HashSet<String>>>,
     operation_state: Arc<Mutex<ProviderOperationState>>,
     apply_lock: Arc<Mutex<()>>,
+    privacy_authority: Option<Arc<crate::privacy_authority::Store>>,
     #[cfg(test)]
     apply_parse_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -2370,11 +2371,28 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            #[cfg(not(test))]
+            privacy_authority: dirs::home_dir()
+                .map(|home| Arc::new(crate::privacy_authority::Store::new(home.join(".orkworks")))),
+            #[cfg(test)]
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         };
         manager.reconcile_harness_provider_settings();
         manager
+    }
+
+    pub(crate) fn privacy_authority(&self) -> Option<Arc<crate::privacy_authority::Store>> {
+        self.privacy_authority.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_privacy_authority_for_tests(
+        &mut self,
+        store: Arc<crate::privacy_authority::Store>,
+    ) {
+        self.privacy_authority = Some(store);
     }
 
     fn definitions(&self) -> Vec<ProviderDefinition> {
@@ -4649,6 +4667,7 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         };
@@ -4677,6 +4696,7 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         }

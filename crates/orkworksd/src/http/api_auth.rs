@@ -129,7 +129,7 @@ fn websocket_protocol_matches(headers: &HeaderMap, expected: &str) -> bool {
         .any(|candidate| constant_time_eq(candidate, expected))
 }
 
-fn desktop_token_matches(headers: &HeaderMap) -> bool {
+pub(super) fn desktop_token_matches(headers: &HeaderMap) -> bool {
     std::env::var(DESKTOP_TOKEN_ENV)
         .ok()
         .filter(|token| !token.is_empty())

@@ -427,3 +427,222 @@ fn failed_explicit_recovery_supersedes_scoped_failure() {
     store.revoke_all(both.revision).unwrap();
     assert_eq!(store.capture(&b), Ok(None));
 }
+
+#[tokio::test]
+async fn management_route_requires_desktop_and_removes_exact_grant() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+    let _token = crate::test_support::open_plan_token::set("privacy-test-token").await;
+    let (temp, store, a, b) = fixture();
+    let first = store.approve(None, a.clone()).unwrap();
+    let both = store.approve(first.revision, b.clone()).unwrap();
+    let store = Arc::new(store);
+    let mut state = crate::test_support::test_app_state_with_workspace(temp.path());
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+    let router = crate::build_router_with_access(
+        state,
+        crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+    );
+    let send =
+        |method: &'static str, credential: Option<(&'static str, &'static str)>, body: Value| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri("/settings/privacy/authority");
+                if let Some((name, value)) = credential {
+                    req = req.header(name, value);
+                }
+                let response = router
+                    .oneshot(req.body(Body::from(body.to_string())).unwrap())
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), MAX_BYTES * 2).await.unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+    let desktop = Some(("x-orkworks-open-plan-token", "privacy-test-token"));
+    let renderer = Some(("x-orkworks-renderer-token", "renderer-token"));
+    let request = json!({"action":"revokeGrant", "expectedRevision":both.revision, "grantRevision":both.grants[0].revision});
+    let session = "privacy-management-test-session";
+    crate::runtime::terminal_runtime::set_workflow_report_token(
+        session,
+        "privacy-management-report-token".into(),
+    );
+    for credential in [
+        None,
+        renderer,
+        Some(("authorization", "Bearer privacy-management-report-token")),
+    ] {
+        assert_eq!(
+            send("GET", credential, Value::Null).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send("POST", credential, request.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    crate::runtime::terminal_runtime::clear_workflow_report_token(session);
+    for method in ["GET", "POST"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/settings/privacy/authority")
+                    .header("x-orkworks-open-plan-token", "privacy-test-token")
+                    .header("origin", "https://foreign.example")
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let cache_response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/settings/privacy/authority")
+                .header("x-orkworks-open-plan-token", "privacy-test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cache_response.headers()["cache-control"], "no-store");
+    assert_eq!(store.inspect().unwrap(), both);
+    let independent = Store::new(temp.path().to_path_buf());
+    assert!(independent.capture(&a).unwrap().is_some());
+    let (status, view) = send("GET", desktop, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["dispatchIntegration"], "not-integrated");
+    assert_eq!(view["grants"].as_array().unwrap().len(), 2);
+    assert!(!view.to_string().contains("fingerprint"));
+    assert!(!view.to_string().contains(&"a".repeat(64)));
+    assert_eq!(
+        send("POST", desktop, json!({"action":"approve"})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send("POST", desktop, json!({"action":"revokeAll"})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut wrong = request.clone();
+    wrong["workspace"] = json!("/arbitrary");
+    assert_eq!(
+        send("POST", desktop, wrong).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, revised) = send("POST", desktop, request.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(revised["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(store.capture(&a), Ok(None));
+    assert!(store.capture(&b).unwrap().is_some());
+    assert_eq!(independent.capture(&a), Ok(None));
+    assert!(independent.capture(&b).unwrap().is_some());
+    assert_eq!(send("POST", desktop, request).await.0, StatusCode::CONFLICT);
+    assert_eq!(store.capture(&b), Err(Error::Unavailable));
+    assert_eq!(
+        send("GET", desktop, Value::Null).await.1["locallyDenied"],
+        true
+    );
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"revokeAll","expectedRevision":revised["revision"]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(store.capture(&b), Ok(None));
+    let pending = Uuid::new_v4();
+    store.simulate_pending(pending).unwrap();
+    let (status, view) = send("GET", desktop, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["state"], "recovery-required");
+    assert_eq!(view["pendingId"], pending.to_string());
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"recoverPending","pendingId":Uuid::new_v4().to_string()})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"recoverPending","pendingId":view["pendingId"]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    std::fs::write(store.document_path(), b"{malformed").unwrap();
+    let (status, view) = send("GET", desktop, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["state"], "corrupt");
+    assert!(!view.to_string().contains("malformed"));
+    std::fs::write(store.document_path(), b"{other").unwrap();
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"recoverCorrupt","recoveryToken":view["recoveryToken"]})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (_, fresh) = send("GET", desktop, Value::Null).await;
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"recoverCorrupt","recoveryToken":fresh["recoveryToken"]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(store.inspect().unwrap().grants.is_empty());
+
+    // A bounded malformed marker is recoverable even when longer than a UUID.
+    std::fs::write(store.root.join(PENDING), [b'x'; 37]).unwrap();
+    let (status, view) = send("GET", desktop, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["state"], "corrupt");
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"recoverCorrupt","recoveryToken":view["recoveryToken"]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    std::fs::write(store.root.join(PENDING), vec![b'x'; MAX_BYTES + 1]).unwrap();
+    let (status, view) = send("GET", desktop, Value::Null).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(view.get("recoveryToken").is_none());
+}

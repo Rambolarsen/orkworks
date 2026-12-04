@@ -174,8 +174,12 @@ the observed interrupted or bounded corrupt state, never replay an older grant.
 Unreadable/oversized state requires explicit repair before dispatch can be
 qualified. A failed local revoke fences that instance until the matching retry
 or explicit deny-all recovery; unrelated mutations cannot clear that fence.
-This slice is not connected to provider transport or desktop API yet. Native
-Windows qualification and the dependent admission/UI tests remain gates.
+Desktop-only management can inspect stored grants and revoke an exact grant
+revision or all grants under the observed document revision; explicit empty
+recovery uses the observed pending or corruption token. This global management
+of stored entries does not derive a new workspace binding and does not approve
+a grant. The management view explicitly reports that dispatch is not integrated.
+Native Windows qualification and the dependent admission/UI tests remain gates.
 
 ## Dispatch admission
 
