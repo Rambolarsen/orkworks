@@ -127,6 +127,21 @@ The collector runs `apm update --dry-run --verbose` with a disposable manifest
 and isolated APM home, with `APM_NO_SCRIPTS=1` enforced. The report distinguishes proposed ref changes from
 retained pins; a missing eligible upstream tag is not evidence of freshness.
 
+The Ponytail standalone skill group is checked separately against the latest
+published stable GitHub release and its resolved commit. APM 0.39.4 ignores
+lightweight release tags: [the v5.3.3 qualification](https://github.com/Rambolarsen/orkworks/actions/runs/47376310237)
+proposed the older annotated v4.2.0 commit, which lacks three of the new skill
+paths. The current immutable v5.3.3 pin installs and audits successfully; the
+proposed downgrade is not a valid update. The report partitions only the six
+explicit Ponytail standalone declarations out of the disposable APM update plan,
+retains the filtered manifest and raw release/tag evidence, and compares exact
+commit identities without applying any changes. A different published commit is
+for manual review, not proof of compatibility. Invalid metadata, mixed pins or
+an unavailable release source fail collection; this does not suppress a finding
+or permit tag-based automatic updates. Review the exception when APM's resolver
+or upstream tag practice changes. All other dependencies retain the guarded APM
+dry-run path. Full installation, including Ponytail, remains separately gated.
+
 Desktop collection runs `pnpm with 12.18.0 audit --json` against the committed
 lockfile. The [explicit version invocation](https://pnpm.io/cli/with) bypasses
 package-manager bootstrapping that can otherwise rewrite the lockfile; no dependency install or native build is required. Resolved pnpm
