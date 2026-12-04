@@ -636,6 +636,7 @@ mod tests {
                 false,
                 true,
             ),
+            (root.join("taskmaster/.evaluation.lock"), false, true),
             (global.join("evaluations.json"), false, true),
         ] {
             let hub = UpdateHub::default();
