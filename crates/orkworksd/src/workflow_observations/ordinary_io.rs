@@ -85,6 +85,10 @@ impl OrdinaryIo {
         self.identity
     }
 
+    pub(super) fn canonical_root(&self) -> &Path {
+        &self.root
+    }
+
     fn directory(&self) -> io::Result<File> {
         self.anchor
             .checked_current_directory(&self.root, &self.lease)

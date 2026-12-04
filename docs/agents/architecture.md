@@ -2150,6 +2150,18 @@ across clones and independent opens. Failed pre-admission checks leave legacy
 available; failure after admission retains revocation. Legacy constructors refuse
 SQL artifacts and bounded non-following SQL-tag evidence before mkdir/repair/trim.
 The refusal floor does not implement complete startup format resolution.
+On Linux/macOS the shared registry also matches the retained physical metadata
+root and observation-child descriptors independently of the canonical path
+key. Conflicting live owner claims refuse; no registry entry owns a descriptor
+or lease after its last registration/permit drops. Legacy open enrolls before
+preflight and refreshes its claim before repair; checked SQL retains the
+original claims through candidate and settled owner lifetime. Incomplete
+legacy lookup (permission failure, missing final pin or failed anchor
+recheck) remains compatible without claiming physical proof; checked
+authority and a live unresolved registration exclude one another. The [ADR 0130](../adr/0130-ordinary-observation-continuity.md) bound
+generation reservation is source-only; normal legacy caches are not yet
+exclusive generation-owned caches, and no feedback or SQL activation follows
+from these safeguards. Other platforms retain the existing path-owner behavior.
 
 The distinct private SQL workspace opener reads only an existing worker/store,
 validates original opening/root/lease and unchanged application context, and

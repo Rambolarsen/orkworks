@@ -397,6 +397,8 @@ static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct WorkflowObservationStore {
     instance_id: u64,
     owner: Arc<operation::Owner>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    registration: operation::Registration,
     dir: Arc<PathBuf>,
     #[cfg(unix)]
     cleanup_anchor: Arc<std::io::Result<deletion::Anchor>>,
@@ -411,13 +413,41 @@ impl WorkflowObservationStore {
     /// the given workspace metadata root, rebuilding idempotency state and
     /// the sequence counter from whatever is durably retained on disk.
     pub(crate) fn open(root: PathBuf) -> Result<Self, StoreError> {
-        let owner = operation::for_root(&operation::root_key(&root)?)?;
+        let initial = operation::for_root(&operation::root_key(&root)?)?;
+        let owner = initial.owner.clone();
         let _operation = owner.legacy()?;
         operation::legacy_preflight(&root)?;
         let dir = root.join("workflow-observations");
         fs::create_dir_all(&dir)?;
+        // A missing child may have been created during this open. Enroll the
+        // actual directory before parsing/repair, while the original permit
+        // and initial physical root registration are still held.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = operation::for_root(&operation::root_key(&root)?)?.finish_legacy()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !Arc::ptr_eq(&owner, &registration.owner) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "observation owner changed during open",
+            )
+            .into());
+        }
         #[cfg(unix)]
         let cleanup_anchor = Arc::new(deletion::Anchor::open(&root));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = {
+            // Legacy alias paths may intentionally lack the no-follow cleanup
+            // anchor. Recheck the canonical pair without granting cleanup;
+            // if even this proof fails, retain an unresolved lifetime before
+            // tolerant pathname parsing or recovery.
+            let observed = match cleanup_anchor.as_ref() {
+                Ok(anchor) => anchor.physical_identity(),
+                Err(_) => operation::root_key(&root)
+                    .and_then(|canonical| deletion::Anchor::open(&canonical))
+                    .and_then(|anchor| anchor.physical_identity()),
+            };
+            registration.verify_legacy_anchor(observed)?
+        };
 
         let mut session_cache: HashMap<String, SessionCache> = HashMap::new();
         let mut diagnostics: HashMap<String, Vec<ObservationDiagnostic>> = HashMap::new();
@@ -519,6 +549,8 @@ impl WorkflowObservationStore {
         Ok(Self {
             instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             owner,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            registration,
             dir: Arc::new(dir),
             #[cfg(unix)]
             cleanup_anchor,
