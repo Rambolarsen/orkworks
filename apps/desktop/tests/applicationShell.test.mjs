@@ -4916,12 +4916,21 @@ if (process.versions.electron) {
           assert.ok(anchors.footerBottom<=anchors.sidebarBottom,'footer stays in the viewport');
           assert.ok(anchors.scrolled,'long history actually scrolls');
           assert.equal(anchors.filterTop,scrollbar.filterTop,'State filter stays in view above scrolling history');
+          await evaluate('fixture.setSessionOverrides(Object.fromEntries(Array.from({length:40},(_,i)=>["history-"+(i+40),{lifecycle:"dead",status:"ended",sessionState:"closed"}])))');
+          await waitFor('document.querySelectorAll("#sessions-list .session-group-header").length===2');
+          const pinnedHeading = async scroll => evaluate(`(()=>{
+            const list=document.getElementById('sessions-list');list.scrollTop=${scroll};
+            const r=list.getBoundingClientRect();
+            return document.elementFromPoint(r.left+10,r.top+8)?.closest('.session-group-header')?.textContent??null;
+          })()`);
+          assert.equal(await pinnedHeading(200),'Active','the current group stays visible and shields the covered row');
+          assert.equal(await pinnedHeading('list.scrollHeight'),'Earlier','the later group takes over as history scrolls');
           assert.equal(await evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');const r=select.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===select})()`),true,'State filter remains unobscured and clickable');
           await evaluate('const list=document.getElementById("sessions-list");list.focus();list.scrollTop=list.scrollHeight');
           assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
           await waitFor('fixture.activeSessionId==="other"');
-          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const filter=document.querySelector('.session-state-filter').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();return row.top>=filter.bottom && row.bottom<=panel.bottom})()`);
+          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-settings]").click()');
           assert.equal(await evaluate('fixture.settingsOpened'),1);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-create]").click()');
