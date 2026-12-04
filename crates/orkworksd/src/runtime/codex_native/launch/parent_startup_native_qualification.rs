@@ -76,7 +76,13 @@ fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|_| "packet-create-new")?;
     f.write_all(bytes)
         .and_then(|_| f.sync_all())
-        .map_err(|_| "packet-write")
+        .map_err(|_| "packet-write")?;
+    // Persist the create-new directory entry as well as the file. For the
+    // spent marker, failure must stop before even binding the sentinel.
+    let parent = path.parent().ok_or("packet-directory")?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| "packet-directory-sync")
 }
 fn packet_dir() -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var(PACKET_ENV).map_err(|_| "packet-missing")?);
