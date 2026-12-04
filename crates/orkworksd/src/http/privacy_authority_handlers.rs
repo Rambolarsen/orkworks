@@ -1,0 +1,180 @@
+//! Desktop-main-only management of stored grants. No approval or dispatch.
+use crate::{
+    http::ErrorResponse,
+    privacy_authority::{Error, RecoveryToken, Revision, Snapshot, Store},
+    AppState,
+};
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Deserializer};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Request {
+    RevokeGrant {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+        grant_revision: Revision,
+    },
+    RevokeAll {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+    },
+    RecoverPending {
+        pending_id: String,
+    },
+    RecoverCorrupt {
+        recovery_token: RecoveryToken,
+    },
+}
+
+// Null is the explicit revision of a never-published document. Omission is
+// not an instruction to revoke an unreviewed document.
+fn expected_revision<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Revision>, D::Error> {
+    Option::deserialize(d)
+}
+
+pub(crate) async fn get_authority(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(store) = state.providers.privacy_authority() else {
+        return failure(Error::Unavailable);
+    };
+    match tokio::task::spawn_blocking(move || inspect(&store)).await {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(error)) => failure(error),
+        Err(_) => failure(Error::Unavailable),
+    }
+}
+
+pub(crate) async fn post_authority(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let request: Request = match crate::harness::definition::parse_strict_json(&body, 8 * 1024) {
+        Ok(request) => request,
+        Err(_) => return failure(Error::Invalid),
+    };
+    let Some(store) = state.providers.privacy_authority() else {
+        return failure(Error::Unavailable);
+    };
+    match tokio::task::spawn_blocking(move || mutate(&store, request)).await {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(error)) => failure(error),
+        Err(_) => failure(Error::Unavailable),
+    }
+}
+
+fn inspect(store: &Store) -> Result<Value, Error> {
+    match store.inspect() {
+        Ok(snapshot) => Ok(view(store, snapshot)),
+        Err(Error::RecoveryRequired(id)) => Ok(json!({
+            "dispatchIntegration": "not-integrated",
+            "state": "recovery-required",
+            "pendingId": id.to_string(),
+        })),
+        Err(Error::Invalid) => Ok(json!({
+            "dispatchIntegration": "not-integrated",
+            "state": "corrupt",
+            "recoveryToken": store.inspect_corruption()?,
+        })),
+        Err(error) => Err(error),
+    }
+}
+
+fn mutate(store: &Store, request: Request) -> Result<Value, Error> {
+    let snapshot = match request {
+        Request::RevokeGrant {
+            expected_revision,
+            grant_revision,
+        } => store.revoke_grant(expected_revision, grant_revision),
+        Request::RevokeAll { expected_revision } => store.revoke_all(expected_revision),
+        Request::RecoverPending { pending_id } => {
+            let id = Uuid::parse_str(&pending_id).map_err(|_| Error::Invalid)?;
+            if id.to_string() != pending_id || id.get_version_num() != 4 {
+                return Err(Error::Invalid);
+            }
+            store.recover_empty(id)
+        }
+        Request::RecoverCorrupt { recovery_token } => store.recover_corrupt(recovery_token),
+    }?;
+    Ok(view(store, snapshot))
+}
+
+fn view(store: &Store, snapshot: Snapshot) -> Value {
+    let grants: Vec<_> = snapshot
+        .grants
+        .into_iter()
+        .map(|grant| {
+            let binding = grant.binding;
+            json!({
+                "grantRevision": grant.revision,
+                "workspace": binding.workspace.canonical_path(),
+                "purpose": binding.purpose,
+                "provider": binding.provider,
+                "model": binding.model,
+                "endpoint": binding.endpoint,
+                "execution": binding.execution,
+                "context": binding.context,
+                "exclusions": binding.exclusions,
+                "disclosureVersion": binding.disclosure_version,
+            })
+        })
+        .collect();
+    json!({
+        "dispatchIntegration": "not-integrated",
+        "state": "stored",
+        "revision": snapshot.revision,
+        "locallyDenied": store.locally_denied(),
+        "grants": grants,
+    })
+}
+
+fn view_response(view: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(view)).into_response()
+}
+
+fn failure(error: Error) -> Response {
+    let (status, message) = match error {
+        Error::Conflict | Error::RecoveryRequired(_) => (
+            StatusCode::CONFLICT,
+            "Authority state changed or requires recovery. Inspect it again before retrying.",
+        ),
+        Error::Invalid | Error::Limit => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid authority management request.",
+        ),
+        Error::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authority state or durable publication is unavailable.",
+        ),
+    };
+    (
+        status,
+        Json(ErrorResponse {
+            error: message.into(),
+        }),
+    )
+        .into_response()
+}

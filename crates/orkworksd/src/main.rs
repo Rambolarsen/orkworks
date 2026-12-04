@@ -516,6 +516,12 @@ pub(crate) fn build_router_with_access(
             get(http::inference_trust_handlers::get_inference_trust)
                 .post(http::inference_trust_handlers::post_inference_trust),
         )
+        .route(
+            "/settings/privacy/authority",
+            get(http::privacy_authority_handlers::get_authority)
+                .post(http::privacy_authority_handlers::post_authority)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/workspace", post(set_workspace))
         .route("/workspace/git/branches", get(get_workspace_git_branches))
         .route("/workspace/active-session", post(set_active_session))

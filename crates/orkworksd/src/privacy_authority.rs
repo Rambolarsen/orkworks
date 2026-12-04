@@ -1,4 +1,4 @@
-//! Source-only provider authorization store (GDPR provider controls, #2174).
+//! Provider authorization store (GDPR provider controls, #2174).
 //! No production route creates grants or relies on them until admission wiring
 //! has been independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
@@ -99,6 +99,10 @@ impl WorkspaceScope {
         }
         identity.revalidate().map_err(|_| Error::Unavailable)?;
         Ok(scope)
+    }
+
+    pub(crate) fn canonical_path(&self) -> &str {
+        &self.canonical_path
     }
 
     fn valid(&self) -> bool {
@@ -221,6 +225,7 @@ pub(crate) enum Error {
 enum Mutation {
     Approve,
     Revoke(WorkspaceScope, Purpose),
+    RevokeGrant(Revision),
     RevokeAll,
 }
 
@@ -237,7 +242,8 @@ impl Drop for DenialIntent<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub(crate) struct RecoveryToken([u8; 32]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,9 +302,11 @@ impl Store {
     }
 
     fn read_marker(owner: &storage::Owner) -> Result<Marker, Error> {
+        // Classify bounded malformed markers consistently with explicit corrupt
+        // recovery. A marker larger than MAX_BYTES remains unavailable.
         Self::marker(
             owner
-                .read(PENDING, 36)
+                .read(PENDING, MAX_BYTES)
                 .map_err(|_| Error::Unavailable)?
                 .as_deref(),
         )
@@ -337,7 +345,7 @@ impl Store {
         )
     }
 
-    fn locally_denied(&self) -> bool {
+    pub(crate) fn locally_denied(&self) -> bool {
         // Observe intent completion first: a failed revoke publishes its
         // fence before dropping the intent's release count.
         self.denial_intents.load(Ordering::Acquire) != 0
@@ -417,6 +425,26 @@ impl Store {
                 Ok(())
             },
         )
+    }
+
+    /// Revoke the exact record reviewed by desktop main, including stale
+    /// workspace entries, without accepting a request-supplied path or binding.
+    pub(crate) fn revoke_grant(
+        &self,
+        expected: Option<Revision>,
+        grant_revision: Revision,
+    ) -> Result<Snapshot, Error> {
+        if !grant_revision.valid() {
+            return Err(Error::Invalid);
+        }
+        self.mutate(expected, Mutation::RevokeGrant(grant_revision), |grants| {
+            let index = grants
+                .iter()
+                .position(|grant| grant.revision == grant_revision)
+                .ok_or(Error::Conflict)?;
+            grants.remove(index);
+            Ok(())
+        })
     }
 
     pub(crate) fn revoke_all(&self, expected: Option<Revision>) -> Result<Snapshot, Error> {

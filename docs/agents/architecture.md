@@ -224,11 +224,14 @@ arbitrary URLs. Recommendations settings lists these capabilities independently
 of Peon.
 
 The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
-adds the source-only `privacy_authority` store. It binds explicit purpose,
+adds the separate `privacy_authority` store. It binds explicit purpose,
 workspace identity and effective route, with bounded durable publication,
-revision-checked revocation and fail-closed recovery. It is not connected to
-any desktop API or inference admission yet and does not replace custom adapter
-trust; native platform qualification is still required before activation.
+revision-checked revocation and fail-closed recovery. `ProviderManager` shares
+one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
+allow stored-grant inspection, exact revision-bound removal, and explicit empty
+recovery. The API does not issue grants, connect to renderer UI, or enforce
+inference admission. It does not replace custom adapter trust; native platform
+qualification and the remaining provider-control gates are required before activation.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
