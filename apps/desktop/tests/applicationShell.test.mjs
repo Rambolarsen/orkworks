@@ -5105,6 +5105,7 @@ if (process.versions.electron) {
           await click('sessions');
           await waitFor('document.querySelector("[data-shell-region=sessions]")');
           assert.equal(await evaluate('document.activeElement.textContent'),'Sessions','empty compact Sessions focuses its heading');
+          assert.equal(await evaluate('document.querySelector("[data-shell-region=sessions] .empty-state-text").textContent'),'No sessions yet. Select New session to get started.');
           await evaluate('document.querySelector("[data-shell-return]").click()');
           await waitFor('document.querySelector("[data-shell-region=terminal]")');
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'sessions','empty page returns to Sessions invoker');
