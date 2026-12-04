@@ -96,6 +96,21 @@ impl CodexRolePreview {
             source_binding == &self.expected["sourceBinding"],
             "codex preview source drift",
         )?;
+        self.check_startup_metadata(startup)?;
+        wire::ensure(
+            instructions == self.instructions,
+            "codex preview instruction drift",
+        )?;
+        wire::exact(catalog, "coordinationActionIds additionalNativeTools")?;
+        wire::ensure(
+            catalog["coordinationActionIds"] == self.expected["coordinationActionIds"]
+                && catalog["additionalNativeTools"] == self.expected["additionalNativeTools"],
+            "codex preview catalog drift",
+        )
+    }
+
+    /// Closed supplied startup metadata only; does not prove native origin.
+    pub(super) fn check_startup_metadata(&self, startup: &Value) -> Result<()> {
         wire::exact(startup, "approvalPolicy sandbox model")?;
         wire::exact(&startup["sandbox"], "type networkAccess")?;
         let settings = &self.expected["nativeSettings"];
@@ -107,16 +122,6 @@ impl CodexRolePreview {
                 && startup["sandbox"]["type"] == "readOnly"
                 && startup["sandbox"]["networkAccess"] == false,
             "codex preview startup drift",
-        )?;
-        wire::ensure(
-            instructions == self.instructions,
-            "codex preview instruction drift",
-        )?;
-        wire::exact(catalog, "coordinationActionIds additionalNativeTools")?;
-        wire::ensure(
-            catalog["coordinationActionIds"] == self.expected["coordinationActionIds"]
-                && catalog["additionalNativeTools"] == self.expected["additionalNativeTools"],
-            "codex preview catalog drift",
         )
     }
 
