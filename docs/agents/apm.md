@@ -183,9 +183,38 @@ procedure to update the desktop user’s APM installation automatically.
 
 ## Superpowers
 
-[obra/superpowers](https://github.com/obra/superpowers) — agentic skills framework & software development methodology. Installed per-harness. OpenCode loads its skills through the repo-root `opencode.json` `skills.paths` entry `.agents/skills` — the plugin file itself is **not wired into OpenCode 2**:
+[obra/superpowers](https://github.com/obra/superpowers) provides the development
+methodology. The manifest pins all 15 standalone skill directories at
+[v7.0.2](https://github.com/obra/superpowers/releases/tag/v7.0.2), not the root
+plugin. APM 0.39.4 refused the old root plugin's filename-based hook routing
+because it would widen executable reach to Codex; the new upstream release
+still contains generic and Cursor hook manifests. Using the documented APM
+subpath packages omits those hooks entirely rather than bypassing the check.
 
-OpenCode 2 intentionally broke the V1 plugin API ("V1 plugin implementations do not run in V2") and requires `plugins` config entries to be plugin directories, while the vendored `superpowers.js` is a single V1-style file. Loading it as a config entry logs `configured plugin path must be a directory` and never runs its hooks. Until upstream ships an OpenCode 2 plugin (or the repo maintains a V2 adapter), OpenCode gets the Superpowers skills but not the plugin's bootstrap message injection; Claude Code and other targets are unaffected.
+The intended delivery is `.claude/skills` for Claude Code and `.agents/skills`
+for Codex, Copilot and OpenCode. The root `AGENTS.md` explicitly routes agents
+to `using-superpowers` at session start; automatic Superpowers bootstrap hook
+injection is deliberately absent for all four targets. The separate OrkWorks
+reporter and other integrations are unchanged. OpenCode uses the configured
+skill paths and bare skill IDs, such as `using-superpowers` and `brainstorming`.
+Although v7.0.2 includes V2 plugin implementation updates, the repository does
+not install or wire it. File-path qualification does not establish native
+invocation or adherence.
+
+Relevant PRs run `scripts/qualify-workspace-skills.py --superpowers-only` with
+the latest stable APM source CLI, in an isolated home without lifecycle scripts
+or bin deployment. This checks the distinct 15 immutable subpaths, deployed
+support files and sibling links, absence of Superpowers project hook/plugin
+output, APM integrity audit and repo-owned sync. The full manifest gate remains
+separate until the other blocked package is resolved.
+
+For existing development checkouts, do not assume a fresh install proves stale
+hook cleanup on older installations. Keep the legacy Codex SessionStart repair;
+use APM's ownership-aware reconciliation and inspect the previous Superpowers
+hook/plugin declarations before starting a harness. Resolve any retained stale
+entries explicitly without touching unrelated user configuration. Rollback uses
+the previous manifest and matching CLI/lockfile pair in an owned checkout.
+Do not force an installation or weaken APM's executable and integrity gates.
 
 ## Ponytail
 
@@ -231,7 +260,7 @@ The `skills/` directory is the canonical committed source for repo-level agent s
 
 Because `.claude/skills/`, `.agents/skills/`, and `.github/skills/` are gitignored, run `node scripts/sync-repo-skills.mjs` (automatically triggered by `apm.yml` `post-install`/`post-update` when lifecycle commands are trusted, and fast/offline in freshly created sibling worktrees) to copy every repo-owned skill from `skills/` into those three discovery directories as real files (not symlinks, preserving Windows portability and Codex symlink-denial boundaries), rewriting relative Markdown links that leave the skill directory so repository references still resolve from the deeper target path. Managed entries are tracked per target in `.orkworks-repo-skills.json` so unrelated APM skills stay untouched, removed repo skills are pruned, legacy symlinks pointing directly to `skills/<name>` are migrated to real copies, and unmanaged name collisions fail closed before modifying any target. Use `node scripts/sync-repo-skills.mjs --check` for read-only drift verification.
 
-Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/superpowers` dependency rather than duplicated under `skills/`.
+Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/superpowers/skills/writing-skills` dependency rather than duplicated under `skills/`.
 
 | Skill | Description |
 | ----- | ----------- |
@@ -296,9 +325,9 @@ OpenCode must load the project-level `opencode.json` at the repo root. Start Ope
 opencode /Users/froomiebot/workspace/orkworks
 ```
 
-Do not use `--pure` for development work in this repo; it disables external plugins. The root `opencode.json` exposes both `.agents/skills` and committed repo skills from `skills/`. The APM-managed Superpowers and Ponytail plugin files are not wired into OpenCode 2 — see the blockers under each section above.
+Do not use `--pure` for development work in this repo; it disables external plugins. The root `opencode.json` exposes both `.agents/skills` and committed repo skills from `skills/`. Superpowers is skill-only, so no Superpowers plugin is wired; the APM-managed Ponytail plugin is not wired into OpenCode 2 — see the corresponding sections above.
 
-Before OpenCode implementation work, verify that the skill tool lists Superpowers skills such as `superpowers/using-superpowers` and `superpowers/brainstorming`. If they are missing, stop, run `apm install` from the repo root, restart OpenCode from the repo root, and verify again before editing code.
+Before OpenCode implementation work, verify that the skill tool lists Superpowers skills such as `using-superpowers` and `brainstorming`. If they are missing, stop, run `apm install` from the repo root, restart OpenCode from the repo root, and verify again before editing code.
 
 ## Task-specific skill routing
 

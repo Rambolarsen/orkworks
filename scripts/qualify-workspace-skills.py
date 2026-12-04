@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -17,9 +18,14 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = (".agents/skills", ".claude/skills", ".github/skills")
-SHARED_EXTERNAL = ("using-superpowers", "brainstorming", "rust-skills", "codebase-design",
-                   "grilling", "improve-codebase-architecture", "context-engineering",
-                   "doubt-driven-development")
+SUPERPOWERS = ("brainstorming", "diagnosing-superpowers", "dispatching-parallel-agents",
+               "executing-plans", "finishing-a-development-branch", "receiving-code-review",
+               "requesting-code-review", "subagent-driven-development", "systematic-debugging",
+               "test-driven-development", "using-git-worktrees", "using-superpowers",
+               "verification-before-completion", "writing-plans", "writing-skills")
+SHARED_EXTERNAL = SUPERPOWERS + ("rust-skills", "codebase-design", "grilling",
+                                "improve-codebase-architecture", "context-engineering",
+                                "doubt-driven-development")
 PONYTAIL = ("ponytail", "ponytail-help", "ponytail-review")
 
 
@@ -69,6 +75,71 @@ def assert_discovery(stage, expected):
     # OpenCode is explicitly configured to see the shared and canonical paths.
     paths = json.loads((stage / "opencode.json").read_text())["skills"]["paths"]
     assert {".agents/skills", "skills"}.issubset(paths), paths
+
+
+def superpowers_manifest(manifest):
+    prefix, remainder = manifest.split("dependencies:\n", 1)
+    dependencies, suffix = remainder.split("includes: auto", 1)
+    entries = [line for line in dependencies.splitlines()
+               if "obra/superpowers" in line and not line.lstrip().startswith("#")]
+    matches = [re.fullmatch(r"    - obra/superpowers/skills/([a-z-]+)#([0-9a-f]{40})(?: #.*)?", line)
+               for line in entries]
+    assert all(matches), "Superpowers must use standalone skill paths, never the root plugin"
+    assert sorted(match[1] for match in matches) == sorted(SUPERPOWERS), "missing or duplicate Superpowers skills"
+    assert len({match[2] for match in matches}) == 1, "Superpowers skills must share one immutable pin"
+    return prefix + "dependencies:\n  apm:\n" + "\n".join(entries) + "\nincludes: auto" + suffix
+
+
+def assert_superpowers_delivery(stage):
+    assert_discovery(stage, {target: SUPERPOWERS for target in (".agents/skills", ".claude/skills")})
+    # Main skill docs and the nested final-review reference contain sibling
+    # links as well as local support links. They must resolve to deployed copies.
+    for target in (".agents/skills", ".claude/skills"):
+        root = (stage / target).resolve()
+        documents = [root / name / "SKILL.md" for name in SUPERPOWERS]
+        documents.append(root / "subagent-driven-development/references/final-review.md")
+        for doc in documents:
+            for link in re.findall(r"\]\(([^)\s]+)\)", doc.read_text()):
+                path = link.split("#", 1)[0]
+                if not path or re.match(r"[\w-]+:|/", path):
+                    continue
+                resolved = (doc.parent / path).resolve()
+                assert root in resolved.parents and resolved.is_file(), (doc, link, resolved)
+        for support in ("executing-plans/scripts/task-start", "executing-plans/scripts/task-done",
+                        "subagent-driven-development/scripts/sdd-workspace",
+                        "subagent-driven-development/scripts/task-brief",
+                        "subagent-driven-development/scripts/review-package",
+                        "brainstorming/scripts/start-server.sh"):
+            assert (root / support).is_file(), (target, support)
+
+
+def qualify_superpowers(base, apm):
+    stage, env = stage_fixture(base)
+    manifest = superpowers_manifest((stage / "apm.yml").read_text())
+    (stage / "apm.yml").write_text(manifest)
+    opencode = (stage / "opencode.json").read_bytes()
+    env["APM_NO_SCRIPTS"] = "1"
+    run([apm, "install", "--no-trust-bin"], stage, env)
+    assert (stage / "apm.yml").read_text() == manifest, "install changed the skill-only manifest"
+    assert_superpowers_delivery(stage)
+    # This isolated fixture has no other external packages; any hook/plugin
+    # output would contradict the approved skill-only scope.
+    for directory in (".claude/hooks", ".codex/hooks", ".github/hooks", ".opencode/plugins",
+                      ".agents/plugins", ".claude/plugins", ".codex/plugins"):
+        assert not any(path.is_file() for path in (stage / directory).rglob("*")), directory
+    for config in (".claude/settings.json", ".codex/hooks.json"):
+        path = stage / config
+        if path.exists():
+            data = json.loads(path.read_text())
+            assert not any(data.get(key) for key in ("hooks", "enabledPlugins", "plugins")), config
+    assert (stage / "opencode.json").read_bytes() == opencode, "OpenCode plugin configuration changed"
+    run([apm, "audit", "--ci"], stage, env)
+    before = external_snapshot(stage)
+    sync(stage, env)
+    sync(stage, env, check=True)
+    after = external_snapshot(stage)
+    assert all(after.get(path) == digest for path, digest in before.items()), "sync modified external skills"
+    print("Superpowers: 15 skill-only dependencies, deployed references, no hook/plugin output, audit and repo sync passed.")
 
 
 def qualify_pinned_install(base, apm):
@@ -128,16 +199,21 @@ def qualify_lifecycle(base, apm):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apm", default="apm", help="Path to the CLI under qualification")
-    parser.add_argument("--lifecycle-only", action="store_true", help="Offline local-only fixture")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--lifecycle-only", action="store_true", help="Offline local-only fixture")
+    scope.add_argument("--superpowers-only", action="store_true", help="Isolated Superpowers package qualification")
     args = parser.parse_args()
     apm = shutil.which(args.apm)
     if not apm:
         parser.error(f"APM executable not found: {args.apm}")
     with TemporaryDirectory(prefix="orkworks-workspace-skills-") as temporary:
         base = Path(temporary)
-        qualify_lifecycle(base / "lifecycle", apm)
-        if not args.lifecycle_only:
-            qualify_pinned_install(base / "pinned", apm)
+        if args.superpowers_only:
+            qualify_superpowers(base / "superpowers", apm)
+        else:
+            qualify_lifecycle(base / "lifecycle", apm)
+            if not args.lifecycle_only:
+                qualify_pinned_install(base / "pinned", apm)
 
 
 if __name__ == "__main__":

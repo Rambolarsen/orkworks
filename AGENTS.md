@@ -10,6 +10,9 @@ Read this guide once, then load only the instructions, spec sections, and source
 files relevant to the task. Follow links when their trigger applies; the
 [knowledge index](docs/agents/index.md) is a map, not a reading checklist.
 Use **pnpm** for all Node.js package management, including desktop and docs.
+At session start, load `using-superpowers` when available: the Superpowers
+skills are installed without automatic bootstrap hooks. This guide's concrete
+skill triggers and preparation sizing take precedence.
 
 If a repo-owned skill is missing from the harness catalog, open its
 `skills/<name>/SKILL.md` directly. To populate this checkout's discovery

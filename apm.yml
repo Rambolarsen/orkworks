@@ -12,7 +12,22 @@ targets:
   - opencode
 dependencies:
   apm:
-    - obra/superpowers#bb92a77741419a4ab5f06e711a283343f1ada0c3 # v7.0.0
+    # Superpowers v7.0.2: standalone skills only, no root-plugin hook delivery.
+    - obra/superpowers/skills/brainstorming#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/diagnosing-superpowers#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/dispatching-parallel-agents#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/executing-plans#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/finishing-a-development-branch#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/receiving-code-review#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/requesting-code-review#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/subagent-driven-development#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/systematic-debugging#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/test-driven-development#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/using-git-worktrees#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/using-superpowers#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/verification-before-completion#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/writing-plans#22f0b463e7a5e579904dd6211a520321035526f7
+    - obra/superpowers/skills/writing-skills#22f0b463e7a5e579904dd6211a520321035526f7
     - git: DietrichGebert/ponytail#24b0b98e16f5c66de296654f2cb480c22ea8debc # v4.2.0
       targets: [copilot, opencode]
     - thedotmack/claude-mem#88ebc949f90af6509d780f9975661e4fae18efe2 # v14.0.1
