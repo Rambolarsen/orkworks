@@ -262,7 +262,8 @@ def qualify_addy_migration(base, apm):
     candidate = prefix + assert_addy_manifest(manifest) + suffix
     (stage / "apm.yml").write_text(candidate)
     shutil.copytree(ROOT / ".apm/agents", stage / ".apm/agents")
-    run([apm, "install", "--no-trust-bin"], stage, env)
+    # CI defaults to a frozen lockfile; this fixture deliberately changes the manifest.
+    run([apm, "install", "--no-frozen", "--no-trust-bin"], stage, env)
     assert (stage / "apm.yml").read_text() == candidate
     assert_review_roles(stage)
     assert_discovery(stage, {target: ADDY_SKILLS for target in TARGETS[:2]})
