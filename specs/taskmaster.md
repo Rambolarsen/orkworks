@@ -1437,10 +1437,8 @@ timestamps, not evidence of when friction occurred or measured effectiveness.
 If the comparison is not established, say **Later evidence not established
 from this retained record**, not zero recurrence, success or failure. Missing,
 redacted, stale and unavailable predecessor reads retain their existing guards.
-No forward history search, new API/schema, retention change, observation
-window, extra inference, or action is authorized. Post-completion recurrence
-with reliable ordering and window/coverage semantics, and any linked
-effectiveness comparison, remain separately reviewed contracts.
+This dated-evidence slice grants no forward history search, new API/schema,
+retention change, observation window, extra inference, or action.
 
 For the best-next presentation (#2759), rank only matching base records of the
 settled, guarded **To review** view, not linked, blocking, or action-result
@@ -1479,6 +1477,68 @@ Known missing prerequisites disable assessment admissions, while unknown
 availability leaves the existing authoritative admission gates responsible.
 Reviewing a blocking recommendation expands and focuses only its exact visible
 current card. Maintenance remains secondary; no new approval or action route.
+
+### Conditional post-completion follow-up pilot (#2763)
+
+The owner approved the restricted observation-continuity design in
+[the issue decision](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7403663668).
+This authorizes implementation and synthetic qualification of the following
+storage prerequisite, not activation of a feedback projection. The existing
+dated-evidence comparison and independent readiness comparison are unchanged.
+
+- Qualify one active ordinary JSON observation-storage domain on Linux/macOS.
+  Bind it to the physically pinned metadata root, exact held workspace lease
+  and observation directory. One authoritative sequence/cache domain owns
+  all admitted observation effects and coherent reads. Preflight is not
+  adoption; independent opens must not coexist as admitted authorities.
+  Retire authority and invalidate its feedback lifetime before replacement,
+  settle admitted operations outside application guards, and fence delayed
+  writers. Preserve existing SQL exclusion, runtime and deletion fences.
+- Qualified file effects and reads remain relative to the pinned directory
+  using checked non-following operations, including recovery, the counter,
+  append/rewrite, trim and deletion. Validate current root, directory and
+  lease at capture and publication. Legitimate atomic counter replacement
+  is not a domain change. A known trustworthy starting issued counter and
+  coherent accepted-record state are required. An uncertain recovery,
+  identity change, missing/malformed/regressed/unexpected counter, overflow,
+  ambiguous I/O or authority change permanently invalidates the lifetime's
+  feedback receipts. Preserve ordinary observation formats, retention and
+  recovery; never manufacture continuity from retained maxima or resume
+  a retired feedback lifetime. External editors ignoring the lease are not
+  supported; changes restored between checks cannot be guaranteed detectable.
+- Only the first successful authorized completion, after its required metadata
+  event, may request a conservative post-success start W (issued u64 counter).
+  Capture failure or uncertainty means unavailable, without changing completion
+  or its time; retries never backfill or replace W. No waiting under app or
+  terminal guards. Bind any future receipt to exact completion, canonical
+  family, workspace and owner lifetime; publish only after exact completion,
+  authority, privacy and access are rechecked. No cross-restart/reopen, SQL,
+  Windows, durable receipt or renderer capability/counter exposure.
+- Future pilot limits: 128 distinct memory-only receipts per installation,
+  first 256 issued slots after W. Eviction is unknown; receipt expiry requires
+  a separate owner decision before receipt implementation. At the same
+  synchronization boundary as allocation, read H and bounded relevant retained
+  accepted evidence for (W, min(H, W+256)] with checked arithmetic. A
+  window remains incomplete until H reaches W+256; elapsed time closes
+  nothing. No counter derived from retained maximum.
+- Count only unique eligible accepted IDs and sequence slots matching the
+  existing ordinary exact family, canonical fingerprint and target surface.
+  Exclude cleanup, rollup, assessment/repository-only, unsupported, ambiguous
+  and redacted evidence; preserve current eligibility/confidence, deletion
+  and access rules, invalidate affected receipts on privacy/deletion changes.
+  Gaps, trimming and caps prevent complete coverage, not necessarily a
+  continuous, accessible positive lower bound labeled retained matching
+  reports. Only a closed window with all 256 distinct eligible accepted
+  slots present can establish zero matching retained reports. No proof of
+  underlying friction, report occurrence time, effectiveness or causation.
+  No new raw evidence/history grant, inference, retention or action authority.
+
+A failed qualification leaves feedback unavailable. See
+[ADR 0130](../docs/adr/0130-ordinary-observation-continuity.md),
+[implementation and qualification plan](../docs/superpowers/plans/2026-12-04-ordinary-observation-continuity.md)
+and [qualification evidence](../docs/validation/completion-watermark-continuity.md).
+Completion capture/publication, bounded privacy/access projection and expiry
+remain separately gated; no new API or receipt implementation in this slice.
 
 ### Assessment contract
 

@@ -184,3 +184,5 @@ Decision records and their original rationale and consequences.
 - [Give the live PTY sole ownership of managed color replies](0128-live-pty-color-reply-ownership.md) — Accepted fixed OSC 10/11 reply exception for #2348, with implementation and production qualification pending.
 
 - [Version inert readiness assessment prose](0129-inert-readiness-prose.md) - Accepted bounded readiness text-policy change for #2905; source delivery and usefulness verification pending.
+
+- [One physically anchored ordinary observation continuity domain](0130-ordinary-observation-continuity.md) — Accepted restricted Linux/macOS prerequisite for #2763; implementation and activation gated.
