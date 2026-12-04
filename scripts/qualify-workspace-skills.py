@@ -95,6 +95,16 @@ def stage_fixture(base):
     return stage, env
 
 
+def assert_committed_claude_settings(stage):
+    settings = json.loads((stage / ".claude/settings.json").read_text(encoding="utf-8"))
+    hooks = settings["hooks"]
+    assert "SessionStart" not in hooks, "obsolete Claude automatic bootstrap registration"
+    commands = {hook["command"] for group in hooks["Stop"] for hook in group["hooks"]}
+    assert commands == {'bash "$CLAUDE_PROJECT_DIR/scripts/doc-check.sh"',
+                        'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/worktree-check.sh"'}, "repository Stop hooks changed"
+    return settings
+
+
 def sync(stage, env, *, check=False):
     return run(["node", "scripts/sync-repo-skills.mjs", *(["--check"] if check else [])], stage, env)
 
@@ -282,6 +292,10 @@ def qualify_addy_migration(base, apm):
 
 def qualify_lifecycle(base, apm):
     stage, env = stage_fixture(base)
+    settings_path = stage / ".claude/settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / ".claude/settings.json", settings_path)
+    committed_settings = assert_committed_claude_settings(stage)
     run([apm, "--version"], stage, env)
     # Exercise the actual repo lifecycle commands without executing anything from third parties.
     manifest = (stage / "apm.yml").read_text()
@@ -293,6 +307,7 @@ def qualify_lifecycle(base, apm):
     (source / "SKILL.md").write_text("---\nname: fixture-skill\ndescription: Inert local fixture.\n---\nDo nothing.\n")
     run([apm, "lifecycle", "trust"], stage, env)
     run([apm, "install", "--no-trust-bin"], stage, env)
+    assert assert_committed_claude_settings(stage) == committed_settings, "APM install changed committed Claude settings"
     sync(stage, env, check=True)
     assert_discovery(stage, {".agents/skills": ("fixture-skill",), ".claude/skills": ("fixture-skill",)})
     external_before = (stage / ".agents/skills/fixture-skill/SKILL.md").read_bytes()
@@ -312,7 +327,8 @@ def qualify_lifecycle(base, apm):
     sync(stage, env)
     sync(stage, env, check=True)
     assert (stage / ".agents/skills/fixture-skill/SKILL.md").read_bytes() == external_before
-    print("Lifecycle install and no-op update recovery: pass.")
+    assert assert_committed_claude_settings(stage) == committed_settings, "APM changed committed Claude settings"
+    print("Lifecycle install and no-op update recovery; committed Claude settings preserved: pass.")
 
 
 def main():
