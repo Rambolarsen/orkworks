@@ -1,7 +1,10 @@
-//! Desktop-main-only management of stored grants. No approval or dispatch.
+//! Desktop-main-only management of stored grants and reviewed Peon grant
+//! issuance. Live provider dispatch remains unintegrated.
 use crate::{
     http::ErrorResponse,
-    privacy_authority::{Error, RecoveryToken, Revision, Snapshot, Store},
+    privacy_authority::{
+        Error, PeonReviewToken, Purpose, RecoveryToken, Revision, Snapshot, Store,
+    },
     AppState,
 };
 use axum::{
@@ -17,6 +20,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyReviewRequest {}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "action",
     rename_all = "camelCase",
@@ -24,12 +31,22 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 enum Request {
+    ApprovePeon {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+        review_token: PeonReviewToken,
+    },
     RevokeGrant {
         #[serde(deserialize_with = "expected_revision")]
         expected_revision: Option<Revision>,
         grant_revision: Revision,
     },
     RevokeAll {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+    },
+    // Fixed internal desktop preference mutation; no caller-supplied purpose.
+    RevokePeon {
         #[serde(deserialize_with = "expected_revision")]
         expected_revision: Option<Revision>,
     },
@@ -93,6 +110,44 @@ pub(crate) async fn get_peon_disclosure(
     }
 }
 
+/// Prepare a single-use Peon reviewed-disclosure challenge. Callers cannot
+/// supply workspace, route, model, prompt, or disclosure limits.
+pub(crate) async fn post_peon_disclosure_review(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !body.is_empty()
+        && crate::harness::definition::parse_strict_json::<EmptyReviewRequest>(&body, 8 * 1024)
+            .is_err()
+    {
+        return failure(Error::Invalid);
+    }
+    match tokio::task::spawn_blocking(move || crate::privacy_authority::prepare_peon_review(&state))
+        .await
+    {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(Error::Conflict | Error::RecoveryRequired(_))) => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "Peon route or authority state changed or requires recovery. Refresh before retrying."
+                    .into(),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: "Peon disclosure review is unavailable for the current route.".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 pub(crate) async fn post_authority(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -108,7 +163,7 @@ pub(crate) async fn post_authority(
     let Some(store) = state.providers.privacy_authority() else {
         return failure(Error::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || mutate(&store, request)).await {
+    match tokio::task::spawn_blocking(move || mutate(&state, &store, request)).await {
         Ok(Ok(view)) => view_response(view),
         Ok(Err(error)) => failure(error),
         Err(_) => failure(Error::Unavailable),
@@ -132,13 +187,20 @@ fn inspect(store: &Store) -> Result<Value, Error> {
     }
 }
 
-fn mutate(store: &Store, request: Request) -> Result<Value, Error> {
+fn mutate(state: &AppState, store: &Store, request: Request) -> Result<Value, Error> {
     let snapshot = match request {
+        Request::ApprovePeon {
+            expected_revision,
+            review_token,
+        } => crate::privacy_authority::approve_peon_review(state, expected_revision, review_token),
         Request::RevokeGrant {
             expected_revision,
             grant_revision,
         } => store.revoke_grant(expected_revision, grant_revision),
         Request::RevokeAll { expected_revision } => store.revoke_all(expected_revision),
+        Request::RevokePeon { expected_revision } => {
+            store.revoke_purpose(expected_revision, Purpose::Peon)
+        }
         Request::RecoverPending { pending_id } => {
             let id = Uuid::parse_str(&pending_id).map_err(|_| Error::Invalid)?;
             if id.to_string() != pending_id || id.get_version_num() != 4 {

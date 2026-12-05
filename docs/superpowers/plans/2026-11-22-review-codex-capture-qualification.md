@@ -48,7 +48,7 @@ needs its bounded executable plan and issue when its prerequisites are proven.
    cleanup. Exercise real macOS arm64 file/descriptor/stall behavior; no installed
    user hooks/native Codex invocation. Keep producer imports disabled. Synthetic
    logical receipts alone cannot pass the physical gate.
-2. **Controlled mutation coverage.** *(Governed by [the Stage 2 mutation-enrollment plan](2026-11-28-review-codex-mutation-enrollment.md) under [#2317](https://github.com/Rambolarsen/orkworks/issues/2317).)* Audit actual callers of HarnessStore
+2. **Controlled mutation coverage.** *(Governed by [the Stage 2 mutation-enrollment plan](2026-11-28-review-codex-mutation-enrollment.md) under closed [#2317](https://github.com/Rambolarsen/orkworks/issues/2317), delivered by [#2324](https://github.com/Rambolarsen/orkworks/pull/2324).)* Audit actual callers of HarnessStore
    mutation/startup/recovery, workspace active selection, Codex OwnedAction,
    reporter-asset writers and hook observation writes/clears, plus owner/build/
    home/native-evidence replacement. Name each first effect and existing lane,
@@ -57,7 +57,7 @@ needs its bounded executable plan and issue when its prerequisites are proven.
    repeated identical bytes, observed ABA, replacement and epoch exhaustion.
    Missing caller or uncertain recovery coverage denies availability. No broad
    refactor of manual flows is included merely to simplify enrollment.
-3. **Typed join and capture publication.** Only after physical observation and
+3. **Typed join and capture publication.** *(Dormant producer delivered by [#2343](https://github.com/Rambolarsen/orkworks/pull/2343) under closed [#2327](https://github.com/Rambolarsen/orkworks/issues/2327). See [the Stage 3 plan](2026-11-29-review-codex-typed-join-publication.md).)* Only after physical observation and
    owner coverage pass, plan a dormant producer joining exact stock resolution,
    five-resource fixtures, strict projection, source/installed/build bytes,
    active selection, home/root custody, typed readiness and prequalified
@@ -66,7 +66,7 @@ needs its bounded executable plan and issue when its prerequisites are proven.
    no currentness from caller inventory, zero preview probes and unchanged manual
    behavior. Status repeats fresh validation without extending expiry. Raw leaf,
    carrier, trust metadata and credential retention/export must stay absent.
-4. **Separate activation decision.** Native/model/executable custody, exact
+4. **Separate activation decision.** [Stage 4A](2026-11-29-review-codex-native-isolation-custody.md) proposes qualification of dormant executable custody and pre-capture isolation evidence under [#2353](https://github.com/Rambolarsen/orkworks/issues/2353). Native/model/executable custody, exact
    SessionStart contextual policy, late environment/reporting/mailbox allocation,
    physical durable admission/retention and private prepared-creator proof still
    need their accepted independent evidence. Do not fill missing joins with

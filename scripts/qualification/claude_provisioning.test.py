@@ -2,7 +2,7 @@
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import PurePosixPath as Path
+from pathlib import Path as FilePath, PurePosixPath as Path
 import subprocess
 import sys
 import unittest
@@ -52,9 +52,11 @@ def inventory(phase, milestone="boot"):
 
 
 def frame(kind, **extra):
-    data = {"kind": kind, "challenge": CHALLENGE}
-    if kind == "provision-complete":
-        data.update(build=20348, revision=587, edition="ServerStandardEval", imageState="IMAGE_STATE_COMPLETE", secureBoot=True, probeTaskReady=True)
+    drafts = json.loads(FilePath(__file__).with_name("claude_provisioning_witnesses.json.in").read_text())
+    data = drafts[kind]
+    if data["challenge"] != "__RUN_CHALLENGE__":
+        raise AssertionError("draft must not contain a real challenge")
+    data["challenge"] = CHALLENGE
     return (json.dumps({**data, **extra}) + "\n").encode("ascii")
 
 

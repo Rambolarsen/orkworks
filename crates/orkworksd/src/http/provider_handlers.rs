@@ -13,7 +13,14 @@ pub(crate) async fn set_provider_settings(
     State(state): State<Arc<AppState>>,
     axum::Json(payload): axum::Json<providers::ProviderSettingsPayload>,
 ) -> impl IntoResponse {
-    let status = state.providers.apply_settings(payload);
+    let providers = state.providers.clone();
+    let status = tokio::task::spawn_blocking(move || providers.apply_settings(payload))
+        .await
+        .unwrap_or_else(|_| providers::ProviderApplyStatus {
+            applied_revision: None,
+            applied_at: None,
+            last_apply_error: Some("Provider settings apply unavailable".into()),
+        });
     axum::Json(status)
 }
 
@@ -119,6 +126,9 @@ fn provider_error_response(error: providers::ProviderOperationError) -> axum::re
         }
         providers::ProviderOperationErrorCode::UnsupportedCapability => {
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        }
+        providers::ProviderOperationErrorCode::PrivacyRevocationRequired => {
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
         }
         providers::ProviderOperationErrorCode::ProviderFailure
         | providers::ProviderOperationErrorCode::ModelFailure => {

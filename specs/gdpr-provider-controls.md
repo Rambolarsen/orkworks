@@ -179,11 +179,23 @@ revision or all grants under the observed document revision; explicit empty
 recovery uses the observed pending or corruption token. This global management
 of stored entries does not derive a new workspace binding and does not approve
 a grant. The management view explicitly reports that dispatch is not integrated.
-A source-only purpose-wide revoke uses the same observed revision and publication
+A purpose-wide revoke uses the same observed revision and publication
 owner to remove all grants for a globally configured purpose across workspaces
 while preserving unrelated purpose records. Its failure retains the existing
-local denial fence until matching retry or explicit global denial. It does not
-yet wire preference mutation ordering.
+local denial fence until matching retry or explicit global denial.
+The Peon-only ordering slice invokes it before changing an established
+sidecar saved selection/selected-provider availability or established applied
+route, under the corresponding existing mutation owner. Desktop main
+serializes the changed selection Save with its settings-write owner, obtains
+the observed current authority revision, and requests fixed Peon-only
+revocation with that revision before writing the preference. That internal
+operation is desktop-private and unavailable to the renderer mutation IPC.
+Failed revocation or a stale workspace generation prevents the preference
+publication; unchanged selections do not discard grants. The first ordinary
+sidecar restoration has no established selection to replace. Distinguishing
+first-restore provenance and settings backup recovery, other preference writers,
+atomic grant approval and admission remain separate gates; this is not
+dispatch qualification.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
@@ -233,7 +245,24 @@ beyond the excerpt.
 These are content limits, not encoded HTTP byte counts; terminal data may
 contain private material. The preview does not expose prompt excerpts,
 fingerprints, a reusable approval token or grant issuance, and reports no
-dispatch integration. Actual consent and revocation/admission remain gated.
+dispatch integration.
+
+The desktop-main Peon reviewed-disclosure approval slice keeps the read-only
+preview endpoint unchanged and adds a two-step desktop-private approval flow:
+`POST /settings/privacy/peon-disclosure/review` captures the live adopted
+workspace, qualified Peon Ollama route, and observed authority revision, then
+returns the exact disclosure payload with a single-use, TTL-bounded,
+memory-only review token (never persisted or reused, never containing raw
+prompts or fingerprints). `POST /settings/privacy/authority` with
+`action: "approvePeon"` accepts only the observed `expectedRevision` and
+`reviewToken`, consumes the token immediately, acquires the workspace-adoption
+fence (`projection_lock`) across live workspace/route revalidation, selection
+and route policy rechecks under the provider mutation owners (`operation_state`
+then `settings`), and the innermost authority store commit, and durably writes
+the Peon grant while preserving unrelated purpose and workspace grants. Store
+revocations/recoveries and local denial fences invalidate pending reviews, and
+`dispatchIntegration` remains `"not-integrated"` until desktop confirmation UI
+and live Peon admission wiring are qualified.
 
 
 ## Dispatch admission
