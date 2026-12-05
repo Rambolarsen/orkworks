@@ -269,7 +269,8 @@ interval, not an atomic filesystem snapshot; make that limitation visible.
 
 Capture limits: 500 displayed file entries, 10,000 visited candidates, 1 MiB
 per text input, 256 KiB rendered patch per file, 4 MiB aggregate captured text,
-64 KiB displayed line length, and 5 seconds cooperative capture budget. Unchanged large tracked files may
+64 KiB displayed line length, and a 5-second cooperative capture budget except
+for the owner-approved Windows Uncommitted-only exception below. Unchanged large tracked files may
 be checked by streaming Git-blob hashing in 64 KiB chunks, capped at 64 MiB
 aggregate I/O within that same time budget; their text is never buffered for
 display. Identical committed tree entries are skipped without reading blobs. Abort
@@ -281,6 +282,22 @@ worker admits one capture at a time; further requests get a retryable busy
 state, with cooperative checks during enumeration/diff callbacks. The time
 budget is not a claim of hard preemption inside a library call. Failure to
 implement bounded, no-follow access is a blocker, not permission to weaken it.
+
+### Windows Uncommitted capture budget (accepted 2026-12-05)
+
+The owner approved the [scoped deadline design and qualification plan](../docs/superpowers/plans/2026-12-05-windows-uncommitted-capture-budget.md)
+for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989#issuecomment-7436697354).
+Windows Uncommitted captures use a single 20-second cooperative deadline from
+capture entry before repository discovery through traversal, streamed equality,
+rendering and final capture checks. Other comparisons, Unix captures, and
+branch-document/standalone reads keep their existing five-second/default
+policies. All byte/count and containment/identity protections remain unchanged.
+Expiration cannot establish a complete clean result. The existing single
+admitted worker may remain busy longer even when the renderer abandons a read;
+workspace-generation abort is not hard preemption of blocking Rust calls.
+Preserve retryable busy, explicit Refresh and stale-result rejection. Native
+Windows debug/release and UI qualification are required before enabling/merging
+implementation; approval does not establish that performance has qualified.
 
 ## Identity, freshness and lifecycle
 

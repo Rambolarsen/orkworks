@@ -41,3 +41,16 @@ fetches through their coding tool. Captures are bounded and may explicitly omit
 large/binary/unsupported content. Worktree reads describe a capture interval,
 not an atomic filesystem transaction. Ephemeral snapshots require no persisted
 schema migration and can be removed with their routes/bridge/panel on rollback.
+
+## Amendment — 2026-12-05
+
+The owner approved the [Windows Uncommitted-only deadline](../superpowers/plans/2026-12-05-windows-uncommitted-capture-budget.md)
+for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989#issuecomment-7436697354).
+One 20-second cooperative deadline spans that capture from entry through
+traversal and completion checks; other existing five-second/default policies
+remain unchanged. No read authority, native containment, count/byte limit,
+worker admission or snapshot identity change is approved. The single admitted
+worker may remain busy longer after renderer abandonment; cooperative expiry
+is not hard preemption. This amendment approves the policy, not native
+qualification or release. Paired representative Windows debug/release and UI
+evidence gates implementation merge.
