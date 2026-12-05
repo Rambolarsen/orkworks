@@ -270,3 +270,163 @@ test("internal Peon preference revoke uses the observed revision and requires a 
     return new Response(JSON.stringify(stored));
   }), /Sidecar changed/);
 });
+
+const reviewToken = Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 0xff);
+const peonReview = {
+  ...peonPreview,
+  state: "review-ready" as const,
+  expectedRevision: null as number[] | null,
+  reviewToken,
+};
+
+test("peon disclosure review uses fixed desktop-private POST transport, queues behind settings writes, and strips extra fields", async () => {
+  const f = fixture({
+    ...peonReview,
+    expectedRevision: revision,
+    transportFingerprint: "opaque-digest-must-not-leak",
+    directoryFingerprint: "dir-digest-must-not-leak",
+    rawPrompt: "private-prompt",
+    contextLimits: {
+      ...peonReview.contextLimits,
+      extra: "ignored",
+      derivedPrReferenceSource: { ...peonReview.contextLimits.derivedPrReferenceSource, leaked: "ignored" },
+    },
+  });
+  // Renderer cannot inject workspace, model, endpoint, or revision parameters.
+  const result = await f.invoke("prepare-peon-disclosure-review", {
+    workspace: "/evil",
+    model: "evil-model",
+    endpoint: "https://evil.invalid",
+  });
+  assert.deepEqual(result, { ...peonReview, expectedRevision: revision });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.queued(), 1);
+  assert.equal(f.calls[0].url, "http://127.0.0.1:1234/settings/privacy/peon-disclosure/review");
+  assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-open-plan-token"), "synthetic-desktop-token");
+  assert.equal(new Headers(f.calls[0].init?.headers).get("content-type"), "application/json");
+  assert.equal(f.calls[0].init?.method, "POST");
+  assert.equal(f.calls[0].init?.body, "{}");
+  assert.equal(f.calls[0].init?.redirect, "error");
+  assert.equal(f.calls[0].init?.cache, "no-store");
+  assert.ok(f.calls[0].init?.signal instanceof AbortSignal);
+
+  // Null expectedRevision is valid for an empty never-published authority store.
+  const emptyReview = await fixture(peonReview).invoke("prepare-peon-disclosure-review");
+  assert.deepEqual(emptyReview, peonReview);
+});
+
+test("peon disclosure review rejects malformed responses, HTTP/size failures, and stale or aborted generations", async () => {
+  const sparseToken = [...reviewToken];
+  delete sparseToken[0];
+  const sparseRev = [...revision];
+  delete sparseRev[0];
+  for (const invalid of [
+    { ...peonReview, state: "preview-only" },
+    { ...peonReview, state: "stored" },
+    { ...peonReview, dispatchIntegration: "active" },
+    { ...peonReview, expectedRevision: undefined },
+    { ...peonReview, expectedRevision: [1, 2, 3] },
+    { ...peonReview, expectedRevision: sparseRev },
+    { ...peonReview, reviewToken: Array(31).fill(1) },
+    { ...peonReview, reviewToken: Array(32).fill(256) },
+    { ...peonReview, reviewToken: sparseToken },
+    { ...peonReview, endpoint: "http://127.0.0.1:11434/" },
+    { ...peonReview, workspace: "/bad\u0007workspace" },
+  ]) {
+    await assert.rejects(
+      fixture(invalid).invoke("prepare-peon-disclosure-review"),
+      /Invalid Peon disclosure review response/,
+    );
+  }
+
+  for (const status of [409, 503]) {
+    await assert.rejects(
+      fixture(new Response("raw-sidecar-secret-body", { status })).invoke("prepare-peon-disclosure-review"),
+      (err: unknown) => err instanceof Error && err.message.includes(String(status)) && !err.message.includes("raw-sidecar-secret-body"),
+    );
+  }
+  await assert.rejects(
+    fixture(new Response("x".repeat(2 * 1024 * 1024 + 1))).invoke("prepare-peon-disclosure-review"),
+    /too large/,
+  );
+
+  const queuedStale = fixture(peonReview, "queue");
+  await assert.rejects(queuedStale.invoke("prepare-peon-disclosure-review"), /Sidecar changed/);
+  assert.equal(queuedStale.calls.length, 0);
+
+  const inFlightStale = fixture(peonReview, "fetch");
+  await assert.rejects(inFlightStale.invoke("prepare-peon-disclosure-review"), /Sidecar changed/);
+
+  const aborted = fixture(peonReview);
+  aborted.abort.abort();
+  await assert.rejects(aborted.invoke("prepare-peon-disclosure-review"), /Sidecar changed/);
+  assert.equal(aborted.calls.length, 0);
+
+  let streamingFixture: ReturnType<typeof fixture>;
+  let streamCancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      streamingFixture.stale();
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(peonReview)));
+    },
+    cancel() { streamCancelled = true; },
+  }, { highWaterMark: 0 });
+  streamingFixture = fixture(new Response(body));
+  await assert.rejects(streamingFixture.invoke("prepare-peon-disclosure-review"), /Sidecar changed/);
+  assert.equal(streamCancelled, true);
+});
+
+test("approvePeon mutation accepts only observed revision and 32-byte reviewToken and rejects extra fields", async () => {
+  const f = fixture();
+  const validNull = { action: "approvePeon", expectedRevision: null, reviewToken };
+  assert.deepEqual(await f.invoke("mutate-privacy-authority", validNull), mutated);
+  assert.equal(f.queued(), 1);
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), validNull);
+
+  const validRev = { action: "approvePeon", expectedRevision: [...revision], reviewToken: [...reviewToken] };
+  assert.deepEqual(await f.invoke("mutate-privacy-authority", validRev), mutated);
+  assert.equal(f.queued(), 2);
+  assert.deepEqual(JSON.parse(f.calls[1].init?.body as string), { action: "approvePeon", expectedRevision: revision, reviewToken });
+
+  // Verify defensive copying: mutating caller arrays after enqueue cannot alter the serialized request.
+  let releaseQueue!: () => void;
+  const queuedGate = new Promise<void>(resolve => { releaseQueue = resolve; });
+  const copyCalls: string[] = [];
+  const copyHandlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
+  installPrivacyAuthorityIpc({
+    handle: (name, handler) => copyHandlers.set(name, handler),
+    withReady: async (op) => op({ port: 1234, token: "tok", signal: new AbortController().signal, assertCurrent: () => {} }),
+    enqueueSettingsWrite: async (op) => { await queuedGate; return op(); },
+    fetcher: async (_url, init) => { copyCalls.push(init?.body as string); return new Response(JSON.stringify(mutated)); },
+  });
+  const mutableRev = [...revision];
+  const mutableTok = [...reviewToken];
+  const inFlightCopy = copyHandlers.get("mutate-privacy-authority")!(undefined, { action: "approvePeon", expectedRevision: mutableRev, reviewToken: mutableTok });
+  mutableRev[0] = 255;
+  mutableTok[0] = 255;
+  releaseQueue();
+  await inFlightCopy;
+  assert.deepEqual(JSON.parse(copyCalls[0]), { action: "approvePeon", expectedRevision: revision, reviewToken });
+
+  const sparseToken = [...reviewToken];
+  delete sparseToken[2];
+  const sparseRev = [...revision];
+  delete sparseRev[1];
+  for (const invalid of [
+    { action: "approvePeon", reviewToken },
+    { action: "approvePeon", expectedRevision: null },
+    { action: "approvePeon", expectedRevision: [1], reviewToken },
+    { action: "approvePeon", expectedRevision: Array(16).fill(0), reviewToken },
+    { action: "approvePeon", expectedRevision: sparseRev, reviewToken },
+    { action: "approvePeon", expectedRevision: null, reviewToken: Array(31).fill(1) },
+    { action: "approvePeon", expectedRevision: null, reviewToken: Array(32).fill(256) },
+    { action: "approvePeon", expectedRevision: null, reviewToken: sparseToken },
+    { action: "approvePeon", expectedRevision: null, reviewToken, workspace: "/evil" },
+    { action: "approvePeon", expectedRevision: null, reviewToken, provider: "ollama" },
+    { action: "approvePeon", expectedRevision: null, reviewToken, model: "evil-model" },
+    { action: "approvePeon", expectedRevision: null, reviewToken, endpoint: "http://127.0.0.1:11434" },
+  ]) {
+    await assert.rejects(f.invoke("mutate-privacy-authority", invalid), /Invalid privacy authority request/);
+  }
+  assert.equal(f.calls.length, 2);
+});

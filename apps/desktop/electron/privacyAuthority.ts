@@ -1,4 +1,4 @@
-/** Fixed desktop-main transport for stored provider authority, not grant issuance. */
+/** Fixed desktop-main transport for stored provider authority and reviewed Peon grant approval. */
 import { sidecarUrl, type SidecarFetchImpl } from "./sidecarClient.ts";
 
 export type PrivacyRevision = number[];
@@ -20,6 +20,7 @@ export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
   | { state: "corrupt"; recoveryToken: number[] }
 );
 export type PrivacyAuthorityMutation =
+  | { action: "approvePeon"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
   | { action: "revokeGrant"; expectedRevision: PrivacyRevision | null; grantRevision: PrivacyRevision }
   | { action: "revokeAll"; expectedRevision: PrivacyRevision | null }
   | { action: "recoverPending"; pendingId: string }
@@ -54,6 +55,24 @@ export interface PeonDisclosurePreview {
   contextLimits: PeonDisclosureContextLimits;
 }
 
+export interface PeonDisclosureReview {
+  state: "review-ready";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  purpose: "peon";
+  provider: "ollama";
+  model: string;
+  endpoint: string;
+  execution: "local" | "external" | "unknown";
+  automatic: true;
+  context: "peon_terminal";
+  disclosureVersion: number;
+  terminalMayContainPrivateContent: true;
+  contextLimits: PeonDisclosureContextLimits;
+  expectedRevision: PrivacyRevision | null;
+  reviewToken: number[];
+}
+
 interface PrivacyContext {
   port: number;
   token: string;
@@ -78,6 +97,8 @@ const oneOf = <T extends string>(value: unknown, options: readonly T[]): value i
 
 function mutation(raw: unknown): PrivacyAuthorityMutation {
   if (record(raw)) {
+    if (raw.action === "approvePeon" && exactKeys(raw, ["action", "expectedRevision", "reviewToken"]) && expectedRevision(raw.expectedRevision) && bytes(raw.reviewToken, 32))
+      return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], reviewToken: [...raw.reviewToken] };
     if (raw.action === "revokeAll" && exactKeys(raw, ["action", "expectedRevision"]) && expectedRevision(raw.expectedRevision))
       return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision] };
     if (raw.action === "revokeGrant" && exactKeys(raw, ["action", "expectedRevision", "grantRevision"]) && expectedRevision(raw.expectedRevision) && revision(raw.grantRevision))
@@ -133,9 +154,13 @@ function view(raw: unknown): PrivacyAuthorityView {
   return invalidResponse();
 }
 
-function peonDisclosure(raw: unknown): PeonDisclosurePreview {
+function peonDisclosureFields<State extends "preview-only" | "review-ready">(
+  raw: unknown,
+  expectedState: State,
+  invalidMessage: string,
+): Omit<PeonDisclosurePreview, "state"> & { state: State } {
   if (!record(raw)
-    || raw.state !== "preview-only"
+    || raw.state !== expectedState
     || raw.dispatchIntegration !== "not-integrated"
     || !text(raw.workspace, 4096)
     || raw.purpose !== "peon"
@@ -147,7 +172,7 @@ function peonDisclosure(raw: unknown): PeonDisclosurePreview {
     || raw.context !== "peon_terminal"
     || !positiveInt(raw.disclosureVersion)
     || raw.terminalMayContainPrivateContent !== true
-    || !record(raw.contextLimits)) invalidResponse("Invalid Peon disclosure response");
+    || !record(raw.contextLimits)) invalidResponse(invalidMessage);
   const limits = raw.contextLimits;
   if (!positiveInt(limits.outputPrefixMaxScalars)
     || !positiveInt(limits.titleInstructionPrefixMaxScalars)
@@ -157,9 +182,9 @@ function peonDisclosure(raw: unknown): PeonDisclosurePreview {
     || !record(limits.derivedPrReferenceSource)
     || limits.derivedPrReferenceSource.outputAndFinalScan !== "full-available-terminal-output"
     || limits.derivedPrReferenceSource.title !== "full-user-instruction"
-    || limits.titleIncludesContextualRefinementFlag !== true) invalidResponse("Invalid Peon disclosure response");
+    || limits.titleIncludesContextualRefinementFlag !== true) invalidResponse(invalidMessage);
   return {
-    state: raw.state,
+    state: expectedState,
     dispatchIntegration: raw.dispatchIntegration,
     workspace: raw.workspace,
     purpose: raw.purpose,
@@ -183,6 +208,22 @@ function peonDisclosure(raw: unknown): PeonDisclosurePreview {
       },
       titleIncludesContextualRefinementFlag: limits.titleIncludesContextualRefinementFlag,
     },
+  };
+}
+
+function peonDisclosure(raw: unknown): PeonDisclosurePreview {
+  return peonDisclosureFields(raw, "preview-only", "Invalid Peon disclosure response");
+}
+
+function peonDisclosureReview(raw: unknown): PeonDisclosureReview {
+  const base = peonDisclosureFields(raw, "review-ready", "Invalid Peon disclosure review response");
+  if (!record(raw) || !expectedRevision(raw.expectedRevision) || !bytes(raw.reviewToken, 32)) {
+    invalidResponse("Invalid Peon disclosure review response");
+  }
+  return {
+    ...base,
+    expectedRevision: raw.expectedRevision && [...raw.expectedRevision],
+    reviewToken: [...raw.reviewToken],
   };
 }
 
@@ -250,6 +291,19 @@ async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFe
   current(context);
   return result;
 }
+async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<PeonDisclosureReview> {
+  current(context);
+  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Peon disclosure review unavailable");
+  const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure/review"), {
+    method: "POST",
+    headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
+    body: "{}",
+    redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
+  });
+  const result = peonDisclosureReview(await readJsonBody(response, context, "Peon disclosure review request failed", "Invalid Peon disclosure review response"));
+  current(context);
+  return result;
+}
 
 // Internal desktop preference transaction only, never accepted by renderer IPC.
 export async function revokePeonBeforePreferenceChange(context: PrivacyContext, fetcher: SidecarFetchImpl = fetch): Promise<void> {
@@ -265,6 +319,8 @@ export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies
   const fetcher = deps.fetcher ?? fetch;
   deps.handle("get-privacy-authority", async () => deps.withReady(context => request(context, undefined, fetcher)));
   deps.handle("get-peon-disclosure", async () => deps.withReady(context => requestPeonDisclosure(context, fetcher)));
+  deps.handle("prepare-peon-disclosure-review", async () =>
+    deps.withReady(context => deps.enqueueSettingsWrite(() => requestPeonDisclosureReview(context, fetcher))));
   deps.handle("mutate-privacy-authority", async (_event, raw) => {
     const payload = mutation(raw);
     // Capture the ready generation before waiting on the settings queue.

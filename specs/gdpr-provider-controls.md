@@ -251,9 +251,12 @@ fence (`projection_lock`) across live workspace/route revalidation, selection
 and route policy rechecks under the provider mutation owners (`operation_state`
 then `settings`), and the innermost authority store commit, and durably writes
 the Peon grant while preserving unrelated purpose and workspace grants. Store
-revocations/recoveries and local denial fences invalidate pending reviews, and
-`dispatchIntegration` remains `"not-integrated"` until desktop confirmation UI
-and live Peon admission wiring are qualified.
+revocations/recoveries and local denial fences invalidate pending reviews. The
+desktop-main bridge and Settings UI expose this two-step review and explicit
+confirmation flow while preserving the separate read-only preview, and
+`dispatchIntegration` remains `"not-integrated"` until first-restore/backup
+provenance, remaining preference writers, and live Peon admission wiring are
+qualified.
 
 
 ## Dispatch admission
