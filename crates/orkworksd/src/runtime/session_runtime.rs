@@ -4343,6 +4343,74 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct TerminalColorFixtureProgress {
+        pending: &'static str,
+        output_bytes: usize,
+    }
+
+    #[cfg(unix)]
+    async fn collect_terminal_color_fixture_until(
+        events: &mut broadcast::Receiver<RuntimeEvent>,
+        marker: &'static str,
+        progress: &mut TerminalColorFixtureProgress,
+    ) -> String {
+        progress.pending = marker.trim_end_matches('\n');
+        let mut captured = Vec::new();
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::Output { chunk, .. } => {
+                    progress.output_bytes += chunk.len();
+                    captured.extend(chunk);
+                }
+                event => panic!("terminal stopped before {marker}: {event:?}"),
+            }
+            let text = String::from_utf8_lossy(&captured);
+            if text.contains(marker) {
+                return text.into_owned();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn confirm_terminal_color_fixture_completion(
+        result: Result<(), tokio::time::error::Elapsed>,
+        progress: &TerminalColorFixtureProgress,
+        cleanup_wait_finished: bool,
+    ) {
+        result.unwrap_or_else(|error| {
+            panic!(
+                "managed shell did not receive the exact fresh replies: {error:?}, pending={:?}, output_bytes={}, cleanup_wait_finished={cleanup_wait_finished}",
+                progress.pending, progress.output_bytes,
+            )
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    #[should_panic(
+        expected = "pending=\"ready-for-input\", output_bytes=3, cleanup_wait_finished=true"
+    )]
+    async fn terminal_color_fixture_timeout_retains_partial_stage_evidence() {
+        let (tx, mut events) = broadcast::channel(4);
+        tx.send(RuntimeEvent::Output {
+            cursor: 0,
+            chunk: b"abc".to_vec(),
+        })
+        .unwrap();
+        let mut progress = TerminalColorFixtureProgress {
+            pending: "not-started",
+            output_bytes: 0,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_millis(20),
+            collect_terminal_color_fixture_until(&mut events, "ready-for-input\n", &mut progress),
+        )
+        .await;
+        assert!(result.is_err());
+        confirm_terminal_color_fixture_completion(result.map(|_| ()), &progress, true);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_color_driver_replies_to_fresh_output_and_never_to_replay() {
         use super::super::terminal_color::{
@@ -4418,22 +4486,6 @@ mod tests {
         .await
         .unwrap();
 
-        async fn collect_until(
-            events: &mut broadcast::Receiver<RuntimeEvent>,
-            marker: &str,
-        ) -> String {
-            let mut captured = Vec::new();
-            loop {
-                match events.recv().await.unwrap() {
-                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
-                    event => panic!("terminal stopped before {marker}: {event:?}"),
-                }
-                let text = String::from_utf8_lossy(&captured);
-                if text.contains(marker) {
-                    return text.into_owned();
-                }
-            }
-        }
         fn hex_bytes(bytes: &[u8]) -> String {
             bytes
                 .iter()
@@ -4447,8 +4499,19 @@ mod tests {
                 .collect()
         }
 
+        // Keep fixed stage/byte receipts outside the cancellable observation.
+        // They describe only what this synthetic test observed, not the cause.
+        let mut progress = TerminalColorFixtureProgress {
+            pending: "not-started",
+            output_bytes: 0,
+        };
         let observed = AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(5), async {
-            let first = collect_until(&mut events, "ready-for-input\n").await;
+            let first = collect_terminal_color_fixture_until(
+                &mut events,
+                "ready-for-input\n",
+                &mut progress,
+            )
+            .await;
             assert!(
                 compact(&first).contains(&format!(
                     "background={}",
@@ -4456,6 +4519,7 @@ mod tests {
                 )),
                 "{first:?}"
             );
+            progress.pending = "attachment-replay";
             for _ in 0..2 {
                 let attachment = claim_renderer_attachment(&state, id, true)
                     .ok()
@@ -4496,6 +4560,7 @@ mod tests {
                 .runtime
                 .replay
                 .capacity = 0;
+            progress.pending = "send-eviction-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4506,7 +4571,8 @@ mod tests {
             )
             .await
             .unwrap();
-            collect_until(&mut events, "evict-input=g\n").await;
+            collect_terminal_color_fixture_until(&mut events, "evict-input=g\n", &mut progress)
+                .await;
             let retained_from = {
                 let mut sessions = state.sessions.lock().unwrap();
                 let replay = &mut sessions.get_mut(id).unwrap().runtime.replay;
@@ -4515,9 +4581,11 @@ mod tests {
                 replay.start_cursor()
             };
             assert!(retained_from > 0);
+            progress.pending = "resize";
             apply_runtime_size_without_waiting_for_persistence(&state, id, 31, 97)
                 .await
                 .unwrap();
+            progress.pending = "send-ordinary-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4528,7 +4596,12 @@ mod tests {
             )
             .await
             .unwrap();
-            let second = collect_until(&mut events, "ready-for-recovery\n").await;
+            let second = collect_terminal_color_fixture_until(
+                &mut events,
+                "ready-for-recovery\n",
+                &mut progress,
+            )
+            .await;
             assert!(compact(&second).contains("input=xsize=3197"), "{second:?}");
             assert!(
                 compact(&second).contains(&format!(
@@ -4537,6 +4610,7 @@ mod tests {
                 )),
                 "{second:?}"
             );
+            progress.pending = "gap-recovery";
             let attachment = claim_renderer_attachment(&state, id, true)
                 .ok()
                 .expect("managed gap-recovery attachment");
@@ -4557,6 +4631,7 @@ mod tests {
             let retained = recovery.chunks.concat();
             assert_eq!(retained, second.as_bytes());
             assert!(retained.windows(8).any(|bytes| bytes == b"\x1b]10;?\x1b\\"));
+            progress.pending = "send-recovery-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4567,11 +4642,17 @@ mod tests {
             )
             .await
             .unwrap();
-            let after_recovery = collect_until(&mut events, "canonical-ready\n").await;
+            let after_recovery = collect_terminal_color_fixture_until(
+                &mut events,
+                "canonical-ready\n",
+                &mut progress,
+            )
+            .await;
             assert!(
                 after_recovery.contains("recovery-input=r\n"),
                 "{after_recovery:?}"
             );
+            progress.pending = "send-canonical-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4582,11 +4663,14 @@ mod tests {
             )
             .await
             .unwrap();
-            let after_setter = collect_until(&mut events, "after-setter").await;
+            let after_setter =
+                collect_terminal_color_fixture_until(&mut events, "after-setter", &mut progress)
+                    .await;
             assert!(
                 after_setter.contains("canonical-input=c"),
                 "{after_setter:?}"
             );
+            progress.pending = "send-final-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4597,7 +4681,9 @@ mod tests {
             )
             .await
             .unwrap();
-            let last = collect_until(&mut events, "last-input=y").await;
+            let last =
+                collect_terminal_color_fixture_until(&mut events, "last-input=y", &mut progress)
+                    .await;
             assert!(last.contains("last-input=y"), "{last:?}");
         }))
         .catch_unwind()
@@ -4616,7 +4702,11 @@ mod tests {
         })
         .await;
         match observed {
-            Ok(result) => result.expect("managed shell did not receive the exact fresh replies"),
+            // This flag means the existing drain wait settled, not that an
+            // independent OS child-exit observation was made.
+            Ok(result) => {
+                confirm_terminal_color_fixture_completion(result, &progress, cleanup.is_ok())
+            }
             Err(panic) => std::panic::resume_unwind(panic),
         }
         cleanup.expect("managed Shell fixture did not stop");
