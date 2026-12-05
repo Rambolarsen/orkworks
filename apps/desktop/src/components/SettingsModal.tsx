@@ -26,6 +26,7 @@ import Toggle, { ToggleStatusText } from "./Toggle";
 import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
+import PrivacyAuthoritySettings from "./PrivacyAuthoritySettings";
 import AppearanceSettingsSection from "./AppearanceSettingsSection";
 import type { UpdateStatus } from "../orkworksWindow";
 
@@ -1096,7 +1097,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             )}
 
 
-            {activeSection === "recommendations" && <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />}
+            {activeSection === "recommendations" && <>
+              <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />
+              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} />
+            </>}
 
             {activeSection === "appearance" && (
               <AppearanceSettingsSection

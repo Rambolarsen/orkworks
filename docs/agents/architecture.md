@@ -669,8 +669,11 @@ only the fixed desktop-private sidecar route. Narrow preload methods inspect or
 submit revision-bound removal/recovery actions through the ready-runtime and
 settings-write owners. Main validates bounded requests and responses, omits
 unknown response fields, rejects redirects and stale generations, and does not
-expose credentials, grant issuance, or a generic privileged fetch. No settings
-UI or provider admission consumes this bridge yet.
+expose credentials, grant issuance, or a generic privileged fetch. The
+Recommendations settings section consumes this bridge for profile-wide stored
+grant inspection, exact revocation and explicit empty recovery only; it states
+that live dispatch enforcement is not integrated. No grant issuance or provider
+admission consumes this bridge yet.
 
 ### Startup failure responses
 
