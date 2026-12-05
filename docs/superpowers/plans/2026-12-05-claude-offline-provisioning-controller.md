@@ -516,8 +516,9 @@ uses `sgdisk`, `mkfs.fat`, `mtools`, `mkntfs`, `ntfscp` on those private regular
 files only; no block devices, kernel mounts or real installed files. For
 positive observations, the candidate Sleuth Kit `mmls` reports the expected
 three numeric rows, `fls` and `ifind` resolve the known harmless names, and
-`istat` records candidate metadata output for review; `icat` reproduces exact
-independent payload bytes.
+`istat` records candidate metadata output for review and checks the measured
+toy allocation/stream/size fields; `icat` reproduces exact independent
+payload bytes.
 Record missing-name observations as well. FAT contains a nested file, NTFS a
 root file; neither represents the actual Windows paths. The recursive `fls`
 listing is **only** on this tiny generated fixture, not a proposed live read.
@@ -569,3 +570,52 @@ negative-result receipts. The fixture now binds the actual package-owned
 reader paths to the measured commands, uses only private output files and
 working directory, preserves dpkg status, records stderr and the collision
 classification, and tightens exact lookup and JSON/record grammar tests.
+
+### Hosted synthetic reader observations — 2026-12-05
+
+The [first attempt](https://github.com/Rambolarsen/orkworks/actions/runs/47549895558/job/145767009502)
+installed both candidate packages and measured their executables but stopped
+at fixture generation: resolving `mmd` to its multicall binary changed its
+invocation name. Preserve the measured alias in argv[0] and hash the resolved
+binary; the regression now covers this distinction. The candidate read tools
+were not run on that failed fixture.
+
+The [next job](https://github.com/Rambolarsen/orkworks/actions/runs/47550214257/job/145768087479)
+completed the non-root synthetic-fixture observations on `ubuntu-24.04`.
+The PR merge checkout `3c9364df286a6a49d3c1e56633f09cd1c6034565` contained
+head `4f5b34e1f34b728555091f8e60735b00d716f158`. Exact downloaded package
+SHA-256 values (now checked before installation in the fixture job):
+
+| Package | Observed SHA-256 |
+| --- | --- |
+| sleuthkit `4.12.1+dfsg-1.1ubuntu2` amd64 | `c29bd74d30081d72c18b7300611c1aee8c4f19c3b23a8d92f536cf505ce85d5e` |
+| python3-virt-firmware `24.1.1-2` all | `27f1b7e0f7370fb05b97e0e61681c3a8df0f6811c160637c4c5306a5027bae62` |
+
+The log records all six package-owned executable SHA-256 values, `/usr/bin/python3.12`,
+resolved generation tool identities, the linked Sleuth Kit libraries and
+virt-firmware package files. These are runner observations and package pins
+for this **synthetic test only**, not an approved complete dependency closure.
+For example `libtsk.so.19.2.1` measured
+`b6c250b1b95bfb3f0322f7905991bec969c8562db7258a07a172266e4e4cee7a`;
+`virt-fw-vars` measured
+`fb75d70bd2e41f0ab136e3b8f4780e6d8c5d0b1f306e2458348364ccda370534`.
+
+| Observation | Consequence for a future stopped-media reader |
+| --- | --- |
+| `mmls` returned three expected numeric rows, 512-byte sectors, and synthetic partition **labels**, not type GUIDs or primary/backup GPT CRC proof. | Independent GPT integrity and exact role verification remain mandatory. |
+| FAT lookup returned `21` from both `fls` and `ifind`; `istat` showed allocated regular file and 25-byte size. NTFS returned exact unnamed data address `64-128-2` from `fls`, but only `64` from `ifind`. `istat` showed one link and resident `$DATA (128-2)` size 25; the `$FILE_NAME` attribute's actual size was 0. | Exact stream metadata and allocated-name checks are essential; neither the bare inode nor the file-name size alone identifies the data. The fixture pins the observed toy grammar, not arbitrary real NTFS semantics. |
+| Both `icat` reads returned the exact 25 independent bytes, SHA-256 `a9893ab50816a611c5f59e6931e89363ef04b6d44acb6b11c4d1605b2b4d95ac`. Both missing-name `ifind` calls returned **exit 0**, stdout `File not found` plus LF and empty stderr. | A successful process exit alone cannot establish lookup success. Require exact typed results and matching metadata; an unavailable path is unavailable. |
+| The two different artificial variable names exported JSON version 2, exact names/GUIDs, attributes 39 and 7, hex-encoded raw data, and time field. No synthetic input identity or byte change was observed. | The positive export is useful for opaque record-byte comparison, but does not yet qualify stock key policy or raw active-record validation. |
+| The same-name/different-fake-GUID artificial input exited 0 and its normalized export **did not preserve the exact expected record set**. | The candidate JSON export is **not sufficient for authoritative independent active-variable inventory**. Require a reviewed independent raw identity/cardinality check before using any normalized export, or reject the reader. A zero exit and apparent key presence cannot establish uniqueness. |
+
+Recheck these observed outcomes with the fixture-only assertions and exact
+package digest checks. Actual media/tool custody, raw active records,
+stock PK/KEK/db/dbx values, Windows source WIM state, additional filesystem
+and stream variants and guest witness code remain unqualified. No real
+firmware, key material, guest boot or native execution was involved.
+
+An independent reviewer re-read the exact hosted job, matched the package
+and tool identities, output observations and limitations to the log, and
+confirmed that the follow-up assertions match the observed synthetic
+grammar. The new package hash checks and assertions require their own fresh
+hosted result.

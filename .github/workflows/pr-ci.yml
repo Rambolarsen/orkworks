@@ -96,6 +96,11 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           sudo apt-get update -qq
           (cd "$scratch" && apt-get download sleuthkit=4.12.1+dfsg-1.1ubuntu2 python3-virt-firmware=24.1.1-2)
+          (cd "$scratch" && sha256sum -c <<'CHECKSUMS'
+          27f1b7e0f7370fb05b97e0e61681c3a8df0f6811c160637c4c5306a5027bae62  python3-virt-firmware_24.1.1-2_all.deb
+          c29bd74d30081d72c18b7300611c1aee8c4f19c3b23a8d92f536cf505ce85d5e  sleuthkit_4.12.1+dfsg-1.1ubuntu2_amd64.deb
+          CHECKSUMS
+          )
           sha256sum "$scratch"/*.deb
           sudo apt-get install -y --no-install-recommends "$scratch"/*.deb gdisk dosfstools mtools ntfs-3g
           dpkg-query -W sleuthkit python3-virt-firmware gdisk dosfstools mtools ntfs-3g

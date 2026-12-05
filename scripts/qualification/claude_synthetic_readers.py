@@ -118,6 +118,32 @@ def match_lookup(text, inode):
     return address
 
 
+def check_metadata(text, fstype, inode, name, size):
+    """Check only the exact resident toy-file metadata shape observed in CI."""
+    lines = text.splitlines()
+    if fstype == "fat":
+        required = (f"Directory Entry: {inode}", "Allocated", "File Attributes: File, Archive",
+                    f"Size: {size}", f"Name: {name}")
+    elif fstype == "ntfs":
+        base, attr, index = inode.split("-")
+        data_lines = [line for line in lines if line.startswith("Type: $DATA ")]
+        pattern = rf"Type: \$DATA \({attr}-{index}\)\s+Name: N/A\s+Resident\s+size: {size}"
+        if (len(data_lines) != 1 or not re.fullmatch(pattern, data_lines[0])
+                or not any(re.fullmatch(rf"Entry: {base}\s+Sequence: [0-9]+", line) for line in lines)):
+            raise ValueError("unexpected synthetic NTFS unnamed data record")
+        required = ("Allocated File", "Links: 1", f"Name: {name}")
+    else:
+        raise ValueError("not a synthetic filesystem kind")
+    if not all(lines.count(line) == 1 for line in required):
+        raise ValueError("unexpected synthetic allocated-file metadata")
+
+
+def check_missing(status, stdout, stderr):
+    # A success exit alone does not prove a name was found by this version.
+    if (status, stdout, stderr) != (0, b"File not found\n", b""):
+        raise ValueError("synthetic missing-name observation drifted")
+
+
 def _run(*argv, expected=True):
     # All commands below are fixed tools and generated fixture paths. A live
     # collector would require streaming bounds and retained-process custody.
@@ -223,6 +249,7 @@ def _disk_fixture(root):
         inode = select_file(listing, name)
         found = match_lookup(_run("ifind", "-n", "/"+name, *options, str(disk)).stdout.decode("ascii"), inode)
         metadata = _run("istat", *options, str(disk), inode.split("-")[0]).stdout.decode("ascii")
+        check_metadata(metadata, fstype, inode, name.rsplit("/", 1)[-1], len(fake))
         recovered = _run("icat", *options, str(disk), inode).stdout
         if recovered != fake:
             raise ValueError("synthetic file extraction byte mismatch")
@@ -230,6 +257,7 @@ def _disk_fixture(root):
         print(f"synthetic {fstype} istat:\n{metadata}", flush=True)
         missing = _run("ifind", "-n", "/OrkNeverPresent", *options, str(disk), expected=False)
         print(f"synthetic {fstype} missing-file exit={missing.returncode} stdout={missing.stdout!r} stderr={missing.stderr!r}", flush=True)
+        check_missing(missing.returncode, missing.stdout, missing.stderr)
     if _snapshot(disk) != before:
         raise ValueError("synthetic disk changed during read")
     print(f"synthetic disk unchanged sha256={before[-1]}", flush=True)
@@ -267,11 +295,15 @@ def _variable_fixture(root):
             observed = read_export(export.read_bytes())
             expected = tuple(sorted((a, (a[0], b[1], b[2], b[3]))))
             classification = "preserved" if observed == expected else "identity-loss-or-drift"
+            print(f"synthetic collision expected names={[(r[0], r[1]) for r in expected]!r} "
+                  f"observed names={[(r[0], r[1]) for r in observed]!r}", flush=True)
         except ValueError:
             classification = "ambiguous-or-invalid-export"
     print(f"synthetic distinct-namespace same-name export {classification} exit={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}", flush=True)
     if _snapshot(collision) != before:
         raise ValueError("synthetic collision image changed during read")
+    if classification != "identity-loss-or-drift":
+        raise ValueError("candidate synthetic collision behavior changed; review required")
 
 
 def main():

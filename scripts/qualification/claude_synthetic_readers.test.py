@@ -8,7 +8,7 @@ from uuid import UUID
 
 try:
     from claude_synthetic_readers import (firmware_fixture, partition_rows, synthetic_records,
-                                          read_export, select_file, match_lookup, invocation_path)
+                                          read_export, select_file, match_lookup, invocation_path, check_metadata, check_missing)
 except ModuleNotFoundError:
     firmware_fixture = None
 
@@ -66,6 +66,24 @@ class SyntheticReaderTests(unittest.TestCase):
             alias.symlink_to(target)
             self.assertEqual(invocation_path(alias), alias)
             self.assertEqual(invocation_path(alias).resolve(), target.resolve())
+
+    def test_observed_metadata_uses_allocated_file_and_unnamed_data(self):
+        fat = "Directory Entry: 21\nAllocated\nFile Attributes: File, Archive\nSize: 25\nName: PROOF.TXT\n"
+        ntfs = "Entry: 64        Sequence: 1\nAllocated File\nLinks: 1\nName: State.ini\nAllocated Size: 32   \tActual Size: 0\nType: $DATA (128-2)   Name: N/A   Resident   size: 25\n"
+        check_metadata(fat, "fat", "21", "PROOF.TXT", 25)
+        check_metadata(ntfs, "ntfs", "64-128-2", "State.ini", 25)
+        for text in (ntfs.replace("Allocated File", "Not Allocated File"),
+                     ntfs.replace("Name: N/A   Resident", "Name: other   Resident"),
+                     ntfs.replace("size: 25", "size: 0"), ntfs + ntfs.splitlines()[-1] + "\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_metadata(text, "ntfs", "64-128-2", "State.ini", 25)
+
+    def test_missing_name_is_observed_zero_exit_not_lookup_success(self):
+        check_missing(0, b"File not found\n", b"")
+        for status, out, err in ((1, b"", b"error"), (0, b"64\n", b""),
+                                 (0, b"File not found\n", b"unexpected error")):
+            with self.assertRaises(ValueError):
+                check_missing(status, out, err)
 
     def test_lookup_address_grammar(self):
         self.assertEqual(match_lookup("64\n", "64-128-2"), "64")
