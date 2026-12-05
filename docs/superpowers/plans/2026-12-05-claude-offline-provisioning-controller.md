@@ -497,3 +497,75 @@ passed independently: reporter and native ABI tests, desktop type-check,
 and documentation build/currency. This is not a clean full local run; hosted
 required CI remains the merge gate. No guest, live image reader or native
 Claude was invoked by these checks.
+
+## Synthetic reader qualification proposal
+
+The owner authorized this next offline-only slice after #3017. [Task claim](https://github.com/Rambolarsen/orkworks/issues/2570#issuecomment-7442386796).
+Measure the Noble candidate reader packages on a fresh Ubuntu 24.04 x86-64
+**non-root test process**; no real Windows ISO, writable guest disk, OVMF
+variables image, key material, guest process, firmware code or model. Do not
+run anything under QEMU or use a privileged mount. The local host lacks these
+readers and the direct upstream PyPI download was denied; use the repository's
+normal harmless hosted CI route, not an alternate media acquisition route.
+
+`claude_synthetic_readers.py` accepts no paths. It creates all fixture files in
+one private temporary directory and deletes them at exit. GPT/EFI/MSR/basic-data
+geometry is deliberately toy-sized (64 MiB FAT and NTFS rather than actual
+Windows target sizes). The image has no bootable payload. Fixture generation
+uses `sgdisk`, `mkfs.fat`, `mtools`, `mkntfs`, `ntfscp` on those private regular
+files only; no block devices, kernel mounts or real installed files. For
+positive observations, the candidate Sleuth Kit `mmls` reports the expected
+three numeric rows, `fls` and `ifind` resolve the known harmless names, and
+`istat` records candidate metadata output for review; `icat` reproduces exact
+independent payload bytes.
+Record missing-name observations as well. FAT contains a nested file, NTFS a
+root file; neither represents the actual Windows paths. The recursive `fls`
+listing is **only** on this tiny generated fixture, not a proposed live read.
+Before and after the complete reader batch compare retained synthetic file identity,
+size, mode and digest. The test has fixed commands and a 30 s per-command
+budget; its captured output bound is checked after process exit, not a live
+streaming limit. Never reuse this test as a collector for real media.
+
+The artificial 64 KiB data-only firmware volume follows the public [PI volume
+header](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Pi/PiFirmwareVolume.h)
+and [EDK II variable record](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Include/Guid/VariableFormat.h)
+shapes. It has no firmware code, uses two fixed artificial variable names and
+GUIDs, and contains only opaque fake bytes, never enrolled keys or Security
+Boot variables. Probe the read-only `virt-fw-vars --input … --output-json <private-output-file>`
+export: compare exact name, namespace, attributes and raw data bytes to the
+known generated record list; compare input identity and digest before and
+after. Record an additional artificial same-name/different-GUID case to
+identify whether the reader preserves distinct identities. Any loss of
+identity or ambiguous export is a limitation, not permission to accept a
+normalized variable list as proof. Exact active-record validation and stock
+PK/KEK/db/dbx pins remain separate prerequisites.
+
+The path-routed `Claude synthetic readers (Ubuntu)` job downloads only the
+exact candidate Noble packages from signed APT repositories, records their
+digests, installs them on the disposable runner, checks installed versions and
+package integrity (including command status), verifies ownership of the fixed
+reader executable paths, and records those same executable, linked Sleuth Kit library and
+virt-firmware Python package file hashes. Generation tools are recorded but
+are not live reader pins. Python interpreter and package file hashes are
+observations, not a complete loaded dependency closure; exact package/dependency
+pins and compatibility must be reviewed before any live collector use. The
+receipt is log-only and contains synthetic metadata and tool hashes, not raw
+media or secrets. Missing candidate packages, drift, failed byte comparison or
+unsettled execution make the relevant synthetic result unavailable; no
+unreviewed version fallback. Local pure helper tests check candidate output
+grammar, exact fixture record bytes and mismatch handling without tools.
+
+**Disposition:** test-only measurement, not approval of actual collectors. No
+new runtime capability, guest boot or installed image inspection. The actual
+source WIM state, authoritative GPT/FS identity, allocation/stream/reparse
+checks, effective variable policy, exact dependency closure, real artifact
+pins and executable WinPE/specialize/witness scripts remain open. The hosted
+receipt must be reviewed before deciding whether these proposed tools are
+suitable and what independent checks are required.
+
+Independent read-only review caught package/PATH identity mismatch, private
+output/CWD ambiguity, masked package-verification status and incomplete
+negative-result receipts. The fixture now binds the actual package-owned
+reader paths to the measured commands, uses only private output files and
+working directory, preserves dpkg status, records stderr and the collision
+classification, and tightens exact lookup and JSON/record grammar tests.
