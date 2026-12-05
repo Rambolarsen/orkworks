@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installPrivacyAuthorityIpc } from "../electron/privacyAuthority.ts";
+import { installPrivacyAuthorityIpc, revokePeonBeforePreferenceChange } from "../electron/privacyAuthority.ts";
 
 const revision = Array.from({length: 16}, (_, i) => i === 6 ? 64 : i === 8 ? 128 : i);
 const stored = { dispatchIntegration: "not-integrated", state: "stored", revision: null, locallyDenied: false, grants: [] };
@@ -32,7 +32,7 @@ test("stored authority uses fixed desktop-private transport and only bounded rem
   assert.deepEqual(await f.invoke("mutate-privacy-authority", { action: "revokeAll", expectedRevision: null }), mutated);
   assert.equal(f.queued(), 1);
   assert.deepEqual(JSON.parse(f.calls[1].init?.body as string), { action: "revokeAll", expectedRevision: null });
-  for (const raw of [{ action: "approve" }, { action: "revokeAll" }, { action: "revokeAll", expectedRevision: null, url: "https://other.invalid" }]) {
+  for (const raw of [{ action: "approve" }, { action: "revokePeon", expectedRevision: null }, { action: "revokeAll" }, { action: "revokeAll", expectedRevision: null, url: "https://other.invalid" }]) {
     await assert.rejects(f.invoke("mutate-privacy-authority", raw), /Invalid privacy authority request/);
   }
   assert.equal(f.calls.length, 2);
@@ -240,4 +240,33 @@ test("peon disclosure preview rejects malformed shapes, non-canonical endpoints,
   streamingFixture = fixture(new Response(body));
   await assert.rejects(streamingFixture.invoke("get-peon-disclosure"), /Sidecar changed/);
   assert.equal(streamCancelled, true);
+});
+
+test("internal Peon preference revoke uses the observed revision and requires a committed denial", async () => {
+  const calls: RequestInit[] = [];
+  const abort = new AbortController();
+  let stale = false;
+  const context = {
+    port: 1234, token: "synthetic-desktop-token", signal: abort.signal,
+    assertCurrent: () => { if (stale) throw Error("Sidecar changed"); },
+  };
+  const fetcher = async (url: string, init?: RequestInit) => {
+    assert.equal(url, "http://127.0.0.1:1234/settings/privacy/authority");
+    assert.equal(new Headers(init?.headers).get("x-orkworks-open-plan-token"), context.token);
+    assert.equal(init?.redirect, "error");
+    calls.push(init!);
+    return new Response(JSON.stringify(init?.method === "POST" ? mutated : stored));
+  };
+  await revokePeonBeforePreferenceChange(context, fetcher);
+  assert.deepEqual(calls.map(call => call.method), ["GET", "POST"]);
+  assert.deepEqual(JSON.parse(calls[1].body as string), { action: "revokePeon", expectedRevision: null });
+
+  await assert.rejects(revokePeonBeforePreferenceChange(context, async (_url, init) =>
+    init?.method === "POST" ? new Response("", { status: 409 }) : new Response(JSON.stringify(stored))), /409/);
+  await assert.rejects(revokePeonBeforePreferenceChange(context, async (_url, init) =>
+    new Response(JSON.stringify(init?.method === "POST" ? { ...mutated, locallyDenied: true } : stored))), /durably revoked/);
+  await assert.rejects(revokePeonBeforePreferenceChange(context, async () => {
+    stale = true;
+    return new Response(JSON.stringify(stored));
+  }), /Sidecar changed/);
 });
