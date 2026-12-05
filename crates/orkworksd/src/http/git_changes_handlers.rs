@@ -222,8 +222,53 @@ mod tests {
             .await
             .unwrap();
         assert!(patch["patch"].as_str().unwrap().contains("+new content"));
+        // Hold the actual admitted blocking worker at its first subject read.
+        // Dropping its caller must not release the current generation's permit.
         let busy = state.git_context_cache.lock().unwrap().changes_busy.clone();
-        busy.store(true, Ordering::Release);
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let hold_state = state.clone();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = hold_state.workspace.lock().unwrap();
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), held_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let request_state = state.clone();
+        let caller = tokio::spawn(async move {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-orkworks-open-plan-token",
+                "git-reader-test-token".parse().unwrap(),
+            );
+            get_changes(
+                State(request_state),
+                Path("git-subject".into()),
+                headers,
+                Query(CaptureQuery {
+                    comparison: Comparison::Uncommitted,
+                    base_ref: None,
+                    commit_oid: None,
+                }),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !busy.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("capture admitted");
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(
+            busy.load(Ordering::Acquire),
+            "caller cancellation is not worker cancellation"
+        );
         assert_eq!(
             client
                 .get(&url)
@@ -234,7 +279,27 @@ mod tests {
                 .status(),
             reqwest::StatusCode::TOO_MANY_REQUESTS
         );
-        busy.store(false, Ordering::Release);
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while busy.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker releases the admission permit");
+        let refreshed = client
+            .get(&url)
+            .header("x-orkworks-open-plan-token", "git-reader-test-token")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            refreshed.status().is_success(),
+            "explicit refresh after worker release"
+        );
+        let refreshed: serde_json::Value = refreshed.json().await.unwrap();
+        assert_eq!(refreshed["files"][0]["path"], "new.txt");
         state.git_context_cache.lock().unwrap().clear();
         assert_eq!(
             client

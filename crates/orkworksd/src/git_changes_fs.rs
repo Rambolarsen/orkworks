@@ -1,5 +1,5 @@
 //! Anchored no-follow worktree reads. Directory handles stay alive during traversal.
-use super::git_changes::{safe_path, INPUT_LIMIT};
+use super::git_changes::{safe_path, CaptureDeadline, INPUT_LIMIT};
 use super::git_changes_eol::{Eol, Stats};
 use std::{
     fs::File,
@@ -95,20 +95,35 @@ pub(crate) fn read_regular(root: &Path, relative: &Path) -> io::Result<Vec<u8>> 
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("Document is not a regular file."));
     }
-    bounded(file, None, Eol::Raw, &mut 0, std::time::Instant::now())
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("Document unavailable."))
+    bounded(
+        file,
+        None,
+        Eol::Raw,
+        &mut 0,
+        CaptureDeadline::legacy(std::time::Instant::now()),
+    )
+    .map_err(io::Error::other)?
+    .ok_or_else(|| io::Error::other("Document unavailable."))
 }
 
 /// Advance and test the per-traversal candidate and time budget.
-fn traversal_exceeded(count: &mut usize, start: std::time::Instant) -> bool {
+fn traversal_exceeded(count: &mut usize, deadline: CaptureDeadline) -> bool {
     *count += 1;
-    *count > 10_000 || start.elapsed() > std::time::Duration::from_secs(5)
+    *count > 10_000 || deadline.expired()
 }
 
 /// Budget check as a result, for caller-local `?` propagation.
-fn traversal_stop(count: &mut usize, start: std::time::Instant) -> io::Result<()> {
-    if traversal_exceeded(count, start) {
+fn check_shared_walk_deadline(deadline: CaptureDeadline) -> io::Result<()> {
+    if deadline.shared_expired() {
+        return Err(io::Error::other(
+            "Worktree traversal budget exceeded; comparison unavailable.",
+        ));
+    }
+    Ok(())
+}
+
+fn traversal_stop(count: &mut usize, deadline: CaptureDeadline) -> io::Result<()> {
+    if traversal_exceeded(count, deadline) {
         return Err(io::Error::other(
             "Worktree traversal budget exceeded; comparison unavailable.",
         ));
@@ -120,7 +135,7 @@ fn traversal_stop(count: &mut usize, start: std::time::Instant) -> io::Result<()
 mod unix_walk {
     use super::super::git_changes_eol::Eol;
     use super::{bounded, safe_path};
-    use super::{traversal_stop, Entry};
+    use super::{check_shared_walk_deadline, traversal_stop, CaptureDeadline, Entry};
     use std::{
         ffi::{CStr, CString},
         fs::File,
@@ -176,7 +191,7 @@ mod unix_walk {
         dir: &File,
         name: &CStr,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         control_bytes: &mut usize,
     ) -> io::Result<Option<Vec<u8>>> {
         let fd = unsafe {
@@ -200,7 +215,7 @@ mod unix_walk {
                 "Unsupported Git control file; comparison unavailable.",
             ));
         }
-        let data = bounded(file, None, Eol::Raw, hash_bytes, start)
+        let data = bounded(file, None, Eol::Raw, hash_bytes, deadline)
             .map_err(io::Error::other)?
             .unwrap_or_default();
         *control_bytes += data.len();
@@ -257,7 +272,7 @@ mod unix_walk {
         mode: i32,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
     ) -> Result<Option<Vec<u8>>, String> {
         let fd = unsafe {
             libc::openat(
@@ -271,9 +286,8 @@ mod unix_walk {
         }
         let file = unsafe { File::from_raw_fd(fd) };
         match file.metadata() {
-            Ok(m) if m.is_file() => {
-                expected(path, mode).and_then(|(id, eol)| bounded(file, id, eol, hash_bytes, start))
-            }
+            Ok(m) if m.is_file() => expected(path, mode)
+                .and_then(|(id, eol)| bounded(file, id, eol, hash_bytes, deadline)),
             _ => Err("Special file; content unavailable.".into()),
         }
     }
@@ -303,13 +317,13 @@ mod unix_walk {
         stream: *mut libc::DIR,
         prefix: &Path,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
     ) -> io::Result<Listing> {
         let item = unsafe { libc::readdir(stream) };
         if item.is_null() {
             return Ok(Listing::End);
         }
-        traversal_stop(count, start)?;
+        traversal_stop(count, deadline)?;
         let bytes = unsafe { CStr::from_ptr((*item).d_name.as_ptr()) }.to_bytes();
         if bytes == b"." || bytes == b".." || bytes.eq_ignore_ascii_case(b".git") {
             return Ok(Listing::Skip);
@@ -335,7 +349,7 @@ mod unix_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
@@ -349,7 +363,7 @@ mod unix_walk {
                 visit,
                 descend,
                 count,
-                start,
+                deadline,
                 expected,
                 hash_bytes,
                 prepare,
@@ -369,7 +383,7 @@ mod unix_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
     ) -> io::Result<bool> {
         let (mode, content) = match stat.st_mode & libc::S_IFMT {
             libc::S_IFLNK => (0o120000, link_content(dir, name)),
@@ -381,7 +395,7 @@ mod unix_walk {
                 };
                 (
                     mode,
-                    regular_content(dir, name, path, mode, expected, hash_bytes, start),
+                    regular_content(dir, name, path, mode, expected, hash_bytes, deadline),
                 )
             }
             _ => (0, Err("Special file; content unavailable.".into())),
@@ -402,18 +416,22 @@ mod unix_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
         control_bytes: &mut usize,
     ) -> io::Result<bool> {
-        let attrs = read_control(dir, c".gitattributes", hash_bytes, start, control_bytes)?;
-        let ignore = read_control(dir, c".gitignore", hash_bytes, start, control_bytes)?;
+        check_shared_walk_deadline(deadline)?;
+        let attrs = read_control(dir, c".gitattributes", hash_bytes, deadline, control_bytes)?;
+        check_shared_walk_deadline(deadline)?;
+        let ignore = read_control(dir, c".gitignore", hash_bytes, deadline, control_bytes)?;
+        check_shared_walk_deadline(deadline)?;
         prepare(prefix, attrs, ignore).map_err(io::Error::other)?;
+        check_shared_walk_deadline(deadline)?;
         let stream = open_stream(dir)?;
         loop {
-            let name = match next_entry(stream.0, prefix, count, start)? {
+            let name = match next_entry(stream.0, prefix, count, deadline)? {
                 Listing::End => break,
                 Listing::Skip => continue,
                 Listing::Entry(name) => name,
@@ -434,7 +452,7 @@ mod unix_walk {
                     visit,
                     descend,
                     count,
-                    start,
+                    deadline,
                     expected,
                     hash_bytes,
                     prepare,
@@ -447,7 +465,9 @@ mod unix_walk {
             if !descend(&path, false) {
                 continue;
             }
-            if !visit_leaf(dir, &name, &path, stat, visit, expected, hash_bytes, start)? {
+            if !visit_leaf(
+                dir, &name, &path, stat, visit, expected, hash_bytes, deadline,
+            )? {
                 return Ok(false);
             }
         }
@@ -458,11 +478,15 @@ mod unix_walk {
     /// to the held parent. No ancestor symlink can redirect the root open.
     pub(super) fn traverse(
         root: &Path,
+        shared_deadline: Option<CaptureDeadline>,
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
     ) -> io::Result<()> {
+        if let Some(deadline) = shared_deadline {
+            check_shared_walk_deadline(deadline)?;
+        }
         use std::os::unix::fs::OpenOptionsExt;
         let mut anchored = std::fs::OpenOptions::new()
             .read(true)
@@ -471,41 +495,36 @@ mod unix_walk {
         for part in root.components() {
             if let std::path::Component::Normal(name) = part {
                 let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
+                if let Some(deadline) = shared_deadline {
+                    check_shared_walk_deadline(deadline)?;
+                }
                 anchored = open_dir(anchored.as_raw_fd(), &name)?;
             }
         }
+        let deadline =
+            shared_deadline.unwrap_or_else(|| CaptureDeadline::legacy(std::time::Instant::now()));
+        check_shared_walk_deadline(deadline)?;
         recurse(
             &anchored,
             Path::new(""),
             visit,
             descend,
             &mut 0,
-            std::time::Instant::now(),
+            deadline,
             expected,
             &mut 0,
             prepare,
             &mut 0,
         )?;
-        Ok(())
+        check_shared_walk_deadline(deadline)
     }
-}
-
-#[cfg(unix)]
-pub fn walk(
-    root: &Path,
-    mut visit: impl FnMut(Entry) -> bool,
-    mut descend: impl FnMut(&Path, bool) -> bool,
-    mut expected: impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
-    mut prepare: impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
-) -> io::Result<()> {
-    unix_walk::traverse(root, &mut visit, &mut descend, &mut expected, &mut prepare)
 }
 
 #[cfg(windows)]
 mod windows_walk {
     use super::super::git_changes_eol::Eol;
     use super::{bounded, safe_path};
-    use super::{traversal_stop, Entry};
+    use super::{check_shared_walk_deadline, traversal_stop, CaptureDeadline, Entry};
     use std::{
         fs::File,
         io,
@@ -528,7 +547,7 @@ mod windows_walk {
         relative: &Path,
         name: &str,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         control_bytes: &mut usize,
     ) -> io::Result<Option<Vec<u8>>> {
         let file = match pin(&root.join(relative).join(name)) {
@@ -540,7 +559,7 @@ mod windows_walk {
         if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
             return Err(io::Error::other("Unsupported Git control file."));
         }
-        let data = bounded(file, None, Eol::Raw, hash_bytes, start)
+        let data = bounded(file, None, Eol::Raw, hash_bytes, deadline)
             .map_err(io::Error::other)?
             .unwrap_or_default();
         *control_bytes += data.len();
@@ -566,9 +585,9 @@ mod windows_walk {
         path: &Path,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
     ) -> Result<Option<Vec<u8>>, String> {
-        expected(path, 0o100644).and_then(|(id, eol)| bounded(held, id, eol, hash_bytes, start))
+        expected(path, 0o100644).and_then(|(id, eol)| bounded(held, id, eol, hash_bytes, deadline))
     }
 
     /// Visit an entry the traversal could not read, keeping the walk-alive rules.
@@ -648,7 +667,7 @@ mod windows_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
@@ -661,7 +680,7 @@ mod windows_walk {
                 visit,
                 descend,
                 count,
-                start,
+                deadline,
                 expected,
                 hash_bytes,
                 prepare,
@@ -680,10 +699,10 @@ mod windows_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
     ) -> io::Result<bool> {
         let content = if meta.is_file() {
-            regular_content(held, path, expected, hash_bytes, start)
+            regular_content(held, path, expected, hash_bytes, deadline)
         } else {
             Err("Special file; content unavailable.".into())
         };
@@ -703,12 +722,13 @@ mod windows_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
         control_bytes: &mut usize,
     ) -> io::Result<bool> {
+        check_shared_walk_deadline(deadline)?;
         let dir = pin(&root.join(relative))?;
         if dir.metadata()?.file_attributes() & 0x400 != 0 {
             return Err(io::Error::other("Reparse directory unavailable."));
@@ -718,20 +738,23 @@ mod windows_walk {
             relative,
             ".gitattributes",
             hash_bytes,
-            start,
+            deadline,
             control_bytes,
         )?;
+        check_shared_walk_deadline(deadline)?;
         let ignore = read_control(
             root,
             relative,
             ".gitignore",
             hash_bytes,
-            start,
+            deadline,
             control_bytes,
         )?;
+        check_shared_walk_deadline(deadline)?;
         prepare(relative, attrs, ignore).map_err(io::Error::other)?;
+        check_shared_walk_deadline(deadline)?;
         for item in std::fs::read_dir(root.join(relative))? {
-            traversal_stop(count, start)?;
+            traversal_stop(count, deadline)?;
             let Some(path) = listing_path(item, relative)? else {
                 continue;
             };
@@ -749,7 +772,7 @@ mod windows_walk {
                 visit,
                 descend,
                 count,
-                start,
+                deadline,
                 expected,
                 hash_bytes,
                 prepare,
@@ -772,7 +795,7 @@ mod windows_walk {
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         count: &mut usize,
-        start: std::time::Instant,
+        deadline: CaptureDeadline,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         hash_bytes: &mut usize,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
@@ -792,25 +815,34 @@ mod windows_walk {
                 visit,
                 descend,
                 count,
-                start,
+                deadline,
                 expected,
                 hash_bytes,
                 prepare,
                 control_bytes,
             );
         }
-        visit_leaf(held, path, meta, visit, expected, hash_bytes, start)
+        visit_leaf(held, path, meta, visit, expected, hash_bytes, deadline)
     }
 
     /// Keep every normal ancestor open without FILE_SHARE_DELETE, and reject
     /// reparse points before proceeding to the next component.
-    fn pin_ancestors(root: &Path) -> io::Result<Vec<File>> {
+    fn pin_ancestors(
+        root: &Path,
+        shared_deadline: Option<CaptureDeadline>,
+    ) -> io::Result<Vec<File>> {
         let mut pinned = Vec::new();
         let mut path = PathBuf::new();
         for component in root.components() {
             path.push(component.as_os_str());
             if matches!(component, std::path::Component::Normal(_)) {
+                if let Some(deadline) = shared_deadline {
+                    check_shared_walk_deadline(deadline)?;
+                }
                 let handle = pin(&path)?;
+                if let Some(deadline) = shared_deadline {
+                    check_shared_walk_deadline(deadline)?;
+                }
                 let metadata = handle.metadata()?;
                 if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
                     return Err(io::Error::other("Reparse ancestor unavailable."));
@@ -823,37 +855,74 @@ mod windows_walk {
 
     pub(super) fn traverse(
         root: &Path,
+        shared_deadline: Option<CaptureDeadline>,
         visit: &mut impl FnMut(Entry) -> bool,
         descend: &mut impl FnMut(&Path, bool) -> bool,
         expected: &mut impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
     ) -> io::Result<()> {
-        let _pinned = pin_ancestors(root)?;
+        if let Some(deadline) = shared_deadline {
+            check_shared_walk_deadline(deadline)?;
+        }
+        let _pinned = pin_ancestors(root, shared_deadline)?;
+        let deadline =
+            shared_deadline.unwrap_or_else(|| CaptureDeadline::legacy(std::time::Instant::now()));
+        check_shared_walk_deadline(deadline)?;
         recurse(
             root,
             Path::new(""),
             visit,
             descend,
             &mut 0,
-            std::time::Instant::now(),
+            deadline,
             expected,
             &mut 0,
             prepare,
             &mut 0,
         )?;
-        Ok(())
+        check_shared_walk_deadline(deadline)
     }
 }
 
-#[cfg(windows)]
 pub fn walk(
     root: &Path,
+    visit: impl FnMut(Entry) -> bool,
+    descend: impl FnMut(&Path, bool) -> bool,
+    expected: impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
+    prepare: impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
+) -> io::Result<()> {
+    walk_with_capture_deadline(root, None, visit, descend, expected, prepare)
+}
+
+/// Existing default callers retain their traversal-local five-second clock.
+/// The Windows Uncommitted capture alone passes its immutable shared clock.
+pub(crate) fn walk_with_capture_deadline(
+    root: &Path,
+    shared_deadline: Option<CaptureDeadline>,
     mut visit: impl FnMut(Entry) -> bool,
     mut descend: impl FnMut(&Path, bool) -> bool,
     mut expected: impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
     mut prepare: impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
 ) -> io::Result<()> {
-    windows_walk::traverse(root, &mut visit, &mut descend, &mut expected, &mut prepare)
+    #[cfg(unix)]
+    let result = unix_walk::traverse(
+        root,
+        shared_deadline,
+        &mut visit,
+        &mut descend,
+        &mut expected,
+        &mut prepare,
+    );
+    #[cfg(windows)]
+    let result = windows_walk::traverse(
+        root,
+        shared_deadline,
+        &mut visit,
+        &mut descend,
+        &mut expected,
+        &mut prepare,
+    );
+    result
 }
 
 fn bounded(
@@ -861,8 +930,11 @@ fn bounded(
     expected: Option<git2::Oid>,
     eol: Eol,
     hash_bytes: &mut usize,
-    start: std::time::Instant,
+    deadline: CaptureDeadline,
 ) -> Result<Option<Vec<u8>>, String> {
+    if deadline.shared_expired() {
+        return Err("Capture budget exceeded; content unavailable.".into());
+    }
     let size = f.metadata().map_err(|_| "Unreadable file.")?.len();
     if size > INPUT_LIMIT as u64 {
         let expected = expected.ok_or("File exceeds 1 MiB; patch unavailable.")?;
@@ -871,7 +943,7 @@ fn bounded(
         if size > 64 * 1024 * 1024 || (*hash_bytes as u64) + size > 64 * 1024 * 1024 {
             return Err("Large-file equality budget exceeded; content unavailable.".into());
         }
-        let (read, digest, stats) = raw_blob_digest(&mut f, size, hash_bytes, start)?;
+        let (read, digest, stats) = raw_blob_digest(&mut f, size, hash_bytes, deadline)?;
         if read == size
             && digest.as_slice() == expected.as_bytes()
             && (!eol.converts(&stats) || stats.crlf == 0 || eol == Eol::AutoIndexSame)
@@ -880,7 +952,7 @@ fn bounded(
         }
         if eol.converts(&stats)
             && stats.crlf > 0
-            && normalized_blob_matches(&mut f, size, stats.crlf, expected, hash_bytes, start)?
+            && normalized_blob_matches(&mut f, size, stats.crlf, expected, hash_bytes, deadline)?
         {
             return Ok(None);
         }
@@ -890,6 +962,9 @@ fn bounded(
     f.take((INPUT_LIMIT + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|_| "Unreadable file.")?;
+    if deadline.shared_expired() {
+        return Err("Capture budget exceeded; content unavailable.".into());
+    }
     if buf.len() > INPUT_LIMIT {
         Err("File exceeds 1 MiB; patch unavailable.".into())
     } else {
@@ -903,7 +978,7 @@ fn raw_blob_digest(
     f: &mut File,
     size: u64,
     hash_bytes: &mut usize,
-    start: std::time::Instant,
+    deadline: CaptureDeadline,
 ) -> Result<(u64, [u8; 20], Stats), String> {
     use sha1::{Digest, Sha1};
     let mut hash = Sha1::new();
@@ -912,10 +987,13 @@ fn raw_blob_digest(
     let mut stats = Stats::default();
     let mut read = 0u64;
     loop {
-        if start.elapsed() > std::time::Duration::from_secs(5) {
+        if deadline.expired() {
             return Err("Capture budget exceeded; content unavailable.".into());
         }
         let n = f.read(&mut buf).map_err(|_| "Unreadable file.")?;
+        if deadline.shared_expired() {
+            return Err("Capture budget exceeded; content unavailable.".into());
+        }
         if n == 0 {
             break;
         }
@@ -956,7 +1034,7 @@ fn normalized_blob_matches(
     crlf: u64,
     expected: git2::Oid,
     hash_bytes: &mut usize,
-    start: std::time::Instant,
+    deadline: CaptureDeadline,
 ) -> Result<bool, String> {
     use sha1::{Digest, Sha1};
     use std::io::{Seek, SeekFrom};
@@ -973,10 +1051,13 @@ fn normalized_blob_matches(
     let mut raw = 0u64;
     let mut buf = [0u8; 65536];
     loop {
-        if start.elapsed() > std::time::Duration::from_secs(5) {
+        if deadline.expired() {
             return Err("Capture budget exceeded; content unavailable.".into());
         }
         let n = f.read(&mut buf).map_err(|_| "Unreadable file.")?;
+        if deadline.shared_expired() {
+            return Err("Capture budget exceeded; content unavailable.".into());
+        }
         if n == 0 {
             break;
         }
@@ -1031,5 +1112,129 @@ pub fn metadata_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if !metadata.is_file() {
         return Err(io::Error::other("Unsupported Git control metadata."));
     }
-    bounded(file, None, Eol::Raw, &mut 0, std::time::Instant::now()).map_err(io::Error::other)
+    bounded(
+        file,
+        None,
+        Eol::Raw,
+        &mut 0,
+        CaptureDeadline::legacy(std::time::Instant::now()),
+    )
+    .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn shared_walk_does_not_reset_the_capture_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file.txt"), b"fixture").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let aged = Instant::now().checked_sub(Duration::from_secs(21)).unwrap();
+        let budget = CaptureDeadline::for_comparison(
+            aged,
+            crate::git_changes::Comparison::Uncommitted,
+            true,
+        );
+        let visited = std::cell::Cell::new(0);
+        let result = walk_with_capture_deadline(
+            &root,
+            Some(budget),
+            |_| {
+                visited.set(visited.get() + 1);
+                true
+            },
+            |_, _| true,
+            |_, _| Ok((None, Eol::Raw)),
+            |_, _, _| Ok(()),
+        );
+        assert!(result.is_err());
+        assert_eq!(visited.get(), 0, "expired budget cannot enter traversal");
+        walk(
+            &root,
+            |_| {
+                visited.set(visited.get() + 1);
+                true
+            },
+            |_, _| true,
+            |_, _| Ok((None, Eol::Raw)),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            visited.get(),
+            1,
+            "default standalone walk remains independent"
+        );
+    }
+
+    #[test]
+    fn shared_walk_consumes_the_same_clock_after_admission_and_recursion() {
+        thread_local! { static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
+        fn now() -> Instant {
+            CLOCK.with(|c| c.get().unwrap())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("nested")).unwrap();
+        std::fs::write(dir.path().join("nested/file.txt"), b"fixture").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let start = Instant::now();
+        CLOCK.with(|c| c.set(Some(start + Duration::from_secs(19))));
+        let budget = CaptureDeadline::for_comparison(
+            start,
+            crate::git_changes::Comparison::Uncommitted,
+            true,
+        )
+        .with_test_clock(now);
+        let visited = std::cell::Cell::new(0);
+        let prepared = std::cell::Cell::new(0);
+        let result = walk_with_capture_deadline(
+            &root,
+            Some(budget),
+            |_| {
+                visited.set(visited.get() + 1);
+                true
+            },
+            |_, _| true,
+            |_, _| Ok((None, Eol::Raw)),
+            |prefix, _, _| {
+                prepared.set(prepared.get() + 1);
+                if !prefix.as_os_str().is_empty() {
+                    CLOCK.with(|c| c.set(Some(start + Duration::from_secs(21))));
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(
+            prepared.get(),
+            2,
+            "walk entered and prepared the nested directory"
+        );
+        assert!(
+            result.is_err(),
+            "the original capture clock expired in the nested callback"
+        );
+        assert_eq!(visited.get(), 0, "no leaf read after the shared deadline");
+    }
+
+    #[test]
+    fn shared_streaming_hash_checks_remaining_budget_before_read() {
+        let mut file = tempfile::tempfile().unwrap();
+        let aged = Instant::now().checked_sub(Duration::from_secs(21)).unwrap();
+        let budget = CaptureDeadline::for_comparison(
+            aged,
+            crate::git_changes::Comparison::Uncommitted,
+            true,
+        );
+        let mut bytes = 0;
+        assert!(raw_blob_digest(&mut file, 0, &mut bytes, budget).is_err());
+        assert_eq!(bytes, 0);
+        assert!(
+            normalized_blob_matches(&mut file, 0, 0, git2::Oid::zero(), &mut bytes, budget)
+                .is_err()
+        );
+        assert_eq!(bytes, 0);
+    }
 }

@@ -4,12 +4,12 @@ title: Qualify a longer Windows uncommitted Changes capture budget
 description: Proposed Windows-only cooperative deadline, authority boundaries, and qualification for ordinary worktrees that exceed the current capture budget.
 tags: [orkworks, git, windows, performance, implementation]
 status: draft
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # Qualify a longer Windows uncommitted Changes capture budget
 
-**Owner decision required.** This is a source-only proposal for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989), refining the [reported Windows measurements and proposed decision](https://github.com/Rambolarsen/orkworks/issues/2989#issuecomment-7435816695). The [accepted Changes specification](../../../specs/session-git-changes.md#retrieval-and-bounded-authority) and [ADR 0091](../../adr/0091-read-only-session-git-changes.md) remain unchanged. Neither this document nor merging a proposal PR authorizes runtime implementation or native Windows execution.
+**Owner accepted the scoped policy on 2026-12-05.** See the [approval and implementation claim](https://github.com/Rambolarsen/orkworks/issues/2989#issuecomment-7436697354). The proposal was originally prepared for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989), refining the [reported Windows measurements and proposed decision](https://github.com/Rambolarsen/orkworks/issues/2989#issuecomment-7435816695). The [accepted Changes specification](../../../specs/session-git-changes.md#retrieval-and-bounded-authority) and [ADR 0091](../../adr/0091-read-only-session-git-changes.md) were unchanged in the proposal-only PR. The later owner approval covers the scoped source implementation; native Windows execution and qualification remain separate gates.
 
 ## Outcome and evidence
 
@@ -17,7 +17,7 @@ Enable a complete, accurate Uncommitted changes inspection of an ordinary Window
 
 The issue records debug and optimized Windows source probes reaching the five-second traversal budget before the candidate limit. In one optimized instrumented run, 2,284 pinned opens consumed 3.417 seconds cumulatively, with 1,736 visited leaves before expiry. This supports examining the time ceiling rather than enlarging file/count limits or removing pinned opens; it is not a qualification of the complete app, a prediction that 20 seconds will suffice, or a hard-deadline measurement. Source routing was inspected at `0ebbea28` on macOS; no new Windows probe ran.
 
-## Proposed decision
+## Accepted decision
 
 | Operation | Cooperative time policy |
 | --- | --- |
@@ -57,4 +57,4 @@ Scope, clarity, coverage and verification: the proposal binds one observed failu
 | Uncertainty | 4 | Native 5-second failure proven, 20-second completion and busy usability not yet proven. |
 | Total | 14 | Readiness is not approval. |
 
-**Disposition: Ready for owner design decision; implementation and qualification remain gated.** Approval must explicitly cover the longer Windows-only deadline and potentially longer single-worker busy interval. Native Windows execution and evidence remain separate from macOS source planning. Do not amend the accepted contract or activate the exception on the basis of this draft.
+**Disposition: Ready for the accepted source implementation; native Windows qualification remains gated.** The owner approved the longer Windows-only deadline and potentially longer single-worker busy interval. Native Windows execution and evidence remain separate from macOS source implementation. Do not enable or merge the runtime exception before the required native evidence.

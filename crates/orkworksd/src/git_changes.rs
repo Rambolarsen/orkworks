@@ -18,6 +18,62 @@ pub enum Comparison {
     Uncommitted,
     Branch,
 }
+
+/// Code-owned capture clock. Only Windows Uncommitted shares the original
+/// capture start with the filesystem walker; legacy callers keep local clocks.
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureDeadline {
+    start: Instant,
+    limit: Duration,
+    #[cfg(test)]
+    clock: Option<fn() -> Instant>,
+}
+impl CaptureDeadline {
+    pub(crate) fn legacy(start: Instant) -> Self {
+        Self {
+            start,
+            limit: Duration::from_secs(5),
+            #[cfg(test)]
+            clock: None,
+        }
+    }
+    pub(crate) fn for_comparison(start: Instant, comparison: Comparison, windows: bool) -> Self {
+        if windows && comparison == Comparison::Uncommitted {
+            Self {
+                start,
+                limit: Duration::from_secs(20),
+                #[cfg(test)]
+                clock: None,
+            }
+        } else {
+            Self::legacy(start)
+        }
+    }
+    pub(crate) fn shared(self) -> bool {
+        self.limit == Duration::from_secs(20)
+    }
+    pub(crate) fn expired(self) -> bool {
+        #[cfg(test)]
+        if let Some(clock) = self.clock {
+            return clock().saturating_duration_since(self.start) > self.limit;
+        }
+        self.start.elapsed() > self.limit
+    }
+    #[cfg(test)]
+    pub(crate) fn with_test_clock(mut self, clock: fn() -> Instant) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+    fn check_shared(self) -> Result<(), String> {
+        if self.shared_expired() {
+            return Err("Capture budget exceeded; comparison unavailable.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn shared_expired(self) -> bool {
+        self.shared() && self.expired()
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CommitKind {
@@ -106,6 +162,7 @@ pub(crate) enum CaptureStage {
 pub(crate) enum BudgetReason {
     TreeWalkCandidateLimit,
     TreeWalkTimeBudget,
+    CaptureTimeBudget,
     CompareTimeBudget,
     CompareReadError,
     CompareConflict,
@@ -219,7 +276,7 @@ type TreeFiles = BTreeMap<String, (Oid, i32)>;
 fn tree_files(
     repo: &Repository,
     tree: Option<&git2::Tree<'_>>,
-    start: Instant,
+    deadline: CaptureDeadline,
     #[cfg(test)] diagnostics: &mut CaptureDiagnostics,
 ) -> Result<TreeFiles, String> {
     let mut out = BTreeMap::new();
@@ -229,7 +286,7 @@ fn tree_files(
         let mut budget_reason = None;
         let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, e| {
             let over_count = out.len() >= CANDIDATES;
-            let over_time = start.elapsed() > Duration::from_secs(5);
+            let over_time = deadline.expired();
             if over_count || over_time {
                 failure = Some("Repository exceeds inspection traversal budget.");
                 #[cfg(test)]
@@ -376,6 +433,7 @@ fn mirror_control_inputs(
     scratch: &Repository,
     worktree: &Path,
     config: &git2::Config,
+    deadline: CaptureDeadline,
 ) -> Result<(), String> {
     // libgit2 resolves only sanitized control inputs in this private worktree.
     // Git administrative/global config remains the selected repository's normal
@@ -384,6 +442,7 @@ fn mirror_control_inputs(
         ("core.attributesfile", "global-attributes"),
         ("core.excludesfile", "global-excludes"),
     ] {
+        deadline.check_shared()?;
         let original = global_control_path(config, key);
         let data = if let Some(path) = original {
             crate::git_changes_fs::metadata_file(&if path.is_absolute() {
@@ -396,8 +455,10 @@ fn mirror_control_inputs(
         } else {
             Vec::new()
         };
+        deadline.check_shared()?;
         let destination = scratch.path().join(name);
         std::fs::write(&destination, data).map_err(err)?;
+        deadline.check_shared()?;
         scratch
             .config()
             .map_err(err)?
@@ -405,10 +466,12 @@ fn mirror_control_inputs(
             .map_err(err)?;
     }
     for name in ["attributes", "exclude"] {
+        deadline.check_shared()?;
         if let Some(data) =
             crate::git_changes_fs::metadata_file(&repo.commondir().join("info").join(name))
                 .map_err(err)?
         {
+            deadline.check_shared()?;
             std::fs::write(scratch.path().join("info").join(name), data).map_err(err)?;
         }
     }
@@ -421,7 +484,7 @@ struct CaptureSets<'a> {
     repo: &'a Repository,
     scratch: &'a Repository,
     worktree: &'a Path,
-    start: Instant,
+    deadline: CaptureDeadline,
     comparison: Comparison,
     old: BTreeMap<String, (Oid, i32)>,
     tracked: HashSet<String>,
@@ -438,7 +501,7 @@ impl<'a> CaptureSets<'a> {
         scratch: &'a Repository,
         worktree: &'a Path,
         comparison: Comparison,
-        start: Instant,
+        deadline: CaptureDeadline,
         old: BTreeMap<String, (Oid, i32)>,
     ) -> Result<Self, String> {
         let index = if comparison == Comparison::Uncommitted {
@@ -504,6 +567,7 @@ impl<'a> CaptureSets<'a> {
         let mut controls = scratch.index().map_err(err)?;
         let mut control_size = 0usize;
         for (path, (id, mode, _)) in &stage0 {
+            deadline.check_shared()?;
             if matches!(
                 std::path::Path::new(path)
                     .file_name()
@@ -514,6 +578,7 @@ impl<'a> CaptureSets<'a> {
                     return Err("Unsupported indexed Git control file.".into());
                 }
                 let data = blob(repo, *id, *mode)?;
+                deadline.check_shared()?;
                 control_size += data.len();
                 if control_size > 4 * 1024 * 1024 {
                     return Err("Git control index budget exceeded.".into());
@@ -526,7 +591,7 @@ impl<'a> CaptureSets<'a> {
             repo,
             scratch,
             worktree,
-            start,
+            deadline,
             comparison,
             old,
             tracked,
@@ -618,6 +683,18 @@ impl Staging<'_> {
         })
     }
 
+    /// Extra phase/iteration checks apply only to the extended shared clock.
+    fn check_shared_deadline(&mut self) -> Result<(), String> {
+        if self.sets.deadline.shared_expired() {
+            #[cfg(test)]
+            {
+                self.failure_reason = Some(BudgetReason::CaptureTimeBudget);
+            }
+            return Err("Capture budget exceeded; comparison unavailable.".into());
+        }
+        Ok(())
+    }
+
     /// Record one compared path: budget-checked staging of old/new blob pairs.
     fn compare(
         &mut self,
@@ -625,7 +702,7 @@ impl Staging<'_> {
         new: Result<Option<(Vec<u8>, i32)>, String>,
     ) -> Result<(), String> {
         let sets = self.sets;
-        if sets.start.elapsed() > Duration::from_secs(5) {
+        if sets.deadline.expired() {
             #[cfg(test)]
             {
                 self.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -690,7 +767,7 @@ fn compare_branch(
 ) -> Result<(), String> {
     let paths: HashSet<_> = sets.old.keys().chain(target.keys()).cloned().collect();
     for p in paths {
-        if sets.start.elapsed() > Duration::from_secs(5) {
+        if sets.deadline.expired() {
             #[cfg(test)]
             {
                 staging.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -731,10 +808,10 @@ impl WalkCells {
     }
 
     /// Advance the candidate budget and mark it exceeded past its limits.
-    fn over(&self, start: Instant) -> bool {
+    fn over(&self, deadline: CaptureDeadline) -> bool {
         self.count.set(self.count.get() + 1);
         let over_count = self.count.get() > CANDIDATES;
-        let over_time = start.elapsed() > Duration::from_secs(5);
+        let over_time = deadline.expired();
         if !over_count && !over_time {
             return false;
         }
@@ -767,7 +844,7 @@ fn visit_worktree_entry(
     seen_modules: &mut HashSet<String>,
     entry: crate::git_changes_fs::Entry,
 ) -> bool {
-    if cells.over(sets.start) {
+    if cells.over(sets.deadline) {
         return false;
     }
     let Some(p) = git_relative_path(&entry.path) else {
@@ -811,7 +888,7 @@ fn descend_worktree(
     path: &Path,
     is_dir: bool,
 ) -> bool {
-    if cells.over(sets.start) {
+    if cells.over(sets.deadline) {
         return false;
     }
     let Some(p) = git_relative_path(path) else {
@@ -889,6 +966,7 @@ fn compare_submodule_states(
     seen_modules: &HashSet<String>,
 ) -> Result<(), String> {
     for path in &sets.gitlinks {
+        staging.check_shared_deadline()?;
         if seen_modules.contains(path) {
             continue;
         }
@@ -932,6 +1010,7 @@ fn compare_remaining_staged(
         .into_iter()
         .collect();
     for path in remaining {
+        staging.check_shared_deadline()?;
         if let Some((id, mode, true)) = sets.stage0.get(&path) {
             if sets.old.get(&path) == Some(&(*id, *mode)) {
                 continue;
@@ -957,8 +1036,9 @@ fn inspect_uncommitted(
 ) -> Result<(), String> {
     let mut seen_modules: HashSet<String> = HashSet::new();
     let cells = WalkCells::new();
-    if let Err(e) = crate::git_changes_fs::walk(
+    if let Err(e) = crate::git_changes_fs::walk_with_capture_deadline(
         sets.worktree,
+        sets.deadline.shared().then_some(sets.deadline),
         |entry| visit_worktree_entry(sets, staging, &cells, &mut seen_modules, entry),
         |path, is_dir| descend_worktree(sets, &cells, temp, path, is_dir),
         |path, mode| expect_worktree_mode(sets, path, mode),
@@ -1190,10 +1270,13 @@ fn render_delta(
 fn render_changes(
     staging: &mut Staging<'_>,
 ) -> Result<(Vec<ChangedFile>, HashMap<String, String>), String> {
-    let start = staging.sets.start;
+    let deadline = staging.sets.deadline;
     let scratch = staging.sets.scratch;
+    staging.check_shared_deadline()?;
     let before = staging.before.write_tree_to(scratch).map_err(err)?;
+    staging.check_shared_deadline()?;
     let after = staging.after.write_tree_to(scratch).map_err(err)?;
+    staging.check_shared_deadline()?;
     let mut opts = git2::DiffOptions::new();
     opts.context_lines(3)
         .skip_binary_check(false)
@@ -1205,9 +1288,11 @@ fn render_changes(
             Some(&mut opts),
         )
         .map_err(err)?;
+    staging.check_shared_deadline()?;
     let mut find = git2::DiffFindOptions::new();
     find.renames(true).rename_limit(500);
     diff.find_similar(Some(&mut find)).map_err(err)?;
+    staging.check_shared_deadline()?;
     // libgit2 omits content from combined Typechange deltas. Keep those deltas
     // for file identity/rename detection, but render their deletion and addition
     // from the same captured trees, without another source-file read.
@@ -1226,12 +1311,13 @@ fn render_changes(
     } else {
         None
     };
+    staging.check_shared_deadline()?;
     let mut files = Vec::new();
     let mut patches = HashMap::new();
     let mut output = 0;
     for (i, delta) in diff.deltas().enumerate() {
         let over_files = files.len() >= 500;
-        let over_time = start.elapsed() > Duration::from_secs(5);
+        let over_time = deadline.expired();
         if over_files || over_time {
             staging.partial = true;
             #[cfg(test)]
@@ -1420,13 +1506,30 @@ fn capture_commit_with_start(
     commit_oid: Option<&str>,
     start: Instant,
 ) -> (Result<Capture, String>, CaptureDiagnostics) {
+    capture_commit_with_budget(
+        cwd,
+        comparison,
+        base_ref,
+        commit_oid,
+        CaptureDeadline::for_comparison(start, comparison, cfg!(windows)),
+    )
+}
+
+#[cfg(test)]
+fn capture_commit_with_budget(
+    cwd: &Path,
+    comparison: Comparison,
+    base_ref: Option<&str>,
+    commit_oid: Option<&str>,
+    deadline: CaptureDeadline,
+) -> (Result<Capture, String>, CaptureDiagnostics) {
     let mut diagnostics = CaptureDiagnostics::default();
     let result = capture_commit_inner(
         cwd,
         comparison,
         base_ref,
         commit_oid,
-        start,
+        deadline,
         &mut diagnostics,
     );
     (result, diagnostics)
@@ -1446,12 +1549,18 @@ pub fn capture_commit(
             comparison,
             base_ref,
             commit_oid,
-            Instant::now(),
+            CaptureDeadline::for_comparison(Instant::now(), comparison, cfg!(windows)),
             &mut diagnostics,
         )
     }
     #[cfg(not(test))]
-    capture_commit_inner(cwd, comparison, base_ref, commit_oid, Instant::now())
+    capture_commit_inner(
+        cwd,
+        comparison,
+        base_ref,
+        commit_oid,
+        CaptureDeadline::for_comparison(Instant::now(), comparison, cfg!(windows)),
+    )
 }
 
 fn capture_commit_inner(
@@ -1459,9 +1568,22 @@ fn capture_commit_inner(
     comparison: Comparison,
     base_ref: Option<&str>,
     commit_oid: Option<&str>,
-    start: Instant,
+    deadline: CaptureDeadline,
     #[cfg(test)] diagnostics: &mut CaptureDiagnostics,
 ) -> Result<Capture, String> {
+    // Only the extended policy adds stage-boundary checks; existing default
+    // comparison/walker behavior and diagnostics remain intact.
+    macro_rules! check_shared_deadline {
+        ($stage:ident) => {
+            if deadline.shared_expired() {
+                #[cfg(test)]
+                diagnostics
+                    .record_failure(CaptureStage::$stage, Some(BudgetReason::CaptureTimeBudget));
+                return Err("Capture budget exceeded; comparison unavailable.".into());
+            }
+        };
+    }
+    check_shared_deadline!(Open);
     if let Some(raw) = commit_oid {
         if comparison != Comparison::Branch {
             return Err("Single-commit inspection requires Branch changes.".into());
@@ -1500,6 +1622,7 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
+    check_shared_deadline!(Open);
     #[cfg(test)]
     let stage_start = Instant::now();
     let (head_id, head_tree) = match resolve_head(&repo) {
@@ -1515,6 +1638,7 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::ResolveHead, stage_start.elapsed());
+    check_shared_deadline!(ResolveHead);
     #[cfg(test)]
     let stage_start = Instant::now();
     let (baseline, base_oid, baseline_id) = match select_baseline(
@@ -1537,11 +1661,12 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::SelectBaseline, stage_start.elapsed());
+    check_shared_deadline!(SelectBaseline);
     #[cfg(test)]
     let stage_start = Instant::now();
     let (commits, commits_limited) = match (comparison, head_id, baseline_id) {
         (Comparison::Branch, Some(head), Some(merge_base)) => {
-            match enumerate_branch_commits(&repo, head, merge_base, start) {
+            match enumerate_branch_commits(&repo, head, merge_base, deadline.start) {
                 Ok(enumerated) => enumerated,
                 Err(error) => {
                     #[cfg(test)]
@@ -1558,6 +1683,7 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::EnumerateCommits, stage_start.elapsed());
+    check_shared_deadline!(EnumerateCommits);
     let selected_commit = match commit_oid {
         Some(raw) => Some(
             commits
@@ -1585,14 +1711,14 @@ fn capture_commit_inner(
             let old = tree_files(
                 &repo,
                 parent_tree.as_ref(),
-                start,
+                deadline,
                 #[cfg(test)]
                 diagnostics,
             )?;
             let target = tree_files(
                 &repo,
                 Some(&target_tree),
-                start,
+                deadline,
                 #[cfg(test)]
                 diagnostics,
             )?;
@@ -1601,7 +1727,7 @@ fn capture_commit_inner(
             let old = tree_files(
                 &repo,
                 baseline.as_ref(),
-                start,
+                deadline,
                 #[cfg(test)]
                 diagnostics,
             )?;
@@ -1609,7 +1735,7 @@ fn capture_commit_inner(
                 tree_files(
                     &repo,
                     head_tree.as_ref(),
-                    start,
+                    deadline,
                     #[cfg(test)]
                     diagnostics,
                 )?
@@ -1633,6 +1759,7 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     let stage_start = Instant::now();
+    check_shared_deadline!(TreeFiles);
     let temp = tempfile::tempdir().map_err(err)?;
     let scratch = match Repository::init(temp.path()).map_err(err) {
         Ok(scratch) => scratch,
@@ -1647,35 +1774,50 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::ScratchInit, stage_start.elapsed());
+    check_shared_deadline!(ScratchInit);
     #[cfg(test)]
     let stage_start = Instant::now();
-    if let Err(error) =
-        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().map_err(err)?)
-    {
+    if let Err(error) = mirror_control_inputs(
+        &repo,
+        &scratch,
+        &worktree,
+        &repo.config().map_err(err)?,
+        deadline,
+    ) {
         #[cfg(test)]
         {
             diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
-            diagnostics.record_failure(CaptureStage::MirrorControls, None);
+            diagnostics.record_failure(
+                CaptureStage::MirrorControls,
+                (error == "Capture budget exceeded; comparison unavailable.")
+                    .then_some(BudgetReason::CaptureTimeBudget),
+            );
         }
         return Err(error);
     }
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
+    check_shared_deadline!(MirrorControls);
     #[cfg(test)]
     let stage_start = Instant::now();
-    let sets = match CaptureSets::new(&repo, &scratch, &worktree, comparison, start, old) {
+    let sets = match CaptureSets::new(&repo, &scratch, &worktree, comparison, deadline, old) {
         Ok(sets) => sets,
         Err(error) => {
             #[cfg(test)]
             {
                 diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
-                diagnostics.record_failure(CaptureStage::CaptureSets, None);
+                diagnostics.record_failure(
+                    CaptureStage::CaptureSets,
+                    (error == "Capture budget exceeded; comparison unavailable.")
+                        .then_some(BudgetReason::CaptureTimeBudget),
+                );
             }
             return Err(error);
         }
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
+    check_shared_deadline!(CaptureSets);
     let mut staging = Staging::new(&sets)?;
     #[cfg(test)]
     let stage_start = Instant::now();
@@ -1705,6 +1847,7 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     let stage_start = Instant::now();
+    check_shared_deadline!(InspectUncommitted);
     let (files, patches) = match render_changes(&mut staging) {
         Ok(rendered) => rendered,
         Err(error) => {
@@ -1725,6 +1868,7 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     let stage_start = Instant::now();
+    check_shared_deadline!(RenderChanges);
     if let Err(error) = verify_refs_unchanged(&repo, head_id, base_ref, base_oid) {
         #[cfg(test)]
         {
@@ -1735,12 +1879,14 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::VerifyRefs, stage_start.elapsed());
+    let branch = branch_label(&repo, head_id);
+    check_shared_deadline!(VerifyRefs);
     Ok(Capture {
         snapshot_id: uuid::Uuid::new_v4().to_string(),
         session_id: String::new(),
         git_context_source: None,
         worktree: worktree.display().to_string(),
-        branch: branch_label(&repo, head_id),
+        branch,
         comparison,
         base_ref: base_ref.map(str::to_owned),
         base_oid: base_oid.map(|x| x.to_string()),
@@ -1837,6 +1983,45 @@ mod tests {
             capture.notice
         );
         capture
+    }
+
+    #[test]
+    fn only_windows_uncommitted_selects_the_shared_twenty_second_deadline() {
+        let start = Instant::now();
+        for windows in [false, true] {
+            for comparison in [Comparison::Uncommitted, Comparison::Branch] {
+                let budget = CaptureDeadline::for_comparison(start, comparison, windows);
+                let extended = windows && comparison == Comparison::Uncommitted;
+                assert_eq!(
+                    budget.limit,
+                    Duration::from_secs(if extended { 20 } else { 5 })
+                );
+                assert_eq!(budget.shared(), extended);
+                assert_eq!(budget.start, start);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_capture_budget_uses_original_start_and_refuses_expired_clean_result() {
+        let d = init();
+        let now = Instant::now();
+        let aged = |seconds| now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        let within = CaptureDeadline::for_comparison(aged(6), Comparison::Uncommitted, true);
+        let (result, _) =
+            capture_commit_with_budget(d.path(), Comparison::Uncommitted, None, None, within);
+        let capture = result.unwrap();
+        assert!(!capture.partial);
+        assert!(capture.files.is_empty());
+
+        let expired = CaptureDeadline::for_comparison(aged(21), Comparison::Uncommitted, true);
+        let (result, diagnostics) =
+            capture_commit_with_budget(d.path(), Comparison::Uncommitted, None, None, expired);
+        assert!(result.is_err(), "expired capture cannot report clean");
+        assert_eq!(
+            diagnostics.failure_reason,
+            Some(BudgetReason::CaptureTimeBudget)
+        );
     }
 
     #[test]
@@ -2716,8 +2901,13 @@ mod tests {
 
         // Pre-aged start fails inside tree_files with typed TreeWalkTimeBudget,
         // reproducing the sparse-index traversal-budget error signature.
-        let (tree_result, tree_diag) =
-            capture_commit_with_start(d.path(), Comparison::Uncommitted, None, None, aged);
+        let (tree_result, tree_diag) = capture_commit_with_budget(
+            d.path(),
+            Comparison::Uncommitted,
+            None,
+            None,
+            CaptureDeadline::legacy(aged),
+        );
         assert_eq!(
             tree_result.err().as_deref(),
             Some("Repository exceeds inspection traversal budget.")
@@ -2744,16 +2934,29 @@ mod tests {
         let worktree = repo.workdir().unwrap().canonicalize().unwrap();
         let (_, head_tree) = resolve_head(&repo).unwrap();
         let mut walk_diag = CaptureDiagnostics::default();
-        let old = tree_files(&repo, head_tree.as_ref(), Instant::now(), &mut walk_diag).unwrap();
+        let old = tree_files(
+            &repo,
+            head_tree.as_ref(),
+            CaptureDeadline::legacy(Instant::now()),
+            &mut walk_diag,
+        )
+        .unwrap();
         let temp = tempfile::tempdir().unwrap();
         let scratch = Repository::init(temp.path()).unwrap();
-        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().unwrap()).unwrap();
+        mirror_control_inputs(
+            &repo,
+            &scratch,
+            &worktree,
+            &repo.config().unwrap(),
+            CaptureDeadline::legacy(Instant::now()),
+        )
+        .unwrap();
         let sets = CaptureSets::new(
             &repo,
             &scratch,
             &worktree,
             Comparison::Uncommitted,
-            aged,
+            CaptureDeadline::legacy(aged),
             old,
         )
         .unwrap();
@@ -2773,16 +2976,29 @@ mod tests {
         let worktree = repo.workdir().unwrap().canonicalize().unwrap();
         let (_, head_tree) = resolve_head(&repo).unwrap();
         let mut diag = CaptureDiagnostics::default();
-        let old = tree_files(&repo, head_tree.as_ref(), Instant::now(), &mut diag).unwrap();
+        let old = tree_files(
+            &repo,
+            head_tree.as_ref(),
+            CaptureDeadline::legacy(Instant::now()),
+            &mut diag,
+        )
+        .unwrap();
         let temp = tempfile::tempdir().unwrap();
         let scratch = Repository::init(temp.path()).unwrap();
-        mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().unwrap()).unwrap();
+        mirror_control_inputs(
+            &repo,
+            &scratch,
+            &worktree,
+            &repo.config().unwrap(),
+            CaptureDeadline::legacy(Instant::now()),
+        )
+        .unwrap();
         let mut sets = CaptureSets::new(
             &repo,
             &scratch,
             &worktree,
             Comparison::Uncommitted,
-            Instant::now(),
+            CaptureDeadline::legacy(Instant::now()),
             old,
         )
         .unwrap();
@@ -2800,7 +3016,7 @@ mod tests {
             visited,
             ..
         } = staging;
-        sets.start = aged;
+        sets.deadline = CaptureDeadline::legacy(aged);
         let mut render_staging = Staging {
             sets: &sets,
             before,
