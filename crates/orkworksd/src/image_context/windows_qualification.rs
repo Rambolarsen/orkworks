@@ -62,13 +62,6 @@ pub(super) fn release_read_lock() {
 }
 
 pub(super) fn configure(state: &Arc<AppState>, harness: &str) {
-    let mut workspace = state.workspace.lock().unwrap();
-    let workspace = workspace.as_mut().expect("qualification workspace");
-    workspace.lease = Some(Arc::new(
-        crate::workspace_runtime::WorkspaceLease::acquire(&workspace.metadata.root_path())
-            .expect("qualification workspace lease"),
-    ));
-
     let env_var = match harness {
         "codex" => "ORKWORKS_IMAGE_FIXTURE_CODEX",
         "antigravity" => "ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY",
@@ -78,6 +71,16 @@ pub(super) fn configure(state: &Arc<AppState>, harness: &str) {
         std::env::var_os(env_var)
             .unwrap_or_else(|| panic!("set {env_var} to the installed native {harness} .exe")),
     );
+    configure_executable(state, harness, path);
+}
+
+pub(super) fn configure_executable(state: &Arc<AppState>, harness: &str, path: PathBuf) {
+    let mut workspace = state.workspace.lock().unwrap();
+    let workspace = workspace.as_mut().expect("qualification workspace");
+    workspace.lease = Some(Arc::new(
+        crate::workspace_runtime::WorkspaceLease::acquire(&workspace.metadata.root_path())
+            .expect("qualification workspace lease"),
+    ));
     assert!(path.is_absolute() && path.is_file());
     assert!(path
         .extension()

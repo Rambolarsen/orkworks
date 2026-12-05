@@ -196,18 +196,19 @@ fn pin_windows_executable(command: &str) -> Option<(PathBuf, WindowsExecutable)>
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 async fn windows_codex_delivery(command: &str, metadata_root: &Path) -> Option<ImageDelivery> {
-    use crate::harness::detect::{probe_image_version, probe_tool_help};
+    use crate::harness::detect::probe_image_output;
 
     if !storage::supports_windows_images(metadata_root) {
         return None;
     }
     let (executable, qualified) = pin_windows_executable(command)?;
-    let version = probe_image_version(&executable).await?;
-    if version.trim() != "codex-cli 0.172.0" {
+    let version = probe_image_output(&executable, "--version").await?;
+    if !is_qualified_codex_version(image_version_banner(&version)?) {
         return None;
     }
-    let help = probe_tool_help(&executable).await?;
-    has_codex_image_option(&help).then_some(ImageDelivery::NativeWindowsCodex(qualified))
+    let help = probe_image_output(&executable, "--help").await?;
+    image_help_matches(&help, has_codex_image_option)
+        .then_some(ImageDelivery::NativeWindowsCodex(qualified))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -215,7 +216,7 @@ async fn windows_antigravity_delivery(
     command: &str,
     metadata_root: &Path,
 ) -> Option<ImageDelivery> {
-    use crate::harness::detect::{probe_image_version, probe_tool_help};
+    use crate::harness::detect::probe_image_output;
 
     if !storage::supports_windows_images(metadata_root) {
         return None;
@@ -224,12 +225,12 @@ async fn windows_antigravity_delivery(
     if !is_antigravity_executable(&executable) {
         return None;
     }
-    let version = probe_image_version(&executable).await?;
-    if !is_qualified_antigravity_version(&version) {
+    let version = probe_image_output(&executable, "--version").await?;
+    if !is_qualified_antigravity_version(image_version_banner(&version)?) {
         return None;
     }
-    let help = probe_tool_help(&executable).await?;
-    has_antigravity_prompt_interactive_option(&help)
+    let help = probe_image_output(&executable, "--help").await?;
+    image_help_matches(&help, has_antigravity_prompt_interactive_option)
         .then_some(ImageDelivery::NativeWindowsAntigravity(qualified))
 }
 
@@ -241,8 +242,58 @@ fn is_antigravity_executable(executable: &Path) -> bool {
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn stable_image_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let number = |part: &str| {
+        if part.is_empty()
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    let mut parts = raw.split('.');
+    let version = (
+        number(parts.next()?)?,
+        number(parts.next()?)?,
+        number(parts.next()?)?,
+    );
+    parts.next().is_none().then_some(version)
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_qualified_codex_version(raw: &str) -> bool {
+    raw.trim()
+        .strip_prefix("codex-cli ")
+        .and_then(stable_image_version)
+        .is_some_and(|version| version >= (0, 172, 0))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn is_qualified_antigravity_version(raw: &str) -> bool {
-    raw.trim() == "1.5.20"
+    stable_image_version(raw.trim()).is_some_and(|version| version >= (1, 5, 20))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn image_version_banner(output: &crate::probe_process::CapturedOutput) -> Option<&str> {
+    let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let stderr = std::str::from_utf8(&output.stderr).ok()?.trim();
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (false, true) => Some(stdout),
+        (true, false) => Some(stderr),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn image_help_matches(
+    output: &crate::probe_process::CapturedOutput,
+    matches: fn(&str) -> bool,
+) -> bool {
+    [&output.stdout, &output.stderr]
+        .into_iter()
+        .filter_map(|stream| std::str::from_utf8(stream).ok())
+        .any(matches)
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
@@ -536,8 +587,75 @@ mod tests {
     }
 
     #[test]
+    fn codex_delivery_requires_a_complete_stable_banner_at_or_above_floor() {
+        for version in [
+            "codex-cli 0.172.0",
+            "codex-cli 0.174.0\r\n",
+            "codex-cli 1.0.0",
+        ] {
+            assert!(is_qualified_codex_version(version), "{version:?}");
+        }
+        for version in [
+            "codex-cli 0.171.9",
+            "0.174.0",
+            "codex-cli 0.174",
+            "codex-cli 0.174.0-beta",
+            "codex-cli 0.174.0+build",
+            "codex-cli 00.174.0",
+            "codex-cli 0.174.+0",
+            "codex-cli 0.174.18446744073709551616",
+            "codex-cli 0..174.0",
+            "codex-cli 0.174.0 extra",
+            "warning\ncodex-cli 0.174.0",
+        ] {
+            assert!(!is_qualified_codex_version(version), "{version:?}");
+        }
+    }
+
+    #[test]
+    fn image_probes_do_not_combine_streams() {
+        use crate::probe_process::CapturedOutput;
+        let captured = |stdout: &[u8], stderr: &[u8]| CapturedOutput {
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        assert_eq!(
+            image_version_banner(&captured(b"codex-cli 0.174.0", b" \n")),
+            Some("codex-cli 0.174.0")
+        );
+        assert_eq!(
+            image_version_banner(&captured(b"", b"1.5.23\r\n")),
+            Some("1.5.23")
+        );
+        assert_eq!(
+            image_version_banner(&captured(b"codex-cli ", b"0.174.0")),
+            None
+        );
+        assert_eq!(image_version_banner(&captured(b"1.5.23", b"warning")), None);
+        assert_eq!(image_version_banner(&captured(b"1.5.23", b"1.5.23")), None);
+        assert_eq!(image_version_banner(&captured(b"", b"")), None);
+        assert_eq!(image_version_banner(&captured(b"1.5.23", &[255])), None);
+        assert!(image_help_matches(
+            &captured(b"", b"  --image <FILE>..."),
+            has_codex_image_option
+        ));
+        assert!(!image_help_matches(
+            &captured(b"  --image ", b"<FILE>..."),
+            has_codex_image_option
+        ));
+        assert!(image_help_matches(
+            &captured(b"", b"  --prompt-interactive Run an initial prompt"),
+            has_antigravity_prompt_interactive_option
+        ));
+        assert!(!image_help_matches(
+            &captured(b"  --prompt-", b"interactive Run an initial prompt"),
+            has_antigravity_prompt_interactive_option
+        ));
+    }
+
+    #[test]
     fn antigravity_delivery_requires_qualified_version_and_interactive_prompt_flag() {
-        for version in ["1.5.20", "1.5.20\n", "1.5.20\r\n"] {
+        for version in ["1.5.20", "1.5.20\n", "1.5.20\r\n", "1.5.23", "2.0.0"] {
             assert!(
                 is_qualified_antigravity_version(version),
                 "expected qualified version for {version:?}"
@@ -545,8 +663,11 @@ mod tests {
         }
         for version in [
             "1.5.19",
-            "1.5.21",
-            "2.0.0",
+            "1.5.020",
+            "1.5.+20",
+            "1.5.18446744073709551616",
+            "1.5.20.0",
+            "1..5.20",
             "01.05.020",
             "1.5.20-beta",
             "1.5.20+meta",
@@ -647,21 +768,26 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[tokio::test]
-    async fn windows_antigravity_delivery_rejects_shims_missing_roots_and_unqualified_binaries() {
+    async fn windows_image_delivery_rejects_shims_missing_roots_and_unqualified_binaries() {
         let root = tempfile::tempdir().unwrap();
-        let shim = root.path().join("agy.cmd");
-        std::fs::write(&shim, "@echo 1.5.20\r\n").unwrap();
-        assert!(
-            delivery("antigravity", shim.to_str().unwrap(), Some(root.path()))
+        for (harness, executable, banner) in [
+            ("codex", "codex", "codex-cli 0.174.0"),
+            ("antigravity", "agy", "1.5.23"),
+        ] {
+            let shim = root.path().join(format!("{executable}.cmd"));
+            std::fs::write(&shim, format!("@echo {banner}\r\n")).unwrap();
+            assert!(delivery(harness, shim.to_str().unwrap(), Some(root.path()))
                 .await
-                .is_none()
-        );
-        assert!(
-            delivery("antigravity", r"C:\nonexistent\agy.exe", Some(root.path()))
-                .await
-                .is_none()
-        );
-        assert!(delivery("antigravity", "agy", None).await.is_none());
+                .is_none());
+            let invalid = root.path().join(format!("{executable}.exe"));
+            std::fs::write(&invalid, b"not an executable").unwrap();
+            assert!(
+                delivery(harness, invalid.to_str().unwrap(), Some(root.path()))
+                    .await
+                    .is_none()
+            );
+            assert!(delivery(harness, executable, None).await.is_none());
+        }
     }
     fn png() -> ImageInput {
         // Real 1x1 PNG, used independently of the decoder under test.
@@ -966,7 +1092,7 @@ mod tests {
     /// Opt in to version and help probes against the local native executable.
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[tokio::test]
-    #[ignore = "requires the installed native Codex 0.172.0 executable"]
+    #[ignore = "requires the installed qualified native Codex executable"]
     async fn qualify_windows_production_delivery_resolves_the_native_executable() {
         let root = tempfile::tempdir().unwrap();
         let executable = PathBuf::from(
@@ -992,6 +1118,59 @@ mod tests {
             .await
             .is_none());
         assert!(!root.path().join("session-images").exists());
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "requires installed native Codex and Antigravity version/help probes"]
+    async fn qualify_windows_image_admission_rechecks_replaced_executable_at_start() {
+        use crate::session_application::{CreateSessionCommand, SessionApplication, SessionError};
+        for (harness, env, filename) in [
+            ("codex", "ORKWORKS_IMAGE_FIXTURE_CODEX", "codex.exe"),
+            (
+                "antigravity",
+                "ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY",
+                "agy.exe",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let executable = root.path().join(filename);
+            let installed = PathBuf::from(std::env::var_os(env).expect("native executable path"));
+            std::fs::copy(std::fs::canonicalize(installed).unwrap(), &executable).unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(root.path());
+            windows_qualification::configure_executable(&state, harness, executable.clone());
+
+            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            assert!(discovered["supportedHarnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == harness));
+
+            // Only the disposable copy is replaced. The new file cannot launch a tool.
+            std::fs::rename(&executable, root.path().join("previous.exe")).unwrap();
+            std::fs::write(&executable, b"not an executable").unwrap();
+            let rejected = SessionApplication::new(state.clone())
+                .create_session(CreateSessionCommand {
+                    harness_id: Some(harness.into()),
+                    expected_workspace_path: Some(root.path().display().to_string()),
+                    initial_images: vec![png()],
+                    ..Default::default()
+                })
+                .await;
+            assert!(
+                matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+            );
+            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            assert!(!discovered["supportedHarnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == harness));
+            assert!(state.sessions.lock().unwrap().is_empty());
+            assert!(state.session_pids.lock().unwrap().is_empty());
+            assert!(!root.path().join(".orkworks-test/session-images").exists());
+        }
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]

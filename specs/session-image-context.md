@@ -142,9 +142,10 @@ visual answer for diagnosis. Follow the [Windows qualification plan](../docs/sup
 for the remaining native storage evidence.
 
 The [Windows upgrade compatibility proposal](../docs/superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
-tracks broader admission under #2375. It requires owner approval and newer
-Windows x64 native delivery evidence before activation. The qualified source
-route remains at native Codex 0.172.0.
+tracks broader admission under #2375. The owner approved the compatibility
+design on 2026-12-05, including the Antigravity extension under #2990. Newer
+Windows x64 native delivery evidence remains required before activation. The
+qualified source routes remain at native Codex 0.172.0 and Antigravity 1.5.20.
 
 Any unverified route remains disabled with an honest reason. Record exact tool
 version, platform, fixture outcome, and provider/model with delivery evidence.

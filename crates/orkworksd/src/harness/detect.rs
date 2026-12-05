@@ -721,13 +721,36 @@ async fn probe_tool_version_with_timeout(executable: &Path, timeout: Duration) -
 
 /// Help is capability evidence only when the executable exits successfully.
 /// Share the version probe's time/output bounds and cancellation cleanup.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 pub(crate) async fn probe_tool_help(executable: &Path) -> Option<String> {
     probe_tool_output(executable, "--help", Duration::from_secs(3), true).await
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) async fn probe_image_version(executable: &Path) -> Option<String> {
-    probe_tool_output(executable, "--version", Duration::from_secs(3), true).await
+pub(crate) async fn probe_image_output(
+    executable: &Path,
+    argument: &str,
+) -> Option<crate::probe_process::CapturedOutput> {
+    let mut command = std::process::Command::new(executable);
+    command.arg(argument);
+    run_image_probe(&mut command).await
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+async fn run_image_probe(
+    command: &mut std::process::Command,
+) -> Option<crate::probe_process::CapturedOutput> {
+    crate::probe_process::run(
+        command,
+        crate::probe_process::ProbePolicy {
+            max_bytes: MAX_PROBE_OUTPUT_BYTES,
+            reject_overflow: true,
+            require_success: true,
+        },
+        Duration::from_secs(3),
+    )
+    .await
+    .ok()
 }
 
 async fn probe_tool_output(
@@ -1102,6 +1125,31 @@ mod tests {
         // covered by probe_bare_command_uses_fallback_dirs_after_process_path_misses.
         let detected = probe_installed_tool("toolfake-win.exe").expect("should be detected");
         assert_eq!(detected.executable, bin);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn image_probe_rejects_failed_bounded_process_output() {
+        let command = |script: &str| {
+            let mut command = std::process::Command::new("powershell.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            command
+        };
+        let output = run_image_probe(&mut command("Write-Output '1.5.23'"))
+            .await
+            .expect("successful probe");
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "1.5.23");
+        for script in [
+            "Write-Output '1.5.23'; exit 1",
+            "Write-Output ('x' * 65537)",
+            "[Console]::Error.WriteLine(('x' * 65537))",
+            "Start-Sleep -Seconds 10",
+        ] {
+            assert!(
+                run_image_probe(&mut command(script)).await.is_none(),
+                "failed, oversized or timed-out probe must not admit: {script}"
+            );
+        }
     }
 
     #[test]
