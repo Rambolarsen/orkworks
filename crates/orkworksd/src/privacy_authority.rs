@@ -228,6 +228,7 @@ enum Mutation {
     Approve,
     Revoke(WorkspaceScope, Purpose),
     RevokeGrant(Revision),
+    RevokePurpose(Purpose),
     RevokeAll,
 }
 
@@ -445,6 +446,21 @@ impl Store {
                 .position(|grant| grant.revision == grant_revision)
                 .ok_or(Error::Conflict)?;
             grants.remove(index);
+            Ok(())
+        })
+    }
+
+    /// Invalidate a globally configured purpose across all workspace entries
+    /// before its preference can change. The caller must hold the applicable
+    /// existing preference owner and must not publish on any error. This is
+    /// not itself a preference transaction or a production IPC operation.
+    pub(crate) fn revoke_purpose(
+        &self,
+        expected: Option<Revision>,
+        purpose: Purpose,
+    ) -> Result<Snapshot, Error> {
+        self.mutate(expected, Mutation::RevokePurpose(purpose), |grants| {
+            grants.retain(|grant| grant.binding.purpose != purpose);
             Ok(())
         })
     }

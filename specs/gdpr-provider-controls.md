@@ -179,6 +179,11 @@ revision or all grants under the observed document revision; explicit empty
 recovery uses the observed pending or corruption token. This global management
 of stored entries does not derive a new workspace binding and does not approve
 a grant. The management view explicitly reports that dispatch is not integrated.
+A source-only purpose-wide revoke uses the same observed revision and publication
+owner to remove all grants for a globally configured purpose across workspaces
+while preserving unrelated purpose records. Its failure retains the existing
+local denial fence until matching retry or explicit global denial. It does not
+yet wire preference mutation ordering.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
