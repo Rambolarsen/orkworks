@@ -58,7 +58,7 @@ fn observations(workspace: &crate::WorkspaceState) -> Result<Vec<Value>, String>
         .workflow_observations
         .workspace_observations()
         .map_err(|_| "Readiness observations are unavailable")?;
-    Ok(super::context::recent_observations(&observations,128).map(|o|json!({"id":o.id,"kind":o.kind,"observedAt":o.observed_at,"description":o.description,"evidence":o.evidence})).collect())
+    Ok(super::context::recent_observations(&observations, super::context::MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS).map(|o|json!({"id":o.id,"kind":o.kind,"observedAt":o.observed_at,"description":o.description,"evidence":o.evidence})).collect())
 }
 fn inference_identity(e: &EvaluationSnapshot) -> Value {
     json!({"custom":e.custom_inference,"native":e.native_revision,"generation":e.generation,"selection":e.settings.selection,"knowledge":e.knowledge_identity})

@@ -249,9 +249,16 @@ revision; `POST /settings/privacy/authority` (`action: "approvePeon"`) consumes
 that token once and atomically writes the Peon grant under the
 workspace-adoption fence (`projection_lock`) and provider mutation owners
 (`operation_state` then `settings`) with the authority store as the innermost
-lock. No live dispatch route is activated; first-restore/backup provenance,
-other preference writers, and transport-start/retry admission qualification
-remain gates. This
+lock. Desktop-main-only `GET /settings/privacy/taskmaster-disclosure` returns
+the read-only independent manual and background Ollama disclosures for the
+current adopted workspace using `PreparedTaskmasterRoute` and the code-owned
+Taskmaster observation, recommendation, rollup, catalog, and repository-context
+bounds (`taskmaster/context.rs`, `taskmaster/assessment_context.rs`,
+`taskmaster/assessment_context/improvement.rs`, and `taskmaster/rollup.rs`),
+with neither raw prompts/files nor fingerprints, approval tokens, or grants. No live dispatch route is
+activated; Taskmaster preference-revocation ordering and consent,
+first-restore/backup provenance, other preference writers, and
+transport-start/retry admission qualification remain gates. This
 does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

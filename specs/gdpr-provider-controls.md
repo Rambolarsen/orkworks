@@ -233,6 +233,26 @@ provider, changed runtime settings or replaced workspace invalidate qualificatio
 The candidate does not issue grants, disclose prompt content or authorize any
 live request; payload bounds and atomic admission remain separate gates.
 
+The read-only desktop-main Taskmaster disclosure preview (`GET /settings/privacy/taskmaster-disclosure`)
+derives independent manual and background disclosures for the current adopted
+workspace from `PreparedTaskmasterRoute` and the code-owned Taskmaster prompt
+bounds: non-repository workspace observations (up to 16 recent for
+`session_observations` and background, or up to 128 for manual `workflow` /
+`source_code`), up to 16 proposed recommendations, rollup snapshots up to
+131,072 bytes (`rollup.rs`), signed reference knowledge, and bounded repository
+context (zero repository files for `session_observations`; for `workflow` and
+`source_code`, up to 32 files, 65,536 total bytes, depth 5, 2,000 traversed
+paths, and effective exclusions, with background capped at 8,192 bytes per file
+and no path catalog while manual allows progressive 8,192-byte ranges up to
+32 ranges / 65,536 bytes from a single file plus a bounded path catalog of up
+to 512 paths / 16,384 bytes). Both manual and background retain existing
+downstream recommendation/workflow approval gates; disabling background
+evaluation (globally or per workspace) omits `background` while retaining
+`manual`. The preview exposes no raw prompts/files, fingerprints, approval
+tokens or grants, and reports `dispatchIntegration: "not-integrated"`.
+Taskmaster preference-revocation ordering, explicit consent and live admission
+remain separate gates.
+
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
 reflects the actual prompt builders: output/status/final scan includes a

@@ -5,11 +5,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const MAX_FILES: usize = 32;
-const MAX_FILE_BYTES: usize = 8 * 1024;
-const MAX_TOTAL_BYTES: usize = 64 * 1024;
-const MAX_DEPTH: usize = 5;
-const MAX_PATHS: usize = 2_000;
+pub(crate) const MAX_FILES: usize = 32;
+pub(crate) const MAX_FILE_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_TOTAL_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_DEPTH: usize = 5;
+pub(crate) const MAX_PATHS: usize = 2_000;
+pub(crate) const MAX_RECENT_WORKFLOW_OBSERVATIONS: usize = 16;
+pub(crate) const MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS: usize = 128;
+pub(crate) const MAX_PROPOSED_RECOMMENDATIONS: usize = 16;
 
 /// Collects only existing, regular files whose canonical target remains below
 /// the canonical workspace. It deliberately reports excerpts as evidence and
@@ -119,7 +122,7 @@ pub(super) fn recent_workflow_observations(
 ) -> impl Iterator<Item = &crate::workflow_observations::WorkflowObservation> {
     recent_observations(observations, observations.len())
         .filter(move |item| observation_is_recent(&item.observed_at, as_of))
-        .take(16)
+        .take(MAX_RECENT_WORKFLOW_OBSERVATIONS)
 }
 
 /// Both analysis modes filter before bounding; persisted evidence is untouched.

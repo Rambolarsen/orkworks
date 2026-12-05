@@ -8,11 +8,25 @@ use super::{
 use crate::{
     providers::native_inference::NativeProfile,
     taskmaster::{
+        assessment_context::{
+            improvement::{
+                MAX_BYTES as IMPROVEMENT_MAX_BYTES, MAX_FILES as IMPROVEMENT_MAX_FILES,
+                MAX_RANGES as IMPROVEMENT_MAX_RANGES,
+            },
+            MAX_CATALOG_BYTES, MAX_CATALOG_PATHS,
+        },
+        context::{
+            MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS, MAX_DEPTH, MAX_FILES, MAX_FILE_BYTES, MAX_PATHS,
+            MAX_PROPOSED_RECOMMENDATIONS, MAX_RECENT_WORKFLOW_OBSERVATIONS, MAX_TOTAL_BYTES,
+        },
+        improvement::model::MAX_RANGE_BYTES as IMPROVEMENT_MAX_RANGE_BYTES,
         provider_catalog::NativeRevision,
+        rollup::MAX_ROLLUP_INPUT_BYTES,
         runtime::{ContextLevel, TaskmasterRuntime, TaskmasterSelection, TaskmasterSettings},
     },
     AppState,
 };
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Eq)]
@@ -164,4 +178,229 @@ impl PreparedTaskmasterRoute {
     pub(crate) fn exclusions(&self) -> &[String] {
         &self.effective.settings.excluded_paths
     }
+}
+
+/// Version 1 reflects the code-owned Taskmaster workspace-observation,
+/// recommendation, rollup, catalog, and repository-context bounds for
+/// independent manual and background purpose scopes.
+const TASKMASTER_DISCLOSURE_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterContextLimits {
+    max_workflow_observations: usize,
+    max_proposed_recommendations: usize,
+    includes_rollup_snapshots: bool,
+    max_rollup_input_bytes: usize,
+    repository_files_enabled: bool,
+    max_files: usize,
+    max_single_file_bytes: usize,
+    max_range_bytes: usize,
+    max_ranges: usize,
+    max_total_bytes: usize,
+    max_depth: usize,
+    max_paths: usize,
+    max_catalog_paths: usize,
+    max_catalog_bytes: usize,
+}
+
+impl TaskmasterContextLimits {
+    fn for_purpose_and_context(purpose: Purpose, context: Context) -> Self {
+        if context == Context::SessionObservations {
+            Self {
+                max_workflow_observations: MAX_RECENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: false,
+                max_files: 0,
+                max_single_file_bytes: 0,
+                max_range_bytes: 0,
+                max_ranges: 0,
+                max_total_bytes: 0,
+                max_depth: 0,
+                max_paths: 0,
+                max_catalog_paths: 0,
+                max_catalog_bytes: 0,
+            }
+        } else if purpose == Purpose::TaskmasterManual {
+            // Manual Taskmaster covers evaluator, assessment, readiness, and
+            // progressive improvement investigation (which may read multiple
+            // 8 KiB ranges from one file up to the total 64 KiB budget and
+            // includes the bounded repository path catalog).
+            Self {
+                max_workflow_observations: MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: true,
+                max_files: MAX_FILES.max(IMPROVEMENT_MAX_FILES),
+                max_single_file_bytes: MAX_FILE_BYTES.max(IMPROVEMENT_MAX_BYTES),
+                max_range_bytes: MAX_FILE_BYTES.max(IMPROVEMENT_MAX_RANGE_BYTES),
+                max_ranges: MAX_FILES.max(IMPROVEMENT_MAX_RANGES),
+                max_total_bytes: MAX_TOTAL_BYTES.max(IMPROVEMENT_MAX_BYTES),
+                max_depth: MAX_DEPTH,
+                max_paths: MAX_PATHS,
+                max_catalog_paths: MAX_CATALOG_PATHS,
+                max_catalog_bytes: MAX_CATALOG_BYTES,
+            }
+        } else {
+            Self {
+                max_workflow_observations: MAX_RECENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: true,
+                max_files: MAX_FILES,
+                max_single_file_bytes: MAX_FILE_BYTES,
+                max_range_bytes: MAX_FILE_BYTES,
+                max_ranges: MAX_FILES,
+                max_total_bytes: MAX_TOTAL_BYTES,
+                max_depth: MAX_DEPTH,
+                max_paths: MAX_PATHS,
+                max_catalog_paths: 0,
+                max_catalog_bytes: 0,
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterPurposeDisclosure<'a> {
+    purpose: Purpose,
+    automatic: bool,
+    provider: &'static str,
+    model: &'a str,
+    endpoint: &'a str,
+    execution: Execution,
+    context: Context,
+    exclusions: &'a [String],
+    disclosure_version: u32,
+    includes_signed_reference_knowledge: bool,
+    existing_workflow_approval_gates_retained: bool,
+    context_limits: TaskmasterContextLimits,
+}
+
+impl<'a> TaskmasterPurposeDisclosure<'a> {
+    fn from_route(route: &'a PreparedTaskmasterRoute) -> Self {
+        let automatic = route.purpose() == Purpose::TaskmasterBackground;
+        Self {
+            purpose: route.purpose(),
+            automatic,
+            provider: "ollama",
+            model: route.model(),
+            endpoint: route.endpoint(),
+            execution: route.execution(),
+            context: route.context(),
+            exclusions: route.exclusions(),
+            disclosure_version: TASKMASTER_DISCLOSURE_VERSION,
+            includes_signed_reference_knowledge: true,
+            existing_workflow_approval_gates_retained: true,
+            context_limits: TaskmasterContextLimits::for_purpose_and_context(
+                route.purpose(),
+                route.context(),
+            ),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterDisclosurePreview<'a> {
+    state: &'static str,
+    dispatch_integration: &'static str,
+    workspace: &'a str,
+    manual: Option<TaskmasterPurposeDisclosure<'a>>,
+    background: Option<TaskmasterPurposeDisclosure<'a>>,
+}
+
+fn taskmaster_runtime_for_privacy(state: &AppState) -> Result<TaskmasterRuntime, Error> {
+    #[cfg(test)]
+    let root = {
+        let guard = state.workspace.lock().map_err(|_| Error::Unavailable)?;
+        guard
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .metadata
+            .root_path()
+            .join("taskmaster")
+    };
+    #[cfg(not(test))]
+    let root = {
+        let _ = state;
+        crate::taskmaster::runtime::taskmaster_global_dir().ok_or(Error::Unavailable)?
+    };
+    Ok(TaskmasterRuntime::open(root))
+}
+
+fn capture_optional(
+    state: &AppState,
+    runtime: &TaskmasterRuntime,
+    purpose: Purpose,
+) -> Result<Option<PreparedTaskmasterRoute>, Error> {
+    match PreparedTaskmasterRoute::capture(state, runtime, purpose) {
+        Ok(route) => {
+            if !safe_text(route.endpoint(), 2048) {
+                return Err(Error::Invalid);
+            }
+            Ok(Some(route))
+        }
+        Err(Error::Conflict) => Err(Error::Conflict),
+        Err(Error::Unavailable | Error::Invalid | Error::Limit | Error::RecoveryRequired(_)) => {
+            Ok(None)
+        }
+    }
+}
+
+/// Read-only desktop preview for the current adopted workspace's Taskmaster
+/// Ollama manual and background disclosures. No approval token or grant is
+/// constructed and live dispatch remains unintegrated.
+pub(crate) fn preview_taskmaster(state: &AppState) -> Result<serde_json::Value, Error> {
+    let runtime = taskmaster_runtime_for_privacy(state)?;
+    preview_taskmaster_with_runtime(state, &runtime)
+}
+
+fn preview_taskmaster_with_runtime(
+    state: &AppState,
+    runtime: &TaskmasterRuntime,
+) -> Result<serde_json::Value, Error> {
+    let manual = capture_optional(state, runtime, Purpose::TaskmasterManual)?;
+    let background = capture_optional(state, runtime, Purpose::TaskmasterBackground)?;
+    let workspace = match (&manual, &background) {
+        (Some(m), Some(b)) => {
+            if m.workspace_scope() != b.workspace_scope()
+                || m.effective != b.effective
+                || m.transport_fingerprint() != b.transport_fingerprint()
+            {
+                return Err(Error::Conflict);
+            }
+            m.workspace_scope().canonical_path()
+        }
+        (Some(route), None) => {
+            if route.effective.settings.enabled {
+                return Err(Error::Conflict);
+            }
+            route.workspace_scope().canonical_path()
+        }
+        (None, Some(_)) => return Err(Error::Conflict),
+        (None, None) => return Err(Error::Unavailable),
+    };
+    let preview = serde_json::to_value(TaskmasterDisclosurePreview {
+        state: "preview-only",
+        dispatch_integration: "not-integrated",
+        workspace,
+        manual: manual.as_ref().map(TaskmasterPurposeDisclosure::from_route),
+        background: background
+            .as_ref()
+            .map(TaskmasterPurposeDisclosure::from_route),
+    })
+    .map_err(|_| Error::Invalid)?;
+    if let Some(route) = &manual {
+        route.revalidate(state, runtime)?;
+    }
+    if let Some(route) = &background {
+        route.revalidate(state, runtime)?;
+    }
+    Ok(preview)
 }

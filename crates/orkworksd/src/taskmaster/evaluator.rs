@@ -1025,7 +1025,7 @@ fn build_taskmaster_prompt(
     };
     serde_json::json!({
         "instruction": instruction,
-        "proposedRecommendations": recommendations.iter().filter(|item| item.status == RecommendationStatus::Proposed && !super::is_unverified_improvement(item)).take(16).map(|item| serde_json::json!({"dedupeKey":item.dedupe_key,"title":item.title,"summary":item.summary})).collect::<Vec<_>>(),
+        "proposedRecommendations": recommendations.iter().filter(|item| item.status == RecommendationStatus::Proposed && !super::is_unverified_improvement(item)).take(super::context::MAX_PROPOSED_RECOMMENDATIONS).map(|item| serde_json::json!({"dedupeKey":item.dedupe_key,"title":item.title,"summary":item.summary})).collect::<Vec<_>>(),
         "workflowObservationPolicy": "workflow-observation-input-v2",
         "workflowObservations": evidence,
         "knowledgePages": pages,
