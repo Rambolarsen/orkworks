@@ -250,24 +250,69 @@ gate without copying secret values into the report.
 
 ## Nightly dispatch and validation
 
-After the environment policy and credentials are configured, dispatch the
-nightly path only from `main`:
-
-```bash
-gh workflow run release.yml --repo Rambolarsen/orkworks --ref main
-```
-
-Scheduled and manual runs share the `nightly-release` concurrency group and are
-never cancelled in progress. A later run rechecks all GitHub Release pages; it
-exits successfully without packaging when the frozen SHA already has one fully
-valid published nightly. An incomplete release, failed draft, or tag alone does
-not suppress a retry. The same publication job resumes its sole exact-tag draft
+Scheduled and manual runs share the `nightly-release` concurrency group.
+`cancel-in-progress: false` preserves the run holding the group, but GitHub's
+default pending-slot behavior can replace an older pending run with a newer
+one. A run waiting for protected-environment approval can still hold the group.
+A later run rechecks all GitHub Release pages; it exits successfully without
+packaging when the frozen SHA already has one fully valid published nightly.
+An incomplete release, failed draft, or tag alone does not suppress a retry.
+The same publication job resumes its sole exact-tag draft
 and uploads only missing assets after checking existing sizes and SHA-256
 digests. Failed drafts and immutable attempt tags are retained; operators must
 not retarget, overwrite, or delete them as part of a retry.
 Publication revalidates its prepared tag target and ignores only that exact tag
 in the ordering comparison, so rerunning a failed publication job does not
 require deleting or moving the immutable ref.
+
+### Before dispatch: check blocked release attempts
+
+If a nightly is pending, waiting, or cancelled without packaging, inspect the
+actual group and run state before attributing a credential or build failure.
+These are read-only checks (`RUN_ID` is the exact run identified in the group):
+
+```bash
+gh api repos/Rambolarsen/orkworks/actions/concurrency_groups/nightly-release \
+  --jq '{group_name, group_members: [.group_members[] | {run_id, status}]}'
+gh run view "$RUN_ID" --repo Rambolarsen/orkworks \
+  --json headSha,event,status,conclusion,jobs \
+  --jq '{headSha,event,status,conclusion,jobs:[.jobs[]|{name,status,conclusion}]}'
+gh api "repos/Rambolarsen/orkworks/actions/runs/$RUN_ID/pending_deployments" \
+  --jq '[.[] | {environment: .environment.name, wait_timer, current_user_can_approve}]'
+```
+
+- A group holder with a waiting `prepare_nightly` job and a pending `release`
+  deployment is blocked at the protected-environment gate, not a failed
+  preparation command. A later pending run with no jobs may be waiting behind
+  that holder. Inspect the holder's run, not just the latest run.
+- A cancelled pending run is not proof of an attempted or failed build. The
+  group's live membership does not by itself explain a historical cancellation;
+  retain the observed status and job evidence. A group lookup can return 404
+  when inactive; confirm the current release-run inventory with authorized
+  access. An unavailable group or deployment read is an evidence gap, not proof
+  that no blocker exists.
+- Record the exact run URLs, frozen source SHAs, group membership and waiting
+  job/environment. Ask the release owner to decide which immutable candidate
+  to continue or retire. `current_user_can_approve` reports capability, not
+  approval for this task. Do not approve a stale run simply to drain the queue,
+  reject/cancel a run without scoped authorization, relax the protected
+  environment, expose credentials, or dispatch again to try to clear a hold.
+  Re-read the group and pending deployments after an authorized resolution
+  before choosing the next run. Publication and native verification remain
+  separate gates.
+
+See GitHub's [concurrency behavior](https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency),
+[concurrency group reads](https://docs.github.com/en/rest/actions/concurrency-groups#get-a-concurrency-group-for-a-repository),
+and [pending deployment reads](https://docs.github.com/en/rest/actions/workflow-runs#get-pending-deployments-for-a-workflow-run).
+
+Once the environment policy and credentials are configured, the queue is
+resolved, and a new nightly dispatch is authorized, start it only from `main`:
+
+```bash
+gh workflow run release.yml --repo Rambolarsen/orkworks --ref main
+```
+
+### Successful run evidence
 
 For a successful run, record the workflow and release URLs and verify:
 
