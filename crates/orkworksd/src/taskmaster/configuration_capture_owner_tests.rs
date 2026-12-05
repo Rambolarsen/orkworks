@@ -97,6 +97,7 @@ fn state_with_custom_harness_store(
         git_context_cache: Default::default(),
         session_pids: Mutex::new(HashMap::new()),
         workspace: Mutex::new(Some(WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: workspace_path.to_path_buf(),
             metadata: metadata::MetadataStore::new(&metadata_root),

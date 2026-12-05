@@ -298,7 +298,7 @@ pub struct PeonTestAndApplyRequest {
     pub skip_test: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct PeonAppliedState {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -310,6 +310,16 @@ pub struct PeonAppliedState {
     pub applied_at: Option<String>,
     #[serde(rename = "connectionRevision")]
     pub connection_revision: u64,
+}
+
+/// Exact model/route snapshot, not a persisted grant or admission token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Source-only privacy qualification; no dispatch caller yet.
+pub(crate) struct PeonPrivacySelection {
+    pub(crate) model: String,
+    pub(crate) origin: String,
+    pub(crate) connection_revision: u64,
+    pub(crate) settings_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2393,6 +2403,96 @@ impl ProviderManager {
         store: Arc<crate::privacy_authority::Store>,
     ) {
         self.privacy_authority = Some(store);
+    }
+
+    /// Capture the current applied Ollama model and explicit origin, only
+    /// when the saved selection agrees. This is a conservative snapshot: a
+    /// later consent or admission operation must use the live mutation fences,
+    /// not simply trust these renderer-supplied settings revision numbers.
+    #[allow(dead_code)] // Source-only privacy qualification.
+    pub(crate) fn privacy_peon_selection(
+        &self,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        let applied = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            .clone();
+        let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
+        let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
+        if applied.connection_revision == 0
+            || applied.provider.as_deref() != Some("ollama")
+            || configured.provider != "ollama"
+        {
+            return Err(Error::Unavailable);
+        }
+        if applied.model.as_deref() != Some(configured.model.as_str())
+            || applied.ollama_base_url != configured.ollama_base_url
+        {
+            return Err(Error::Conflict);
+        }
+        if applied.reasoning_effort.is_some()
+            || configured.reasoning_effort.is_some()
+            || configured.model.is_empty()
+        {
+            return Err(Error::Unavailable);
+        }
+        let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
+        let mut entries = settings
+            .providers
+            .iter()
+            .filter(|entry| entry.id == "ollama");
+        let entry = entries.next().ok_or(Error::Unavailable)?;
+        if entries.next().is_some()
+            || matches!(
+                entry.effective_state(),
+                ProviderEffectiveState::Disabled | ProviderEffectiveState::Capped
+            )
+        {
+            return Err(Error::Unavailable);
+        }
+        let selection = PeonPrivacySelection {
+            model: configured.model.clone(),
+            origin,
+            connection_revision: applied.connection_revision,
+            settings_revision: settings.revision,
+        };
+        drop(settings);
+        // No nested workspace/provider/catalog locks. The code-owned HTTP
+        // route must be unambiguous, not an overlapping custom definition.
+        let definitions = self.definitions();
+        let mut matches = definitions
+            .iter()
+            .filter(|definition| definition.id == "ollama");
+        let definition = matches.next().ok_or(Error::Unavailable)?;
+        if matches.next().is_some()
+            || !definition.command.is_empty()
+            || !definition.default_args.is_empty()
+            || definition.supports_model
+            || definition.model_arg_template.is_some()
+            || definition.prompt_transport != PromptTransport::Stdin
+            || !definition.reasoning_effort_args.is_empty()
+            || !matches!(definition.model_discovery, Some(ModelCapability::Http))
+        {
+            return Err(Error::Unavailable);
+        }
+        if self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            != applied
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(selection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_peon_applied_for_privacy_tests(&self, applied: PeonAppliedState) {
+        self.operation_state.lock().unwrap().applied = applied;
     }
 
     fn definitions(&self) -> Vec<ProviderDefinition> {

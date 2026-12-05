@@ -4231,6 +4231,7 @@ mod tests {
                         match change {
                             "workspace" => {
                                 *mutation.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+                                    adopted_identity: None,
             evaluation_revocation: None,
                                 path: dir.path().to_owned(),
                                 metadata: crate::metadata::MetadataStore::new(

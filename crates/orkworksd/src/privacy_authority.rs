@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod ollama_route;
+mod peon_route;
 mod storage;
 #[cfg(test)]
 mod tests;

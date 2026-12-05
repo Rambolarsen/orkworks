@@ -365,6 +365,7 @@ impl Stage3Fixture {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: workspace.clone(),
                 metadata,

@@ -197,6 +197,17 @@ source-only until those gates are wired; existing live calls and setup probes
 remain unchanged. More nuanced proxy support requires explicit qualification
 and disclosure, not a silent direct fallback.
 
+The source-only Peon route candidate retains the actual adopted workspace's
+native directory identity and live instance. It derives an exact explicit
+Ollama model/origin only when the current applied and saved normalized
+selections agree and the supported provider is enabled; it captures the
+connection/settings revisions and qualified route. Reopen, replacement,
+missing origin or changed route invalidates the candidate on revalidation.
+This candidate is not a complete disclosure, grant, or atomic admission lease:
+context bounds, preference-revoke ordering, explicit approval and all existing
+live fences remain required before activation.
+
+
 ## Dispatch admission
 
 Reuse the existing sidecar provider and context boundaries; a UI toggle
