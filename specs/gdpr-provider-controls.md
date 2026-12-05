@@ -224,6 +224,15 @@ This candidate is not a complete disclosure, grant, or atomic admission lease:
 context bounds, preference-revoke ordering, explicit approval and all existing
 live fences remain required before activation.
 
+The source-only Taskmaster Ollama candidate retains the adopted workspace and
+captures the runtime-effective selection, native route revision, context level
+and path exclusions, including workspace overrides. Manual and background
+purposes use their respective runtime snapshots; disabling background evaluation
+does not by itself disable manual evaluation. Missing explicit origin, unsupported
+provider, changed runtime settings or replaced workspace invalidate qualification.
+The candidate does not issue grants, disclose prompt content or authorize any
+live request; payload bounds and atomic admission remain separate gates.
+
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
 reflects the actual prompt builders: output/status/final scan includes a

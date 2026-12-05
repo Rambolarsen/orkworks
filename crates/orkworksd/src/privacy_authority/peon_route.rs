@@ -143,7 +143,7 @@ impl<T> PendingReviews<T> {
     }
 }
 
-struct AdoptedWorkspace {
+pub(super) struct AdoptedWorkspace {
     identity: Arc<WorkspaceIdentity>,
     metadata_root: PathBuf,
     instance: u64,
@@ -151,7 +151,7 @@ struct AdoptedWorkspace {
 }
 
 impl AdoptedWorkspace {
-    fn capture(state: &AppState) -> Result<Self, Error> {
+    pub(super) fn capture(state: &AppState) -> Result<Self, Error> {
         let (identity, metadata_root, instance) = {
             let guard = state.workspace.lock().map_err(|_| Error::Unavailable)?;
             let workspace = guard.as_ref().ok_or(Error::Unavailable)?;
@@ -180,7 +180,11 @@ impl AdoptedWorkspace {
         Ok(capture)
     }
 
-    fn check_same_owner(&self, state: &AppState) -> Result<(), Error> {
+    pub(super) fn scope(&self) -> &WorkspaceScope {
+        &self.scope
+    }
+
+    pub(super) fn check_same_owner(&self, state: &AppState) -> Result<(), Error> {
         let guard = state.workspace.lock().map_err(|_| Error::Unavailable)?;
         let workspace = guard.as_ref().ok_or(Error::Conflict)?;
         if workspace.workflow_observations.instance_id() != self.instance
@@ -196,7 +200,7 @@ impl AdoptedWorkspace {
         Ok(())
     }
 
-    fn revalidate(&self, state: &AppState) -> Result<(), Error> {
+    pub(super) fn revalidate(&self, state: &AppState) -> Result<(), Error> {
         self.check_same_owner(state)?;
         // No filesystem calls under the application workspace lock.
         if WorkspaceScope::capture(&self.identity, &self.metadata_root)? != self.scope {
@@ -289,7 +293,7 @@ impl PreparedPeonRoute {
     }
 }
 
-fn route_error(error: RouteError) -> Error {
+pub(super) fn route_error(error: RouteError) -> Error {
     match error {
         RouteError::InvalidEndpoint => Error::Invalid,
         RouteError::ProxyUnqualified | RouteError::Unavailable => Error::Unavailable,

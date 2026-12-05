@@ -10,6 +10,9 @@ pub(crate) use peon_route::{
     approve_peon_review, prepare_peon_review, preview_peon, PeonReviewToken,
 };
 mod storage;
+mod taskmaster_route;
+#[cfg(test)]
+mod taskmaster_route_tests;
 #[cfg(test)]
 mod tests;
 
