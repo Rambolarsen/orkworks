@@ -46,6 +46,8 @@ pub(crate) struct UpdateHub {
     shared: Arc<std::sync::Mutex<Option<split::Shared>>>,
     #[cfg(test)]
     inspections: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    fixture_watcher_unavailable: bool,
 }
 impl Default for UpdateHub {
     fn default() -> Self {
@@ -55,6 +57,8 @@ impl Default for UpdateHub {
             shared: Default::default(),
             #[cfg(test)]
             inspections: Default::default(),
+            #[cfg(test)]
+            fixture_watcher_unavailable: false,
         }
     }
 }
@@ -324,6 +328,16 @@ fn metadata_event(event: notify::Event, root: &Path, global: &Path, hub: &Update
     }
 }
 
+// A fixture testing exact API, ownership or virtual-time ordering must drive
+// its own producer signals. Native watcher integration tests keep the default.
+#[cfg(test)]
+fn simulate_unavailable_native_watcher(state: &mut Arc<AppState>) {
+    Arc::get_mut(state)
+        .expect("configure watcher before sharing the fixture")
+        .updates
+        .fixture_watcher_unavailable = true;
+}
+
 /// Watch immediate metadata children, not terminal logs or arbitrary repositories.
 /// Parent watches and periodic rearming cover atomic directory replacement.
 fn watch_metadata(
@@ -331,6 +345,10 @@ fn watch_metadata(
     global: &Path,
     hub: UpdateHub,
 ) -> notify::Result<notify::RecommendedWatcher> {
+    #[cfg(test)]
+    if hub.fixture_watcher_unavailable {
+        return Err(notify::Error::generic("fixture watcher unavailable"));
+    }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     let watched_root = root.clone();
     let global = global.canonicalize().unwrap_or_else(|_| global.to_owned());
@@ -636,6 +654,7 @@ mod tests {
                 false,
                 true,
             ),
+            (root.join("taskmaster/.evaluation.lock"), false, true),
             (global.join("evaluations.json"), false, true),
         ] {
             let hub = UpdateHub::default();
@@ -796,7 +815,8 @@ mod tests {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
         let directory = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(directory.path());
+        let mut state = crate::test_support::test_app_state_with_workspace(directory.path());
+        simulate_unavailable_native_watcher(&mut state);
         let metadata = seed_sessions(&state, directory.path(), 2);
         let mut record = metadata.read_session("session-0").unwrap();
         record.lifecycle = "alive".into();

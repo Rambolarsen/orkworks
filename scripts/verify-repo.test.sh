@@ -14,6 +14,7 @@ output="$(
 expected_steps=(
   'Verification prerequisites'
   'Rust formatting'
+  'Ollama route policy dependency graph'
   'Rust build'
   'Rust tests'
   'OpenCode reporter tests'
@@ -59,7 +60,14 @@ EOF
 cat >"$fixture/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$RUST_RUNNER_CALLS"
-if [[ "$*" == *' --list '* ]]; then
+if [[ "$1" == tree ]]; then
+  printf '%s\n' 'hyper-util v0.1.20' 'reqwest v0.12.28' 'hyper-util feature "client-proxy"'
+  if [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 1 ]]; then
+    printf '%s\n' 'hyper-util feature "client-proxy-system"'
+  elif [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 2 ]]; then
+    printf '%s\n' 'reqwest v0.12.29'
+  fi
+elif [[ "$*" == *' --list '* ]]; then
   if [[ "${RUST_RUNNER_HIDE_TEST:-0}" == 0 ]]; then
     printf '%s: test\n' "$RUST_RUNNER_PUBLISHER"
   fi
@@ -80,8 +88,29 @@ run_rust_fixture() (
   bash "$rust_runner"
 )
 
+# The policy guard must reject an unqualified future proxy feature graph.
+run_proxy_fixture() (
+  export PATH="$fixture/bin:$PATH"
+  export RUST_RUNNER_CALLS="$fixture/proxy-calls"
+  export RUST_RUNNER_PROXY_SYSTEM="$1"
+  bash "$repo_root/scripts/check-ollama-route-policy.sh"
+)
+run_proxy_fixture 0
+for drift in 1 2; do
+  if run_proxy_fixture "$drift" >"$fixture/output" 2>&1; then
+    echo 'proxy policy guard accepted unqualified dependency graph' >&2
+    exit 1
+  fi
+  grep -Fq 'requalification required' "$fixture/output"
+done
+
+read_calls() {
+  calls=()
+  while IFS= read -r call; do calls+=("$call"); done <"$fixture/rust-calls"
+}
+
 run_rust_fixture Linux
-mapfile -t calls <"$fixture/rust-calls"
+read_calls
 test "${#calls[@]}" -eq 3
 [[ "${calls[0]}" == *"--list --exact $publisher_test" ]]
 [[ "${calls[1]}" == *"--exact $publisher_test" ]]
@@ -103,7 +132,7 @@ test "$(wc -l <"$fixture/rust-calls")" -eq 1
 grep -Fq "$publisher_test" "$fixture/output"
 
 run_rust_fixture MINGW64_NT-10.0
-mapfile -t calls <"$fixture/rust-calls"
+read_calls
 test "${#calls[@]}" -eq 1
 [[ "${calls[0]}" != *"--skip"* && "${calls[0]}" != *"--exact"* ]]
 

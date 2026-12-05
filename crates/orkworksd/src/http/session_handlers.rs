@@ -10006,8 +10006,8 @@ mod tests {
             .read_session("plan-session")
             .unwrap();
         assert_eq!(
-            metadata.plan_path.as_deref(),
-            Some("docs/superpowers/plans/plan.md")
+            metadata.plan_path.as_deref().map(std::path::Path::new),
+            Some(std::path::Path::new("docs/superpowers/plans/plan.md"))
         );
         assert_eq!(metadata.attention.as_deref(), Some("working"));
     }

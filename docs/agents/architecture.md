@@ -230,8 +230,13 @@ revision-checked revocation and fail-closed recovery. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
 allow stored-grant inspection, exact revision-bound removal, and explicit empty
 recovery. The API does not issue grants, connect to renderer UI, or enforce
-inference admission. It does not replace custom adapter trust; native platform
-qualification and the remaining provider-control gates are required before activation.
+inference admission. The source-only `privacy_authority/ollama_route.rs` owner
+qualifies a fixed canonical direct Ollama origin, rejects configured proxies
+under a verified ambient-env-only dependency graph, and pins a client without
+redirects or reqwest request-policy retries. Execution classification remains
+unknown. Current live transports are unchanged; exact workspace/model binding,
+explicit approval, transport-start/retry qualification and native platform
+verification remain gates. This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
@@ -658,6 +663,14 @@ A browser `Origin` other than the packaged renderer (`null`, or `file://` on
 WebSocket handshakes) or loopback HTTP
 is rejected with `403`. Renderer code calls the sidecar through
 `apps/desktop/src/backendAccess.ts`, not bare `fetch` or `WebSocket`.
+
+The stored provider authority bridge in `electron/privacyAuthority.ts` uses
+only the fixed desktop-private sidecar route. Narrow preload methods inspect or
+submit revision-bound removal/recovery actions through the ready-runtime and
+settings-write owners. Main validates bounded requests and responses, omits
+unknown response fields, rejects redirects and stale generations, and does not
+expose credentials, grant issuance, or a generic privileged fetch. No settings
+UI or provider admission consumes this bridge yet.
 
 ### Startup failure responses
 
@@ -2153,6 +2166,18 @@ across clones and independent opens. Failed pre-admission checks leave legacy
 available; failure after admission retains revocation. Legacy constructors refuse
 SQL artifacts and bounded non-following SQL-tag evidence before mkdir/repair/trim.
 The refusal floor does not implement complete startup format resolution.
+On Linux/macOS the shared registry also matches the retained physical metadata
+root and observation-child descriptors independently of the canonical path
+key. Conflicting live owner claims refuse; no registry entry owns a descriptor
+or lease after its last registration/permit drops. Legacy open enrolls before
+preflight and refreshes its claim before repair; checked SQL retains the
+original claims through candidate and settled owner lifetime. Incomplete
+legacy lookup (permission failure, missing final pin or failed anchor
+recheck) remains compatible without claiming physical proof; checked
+authority and a live unresolved registration exclude one another. The [ADR 0130](../adr/0130-ordinary-observation-continuity.md) bound
+generation reservation is source-only; normal legacy caches are not yet
+exclusive generation-owned caches, and no feedback or SQL activation follows
+from these safeguards. Other platforms retain the existing path-owner behavior.
 
 The distinct private SQL workspace opener reads only an existing worker/store,
 validates original opening/root/lease and unchanged application context, and

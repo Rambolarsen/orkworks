@@ -1227,3 +1227,35 @@ pub(crate) fn codex_parent_startup_test_fixture(
     let root = validate(&canon(&b), &r, &a, &g).unwrap();
     codex_startup::CodexParentStartup::prepare(&root, request_id).unwrap()
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn codex_parent_startup_native_fixture(
+    request_id: u64,
+    cwd: &str,
+    model: &str,
+) -> codex_startup::CodexParentStartup {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (mut b, mut r, mut a, g) = codex_preview_fixture();
+    let old_assignment = assignment_bytes(&b);
+    b["sourceWorktreeBinding"]["canonicalRoot"] =
+        json!({"encoding":"unix-bytes","base64":STANDARD.encode(cwd.as_bytes())});
+    seal(
+        &mut b["sourceWorktreeBinding"],
+        "worktreeBindingDigest",
+        "orkworks.worktree-binding.v1",
+    );
+    r["sourceWorktreeBindingDigest"] = b["sourceWorktreeBinding"]["worktreeBindingDigest"].clone();
+    b["assignment"]["worktreeScope"]["sourceWorktreeBindingDigest"] =
+        r["sourceWorktreeBindingDigest"].clone();
+    refresh_assignment(&mut b, &mut r, &old_assignment);
+    let index = a
+        .iter()
+        .position(|(_, digest)| b["model"]["policyDigest"] == *digest)
+        .unwrap();
+    let mut policy: Value = serde_json::from_slice(&a[index].0).unwrap();
+    policy["modelId"] = json!(model);
+    b["model"]["modelId"] = json!(model);
+    replace_artifact(&mut b, &mut r, &mut a, index, canon(&policy));
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    codex_startup::CodexParentStartup::prepare(&root, request_id).unwrap()
+}

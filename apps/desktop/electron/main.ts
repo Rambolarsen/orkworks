@@ -1,3 +1,4 @@
+import { installPrivacyAuthorityIpc } from "./privacyAuthority";
 import { installTaskmasterIpc } from "./taskmasterIpc";
 import { homedir, release as osRelease } from "node:os";
 import { collectDesktopBuildMetadata, prepareStartupBugReportDiagnostics, readSidecarStartupDiagnostics } from "./startupBugReportContext";
@@ -880,6 +881,12 @@ app.whenReady().then(async () => {
       });
       return result.response === 1;
     },
+  });
+
+  installPrivacyAuthorityIpc({
+    handle: (name, handler) => ipcMain.handle(name, handler),
+    withReady: operation => runtime.runReady(operation),
+    enqueueSettingsWrite,
   });
 
   ipcMain.handle("save-hotkeys", async (_event, hotkeys: unknown) => {

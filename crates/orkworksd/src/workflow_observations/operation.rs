@@ -1,6 +1,6 @@
 //! Observation-specific weak shared admission. No filesystem work under registry/state locks.
 use super::*;
-use std::{io, sync::OnceLock};
+use std::io;
 type SqlResult<T> = std::result::Result<T, crate::session_store::StoreError>;
 #[derive(Default)]
 struct State {
@@ -21,6 +21,7 @@ pub(super) struct Legacy {
 }
 pub(crate) struct SqlOwner {
     _owner: Arc<Owner>,
+    _registration: Option<Registration>,
 }
 /// Original admitted file ownership; read-only opening never constructs this type.
 pub(crate) struct SqlWriter {
@@ -99,6 +100,7 @@ impl SqlCleanup {
 }
 pub(crate) struct SqlCandidate {
     owner: Arc<Owner>,
+    registration: Option<Registration>,
     directory: fs::File,
     admitted: bool,
 }
@@ -149,6 +151,7 @@ impl Owner {
         state.busy = true;
         Ok(SqlCandidate {
             owner: self.clone(),
+            registration: None,
             directory,
             admitted: false,
         })
@@ -292,6 +295,7 @@ impl SqlCandidate {
         }
         Ok(SqlOwner {
             _owner: self.owner.clone(),
+            _registration: self.registration.clone(),
         })
     }
     /// Only a checked application opener can turn this read-only binding into admission.
@@ -302,9 +306,14 @@ impl SqlCandidate {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let canonical = root_key(root)?;
-            let owner = for_root(&canonical)?;
+            let registration = for_root(&canonical)?;
             let anchor = deletion::Anchor::open(&canonical)?;
-            owner.sql(anchor.checked_directory(lease)?)
+            registration.check_identity(anchor.physical_identity()?)?;
+            let directory = anchor.checked_directory(lease)?;
+            let registration = registration.checked()?;
+            let mut candidate = registration.owner.sql(directory)?;
+            candidate.registration = Some(registration);
+            Ok(candidate)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -404,22 +413,11 @@ impl SqlCandidate {
         )
     }
 }
-pub(super) fn for_root(root: &Path) -> io::Result<Arc<Owner>> {
-    static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<Owner>>>> = OnceLock::new();
-    let mut owners = OWNERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .map_err(|_| io::Error::other("observation registry unavailable"))?;
-    owners.retain(|_, owner| owner.strong_count() > 0);
-    if let Some(owner) = owners.get(root).and_then(Weak::upgrade) {
-        return Ok(owner);
-    }
-    let owner = Arc::new(Owner {
-        state: Mutex::new(State::default()),
-    });
-    owners.insert(root.into(), Arc::downgrade(&owner));
-    Ok(owner)
-}
+mod registry;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+use registry::BoundDomain;
+pub(super) use registry::{for_root, Registration};
+
 pub(super) fn root_key(root: &Path) -> io::Result<PathBuf> {
     let mut current = std::path::absolute(root)?;
     let mut suffix = Vec::new();
@@ -465,7 +463,12 @@ impl WorkflowObservationStore {
                 ))
             })?;
             let directory = anchor.checked_directory(_lease)?;
-            self.owner.sql(directory)
+            self.registration
+                .check_identity(anchor.physical_identity()?)?;
+            let registration = self.registration.checked()?;
+            let mut candidate = self.owner.sql(directory)?;
+            candidate.registration = Some(registration);
+            Ok(candidate)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -554,3 +557,6 @@ mod domain_tests {
         assert!(owner.legacy().is_err());
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod physical_registry_tests;

@@ -5,6 +5,8 @@ use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use tokio::io::AsyncReadExt;
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod parent_startup_native_qualification;
 #[cfg(all(test, unix))]
 mod parent_startup_transport;
 #[cfg(all(test, unix))]

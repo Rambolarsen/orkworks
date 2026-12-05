@@ -210,3 +210,9 @@ It supports a proposed new toolchain candidate, not a restart inventory
 result or a rerun authorization. Any later paused diagnostic must separately
 re-establish the installer-first and qualification observations on the changed
 binary as well as the disk-first configuration.
+
+The [subsequent three-profile paused observation](2026-12-04-claude-three-profile-paused-inventory.md#authorized-observation-and-independent-review--2026-12-04)
+re-observed all three shapes under the refreshed toolchain in one separately
+authorized job; the independent review matched the expected configured
+channels. Owner adoption remains pending. This later receipt does not turn
+the original failed admission attempt into a pass.
