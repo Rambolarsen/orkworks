@@ -1,4 +1,4 @@
-"""One hosted Standard account and protected-marker qualification for ADR 0127."""
+"""One hosted Standard account and protected-marker qualification for ADR 0132."""
 
 import argparse
 from contextlib import ExitStack, contextmanager

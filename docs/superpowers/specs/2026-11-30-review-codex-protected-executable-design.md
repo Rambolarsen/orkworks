@@ -12,7 +12,7 @@ status: draft
 runs the version and help probes to come from the executable OrkWorks pinned.
 The owner agreed to pursue an installation protected from writes by the
 running user. This document proposes the concrete layout, installation
-contract and fixture. The owner accepted this design for bounded fixture qualification in [ADR 0127](../../adr/0127-protected-codex-review-executable.md). Runtime implementation remains gated.
+contract and fixture. The owner accepted this design for bounded fixture qualification in [ADR 0132](../../adr/0132-protected-codex-review-executable.md). Runtime implementation remains gated.
 
 This extends the [review capture design](2026-11-22-review-codex-capture-design.md)
 and the [isolation evidence contract](2026-11-20-review-codex-isolation-design.md).

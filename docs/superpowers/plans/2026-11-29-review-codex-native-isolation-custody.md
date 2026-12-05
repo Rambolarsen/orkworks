@@ -27,7 +27,7 @@ The source audit used base `a4d3cd25`, including merged
 
 ## Scope and approval
 
-The owner accepted [ADR 0127](../../adr/0127-protected-codex-review-executable.md)
+The owner accepted [ADR 0132](../../adr/0132-protected-codex-review-executable.md)
 for fixture qualification. It selects the protected boot-volume pathname
 instead of the unresolved descriptor launch or suspended-image checks below.
 Use the [protected installation design](../specs/2026-11-30-review-codex-protected-executable-design.md)
