@@ -18,6 +18,7 @@ export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
   | { state: "corrupt"; recoveryToken: number[] }
 );
 export type PrivacyAuthorityMutation =
+  | { action: "approvePeon"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
   | { action: "revokeGrant"; expectedRevision: PrivacyRevision | null; grantRevision: PrivacyRevision }
   | { action: "revokeAll"; expectedRevision: PrivacyRevision | null }
   | { action: "recoverPending"; pendingId: string }
@@ -50,4 +51,22 @@ export interface PeonDisclosurePreview {
   disclosureVersion: number;
   terminalMayContainPrivateContent: true;
   contextLimits: PeonDisclosureContextLimits;
+}
+
+export interface PeonDisclosureReview {
+  state: "review-ready";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  purpose: "peon";
+  provider: "ollama";
+  model: string;
+  endpoint: string;
+  execution: "local" | "external" | "unknown";
+  automatic: true;
+  context: "peon_terminal";
+  disclosureVersion: number;
+  terminalMayContainPrivateContent: true;
+  contextLimits: PeonDisclosureContextLimits;
+  expectedRevision: PrivacyRevision | null;
+  reviewToken: number[];
 }

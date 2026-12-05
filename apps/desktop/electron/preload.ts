@@ -113,6 +113,7 @@ contextBridge.exposeInMainWorld("orkworks", {
     ipcRenderer.invoke("apply-debug-attention", id, attention, message),
   getPrivacyAuthority: (): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("get-privacy-authority"),
   getPeonDisclosure: (): Promise<import("./privacyAuthority").PeonDisclosurePreview> => ipcRenderer.invoke("get-peon-disclosure"),
+  preparePeonDisclosureReview: (): Promise<import("./privacyAuthority").PeonDisclosureReview> => ipcRenderer.invoke("prepare-peon-disclosure-review"),
   mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("mutate-privacy-authority", request),
   getInferenceTrust: (): Promise<import("./inferenceTrust").InferenceAdapterView[]> => ipcRenderer.invoke("get-inference-trust"),
   approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest): Promise<boolean> => ipcRenderer.invoke("approve-inference-adapter", request),

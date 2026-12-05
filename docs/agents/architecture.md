@@ -249,8 +249,9 @@ revision; `POST /settings/privacy/authority` (`action: "approvePeon"`) consumes
 that token once and atomically writes the Peon grant under the
 workspace-adoption fence (`projection_lock`) and provider mutation owners
 (`operation_state` then `settings`) with the authority store as the innermost
-lock. No live dispatch route is activated; desktop confirmation
-UI and transport-start/retry admission qualification remain gates. This
+lock. No live dispatch route is activated; first-restore/backup provenance,
+other preference writers, and transport-start/retry admission qualification
+remain gates. This
 does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
@@ -680,20 +681,24 @@ is rejected with `403`. Renderer code calls the sidecar through
 `apps/desktop/src/backendAccess.ts`, not bare `fetch` or `WebSocket`.
 
 The stored provider authority bridge in `electron/privacyAuthority.ts` uses
-only the fixed desktop-private sidecar route. Narrow preload methods inspect or
-submit revision-bound removal/recovery actions through the ready-runtime and
+only the fixed desktop-private sidecar routes (`/settings/privacy/authority`,
+`/settings/privacy/peon-disclosure`, and `/settings/privacy/peon-disclosure/review`).
+Narrow preload methods inspect stored grants and Peon disclosure previews,
+prepare single-use Peon reviewed-disclosure challenges, or submit
+revision-bound approval/removal/recovery actions through the ready-runtime and
 settings-write owners. Main validates bounded requests and responses, omits
 unknown response fields, rejects redirects and stale generations, and does not
-expose credentials, grant issuance, or a generic privileged fetch. The
-Recommendations settings section consumes this bridge for profile-wide stored
-grant inspection, exact revocation and explicit empty recovery only; it states
-that live dispatch enforcement is not integrated. The internal Peon Save
+expose credentials or a generic privileged fetch. The Recommendations settings
+section consumes this bridge for profile-wide stored grant inspection, exact
+revocation, explicit empty recovery, read-only Peon disclosure preview, and
+explicit two-step Peon disclosure review/approval; it states that live dispatch
+enforcement is not integrated. The internal Peon Save
 transaction also uses the fixed bridge to revoke Peon grants at the observed
 authority revision before persisting a changed selection, under the existing
 ready-generation and settings-write owners. The Rust provider manager orders
 revocation before changing established saved or applied Peon selections.
 The renderer cannot invoke the internal purpose-wide action. First-restore
-and backup provenance, other preference writers, grant issuance and live
+and backup provenance, other preference writers, and live
 admission remain separate activation gates.
 
 ### Startup failure responses
