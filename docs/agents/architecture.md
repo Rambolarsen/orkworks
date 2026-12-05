@@ -239,9 +239,13 @@ unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
 joins that retained workspace/instance with the matching saved and applied
 Ollama model/origin and qualified transport. It detects changed scope or route
 on revalidation without holding the workspace lock over filesystem work. This
-candidate is not a complete disclosure or atomic grant/dispatch lease; current
-live transports are unchanged. Context bounds, preference-revoke ordering,
-explicit approval and transport-start/retry qualification remain gates. This
+candidate is not an atomic grant/dispatch lease. Desktop-main-only
+`GET /settings/privacy/peon-disclosure` returns the read-only current route and
+versioned content limits from the same Peon prompt builders (including bounded
+PR-reference metadata beyond the raw excerpts). It returns neither raw prompt
+material nor an approval token or grant. No live dispatch route is activated;
+preference-revoke ordering, explicit approval and transport-start/retry
+qualification remain gates. This
 does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

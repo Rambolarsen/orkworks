@@ -431,20 +431,34 @@ pub fn is_descriptive_input(line: &str) -> bool {
         && trimmed.chars().any(char::is_alphabetic)
 }
 
+// These are source-content bounds, not encoded JSON/HTTP byte counts. The
+// desktop consent disclosure reads the same constants; any widening must
+// change the disclosure version before approval is possible.
+pub(crate) const TEXT_EXCERPT_MAX_SCALARS: usize = 4096;
+pub(crate) const PR_REFERENCE_MAX_COUNT: usize = 32;
+pub(crate) const PR_REFERENCE_MAX_DIGITS: usize = 20;
+
 fn explicit_pr_numbers(text: &str) -> Vec<String> {
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    let bytes = text.as_bytes();
     let mut numbers = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut index = 0;
 
-    while index < bytes.len() {
+    while index < bytes.len() && numbers.len() < PR_REFERENCE_MAX_COUNT {
         if index > 0 && bytes[index - 1].is_ascii_alphanumeric() {
             index += 1;
             continue;
         }
-        let prefix_len = if bytes[index..].starts_with(b"pr #") {
+        let remaining = &bytes[index..];
+        let prefix_len = if remaining
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pr #"))
+        {
             4
-        } else if bytes[index..].starts_with(b"pull request #") {
+        } else if remaining
+            .get(..14)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pull request #"))
+        {
             14
         } else {
             index += 1;
@@ -456,8 +470,15 @@ fn explicit_pr_numbers(text: &str) -> Vec<String> {
         while digits_end < bytes.len() && bytes[digits_end].is_ascii_digit() {
             digits_end += 1;
         }
-        if digits_end > digits_start {
-            numbers.push(lower[digits_start..digits_end].to_string());
+        // Skip an entire malformed/overlong token rather than invent a
+        // different PR by truncating it. ASCII prefix/digits form UTF-8 bounds.
+        if (1..=PR_REFERENCE_MAX_DIGITS).contains(&(digits_end - digits_start)) {
+            let digits = &text[digits_start..digits_end];
+            if let Ok(number) = digits.parse::<u64>() {
+                if number != 0 && seen.insert(number) {
+                    numbers.push(digits.to_string());
+                }
+            }
         }
         index = digits_end.max(index + prefix_len);
     }
@@ -662,8 +683,8 @@ fn is_prompt_example_label(normalized_label: &str) -> bool {
     words.starts_with(PROMPT_EXAMPLE_LABEL)
 }
 
-/// Returns whether an input-triggered label names the task and retains all PR
-/// numbers explicitly mentioned in the submitted input.
+/// Returns whether an input-triggered label names the task and retains the
+/// bounded explicit PR references extracted from the submitted input.
 pub fn is_usable_input_label(label: &str, input_hint: &str) -> bool {
     const GENERIC_PREFIXES: &[&str] = &[
         "instructing system",
@@ -1472,13 +1493,13 @@ pub(crate) fn build_title_prompt(input: &str, context: &[String]) -> String {
         .join("\n")
         .chars()
         .rev()
-        .take(4096)
+        .take(TEXT_EXCERPT_MAX_SCALARS)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .collect();
     let data = serde_json::json!({
-        "userInstruction": input.chars().take(4096).collect::<String>(),
+        "userInstruction": input.chars().take(TEXT_EXCERPT_MAX_SCALARS).collect::<String>(),
         "recentOutput": recent,
         "contextualRefinement": !context.is_empty(),
         "requiredPrReferences": explicit_pr_numbers(input),
@@ -1504,8 +1525,8 @@ pub fn build_prompt(output: &[String]) -> String {
         .map(|number| format!("#{number}"))
         .collect::<Vec<_>>();
 
-    let truncated: String = if output_text.len() > 4096 {
-        output_text.chars().take(4096).collect()
+    let truncated: String = if output_text.len() > TEXT_EXCERPT_MAX_SCALARS {
+        output_text.chars().take(TEXT_EXCERPT_MAX_SCALARS).collect()
     } else {
         output_text
     };
@@ -2837,6 +2858,56 @@ mod tests {
         let prompt = build_prompt(&[long_input]);
 
         assert!(prompt.contains("Required PR references: #249"));
+    }
+
+    #[test]
+    fn prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata() {
+        let references = (1..=40).map(|n| format!(" PR #{n}")).collect::<String>();
+        let source = format!(
+            "首{}尾{} PR #{} PR #0 PR #18446744073709551616{}",
+            "界".repeat(4095),
+            " PR #1".repeat(40),
+            "9".repeat(21),
+            references
+        );
+        let expected = (1..=32).map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(explicit_pr_numbers(&source), expected);
+        let output = build_prompt(&[source.clone()]);
+        let (excerpt, refs) = output
+            .split_once("Terminal output:\n```\n")
+            .unwrap()
+            .1
+            .split_once("\n```\nRequired PR references: ")
+            .unwrap();
+        assert_eq!(excerpt, format!("首{}", "界".repeat(4095)));
+        assert_eq!(
+            refs.split(", ").collect::<Vec<_>>(),
+            expected.iter().map(|r| format!("#{r}")).collect::<Vec<_>>()
+        );
+        let title = build_title_prompt(&source, &[format!("首{}尾", "好".repeat(4095))]);
+        let payload: serde_json::Value =
+            serde_json::from_str(title.split_once("Context (JSON):\n").unwrap().1).unwrap();
+        assert_eq!(
+            payload["userInstruction"].as_str().unwrap(),
+            format!("首{}", "界".repeat(4095))
+        );
+        assert_eq!(
+            payload["recentOutput"].as_str().unwrap(),
+            format!("{}尾", "好".repeat(4095))
+        );
+        assert_eq!(payload["requiredPrReferences"], serde_json::json!(expected));
+        assert_eq!(
+            explicit_pr_numbers("PR #18446744073709551615 PR #18446744073709551616 PR #0 PR #249"),
+            vec!["18446744073709551615", "249"]
+        );
+        assert_eq!(
+            explicit_pr_numbers("PR #001 PR #1 pull request #2"),
+            vec!["001", "2"]
+        );
+        assert!(is_usable_input_label(
+            "Review PR #001 and PR #2",
+            "Review PR #001 and PR #1 and PR #2"
+        ));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 mod ollama_route;
 mod peon_route;
+pub(crate) use peon_route::preview_peon;
 mod storage;
 #[cfg(test)]
 mod tests;
