@@ -4,7 +4,7 @@ title: Offline installer derivative and provisioning controller
 description: Proposed byte-preserving media derivation, bounded Windows Setup phase evidence, private custody and implementation checks for issue 2570.
 tags: [orkworks, claude, qualification, windows, provisioning]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: offline-substitute-implementation
 ---
 
 # Offline installer derivative and provisioning controller
@@ -224,15 +224,22 @@ No indefinite hold for owner review and no implicit qualification permission.
 
 ## Offline implementation plan and acceptance checks
 
-- [ ] After owner approval of this design, create an offline installer
+**Owner decision:** The owner replied “keep going” to the explicit request
+in [PR #2997](https://github.com/Rambolarsen/orkworks/pull/2997) to implement
+and test the derivative helper and provisioning controller using harmless
+substitutes only. This did not authorize source acquisition or a guest run.
+
+
+- [x] After owner approval of this design, create an offline installer
   derivation helper in `scripts/qualification/claude_installer_derivative.py`
   with a companion test; explicit input/output paths, size/hash pin,
   narrow transformation, byte-comparison receipt. Test synthetic ISO/UDF
   success plus wrong pin, ambiguous EFI entry, bad geometry/extent, altered
   payload or destination alias/existence, truncated copy and failed reopen.
-  Verify an actual derivative only once the full pinned source is available
-  through an authorized acquisition/staging route. No media uploaded or booted.
-- [ ] Prepare a separate controller `scripts/qualification/claude_provisioning.py`
+  No media uploaded or booted.
+- [ ] Verify an actual derivative only once the full pinned source is available
+  through an authorized acquisition/staging route.
+- [x] Prepare a separate offline controller evidence gate `scripts/qualification/claude_provisioning.py`
   and companion offline tests. Keep pure profile/phase admission and receipt
   validation independent from launch authority; reuse the reviewed profile
   backend checks where they apply, preserve qualification-only behavior.
@@ -241,8 +248,9 @@ No indefinite hold for owner review and no implicit qualification permission.
   missing post-exit evidence, deadline, aborted process and inadequate capacity.
   Test ownership/exit with harmless substitutes and a synthetic disk-image
   observer; do not run QEMU during offline development. Test writable input
-  handoff binding and refused variable-key policy drift. Pin the disk and
-  variable inspectors before real reads and verify actual source WIM state.
+  handoff binding and refused variable-key policy drift.
+- [ ] Prepare and pin actual disk/variable collectors and verify the real
+  source WIM state before any live read or provisioning run.
 - [ ] Prepare and review the fixed answer-file template, witness and
   qualification startup-task code separately from runtime authority. Check
   exact challenge/media binding, bounded serial frames, missing/duplicate
@@ -255,7 +263,7 @@ No indefinite hold for owner review and no implicit qualification permission.
   and run the appropriate repository verification. Qualification boot and
   native execution remain separate approvals.
 
-**Disposition — Investigate before implementation.** The catalog-only
+**Disposition at initial review — investigate before implementation.** The catalog-only
 method is demonstrated on fake media, not the actual pinned ISO; the exact
 source extent and WIM state are unavailable, and inspector/tool and guest
 witness behavior must be qualified. Dependencies **4**, uncertainty **4**,
@@ -263,3 +271,53 @@ blast radius **1**, state change **3**, reversibility **2** for private
 scratch and bounded disposal. The separate approval of this concrete design
 and source-acquisition route precedes its dependent implementation. No
 provisioning controller has been activated and no guest boot occurred.
+
+## Offline implementation evidence
+
+The new `claude_installer_derivative.py` public entry point accepts only the
+full fixed evaluation-media pin and creates an exclusive read-only
+derivative in canonical owner-private scratch. A private fixture seam uses
+fake pins. It checks owner-private single-link source custody, retained
+source/destination path identity, parser version, contiguous
+EFI extents and equal geometry, a unique raw EFI catalog entry, member
+extents, capacity, complete byte comparison and parser reopen. Failure
+removes only the retained created file identity, not a replaced path. The
+**real derivative remains unavailable**; no actual source ISO was read.
+
+The `claude_provisioning.py` gate checks the adopted provisioning argv and
+38-device backend roles, frozen file identities and hashes, ordered
+serial milestones, collector-supplied launch generation and ordered
+observation ordinals, bounded capacities and monotonic deadlines, exact
+terminal-event inventory and retained original process exit. It binds the
+36 GiB blank disk SHA-256 and stock variables digest at admission; later
+launches require the settled changed digest pair and immutable read-only
+media. Installer/answer expected digests must be supplied separately from
+observed input hashes. The four expected key-policy digests are independently supplied
+inputs (PK, KEK, db, dbx), not a guest assertion. Completion requires both
+fixed task/probe hashes and stopped `IMAGE_STATE_COMPLETE` evidence.
+No launch, release, QMP connection or live disk/variable collector exists
+in this gate. A future separately scoped owner must collect and bind
+those observations and own cleanup; a fabricated witness remains synthetic.
+The answer file, guest scripts, pinned actual inspectors and source image
+state remain unimplemented/unqualified prerequisites.
+
+The path-routed Linux harmless fixture job reruns the synthetic ISO tests
+with the hash-pinned PyCdlib wheel, the pure provisioning gate and harmless
+owned subprocess, and the unchanged qualification regression tests. No
+real media, QEMU guest or model is invoked by these fixtures.
+
+Local focused verification passed 12 synthetic media checks, 22 pure gate/
+harmless process checks and all 14 existing qualification checks. Archived
+refreshed QMP responses also replayed successfully for all three profile
+argument/backend verifiers. A fresh read-only reviewer found missing
+per-launch observation binding, separate expected media pins and source
+link/access custody; all were addressed with adversarial regression tests.
+The gate's generation and ordinal values must still be collected by the
+future retained owner; the pure gate cannot prove transport authenticity.
+The real ISO/derivative, live collectors, guest witnesses and execution
+packet are not ready.
+
+The full local `bash scripts/verify-repo.sh` under Node 22 completed with
+all repository checks passing (Rust bulk 4,089 tests, desktop 2,079
+passed/5 skipped, documentation 2,799 across its two suites). This does
+not qualify any guest run.
