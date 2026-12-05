@@ -493,6 +493,7 @@ jobs:
             "privacy_authority::ollama_route::tests::configured_proxy_is_not_qualified_as_direct",
             "privacy_authority::ollama_route::tests::actual_environment_policy_does_not_ignore_configured_proxy",
             "privacy_authority::tests::adopted_peon_route_revalidates_workspace_and_applied_selection",
+            "privacy_authority::taskmaster_route_tests::taskmaster_ollama_route_keeps_purpose_workspace_and_effective_context",
             "peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
             "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
