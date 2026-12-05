@@ -22,7 +22,10 @@ use crate::{
         improvement::model::MAX_RANGE_BYTES as IMPROVEMENT_MAX_RANGE_BYTES,
         provider_catalog::NativeRevision,
         rollup::MAX_ROLLUP_INPUT_BYTES,
-        runtime::{ContextLevel, TaskmasterRuntime, TaskmasterSelection, TaskmasterSettings},
+        runtime::{
+            effective_settings, ContextLevel, TaskmasterRuntime, TaskmasterSelection,
+            TaskmasterSettings,
+        },
     },
     AppState,
 };
@@ -403,4 +406,94 @@ fn preview_taskmaster_with_runtime(
         route.revalidate(state, runtime)?;
     }
     Ok(preview)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskmasterRevocationScope {
+    None,
+    BackgroundOnly,
+    ManualAndBackground,
+}
+
+fn manual_scope_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> bool {
+    old.selection != next.selection
+        || old.context_level != next.context_level
+        || old.excluded_paths != next.excluded_paths
+}
+
+fn background_trigger_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> bool {
+    old.enabled != next.enabled
+        || old.daily_evaluation_limit != next.daily_evaluation_limit
+        || old.min_interval_minutes != next.min_interval_minutes
+}
+
+fn required_revocation(
+    previous: Option<&TaskmasterSettings>,
+    next: &TaskmasterSettings,
+) -> TaskmasterRevocationScope {
+    let Some(old) = previous else {
+        // Missing or unreadable durable settings.json cannot prove unchanged
+        // preferences; fail safe by revoking both Taskmaster purposes.
+        return TaskmasterRevocationScope::ManualAndBackground;
+    };
+    if manual_scope_changed(old, next) {
+        return TaskmasterRevocationScope::ManualAndBackground;
+    }
+    let mut background_only = background_trigger_changed(old, next);
+    for workspace in old
+        .workspace_overrides
+        .keys()
+        .chain(next.workspace_overrides.keys())
+    {
+        let eff_old = effective_settings(old, workspace);
+        let eff_next = effective_settings(next, workspace);
+        if manual_scope_changed(&eff_old, &eff_next) {
+            return TaskmasterRevocationScope::ManualAndBackground;
+        }
+        if background_trigger_changed(&eff_old, &eff_next) {
+            background_only = true;
+        }
+    }
+    if background_only {
+        TaskmasterRevocationScope::BackgroundOnly
+    } else {
+        TaskmasterRevocationScope::None
+    }
+}
+
+/// Revoke affected Taskmaster grants before persisting changed Taskmaster
+/// settings. Caller must hold the Taskmaster settings persistence owner and
+/// must not persist settings or ledger updates on any error. Authority is the
+/// innermost lock.
+pub(crate) fn revoke_taskmaster_for_settings_change(
+    state: &AppState,
+    previous: Option<&TaskmasterSettings>,
+    next: &TaskmasterSettings,
+) -> Result<(), Error> {
+    let scope = required_revocation(previous, next);
+    if scope == TaskmasterRevocationScope::None {
+        return Ok(());
+    }
+    let Some(store) = state.providers.privacy_authority() else {
+        #[cfg(test)]
+        return Ok(()); // Ordinary Taskmaster fixtures have no real profile store.
+        #[cfg(not(test))]
+        return Err(Error::Unavailable);
+    };
+    // Even a failed inspection must enter the revoke owner so an unsuccessful
+    // denial retains the local fence. An unobserved existing document cannot
+    // match the missing-document revision.
+    let expected = store
+        .inspect()
+        .map(|snapshot| snapshot.revision)
+        .unwrap_or(None);
+    match scope {
+        TaskmasterRevocationScope::None => Ok(()),
+        TaskmasterRevocationScope::BackgroundOnly => store
+            .revoke_purpose(expected, Purpose::TaskmasterBackground)
+            .map(|_| ()),
+        TaskmasterRevocationScope::ManualAndBackground => {
+            store.revoke_taskmaster(expected).map(|_| ())
+        }
+    }
 }

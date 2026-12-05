@@ -193,11 +193,15 @@ pub(crate) async fn get_taskmaster_run_status(
     }
 }
 
+const TASKMASTER_PRIVACY_REVOCATION_FAILED: &str =
+    "Taskmaster authority could not be durably revoked. Inspect provider authority and retry.";
+
 pub(crate) async fn set_taskmaster_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(settings): Json<TaskmasterSettings>,
 ) -> Response {
+    use crate::taskmaster::runtime::SettingsReplaceError;
     if let Err(status) = authorize_taskmaster_request(&headers) {
         return status.into_response();
     }
@@ -205,7 +209,11 @@ pub(crate) async fn set_taskmaster_settings(
         let runtime = runtime_for(&state);
         let trust = super::inference_trust_handlers::trust_store(&state).ok();
         let validation = provider_catalog::inspect(&state.harness_store, trust.as_ref())
-            .map_err(|_| "Taskmaster provider configuration is unavailable".to_string())
+            .map_err(|_| {
+                SettingsReplaceError::Validation(
+                    "Taskmaster provider configuration is unavailable".into(),
+                )
+            })
             .and_then(|providers| {
                 use crate::taskmaster::runtime::SelectionOverride;
                 let selections = settings.selection.iter().chain(
@@ -224,7 +232,7 @@ pub(crate) async fn set_taskmaster_settings(
                         .is_some_and(|provider| matches!(&provider.transport, Transport::Native(revision) if matches!(revision.profile, NativeProfile::Codex | NativeProfile::Claude)))
                         && !crate::providers::valid_native_model(&selection.model)
                     {
-                        return Err("Native Taskmaster model IDs must use ASCII letters, digits, or -._/:@+ (1–256 bytes)".into());
+                        return Err(SettingsReplaceError::Validation("Native Taskmaster model IDs must use ASCII letters, digits, or -._/:@+ (1–256 bytes)".into()));
                     }
                     if selection.reasoning_effort.is_some()
                         && providers
@@ -232,11 +240,20 @@ pub(crate) async fn set_taskmaster_settings(
                             .find(|provider| provider.id == selection.provider)
                             .is_some_and(|provider| !provider.supports_reasoning_effort)
                     {
-                        return Err("Taskmaster provider does not support reasoning effort".into());
+                        return Err(SettingsReplaceError::Validation("Taskmaster provider does not support reasoning effort".into()));
                     }
                 }
-                runtime.replace_settings_with_reconcile(settings, |_, settings| {
+                runtime.replace_settings_with_durable_reconcile(settings, |previous, settings| {
+                    crate::privacy_authority::revoke_taskmaster_for_settings_change(
+                        &state, previous, settings,
+                    )
+                    .map_err(|_| {
+                        SettingsReplaceError::Unavailable(
+                            TASKMASTER_PRIVACY_REVOCATION_FAILED.into(),
+                        )
+                    })?;
                     crate::taskmaster::assessment_access::reconcile_settings(&state, settings)
+                        .map_err(SettingsReplaceError::Unavailable)
                 })
             });
         validation.map(|()| status_for(&state, &runtime))
@@ -244,7 +261,12 @@ pub(crate) async fn set_taskmaster_settings(
     .await;
     match result {
         Ok(Ok(status)) => Json(status).into_response(),
-        Ok(Err(error)) => (
+        Ok(Err(SettingsReplaceError::Unavailable(error))) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse { error }),
+        )
+            .into_response(),
+        Ok(Err(SettingsReplaceError::Validation(error))) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(ErrorResponse { error }),
         )
