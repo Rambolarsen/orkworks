@@ -100,6 +100,7 @@ jobs:
           "$python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
           "$python" -B scripts/qualification/claude_installer_derivative.test.py
           python3 -B scripts/qualification/claude_provisioning.test.py
+          python3 -B scripts/qualification/claude_stopped_evidence.test.py
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
