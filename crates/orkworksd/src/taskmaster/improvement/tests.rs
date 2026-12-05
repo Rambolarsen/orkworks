@@ -893,7 +893,7 @@ fn inert_advice_retains_literal_commands_and_ordinary_inventory_in_every_text_fi
         result.preferred().unwrap().mechanism,
         "The configured command is `pnpm test || true`."
     );
-    assert!(crate::taskmaster::readiness_model::decode(&serde_json::json!({"version":1,"summary":value["summary"],"concepts":value["concepts"]}).to_string(),1,&rubric).is_err(),"legacy readiness must retain its strict policy");
+    assert!(crate::taskmaster::readiness_model::decode_with_policy(&serde_json::json!({"version":1,"summary":value["summary"],"concepts":value["concepts"]}).to_string(),1,&rubric, crate::taskmaster::advice_text::TextPolicy::Legacy).is_err(),"legacy readiness must retain its strict policy");
 }
 
 #[test]

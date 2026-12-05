@@ -9,13 +9,40 @@ workflow_status: logical-core-accepted
 
 # Clarification and research-to-execution lifecycle
 
-- Status: logical lifecycle and existing admission defaults accepted 2026-11-08; qualification and executable runtime handoff remain open
+- Status: specification and evidence handoff complete; logical lifecycle and existing admission defaults accepted 2026-11-08; remaining qualification and conditional executable runtime handoff tracked in [#2856](https://github.com/Rambolarsen/orkworks/issues/2856)
 - Date: 2026-10-04
 - Tracking: [#742](https://github.com/Rambolarsen/orkworks/issues/742), parent [#738](https://github.com/Rambolarsen/orkworks/issues/738)
 - Product direction: [Agent hierarchy and configuration learning](2026-10-04-agent-hierarchy-and-configuration-learning-design.md)
 - Launch baseline: [Taskmaster orchestrated child sessions](2026-09-26-taskmaster-orchestrated-child-sessions-design.md)
 - Configuration: [Role configuration](2026-10-04-agent-role-configuration-design.md)
 - Eligibility: [Capability evidence register](../../validation/agent-role-capabilities.md), [Claude Code 2.1.287 static assessment](../../validation/claude-code-role-capability-evidence.md)
+
+## Specification scope closeout — 2026-12-03
+
+The owner accepted closing #742 as a completed specification and evidence
+handoff, rather than keeping it open through downstream qualification and each
+coding-tool version change. This supersedes the historical instructions below
+to keep #742 open; it does not change the accepted technical contract.
+
+The written lifecycle and admission defaults are accepted. The
+[0.172.0 native witness](../../validation/parent-codex-continuation.md)
+completed delivery, gap recovery and exact resume for its local scripted
+route. The [0.173.0 delta assessment](../../validation/codex-173-orchestrator-qualification.md)
+records remaining evidence gaps without transferring qualification.
+
+[#2856](https://github.com/Rambolarsen/orkworks/issues/2856) owns one bounded
+selected-role qualification and conditional executable handoff disposition:
+one pinned candidate, one offline packet or specific blocker, and at most
+one separately approved native batch. A reviewed supported or partial/blocked
+classification ends that follow-up; release drift or a failed batch does not
+automatically restart it. An executable launch plan is produced only if the
+applicable qualification and prerequisite gates are satisfied; otherwise its
+blockers are recorded. [#610](https://github.com/Rambolarsen/orkworks/issues/610)
+remains open for runtime delivery. Its eligibility, source/storage, authority,
+implementation-plan acceptance and exact launch-approval requirements remain
+binding. No production eligibility, native execution or runtime implementation
+is approved by closing this specification. All previous native approvals are
+spent. #740 and #741 remain closed.
 
 ## Logical lifecycle acceptance — 2026-11-08
 
@@ -1181,14 +1208,17 @@ approve runtime work.
 
 ## Execution plan and implementation gate
 
-Keep #742 open for its capability/executable handoff. The logical lifecycle and
+The remaining capability/executable handoff is tracked in #2856. The logical lifecycle and
 existing defaults are accepted above; #741's bootstrap/plan-binding core and the
 [#610 alignment](2026-10-04-taskmaster-orchestration-scope-design.md) are already
 accepted. Do not repeat those written decisions. Before runtime launch planning,
 establish the selected role's actual mapping/required delivery and the continuous
 parent's event delivery, gap recovery and exact resume support. #740's completed
 partial research does not establish those functional capabilities or authorize
-another probe. Preserve explicit unsupported combinations until qualified.
+another probe. Preserve explicit unsupported combinations until qualified. The
+[Codex local scripted native witness](../../validation/parent-codex-continuation.md)
+establishes the three transport oracles for that exact route, not hosted-model
+behavior or the selected role's production mapping and delivery.
 
 The later scoped plan must name exact Rust types/routes/store migrations,
 Electron-main approval/preload interfaces, renderer projections, adapter
@@ -1584,6 +1614,17 @@ comparison is not runtime qualification; all three native checks remain
 unverified. Offline fixture preparation and a separately reviewed, finite live
 batch remain distinct tasks. No new model calls, transport integration, authority
 or retry budget is authorized, and #740 research remains closed.
+
+## Codex local scripted continuation evidence — 2026-12-02
+
+The [sealed native witness](../../validation/parent-codex-continuation.md)
+completed both App Server phases with the synthetic helper and a local
+scripted Responses endpoint. It verifies delivery, gap recovery and exact
+native resume for this configuration only. The hosted-model/selected-role
+mapping and required delivery and the executable implementation-plan gates
+remain separate; no ordinary-production eligibility or launch authority is
+inferred. The prior Copilot evidence remains unverified and all historical
+approvals are spent. #742 stays open and #740 stays closed.
 
 
 ## Terminal user-correction authority acceptance — 2026-11-10

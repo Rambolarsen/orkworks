@@ -1,9 +1,10 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateResearchAuthorization} from './research-authorization-components.mjs';
-const generate=()=>execFileSync('python3',[fileURLToPath(new URL('generate-research-authorization.py',import.meta.url))]);
+const generate=()=>execFileSync(pythonCommand,[fileURLToPath(new URL('generate-research-authorization.py',import.meta.url))]);
 test('Python derives allocated snapshots with frozen version distinct from live version',()=>{
   const p=JSON.parse(generate()),i=p.authorization?.body?.intent;
   assert.equal(i?.controls?.launch?.value?.body?.phase,'allocated');
@@ -85,7 +86,7 @@ test('generator resolves input beside its script under spaces and percent paths'
   const dir=mkdtempSync(join(tmpdir(),'research authorization % '));
   try{
     for(const name of ['generate-research-authorization.py','research-prefix-components.json'])copyFileSync(fileURLToPath(new URL(name,import.meta.url)),join(dir,name));
-    const output=join(dir,'out %.json');execFileSync('python3',[join(dir,'generate-research-authorization.py'),'--output',output]);
+    const output=join(dir,'out %.json');execFileSync(pythonCommand,[join(dir,'generate-research-authorization.py'),'--output',output]);
     assert.deepEqual(readFileSync(output),retained);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });

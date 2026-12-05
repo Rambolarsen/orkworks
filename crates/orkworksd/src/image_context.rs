@@ -89,17 +89,29 @@ pub(crate) enum ImageDelivery {
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     NativeCodex,
     #[cfg(all(windows, target_arch = "x86_64"))]
-    NativeWindowsCodex(WindowsCodex),
+    NativeWindowsCodex(WindowsExecutable),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    NativeWindowsAntigravity(WindowsExecutable),
 }
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) struct WindowsCodex {
+impl ImageDelivery {
+    pub(crate) fn program(&self) -> &str {
+        match self {
+            Self::NativeWindowsCodex(executable) | Self::NativeWindowsAntigravity(executable) => {
+                &executable.program
+            }
+        }
+    }
+}
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) struct WindowsExecutable {
     pub(crate) program: String,
     _parents: Vec<std::fs::File>,
     _file: std::fs::File,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-impl WindowsCodex {
+impl WindowsExecutable {
     fn pin(executable: &Path) -> Option<Self> {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::{
@@ -131,21 +143,25 @@ mod windows_qualification;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(crate) use windows_qualification::capture_fixture as capture_windows_image_fixture;
 
-pub(crate) async fn delivery(
+async fn delivery(
     harness: &str,
     command: &str,
     metadata_root: Option<&Path>,
 ) -> Option<ImageDelivery> {
-    if harness != "codex" {
-        return None;
-    }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        windows_delivery(command, metadata_root?).await
+        match harness {
+            "codex" => windows_codex_delivery(command, metadata_root?).await,
+            "antigravity" => windows_antigravity_delivery(command, metadata_root?).await,
+            _ => None,
+        }
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = metadata_root;
+        if harness != "codex" {
+            return None;
+        }
         // Compatible CLI upgrades inherit the qualified macOS arm64 route.
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return None;
@@ -161,13 +177,8 @@ pub(crate) async fn delivery(
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-async fn windows_delivery(command: &str, metadata_root: &Path) -> Option<ImageDelivery> {
-    use crate::harness::detect::{probe_image_version, probe_installed_tool, probe_tool_help};
-
-    if !storage::supports_windows_images(metadata_root) {
-        return None;
-    }
-    let tool = probe_installed_tool(command)?;
+fn pin_windows_executable(command: &str) -> Option<(PathBuf, WindowsExecutable)> {
+    let tool = crate::harness::detect::probe_installed_tool(command)?;
     let is_exe = |path: &Path| {
         path.extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
@@ -179,13 +190,70 @@ async fn windows_delivery(command: &str, metadata_root: &Path) -> Option<ImageDe
     if !is_exe(&executable) {
         return None;
     }
-    let qualified = WindowsCodex::pin(&executable)?;
+    let qualified = WindowsExecutable::pin(&executable)?;
+    Some((executable, qualified))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+async fn windows_codex_delivery(command: &str, metadata_root: &Path) -> Option<ImageDelivery> {
+    use crate::harness::detect::{probe_image_version, probe_tool_help};
+
+    if !storage::supports_windows_images(metadata_root) {
+        return None;
+    }
+    let (executable, qualified) = pin_windows_executable(command)?;
     let version = probe_image_version(&executable).await?;
     if version.trim() != "codex-cli 0.172.0" {
         return None;
     }
     let help = probe_tool_help(&executable).await?;
     has_codex_image_option(&help).then_some(ImageDelivery::NativeWindowsCodex(qualified))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+async fn windows_antigravity_delivery(
+    command: &str,
+    metadata_root: &Path,
+) -> Option<ImageDelivery> {
+    use crate::harness::detect::{probe_image_version, probe_tool_help};
+
+    if !storage::supports_windows_images(metadata_root) {
+        return None;
+    }
+    let (executable, qualified) = pin_windows_executable(command)?;
+    if !is_antigravity_executable(&executable) {
+        return None;
+    }
+    let version = probe_image_version(&executable).await?;
+    if !is_qualified_antigravity_version(&version) {
+        return None;
+    }
+    let help = probe_tool_help(&executable).await?;
+    has_antigravity_prompt_interactive_option(&help)
+        .then_some(ImageDelivery::NativeWindowsAntigravity(qualified))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_antigravity_executable(executable: &Path) -> bool {
+    executable
+        .file_name()
+        .is_some_and(|filename| filename.eq_ignore_ascii_case("agy.exe"))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_qualified_antigravity_version(raw: &str) -> bool {
+    raw.trim() == "1.5.20"
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn has_antigravity_prompt_interactive_option(help: &str) -> bool {
+    help.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        matches!(words.next(), Some("-i," | "--prompt-interactive"))
+            && line
+                .split_whitespace()
+                .any(|word| word == "--prompt-interactive")
+    })
 }
 
 fn has_codex_image_option(help: &str) -> bool {
@@ -196,6 +264,47 @@ fn has_codex_image_option(help: &str) -> bool {
             && line.split_whitespace().any(|word| word == "<FILE>...")
     })
 }
+fn supports_antigravity_image_args(args: &[String], model_prefix: Option<&str>) -> bool {
+    model_prefix.is_none() && (args.is_empty() || args == ["--model", "{model}"])
+}
+
+pub(crate) async fn delivery_for_harness(
+    harness: Option<&crate::harness::registry::ResolvedHarness>,
+    metadata_root: Option<&Path>,
+) -> Option<ImageDelivery> {
+    use crate::harness::definition::LaunchCapability;
+
+    let harness = harness?;
+    let id = harness.definition.id.as_str();
+    let LaunchCapability::CommandTemplate {
+        command,
+        args,
+        model_prefix,
+    } = &harness.definition.launch
+    else {
+        return None;
+    };
+    if harness.definition.retired
+        || (id == "antigravity" && !supports_antigravity_image_args(args, model_prefix.as_deref()))
+    {
+        return None;
+    }
+    delivery(id, command, metadata_root).await
+}
+
+async fn supported_image_harnesses<T>(
+    codex: impl std::future::Future<Output = Option<T>>,
+    antigravity: impl std::future::Future<Output = Option<T>>,
+) -> Vec<&'static str> {
+    let (codex, antigravity) = tokio::join!(async { codex.await.is_some() }, async {
+        antigravity.await.is_some()
+    },);
+    [("codex", codex), ("antigravity", antigravity)]
+        .into_iter()
+        .filter_map(|(id, supported)| supported.then_some(id))
+        .collect()
+}
+
 pub(crate) async fn capabilities(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::AppState>>,
 ) -> axum::Json<serde_json::Value> {
@@ -210,30 +319,87 @@ pub(crate) async fn capabilities(
         .unwrap()
         .as_ref()
         .map(|workspace| workspace.metadata.root_path());
-    let mut supported = Vec::new();
-    for id in ["codex"] {
-        if let Some(harness) = registry.get(id) {
-            if !harness.definition.retired
-                && delivery(id, &harness.launch_command(), metadata_root.as_deref())
-                    .await
-                    .is_some()
-            {
-                supported.push(id);
-            }
-        }
-    }
+    let supported = supported_image_harnesses(
+        delivery_for_harness(registry.get("codex"), metadata_root.as_deref()),
+        delivery_for_harness(registry.get("antigravity"), metadata_root.as_deref()),
+    )
+    .await;
     axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
 }
+
+fn effective_image_prompt(prompt: &str) -> &str {
+    if prompt.trim().is_empty() {
+        "Describe the attached images."
+    } else {
+        prompt
+    }
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn apply_antigravity_delivery(
+    command: &mut crate::harness::CommandSpec,
+    prompt: &str,
+    paths: &[PathBuf],
+) -> Result<String, &'static str> {
+    use std::fmt::Write as _;
+
+    let user_prompt = effective_image_prompt(prompt);
+    let mut delivered = String::from(
+        "Inspect the attached local image files in order using read_file before answering:\n",
+    );
+    for (index, path) in paths.iter().enumerate() {
+        let _ = writeln!(delivered, "{}. {}", index + 1, path.display());
+    }
+    delivered.push('\n');
+    delivered.push_str(user_prompt);
+    command
+        .args
+        .push(format!("--prompt-interactive={delivered}"));
+    // Count a conservative upper bound for ConPTY's UTF-16 command line.
+    // Escaping can double quotes and backslashes. Three units per argument
+    // cover surrounding quotes and a separator, including the final NUL.
+    const WINDOWS_COMMAND_LINE_LIMIT: usize = 32_767;
+    let command_line_upper_bound: usize = std::iter::once(&command.program)
+        .chain(&command.args)
+        .map(|arg| {
+            arg.encode_utf16().count()
+                + arg
+                    .bytes()
+                    .filter(|&byte| matches!(byte, b'\\' | b'"'))
+                    .count()
+                + 3
+        })
+        .sum();
+    if command_line_upper_bound > WINDOWS_COMMAND_LINE_LIMIT {
+        return Err("Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.");
+    }
+    Ok(user_prompt.to_owned())
+}
+
 pub(crate) fn apply_delivery(
+    route: &ImageDelivery,
+    command: &mut crate::harness::CommandSpec,
+    prompt: &str,
+    paths: &[PathBuf],
+) -> Result<String, &'static str> {
+    match route {
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        ImageDelivery::NativeCodex => Ok(apply_codex_delivery(command, prompt, paths)),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        ImageDelivery::NativeWindowsCodex(_) => Ok(apply_codex_delivery(command, prompt, paths)),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        ImageDelivery::NativeWindowsAntigravity(_) => {
+            apply_antigravity_delivery(command, prompt, paths)
+        }
+    }
+}
+
+fn apply_codex_delivery(
     command: &mut crate::harness::CommandSpec,
     prompt: &str,
     paths: &[PathBuf],
 ) -> String {
-    let prompt = if prompt.trim().is_empty() {
-        "Describe the attached images."
-    } else {
-        prompt
-    };
+    let prompt = effective_image_prompt(prompt);
     for path in paths {
         command.args.push(format!("--image={}", path.display()));
     }
@@ -331,6 +497,171 @@ mod tests {
             cleanup.remove()?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn antigravity_image_delivery_requires_native_executable_name() {
+        assert!(is_antigravity_executable(Path::new("agy.exe")));
+        assert!(is_antigravity_executable(Path::new("AgY.EXE")));
+        assert!(!is_antigravity_executable(Path::new("other.exe")));
+        assert!(!is_antigravity_executable(Path::new("agy.cmd")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_capability_probes_fit_the_client_deadline() {
+        use std::time::Duration;
+
+        let probe = || async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            Some(())
+        };
+        let supported = tokio::time::timeout(
+            Duration::from_secs(10),
+            supported_image_harnesses(probe(), probe()),
+        )
+        .await
+        .expect("independent probes must finish before the client deadline");
+        assert_eq!(supported, ["codex", "antigravity"]);
+    }
+
+    #[test]
+    fn antigravity_image_delivery_requires_stock_startup_arguments() {
+        let model = ["--model".into(), "{model}".into()];
+        assert!(supports_antigravity_image_args(&[], None));
+        assert!(supports_antigravity_image_args(&model, None));
+        for option in ["--prompt-interactive=other", "-i", "--print", "--"] {
+            assert!(!supports_antigravity_image_args(&[option.into()], None));
+        }
+        assert!(!supports_antigravity_image_args(&model, Some("prefix/")));
+    }
+
+    #[test]
+    fn antigravity_delivery_requires_qualified_version_and_interactive_prompt_flag() {
+        for version in ["1.5.20", "1.5.20\n", "1.5.20\r\n"] {
+            assert!(
+                is_qualified_antigravity_version(version),
+                "expected qualified version for {version:?}"
+            );
+        }
+        for version in [
+            "1.5.19",
+            "1.5.21",
+            "2.0.0",
+            "01.05.020",
+            "1.5.20-beta",
+            "1.5.20+meta",
+            "agy 1.5.20",
+            "warning\n1.5.20",
+            "1.5",
+            "",
+        ] {
+            assert!(
+                !is_qualified_antigravity_version(version),
+                "expected rejected version for {version:?}"
+            );
+        }
+
+        for help in [
+            "  --prompt-interactive            Run an initial prompt interactively and continue the session",
+            "  -i, --prompt-interactive <PROMPT>",
+        ] {
+            assert!(
+                has_antigravity_prompt_interactive_option(help),
+                "expected help match for {help:?}"
+            );
+        }
+        for help in [
+            "  -i                              Short alias for --prompt-interactive",
+            "  --prompt-interactive-extra      Unrelated flag",
+            "Usage of agy.exe:\n  --print   Run a single prompt",
+            "",
+        ] {
+            assert!(
+                !has_antigravity_prompt_interactive_option(help),
+                "expected help rejection for {help:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_image_delivery_rejects_windows_argv_that_cannot_fit() {
+        let paths = [PathBuf::from(r"C:\private images\0.png")];
+        for prompt in [
+            "a".repeat(32_768),
+            "😀".repeat(16_384),
+            r#"\""#.repeat(9_000),
+        ] {
+            let mut command = crate::harness::CommandSpec {
+                program: r"C:\Program Files\Antigravity\agy.exe".into(),
+                args: vec!["--model".into(), "gemini-4-neon-high".into()],
+                cwd: r"C:\repo".into(),
+            };
+            assert!(apply_antigravity_delivery(&mut command, &prompt, &paths).is_err());
+        }
+    }
+
+    #[test]
+    fn antigravity_image_delivery_builds_interactive_prompt_and_returns_clean_label_prompt() {
+        let paths = vec![
+            PathBuf::from(r"C:\Users\alice\image qualification é\session-images\id\0.png"),
+            PathBuf::from(r"C:\Users\alice\image qualification é\session-images\id\1.jpg"),
+        ];
+        let mut command = crate::harness::CommandSpec {
+            program: "agy.exe".into(),
+            args: vec!["--model".into(), "gemini-4-neon-high".into()],
+            cwd: r"C:\repo".into(),
+        };
+        let label_prompt =
+            apply_antigravity_delivery(&mut command, "Compare these two screenshots.", &paths)
+                .unwrap();
+        assert_eq!(label_prompt, "Compare these two screenshots.");
+        assert_eq!(command.args.len(), 3);
+        assert_eq!(command.args[0], "--model");
+        assert_eq!(command.args[1], "gemini-4-neon-high");
+        let delivered = command.args[2]
+            .strip_prefix("--prompt-interactive=")
+            .expect("antigravity delivery must use --prompt-interactive=<prompt>");
+        let first = delivered
+            .find(r"C:\Users\alice\image qualification é\session-images\id\0.png")
+            .expect("first image path present verbatim");
+        let second = delivered
+            .find(r"C:\Users\alice\image qualification é\session-images\id\1.jpg")
+            .expect("second image path present verbatim");
+        assert!(first < second, "image paths must remain in order");
+        assert!(delivered.contains("read_file"));
+        assert!(delivered.ends_with("Compare these two screenshots."));
+
+        let mut image_only_command = crate::harness::CommandSpec {
+            program: "agy.exe".into(),
+            args: vec![],
+            cwd: r"C:\repo".into(),
+        };
+        let image_only_label =
+            apply_antigravity_delivery(&mut image_only_command, "   ", &paths[..1]).unwrap();
+        assert_eq!(image_only_label, "Describe the attached images.");
+        let delivered = image_only_command.args[0]
+            .strip_prefix("--prompt-interactive=")
+            .expect("image-only antigravity delivery must use --prompt-interactive=<prompt>");
+        assert!(delivered.ends_with("Describe the attached images."));
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn windows_antigravity_delivery_rejects_shims_missing_roots_and_unqualified_binaries() {
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("agy.cmd");
+        std::fs::write(&shim, "@echo 1.5.20\r\n").unwrap();
+        assert!(
+            delivery("antigravity", shim.to_str().unwrap(), Some(root.path()))
+                .await
+                .is_none()
+        );
+        assert!(
+            delivery("antigravity", r"C:\nonexistent\agy.exe", Some(root.path()))
+                .await
+                .is_none()
+        );
+        assert!(delivery("antigravity", "agy", None).await.is_none());
     }
     fn png() -> ImageInput {
         // Real 1x1 PNG, used independently of the decoder under test.
@@ -489,7 +820,7 @@ mod tests {
         };
         let prompt = "--literal prompt; $(touch forbidden)";
         assert_eq!(
-            apply_delivery(&mut command, prompt, &[PathBuf::from("/tmp/a b/é.png")]),
+            apply_codex_delivery(&mut command, prompt, &[PathBuf::from("/tmp/a b/é.png")]),
             prompt
         );
         assert_eq!(
@@ -591,13 +922,45 @@ mod tests {
         std::fs::create_dir(&parent).unwrap();
         std::fs::write(&program, b"disposable executable fixture").unwrap();
 
-        let pin = WindowsCodex::pin(&std::fs::canonicalize(&program).unwrap()).unwrap();
+        let pin = WindowsExecutable::pin(&std::fs::canonicalize(&program).unwrap()).unwrap();
         assert!(std::fs::write(&program, b"replacement").is_err());
         assert!(std::fs::rename(&program, parent.join("renamed.exe")).is_err());
         assert!(std::fs::rename(&parent, root.path().join("renamed-install")).is_err());
         drop(pin);
 
         std::fs::rename(&parent, root.path().join("renamed-install")).unwrap();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "requires the installed native Antigravity CLI executable"]
+    async fn qualify_windows_antigravity_production_delivery_resolves_the_native_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = PathBuf::from(
+            std::env::var_os("ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY")
+                .expect("set ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY"),
+        );
+        let command = executable.to_str().unwrap();
+        let route = delivery("antigravity", command, Some(root.path())).await;
+        assert!(matches!(
+            route,
+            Some(ImageDelivery::NativeWindowsAntigravity(qualified))
+                if Path::new(&qualified.program) == std::fs::canonicalize(&executable).unwrap()
+        ));
+        assert!(delivery("antigravity", command, None).await.is_none());
+        assert!(
+            delivery("antigravity", command, Some(&root.path().join("absent")))
+                .await
+                .is_none()
+        );
+        let shim = root.path().join("agy.cmd");
+        std::fs::write(&shim, b"@echo 1.5.20").unwrap();
+        assert!(
+            delivery("antigravity", shim.to_str().unwrap(), Some(root.path()))
+                .await
+                .is_none()
+        );
+        assert!(!root.path().join("session-images").exists());
     }
 
     /// Opt in to version and help probes against the local native executable.
@@ -641,7 +1004,7 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
-        windows_qualification::configure(&state);
+        windows_qualification::configure(&state, "codex");
         let input = png();
         let expected = STANDARD.decode(&input.data_base64).unwrap();
         let publication = Rc::new(RefCell::new(None));
@@ -710,9 +1073,21 @@ mod tests {
             .prefix("image qualification é ")
             .tempdir_in(target)
             .unwrap();
+        let workspace_path = std::env::var_os("ORKWORKS_IMAGE_FIXTURE_WORKSPACE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.path().to_path_buf());
         let state = crate::test_support::test_app_state_with_workspace(root.path());
+        if workspace_path != root.path() {
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_mut()
+                .expect("qualification workspace")
+                .path = workspace_path.clone();
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        windows_qualification::configure(&state);
+        windows_qualification::configure(&state, &harness);
         let model = std::env::var("ORKWORKS_IMAGE_FIXTURE_MODEL").ok();
         let make_image = |circle: [u8; 3], rectangle: [u8; 3]| {
             let mut image = image::RgbImage::from_pixel(256, 128, image::Rgb([255, 255, 255]));
@@ -773,7 +1148,7 @@ mod tests {
             reasoning_effort: None,
                 harness_id: Some(harness.clone()), model: model.clone(),
                 initial_prompt: if image_only {None} else {Some("For each image in order, give the circle color then rectangle color. Reply with only those four color names.".into())},
-                initial_images:inputs,expected_workspace_path:Some(root.path().display().to_string()),
+                initial_images:inputs,expected_workspace_path:Some(workspace_path.display().to_string()),
                 ..Default::default()
             }).await.unwrap();
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);

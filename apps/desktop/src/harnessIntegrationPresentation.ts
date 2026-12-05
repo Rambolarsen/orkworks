@@ -37,7 +37,9 @@ export function shouldShowInstalledConfirmation(
 // unconditionally alongside an otherwise-healthy status, so they must not
 // force the "needs-you" display state.
 const INFORMATIONAL_DIAGNOSTIC_CODES = new Set(["no_native_session_id", "no_deterministic_integration"]);
-const OUTDATED_HOOK_DIAGNOSTIC_CODES = new Set(["owned_fragment_drifted", "reporter_asset_drifted"]);
+const NON_ACTIONABLE_DRIFT_DIAGNOSTIC_CODES = new Set([
+  ...INFORMATIONAL_DIAGNOSTIC_CODES, "owned_fragment_drifted", "reporter_asset_drifted",
+]);
 
 export interface IntegrationDisplayState {
   appearance: "off" | "neutral" | "healthy" | "needs-you" | "error" | "in-progress";
@@ -53,13 +55,17 @@ export interface GroupedIntegrationStatus {
   status: IntegrationStatus;
 }
 
-function hasOutdatedHook(status: IntegrationStatus): boolean {
+function hasOwnedHookDriftReport(status: IntegrationStatus): boolean {
   return status.registration === "drifted"
     && status.ownership === "ork_works"
-    && status.diagnostics.length > 0
-    && status.diagnostics.every(({ code }) =>
-      INFORMATIONAL_DIAGNOSTIC_CODES.has(code) || OUTDATED_HOOK_DIAGNOSTIC_CODES.has(code),
-    );
+    && status.diagnostics.length > 0;
+}
+
+function firstActionableDiagnostic(status: IntegrationStatus) {
+  const ignoredCodes = status.registration === "drifted"
+    ? NON_ACTIONABLE_DRIFT_DIAGNOSTIC_CODES
+    : INFORMATIONAL_DIAGNOSTIC_CODES;
+  return status.diagnostics.find(({ code }) => !ignoredCodes.has(code));
 }
 
 export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]) {
@@ -69,7 +75,7 @@ export function workspaceHookNotices(groups: readonly GroupedIntegrationStatus[]
     const names = consumers.map(({ harnessName }) => harnessName).join(", ");
     const hook = `The OrkWorks hook for ${names}`;
     let text: string;
-    if (hasOutdatedHook(status)) {
+    if (hasOwnedHookDriftReport(status) && !firstActionableDiagnostic(status)) {
       text = `${hook} is outdated. OrkWorks may miss session attention updates.`;
     } else if (status.registration === "absent" && status.confirmation?.relativePaths.length) {
       text = `${hook} is missing.`;
@@ -111,21 +117,20 @@ function displayState(
   return { appearance, label, description, tooltip, glyph };
 }
 
-function unsupportedState(harnessName: string, enabled: boolean): IntegrationDisplayState {
-  if (!enabled) {
-    return displayState(
-      "off",
-      "off",
-      "Disabled. No OrkWorks integration remains.",
-      `${harnessName} is disabled and no OrkWorks-owned integration remains in this workspace.`,
-      "neutral",
-    );
+function disabledIntegrationState(harnessName: string, current: IntegrationStatus): IntegrationDisplayState {
+  if ((current.activeConsumerCount ?? 0) > 0) {
+    const message = `${harnessName} is disabled; the shared integration is still in use by another coding tool.`;
+    return displayState("off", "off", message, message, "neutral");
+  }
+  if (current.ownership === "ork_works" && current.registration !== "absent") {
+    const message = `${harnessName} is disabled, but OrkWorks-owned integration cleanup is still needed. Save your coding tool changes to retry cleanup.`;
+    return displayState("needs-you", "cleanup needed", message, message, "warning");
   }
   return displayState(
-    "neutral",
-    "no hook support",
-    "Enabled. No OrkWorks hook support for this coding tool.",
-    `${harnessName} is enabled, but this coding tool has no OrkWorks hook capability.`,
+    "off",
+    "off",
+    "Disabled. No OrkWorks integration remains.",
+    `${harnessName} is disabled and no OrkWorks-owned integration remains in this workspace.`,
     "neutral",
   );
 }
@@ -167,22 +172,7 @@ export function deriveIntegrationDisplayState({
   }
 
   const current = status.status;
-  if (enabled && hasOutdatedHook(current)) {
-    const description = "Enabled, but the installed OrkWorks hook is out of date.";
-    return displayState(
-      "needs-you",
-      "outdated hook",
-      description,
-      `${harnessName} is enabled, but its installed OrkWorks hook differs from the current version. Toggle off, then on to update it.`,
-      "neutral",
-    );
-  }
-
-  const diagnostic = current.diagnostics.find((d) =>
-    !INFORMATIONAL_DIAGNOSTIC_CODES.has(d.code)
-      && !(current.registration === "drifted" && OUTDATED_HOOK_DIAGNOSTIC_CODES.has(d.code)),
-  );
-
+  const diagnostic = firstActionableDiagnostic(current);
   if (diagnostic) {
     return displayState(
       "needs-you",
@@ -193,16 +183,17 @@ export function deriveIntegrationDisplayState({
     );
   }
 
-  if (!enabled) {
-    if ((current.activeConsumerCount ?? 0) > 0) {
-      const message = `${harnessName} is disabled; the shared integration is still in use by another coding tool.`;
-      return displayState("off", "off", message, message, "neutral");
-    }
-    if (current.ownership === "ork_works" && current.registration !== "absent") {
-      const message = `${harnessName} is disabled, but OrkWorks-owned integration cleanup is still needed. Save your coding tool changes to retry cleanup.`;
-      return displayState("needs-you", "cleanup needed", message, message, "warning");
-    }
-    return unsupportedState(harnessName, false);
+  if (!enabled) return disabledIntegrationState(harnessName, current);
+
+  if (hasOwnedHookDriftReport(current)) {
+    const description = "Enabled, but the installed OrkWorks hook is out of date.";
+    return displayState(
+      "needs-you",
+      "outdated hook",
+      description,
+      `${harnessName} is enabled, but its installed OrkWorks hook differs from the current version. Toggle off, then on to update it.`,
+      "neutral",
+    );
   }
 
   if (current.activation === "needs_trust") {
@@ -246,7 +237,13 @@ export function deriveIntegrationDisplayState({
   }
 
   if (current.registration === "unsupported") {
-    return unsupportedState(harnessName, true);
+    return displayState(
+      "neutral",
+      "no hook support",
+      "Enabled. No OrkWorks hook support for this coding tool.",
+      `${harnessName} is enabled, but this coding tool has no OrkWorks hook capability.`,
+      "neutral",
+    );
   }
 
   if (current.coverage === "limited") {

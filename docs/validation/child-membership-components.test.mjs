@@ -1,4 +1,5 @@
 // Synthetic relations and conditional cost traces, never a physical index/store.
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -87,7 +88,7 @@ test('changed coherent header rejects rather than patching capture',()=>assert.t
 test('unknown trace kind cannot acquire a free visit',()=>assert.throws(()=>trace([{kind:'unmetered',key:0,value:null}]),{name:'AssertionError'}));
 test('independent Python regeneration reproduces whole packet',()=>{
  const dir=mkdtempSync(join(tmpdir(),'child-membership-'));
- try{const path=join(dir,'vectors.json');const r=spawnSync('python3',[fileURLToPath(new URL('./generate-child-membership-vectors.py',import.meta.url)),'--output',path],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(path),readFileSync(new URL('./child-membership-vectors.json',import.meta.url)));}finally{rmSync(dir,{recursive:true,force:true});}
+ try{const path=join(dir,'vectors.json');const r=spawnSync(pythonCommand,[fileURLToPath(new URL('./generate-child-membership-vectors.py',import.meta.url)),'--output',path],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(path),readFileSync(new URL('./child-membership-vectors.json',import.meta.url)));}finally{rmSync(dir,{recursive:true,force:true});}
 });
 
 test('interrupted known successful spawn retains its original runtime-history pin',()=>{

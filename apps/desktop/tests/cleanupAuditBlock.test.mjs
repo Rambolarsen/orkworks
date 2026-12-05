@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -6,7 +7,7 @@ import * as React from "react";
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  entryPoints: [new URL("../src/components/CleanupAuditBlock.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/CleanupAuditBlock.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 
@@ -62,6 +63,9 @@ test("entries stay collapsed until the details element is opened", () => {
   assert.equal(details.props.open, undefined);
 });
 
-test("audit block renders nothing without an audit payload", () => {
-  assert.equal(render({ recommendation: { id: "cleanup-card", audit: null } }), null);
+test("missing audit payload reports unavailable details without inventing counts", () => {
+  const block = render({ recommendation: { id: "cleanup-card", audit: null } });
+  assert.equal(block.props.role, "status");
+  assert.match(text(block), /Cleanup audit details unavailable/);
+  assert.equal(nodes(block).some(node => node.type === "details"), false);
 });

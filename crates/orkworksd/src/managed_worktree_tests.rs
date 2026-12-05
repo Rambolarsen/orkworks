@@ -443,7 +443,11 @@ async fn archive_retry_and_post_removal_resume_changes_and_review_fail_closed() 
     assert_eq!(restored.status(), StatusCode::OK);
 
     let resume_err = SessionApplication::new(state.clone())
-        .resume_session("managed-1", Some(crate::harness::ResumeStrategy::LatestCwd))
+        .resume_session(
+            "managed-1",
+            Some(crate::harness::ResumeStrategy::LatestCwd),
+            None,
+        )
         .await
         .unwrap_err();
     match resume_err {

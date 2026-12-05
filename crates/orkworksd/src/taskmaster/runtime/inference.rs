@@ -89,6 +89,21 @@ fn resolve(snapshot: &HarnessSnapshot, id: &str) -> Option<(AdapterIdentity, Inf
     Some((identity, capability.clone()))
 }
 
+impl EvaluationSnapshot {
+    /// Cheap, bounded local selection recheck; no new identity is acquired.
+    pub(crate) fn native_executable_current(&self) -> bool {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(binding) = self
+            .native_revision
+            .as_ref()
+            .and_then(|revision| revision.registered_executable.as_ref())
+        {
+            return binding.is_current();
+        }
+        true
+    }
+}
+
 impl TaskmasterRuntime {
     /// Hold the native harness revision and Taskmaster snapshot identity
     /// through a provider side effect such as process spawn or HTTP send.
@@ -118,6 +133,9 @@ impl TaskmasterRuntime {
         if revision.profile.id() != selection.provider {
             return Ok(false);
         }
+        if !snapshot.native_executable_current() {
+            return Ok(false);
+        }
         let Some(workspace_key) = canonical_workspace_key(workspace) else {
             return Ok(false);
         };
@@ -135,6 +153,9 @@ impl TaskmasterRuntime {
                     || effective_settings(&data.settings, &workspace_key) != snapshot.settings
                     || !proof_matches(&data, snapshot.knowledge_identity.as_ref())
                 {
+                    return Ok(false);
+                }
+                if !snapshot.native_executable_current() {
                     return Ok(false);
                 }
                 apply(&mut data);
@@ -317,6 +338,9 @@ impl TaskmasterRuntime {
             let current =
                 self.with_current_native_data(harnesses, workspace, snapshot, |data| {
                     reserved = admit(&mut || {
+                        if !snapshot.native_executable_current() {
+                            return Ok(EvaluationReservation::ContextChanged);
+                        }
                         self.reserve_loaded(
                             data,
                             workspace,
@@ -375,10 +399,50 @@ impl TaskmasterRuntime {
         snapshot: &mut EvaluationSnapshot,
         transport: Transport,
     ) -> bool {
+        self.bind_evaluation_transport_with_capture(
+            harnesses,
+            workspace,
+            snapshot,
+            transport,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            || {
+                #[cfg(test)]
+                {
+                    Ok(None)
+                }
+                #[cfg(not(test))]
+                {
+                    crate::providers::native_inference::RegisteredCodexBinding::capture_current()
+                }
+            },
+        )
+    }
+
+    fn bind_evaluation_transport_with_capture(
+        &self,
+        harnesses: &HarnessStore,
+        workspace: &Path,
+        snapshot: &mut EvaluationSnapshot,
+        transport: Transport,
+        #[cfg(all(windows, target_arch = "x86_64"))] capture: impl FnOnce() -> std::io::Result<
+            Option<crate::providers::native_inference::RegisteredCodexBinding>,
+        >,
+    ) -> bool {
         snapshot.custom_inference = None;
         snapshot.native_revision = None;
         match transport {
             Transport::Native(revision) => {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let revision = {
+                    let mut revision = revision;
+                    if revision.profile == NativeProfile::Codex {
+                        let Ok(binding) = capture() else {
+                            return false;
+                        };
+                        revision.registered_executable = binding;
+                    }
+                    revision
+                };
                 if !harnesses
                     .with_locked_snapshot(|current| {
                         current.document_revision == revision.document_revision
@@ -479,30 +543,50 @@ impl TaskmasterRuntime {
             let shape = (native.profile == NativeProfile::Codex)
                 .then_some(request.codex_response_shape)
                 .flatten();
-            let result = if let Some(control) = request.control {
-                providers.invoke_native_taskmaster_prompt_controlled(
-                    native.profile,
+            let invoke_legacy = |prompt: String, gate: &mut ProviderDispatchGate<'_>| {
+                if let Some(control) = request.control {
+                    providers.invoke_native_taskmaster_prompt_controlled(
+                        native.profile,
+                        &selection.model,
+                        selection.reasoning_effort.as_deref(),
+                        selection.ollama_base_url.as_deref(),
+                        prompt,
+                        shape,
+                        gate,
+                        control,
+                    )
+                } else {
+                    providers.invoke_native_taskmaster_prompt_with_response_shape(
+                        native.profile,
+                        &selection.model,
+                        selection.reasoning_effort.as_deref(),
+                        selection.ollama_base_url.as_deref(),
+                        prompt,
+                        shape,
+                        gate,
+                    )
+                }
+            };
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let result = if let Some(binding) = native.registered_executable.as_ref() {
+                providers.invoke_registered_codex_taskmaster_prompt(
+                    binding,
                     &selection.model,
                     selection.reasoning_effort.as_deref(),
-                    selection.ollama_base_url.as_deref(),
                     request.prompt,
                     shape,
                     &mut gate,
-                    control,
+                    request.control,
                 )
             } else {
-                providers.invoke_native_taskmaster_prompt_with_response_shape(
-                    native.profile,
-                    &selection.model,
-                    selection.reasoning_effort.as_deref(),
-                    selection.ollama_base_url.as_deref(),
-                    request.prompt,
-                    shape,
-                    &mut gate,
-                )
+                invoke_legacy(request.prompt, &mut gate)
             };
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            let result = invoke_legacy(request.prompt, &mut gate);
             result.map_err(|error| {
-                if gate_rejected {
+                if gate_rejected
+                    || matches!(error.code, ProviderOperationErrorCode::StaleGeneration)
+                {
                     AuthorizedInferenceError::Rejected(error)
                 } else {
                     AuthorizedInferenceError::Provider(error)
@@ -522,12 +606,21 @@ impl TaskmasterRuntime {
         start: &mut dyn FnMut() -> std::io::Result<()>,
     ) -> Option<std::io::Result<()>> {
         let mut dispatch_result = None;
+        let mut selection_changed = false;
         let current = self
             .with_current_native_evaluation(harnesses, workspace, snapshot, || {
-                dispatch_result = before_spawn(start);
+                dispatch_result = before_spawn(&mut || {
+                    if !snapshot.native_executable_current() {
+                        selection_changed = true;
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    start()
+                });
             })
             .unwrap_or(false);
-        current.then_some(dispatch_result).flatten()
+        (current && !selection_changed)
+            .then_some(dispatch_result)
+            .flatten()
     }
 
     /// Invoke only the captured custom transport, revalidating through actual

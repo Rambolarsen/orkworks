@@ -16,7 +16,7 @@ keep guides, decisions, plans, and design history in that format.
 
 ## State
 
-APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/anthropics/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred; existing session usage-limit awareness remains in scope while current functionality is stabilized.
+APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/microsoft/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred; existing session usage-limit awareness remains in scope while current functionality is stabilized.
 
 ## Architecture
 
@@ -114,9 +114,9 @@ orkworks/
 - Desktop UI uses fixed, resizable Sessions, Terminal, and inspector regions; Capacity is a non-Providers stub surface
 - The retained Review component renders Markdown via `react-markdown`/`remark-gfm`; its new shell destination is deferred to #780
 - Current source builds create agent sessions in the main pane, also used for empty workspaces, with a selected coding tool, optional model override, and optional initial prompt; harness definitions resolve from embedded built-ins plus sparse versioned overrides in `~/.orkworks/harnesses.json`
-- New-session image context supports screenshot paste, file drop, and **Attach images**, with previews and removal. Current source builds support Codex 0.163.0 and newer on macOS arm64 and native Codex 0.172.0 on Windows x64 with fixed local NTFS storage, subject to the installed CLI image-option check. [Session attachment requirements](docs/user/sessions.md).
+- New-session image context supports screenshot paste, file drop, and **Attach images**, with previews and removal. Current source builds support Codex 0.163.0 and newer on macOS arm64, and on Windows x64 with fixed local NTFS storage support native Codex 0.172.0 and native Antigravity CLI (`agy.exe`) 1.5.20, subject to the installed CLI capability check. [Session attachment requirements](docs/user/sessions.md).
 - Antigravity CLI is the supported Google coding tool (`agy`); retired Gemini CLI records and settings remain readable for compatibility but cannot start new sessions. Current source preserves Antigravity attention during Peon summaries and idle detection; native Needs You is enabled for fresh built-in CLI 1.5.16/1.5.17/1.5.18 launches on macOS arm64 with limited coverage ([ADR 0120](docs/adr/0120-antigravity-native-terminal-attention.md)).
-- Current source builds let you name a new task from the live Terminal header and return to the same coding conversation. Idle sessions also offer a continuation prompt you can copy and submit yourself. See [the session guide](docs/user/sessions.md#start-another-task-in-the-same-session).
+- Enter a new task directly in a live terminal and let the coding tool manage conversation context. Current source builds keep session renaming in Details and offer a continuation prompt for idle sessions that you can copy and submit yourself. See [the session guide](docs/user/sessions.md#start-another-task-in-the-same-session).
 - Current source builds organize sessions as Active, Closed, or Archived with an orthogonal **Favorites** protection flag, close-first row actions, and Settings-controlled staged retention (`Active (idle)` with advance warning → `Archived` → `Deleted`); see [the session guide](docs/user/sessions.md#close-archive-favorite-or-delete-a-session), [ADR 0088](docs/adr/0088-session-archive-state.md), and [ADR 0124](docs/adr/0124-staged-session-retention-and-favorites.md).
 - Session labels are stable topics, re-seeded only after a harness-declared fresh-conversation command; delayed old-topic inference cannot overwrite the reset placeholder (ADR 0040)
 - The installation remembers canonical workspace paths in path-only history; the last path is a startup hint, while repo-local session restore remains scoped to the one workspace adopted by that instance
@@ -323,8 +323,10 @@ opencode /Users/froomiebot/workspace/orkworks
 | ------ | ----------- |
 | [obra/superpowers](https://github.com/obra/superpowers) | Agentic skills framework & methodology |
 | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | YAGNI-minimalist ruleset |
-| [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) | Persistent memory for Claude |
 | [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) | Rust coding rules for work under `crates/` |
+
+Claude Mem is deferred from the default workspace manifest pending compatible
+APM integrity and data-policy qualification; see the [APM guide](docs/agents/apm.md#claude-mem).
 
 ## MCP servers
 

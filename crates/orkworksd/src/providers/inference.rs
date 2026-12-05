@@ -23,6 +23,7 @@ fn profile(definition: &ProviderDefinition) -> Option<Profile> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn supports(definition: &ProviderDefinition) -> bool {
     profile(definition).is_some()
 }
@@ -69,7 +70,13 @@ pub(super) fn prepare_with_response_shape(
     effort: Option<&str>,
     prompt: String,
     shape: Option<super::native_inference::NativeResponseShape>,
+    #[cfg(test)] use_fixture_preferences: bool,
 ) -> Result<PreparedInference, ProviderOperationError> {
+    #[cfg(test)]
+    if use_fixture_preferences {
+        // Fakes still use the native command builder, with no host login preferences.
+        return prepare_with_preferences_and_shape(definition, model, effort, prompt, &[], shape);
+    }
     apply_response_shape(prepare(definition, model, effort, prompt)?, shape)
 }
 
@@ -532,6 +539,7 @@ fn parse_codex_login_preferences(config: &str) -> Result<Vec<String>, ProviderOp
 }
 
 impl PreparedInference {
+    #[cfg(test)]
     pub(super) fn check_version(
         &self,
         runner: &dyn super::ProviderRunner,
@@ -546,8 +554,23 @@ impl PreparedInference {
         id: &str,
         control: Option<&super::InferenceControl>,
     ) -> Result<(), ProviderOperationError> {
+        let mut probe = self.version_command();
+        let result = if let Some(control) = control {
+            let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
+            runner.run_prepared_controlled(id, &mut probe, "", 5, None, &mut gate, control)
+        } else {
+            runner.run_prepared(id, &mut probe, "", 5, None)
+        };
+        self.validate_version_result(result)
+    }
+
+    pub(super) fn version_command(&self) -> Command {
+        self.related_command(&["--version"])
+    }
+
+    pub(super) fn related_command(&self, args: &[&str]) -> Command {
         let mut probe = Command::new(self.command.get_program());
-        probe.arg("--version").current_dir(self._directory.path());
+        probe.args(args).current_dir(self._directory.path());
         probe.env_clear();
         for (key, value) in self.command.get_envs() {
             if let Some(value) = value {
@@ -556,12 +579,31 @@ impl PreparedInference {
                 probe.env_remove(key);
             }
         }
-        let result = if let Some(control) = control {
-            let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
-            runner.run_prepared_controlled(id, &mut probe, "", 5, None, &mut gate, control)
-        } else {
-            runner.run_prepared(id, &mut probe, "", 5, None)
-        };
+        probe
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn bind_registered_program(&mut self, program: &Path) {
+        let previous = &self.command;
+        let mut command = Command::new(program);
+        command
+            .args(previous.get_args())
+            .current_dir(self._directory.path())
+            .env_clear();
+        for (key, value) in previous.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            } else {
+                command.env_remove(key);
+            }
+        }
+        self.command = command;
+    }
+
+    pub(super) fn validate_version_result(
+        &self,
+        result: super::InvocationResult,
+    ) -> Result<(), ProviderOperationError> {
         if !result.success {
             let exit_detail = result
                 .exit_code
@@ -750,6 +792,7 @@ mod tests {
                 selection["reasoningEffort"].as_str(),
                 prompt,
                 Some(shape),
+                false,
             )
             .unwrap();
             invocation.check_version(&ProcessRunner, "codex").unwrap();

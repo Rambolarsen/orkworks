@@ -60,7 +60,7 @@ pub(crate) struct AutoArchiveWarning {
     pub(crate) scheduled_at: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct SessionInfo {
     #[serde(flatten)]
     pub(crate) organization: crate::session_archive::OrganizationProjection,

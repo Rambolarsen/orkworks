@@ -12,8 +12,9 @@ function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "ork-navigation-"));
   let generation = 1;
   let ready = true;
-  const current = () => ({ workspacePath: "/canonical/current", generation, ready });
-  return { directory, current, switchGeneration: () => { generation += 1; }, setReady: (value: boolean) => { ready = value; }, close: () => rmSync(directory, { recursive: true, force: true }) };
+  const key = (name: string) => join(directory, "canonical", name);
+  const current = () => ({ workspacePath: key("current"), generation, ready });
+  return { directory, key, current, switchGeneration: () => { generation += 1; }, setReady: (value: boolean) => { ready = value; }, close: () => rmSync(directory, { recursive: true, force: true }) };
 }
 
 test("successful navigation orders entries and evicts only least recent entries", async () => {
@@ -22,17 +23,17 @@ test("successful navigation orders entries and evicts only least recent entries"
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
     for (let index = 0; index < 21; index += 1) {
-      assert.equal((await memory.complete(`/canonical/${index}`, 1, () => true, "terminal")).ok, true);
+      assert.equal((await memory.complete(f.key(String(index)), 1, () => true, "terminal")).ok, true);
     }
     const snapshot = memory.read();
     assert.equal(snapshot.entries.length, 20);
-    assert.equal(snapshot.entries[0].workspaceIdentity, "/canonical/20");
-    assert.equal(snapshot.entries.some((entry) => entry.workspaceIdentity === "/canonical/0"), false);
+    assert.equal(snapshot.entries[0].workspaceIdentity, f.key("20"));
+    assert.equal(snapshot.entries.some((entry) => entry.workspaceIdentity === f.key("0")), false);
     const before = readFileSync(workspaceNavigationMemoryPath(f.directory), "utf8");
     memory.read();
     assert.equal(readFileSync(workspaceNavigationMemoryPath(f.directory), "utf8"), before);
-    assert.equal((await memory.complete("/canonical/1", 1, () => true, "review")).ok, true);
-    assert.deepEqual(memory.read().entries[0], { workspaceIdentity: "/canonical/1", lastCentralSurface: "review" });
+    assert.equal((await memory.complete(f.key("1"), 1, () => true, "review")).ok, true);
+    assert.deepEqual(memory.read().entries[0], { workspaceIdentity: f.key("1"), lastCentralSurface: "review" });
   } finally { f.close(); }
 });
 
@@ -41,11 +42,11 @@ test("two rapid local writes advance only through verified local commits", async
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    const first = memory.complete("/canonical/a", 1, () => true, "terminal");
-    const second = memory.complete("/canonical/b", 1, () => true, "review");
+    const first = memory.complete(f.key("a"), 1, () => true, "terminal");
+    const second = memory.complete(f.key("b"), 1, () => true, "review");
     assert.equal((await first).ok, true);
     assert.equal((await second).ok, true);
-    assert.deepEqual(memory.read().entries.map((entry) => entry.workspaceIdentity), ["/canonical/b", "/canonical/a"]);
+    assert.deepEqual(memory.read().entries.map((entry) => entry.workspaceIdentity), [f.key("b"), f.key("a")]);
   } finally { f.close(); }
 });
 
@@ -55,9 +56,9 @@ test("cross-instance intervening write rejects stale intent without replay", asy
     const first = createWorkspaceNavigationMemory(f.directory);
     const second = createWorkspaceNavigationMemory(f.directory);
     first.read(); second.read();
-    assert.equal((await second.complete("/canonical/b", 1, () => true, "terminal")).ok, true);
-    assert.equal((await first.complete("/canonical/a", 1, () => true, "review")).ok, false);
-    assert.deepEqual(second.read().entries.map((entry) => entry.workspaceIdentity), ["/canonical/b"]);
+    assert.equal((await second.complete(f.key("b"), 1, () => true, "terminal")).ok, true);
+    assert.deepEqual(await first.complete(f.key("a"), 1, () => true, "review"), { ok: false, diagnostic: "stale_revision" });
+    assert.deepEqual(second.read().entries.map((entry) => entry.workspaceIdentity), [f.key("b")]);
   } finally { f.close(); }
 });
 
@@ -66,9 +67,9 @@ test("queued navigation is dropped when workspace generation becomes stale", asy
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    const pending = memory.complete("/canonical/current", 1, () => f.current().generation === 1 && f.current().ready, "review");
+    const pending = memory.complete(f.key("current"), 1, () => f.current().generation === 1 && f.current().ready, "review");
     f.switchGeneration();
-    assert.equal((await pending).ok, false);
+    assert.deepEqual(await pending, { ok: false, diagnostic: "stale_workspace" });
     assert.deepEqual(memory.read().entries, []);
   } finally { f.close(); }
 });
@@ -78,9 +79,9 @@ test("deletion barrier cancels pre-barrier saves and preserves a revisioned cont
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    const save = memory.complete("/canonical/a", 1, () => true, "terminal");
-    const deletion = memory.delete("/canonical/a", 1, () => true);
-    assert.equal((await save).ok, false);
+    const save = memory.complete(f.key("a"), 1, () => true, "terminal");
+    const deletion = memory.delete(f.key("a"), 1, () => true);
+    assert.deepEqual(await save, { ok: false, diagnostic: "stale_revision" });
     assert.equal((await deletion).ok, true);
     assert.deepEqual(memory.read().entries, []);
     assert.ok(memory.read().revision > 0);
@@ -92,14 +93,14 @@ test("deletion barrier keeps an earlier save for a different workspace", async (
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    assert.equal((await memory.complete("/canonical/a", 1, () => true, "terminal")).ok, true);
+    assert.equal((await memory.complete(f.key("a"), 1, () => true, "terminal")).ok, true);
 
-    const unrelatedSave = memory.complete("/canonical/b", 1, () => true, "review");
-    const deletion = memory.delete("/canonical/a", 1, () => true);
+    const unrelatedSave = memory.complete(f.key("b"), 1, () => true, "review");
+    const deletion = memory.delete(f.key("a"), 1, () => true);
 
     assert.equal((await unrelatedSave).ok, true);
     assert.equal((await deletion).ok, true);
-    assert.deepEqual(memory.read().entries, [{ workspaceIdentity: "/canonical/b", lastCentralSurface: "review" }]);
+    assert.deepEqual(memory.read().entries, [{ workspaceIdentity: f.key("b"), lastCentralSurface: "review" }]);
   } finally { f.close(); }
 });
 
@@ -108,11 +109,11 @@ test("protected oversize entry rejects save without deleting prior bytes or entr
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    await memory.complete("/canonical/a", 1, () => true, "terminal");
+    assert.equal((await memory.complete(f.key("a"), 1, () => true, "terminal")).ok, true);
     const source = readFileSync(workspaceNavigationMemoryPath(f.directory));
-    assert.equal((await memory.complete(`/canonical/${"x".repeat(70_000)}`, 1, () => true, "review")).ok, false);
+    assert.deepEqual(await memory.complete(f.key("x".repeat(70_000)), 1, () => true, "review"), { ok: false, diagnostic: "invalid_input" });
     assert.deepEqual(readFileSync(workspaceNavigationMemoryPath(f.directory)), source);
-    assert.deepEqual(memory.read().entries, [{ workspaceIdentity: "/canonical/a", lastCentralSurface: "terminal" }]);
+    assert.deepEqual(memory.read().entries, [{ workspaceIdentity: f.key("a"), lastCentralSurface: "terminal" }]);
   } finally { f.close(); }
 });
 
@@ -123,7 +124,7 @@ test("corrupt navigation bytes remain until separately confirmed rebuild", async
     writeFileSync(path, "{corrupt");
     const memory = createWorkspaceNavigationMemory(f.directory);
     assert.equal(memory.read().diagnostic, "corrupt_record");
-    assert.equal((await memory.complete("/canonical/a", 1, () => true, "terminal")).ok, false);
+    assert.deepEqual(await memory.complete(f.key("a"), 1, () => true, "terminal"), { ok: false, diagnostic: "corrupt_record" });
     assert.equal(readFileSync(path, "utf8"), "{corrupt");
     assert.equal((await memory.rebuild(true)).ok, true);
     assert.deepEqual(memory.read().entries, []);
@@ -212,10 +213,11 @@ test("failed save invalidates a queued successor without changing prior bytes", 
     });
     memory.read();
     const source = readFileSync(workspaceNavigationMemoryPath(f.directory));
-    const first = memory.complete("/canonical/a", 1, () => true, "terminal");
-    const second = memory.complete("/canonical/b", 1, () => true, "review");
+    const first = memory.complete(f.key("a"), 1, () => true, "terminal");
+    const second = memory.complete(f.key("b"), 1, () => true, "review");
     assert.equal((await first).ok, false);
     assert.equal((await second).ok, false);
+    assert.equal(replacements, 2, "the injected publication failure must be reached");
     assert.deepEqual(readFileSync(workspaceNavigationMemoryPath(f.directory)), source);
   } finally { f.close(); }
 });
@@ -230,10 +232,11 @@ test("read-back mismatch restores prior bytes and invalidates a queued successor
     });
     memory.read();
     const source = readFileSync(workspaceNavigationMemoryPath(f.directory));
-    const first = memory.complete("/canonical/a", 1, () => true, "terminal");
-    const second = memory.complete("/canonical/b", 1, () => true, "review");
+    const first = memory.complete(f.key("a"), 1, () => true, "terminal");
+    const second = memory.complete(f.key("b"), 1, () => true, "review");
     assert.equal((await first).ok, false);
     assert.equal((await second).ok, false);
+    assert.equal(replacements, 2, "the injected publication failure must be reached");
     assert.deepEqual(readFileSync(workspaceNavigationMemoryPath(f.directory)), source);
     assert.deepEqual(memory.read().entries, []);
   } finally { f.close(); }
@@ -248,7 +251,7 @@ test("failed mismatch rollback reports unconfirmed preservation", async () => {
       writeFileSync(target, replacements === 2 ? "{mismatch" : readFileSync(temporary));
     }, () => { throw new Error("injected rollback failure"); });
     memory.read();
-    const result = await memory.complete("/canonical/a", 1, () => true, "terminal");
+    const result = await memory.complete(f.key("a"), 1, () => true, "terminal");
     assert.deepEqual(result, { ok: false, diagnostic: "restore_failed" });
     assert.equal(readFileSync(workspaceNavigationMemoryPath(f.directory), "utf8"), "{mismatch");
   } finally { f.close(); }
@@ -264,7 +267,7 @@ test("mismatch recovery does not overwrite a newer future-version record", async
       writeFileSync(target, replacements === 2 ? future : readFileSync(temporary));
     });
     memory.read();
-    assert.equal((await memory.complete("/canonical/a", 1, () => true, "review")).ok, false);
+    assert.equal((await memory.complete(f.key("a"), 1, () => true, "review")).ok, false);
     assert.equal(readFileSync(workspaceNavigationMemoryPath(f.directory), "utf8"), future);
   } finally { f.close(); }
 });
@@ -280,10 +283,11 @@ test("candidate bytes published before replacer throws restore prior bytes and i
     });
     memory.read();
     const source = readFileSync(workspaceNavigationMemoryPath(f.directory));
-    const first = memory.complete("/canonical/a", 1, () => true, "terminal");
-    const successor = memory.complete("/canonical/b", 1, () => true, "review");
+    const first = memory.complete(f.key("a"), 1, () => true, "terminal");
+    const successor = memory.complete(f.key("b"), 1, () => true, "review");
     assert.equal((await first).ok, false);
     assert.equal((await successor).ok, false);
+    assert.equal(replacements, 2, "the injected publication failure must be reached");
     assert.deepEqual(readFileSync(workspaceNavigationMemoryPath(f.directory)), source);
     assert.deepEqual(memory.read().entries, []);
   } finally { f.close(); }
@@ -307,7 +311,7 @@ test("external reconstruction changes epoch and rejects an older queued intent",
     const first = createWorkspaceNavigationMemory(f.directory);
     const second = createWorkspaceNavigationMemory(f.directory);
     first.read();
-    const pending = first.complete("/canonical/a", 1, () => true, "review");
+    const pending = first.complete(f.key("a"), 1, () => true, "review");
     assert.equal((await second.rebuild(true)).ok, true);
     assert.equal((await pending).ok, false);
     assert.deepEqual(first.read().entries, []);
@@ -335,8 +339,8 @@ test("byte-budget eviction keeps the written entry and removes older entries", a
   try {
     const memory = createWorkspaceNavigationMemory(f.directory);
     memory.read();
-    const older = `/canonical/${"a".repeat(38_000)}`;
-    const newer = `/canonical/${"b".repeat(38_000)}`;
+    const older = f.key("a".repeat(38_000));
+    const newer = f.key("b".repeat(38_000));
     assert.equal((await memory.complete(older, 1, () => true, "terminal")).ok, true);
     assert.equal((await memory.complete(newer, 1, () => true, "review")).ok, true);
     assert.deepEqual(memory.read().entries, [{ workspaceIdentity: newer, lastCentralSurface: "review" }]);
@@ -350,8 +354,8 @@ test("another instance's deletion creates a revision gap for an older intent", a
     const first = createWorkspaceNavigationMemory(f.directory);
     const second = createWorkspaceNavigationMemory(f.directory);
     first.read(); second.read();
-    const deletion = second.delete("/canonical/a", 1, () => true);
-    const stale = first.complete("/canonical/a", 1, () => true, "terminal");
+    const deletion = second.delete(f.key("a"), 1, () => true);
+    const stale = first.complete(f.key("a"), 1, () => true, "terminal");
     assert.equal((await deletion).ok, true);
     assert.equal((await stale).ok, false);
     assert.deepEqual(first.read().entries, []);
@@ -369,7 +373,7 @@ test("revision overflow preserves the record", async () => {
     const source = JSON.stringify(record);
     writeFileSync(path, source);
     memory.read();
-    assert.equal((await memory.complete("/canonical/a", 1, () => true, "terminal")).ok, false);
+    assert.deepEqual(await memory.complete(f.key("a"), 1, () => true, "terminal"), { ok: false, diagnostic: "write_failed" });
     assert.equal(readFileSync(path, "utf8"), source);
   } finally { f.close(); }
 });

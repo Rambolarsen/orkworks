@@ -310,7 +310,8 @@ impl ReadinessStore {
             .and_then(|_| tmp.as_file().sync_all())
             .map_err(|_| "Readiness metadata could not be staged")?;
         let path = self.root.join(name);
-        crate::harness::integration::atomic_replace(tmp.path(), &path, path.exists())
+        let tmp = tmp.into_temp_path();
+        crate::harness::integration::atomic_replace(&tmp, &path, path.exists())
             .map_err(|_| "Readiness metadata could not be committed")?;
         #[cfg(not(windows))]
         std::fs::File::open(&self.root)
@@ -561,11 +562,31 @@ impl SnapshotData {
     fn text_policy(&self) -> Result<super::advice_text::TextPolicy, String> {
         use super::advice_text::TextPolicy;
         match &self.identity.input_manifest.collector {
-            Collector::Readiness(_)
-                if self.identity.input_manifest.purpose == "readiness"
-                    && self.identity.versions.get("text").is_none() =>
+            Collector::Readiness(collector)
+                if self.identity.input_manifest.purpose == "readiness" =>
             {
-                Ok(TextPolicy::Legacy)
+                let inert_prompt = super::readiness::INERT_PROMPT_VERSION;
+                if collector.prompt_version == inert_prompt {
+                    if collector.collector_version
+                        == super::assessment_context::READINESS_COLLECTOR_VERSION
+                        && self.identity.versions == super::readiness::inert_versions()
+                    {
+                        Ok(TextPolicy::InertAdvice)
+                    } else {
+                        Err("Contradictory readiness text identity".into())
+                    }
+                } else if self.identity.versions.get("text").is_none()
+                    && self
+                        .identity
+                        .versions
+                        .get("prompt")
+                        .and_then(serde_json::Value::as_str)
+                        != Some(inert_prompt)
+                {
+                    Ok(TextPolicy::Legacy)
+                } else {
+                    Err("Contradictory readiness text identity".into())
+                }
             }
             Collector::Improvement(input) => {
                 let purpose = &self.identity.input_manifest.purpose;
@@ -635,6 +656,101 @@ impl SnapshotData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inert_readiness_history_round_trips_only_with_matching_identity() {
+        use super::super::{
+            assessment_context::RepositoryContext,
+            readiness_rubric::{ReadinessRubric, CONCEPT_IDS},
+        };
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("README.md"), "Documented repository checks").unwrap();
+        let mut repository = RepositoryContext::collect_for_readiness(
+            dir.path(),
+            ContextLevel::WorkflowContext,
+            &[],
+            &now(),
+        )
+        .unwrap();
+        repository.follow_up(&[], "").unwrap();
+        repository.bind_discovery(r#"{"version":2,"preferredFileIds":[]}"#);
+        let rubric: ReadinessRubric = serde_json::from_value(json!({"id":"brain-agent-readiness","revision":1,"concepts":CONCEPT_IDS.iter().map(|id|json!({"conceptId":id,"pageId":"playbooks/rubric.md","pageSha256":"a".repeat(64),"levels":["a","b","c","d","e"]})).collect::<Vec<_>>()})).unwrap();
+        let text = "The documented pnpm test invocation does not establish runtime behavior.";
+        let response = json!({"version":1,"summary":text,"concepts":CONCEPT_IDS.iter().map(|id|json!({"conceptId":id,"maturity":2,"confidence":"medium","repositoryFactIds":[0],"rubricPageId":"playbooks/rubric.md","rationale":text,"limits":[],"nextTransition":"Evidence of pnpm test integration","unassessedReason":null})).collect::<Vec<_>>()});
+        let response = super::super::readiness_model::decode(
+            &response.to_string(),
+            repository.facts.len(),
+            &rubric,
+        )
+        .unwrap();
+        let identity = InputIdentity {
+            workspace_path: dir.path().display().to_string(),
+            workspace_instance: 1,
+            git: GitIdentity {
+                head_oid: None,
+                dirty: None,
+            },
+            input_fingerprint: "b".repeat(64),
+            comparison_fingerprint: "c".repeat(64),
+            input_manifest: Manifest {
+                version: 1,
+                purpose: "readiness".into(),
+                collector: Collector::Readiness(repository.manifest()),
+                observations_digest: "d".repeat(64),
+            },
+            inference_identity: json!({}),
+            knowledge_identity: json!({}),
+            rubric_digest: rubric.digest().unwrap(),
+            versions: super::super::readiness::inert_versions(),
+            context_level: ContextLevel::WorkflowContext,
+            excluded_paths: vec![],
+        };
+        let knowledge = vec![KnowledgeEvidence {
+            page_id: "playbooks/rubric.md".into(),
+            title: "Rubric".into(),
+            status: "active".into(),
+            bundle_version: "fixture".into(),
+            sha256: "a".repeat(64),
+            excerpt: "Signed criterion".into(),
+        }];
+        let data =
+            SnapshotData::from_response(identity, response, repository.facts, knowledge).unwrap();
+        let snapshot = Snapshot {
+            improvement_version: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            started_at: now(),
+            completed_at: now(),
+            redacted: false,
+            data: Some(data),
+        };
+        let store = ReadinessStore::new(dir.path());
+        store.append(snapshot.clone()).unwrap();
+        assert_eq!(store.history().unwrap().snapshots[0], snapshot);
+        assert_eq!(snapshot.data.as_ref().unwrap().overall_score, Some(50));
+        for (manifest_prompt, versions_prompt) in [
+            ("taskmaster-readiness-v5", "taskmaster-readiness-v6"),
+            ("taskmaster-readiness-v6", "taskmaster-readiness-v5"),
+            ("taskmaster-readiness-v5", "taskmaster-readiness-v5"),
+        ] {
+            let mut invalid = snapshot.clone();
+            invalid.id = uuid::Uuid::new_v4().to_string();
+            let data = invalid.data.as_mut().unwrap();
+            data.identity
+                .input_manifest
+                .collector
+                .readiness_mut()
+                .unwrap()
+                .prompt_version = manifest_prompt.into();
+            data.identity.versions["prompt"] = json!(versions_prompt);
+            assert!(store.append(invalid).is_err());
+        }
+        let mut invalid = snapshot.clone();
+        invalid.id = uuid::Uuid::new_v4().to_string();
+        invalid.data.as_mut().unwrap().summary = "Tests passed.".into();
+        assert!(store.append(invalid).is_err());
+        assert_eq!(store.history().unwrap().snapshots.len(), 1);
+    }
+
     #[test]
     fn atomic_history_is_bounded_and_corruption_never_becomes_empty() {
         let dir = tempfile::tempdir().unwrap();

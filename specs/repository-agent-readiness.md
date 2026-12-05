@@ -197,6 +197,18 @@ in-flight run. A bundle update changes provenance; it suppresses comparison only
 when the rubric or other supplied guidance hashes change, avoiding false
 progress from changed guidance and pointless resets for unrelated bundle pages.
 
+Under the [accepted, qualification-pending installed-Codex design](../docs/superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md),
+a packaged native CLI evaluation also binds exact executable/package and reviewed
+qualification identity plus selected model, reasoning effort and permitted login
+preference identity. Its stable comparison conditions include those identities,
+not transient generations. Legacy snapshots without the packaged identity remain
+viewable and retain legacy-to-legacy comparisons; comparing one to a packaged
+snapshot or comparing different packaged qualification identities suppresses
+deltas. A restored identity may compare only when all stable conditions match and
+it remains qualified. No historical score migration or retroactive qualification.
+This extension is not active until the approved native qualification and
+implementation gates pass.
+
 Capture canonical workspace path, current workspace instance, Git HEAD (nullable
 for unborn/non-Git workspaces), dirty state (`true`, `false`, or unknown), exact
 permitted evidence manifest, observation identity, rubric identity and bundle
@@ -491,3 +503,16 @@ PR #1690). Implementation is tracked in #1694. The approved limits and shared
 result apply to the new purpose; existing actions keep their existing contracts
 until replacement qualification. Privacy and explicit handoff authority remain.
 Approval alone does not establish runtime activation or knowledge publication.
+
+## Accepted inert readiness prose (#2905)
+
+[ADR 0129](../docs/adr/0129-inert-readiness-prose.md) defines prompt v6, with
+matching collector and versions provenance, using the existing inert advice policy.
+The new policy retains text bounds, required values, control/bidi exclusions and
+verification-claim rejection, and changes only lexical command classification.
+The response schema, citation/score checks, evidence access and calls are unchanged.
+The generated explanations are plain untrusted display text; recommendation focus
+for v6 uses typed ratings, IDs and signed criteria instead of generated transitions.
+Legacy history retains its policy and is not current or comparable to v6; contradictory
+producer identities fail closed. No historical migration or new qualification credit.
+The owner approved the design on 2026-12-04; live qualification remains separate.

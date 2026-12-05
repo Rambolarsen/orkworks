@@ -10,7 +10,8 @@ import type { CreateSessionOptions } from "../src/harnessTypes.ts";
 import type { PollScheduler } from "../src/sessionPolling.ts";
 import { startWorkspaceUpdates } from "../src/workspaceUpdates.ts";
 import { workspaceUpdateSignal } from "../src/workspaceUpdateSignals.ts";
-import { ResumeSessionError } from "../src/api.ts";
+import { ResumeSessionError, createSession as apiCreateSession } from "../src/api.ts";
+import type { CreationReceiptOutcome } from "../src/creationDraftRecovery.ts";
 
 function session(id: string, lifecycle: SessionInfo["lifecycle"] = "alive", status = "running"): SessionInfo {
   return {
@@ -67,6 +68,7 @@ function deps(overrides: Partial<WorkspaceSessionControllerDeps> = {}): Workspac
     getBackendUrl: async () => "http://backend",
     setWorkspace: async (_baseUrl, path) => workspace(path),
     listSessions: async () => [],
+    negotiateTerminalColorMode: () => undefined,
     createSession: async (_baseUrl, _options) => session("created", "creating", "creating"),
     resumeSession: async (_baseUrl, id) => session(id),
     sessionAction: async () => {},
@@ -76,6 +78,79 @@ function deps(overrides: Partial<WorkspaceSessionControllerDeps> = {}): Workspac
     ...overrides,
   };
 }
+
+test("a concurrent resume cannot drop a create waiting for terminal color capability", async () => {
+  const capability = deferred<{ terminalColorMode: "light" }>();
+  const negotiationStarted = deferred<undefined>();
+  const options: Array<CreateSessionOptions | undefined> = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        negotiationStarted.resolve(undefined);
+        return capability.promise;
+      },
+      createSession: async (_url, launch) => {
+        options.push(launch);
+        return session("created");
+      },
+    }),
+  });
+  const creating = controller.createSession({ harnessId: "fixture" });
+  await negotiationStarted.promise;
+  const resuming = controller.resumeSession("other");
+  capability.resolve({ terminalColorMode: "light" });
+  await Promise.all([creating, resuming]);
+  assert.deepEqual(options, [{ harnessId: "fixture", terminalColorMode: "light" }]);
+  controller.dispose();
+});
+
+test("only the newest create dispatches when terminal color discovery overlaps", async () => {
+  const firstCapability = deferred<{ terminalColorMode: "light" }>();
+  const firstStarted = deferred<undefined>();
+  const launches: Array<CreateSessionOptions | undefined> = [];
+  let discoveryCount = 0;
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        if (++discoveryCount > 1) return Promise.resolve({ terminalColorMode: "dark", terminalColorReplyVersion: 1 });
+        firstStarted.resolve(undefined);
+        return firstCapability.promise;
+      },
+      createSession: async (_url, launch) => {
+        launches.push(launch);
+        return session("created");
+      },
+    }),
+  });
+  const first = controller.createSession({ harnessId: "first" });
+  await firstStarted.promise;
+  assert.equal(await controller.createSession({ harnessId: "second" }), true);
+  firstCapability.resolve({ terminalColorMode: "light" });
+  assert.equal(await first, false);
+  assert.deepEqual(launches, [{ harnessId: "second", terminalColorMode: "dark", terminalColorReplyVersion: 1 }]);
+  controller.dispose();
+});
+
+test("a terminal color capability response cannot dispatch a create in a replacement workspace", async () => {
+  const capability = deferred<{ terminalColorMode: "light" }>();
+  const negotiationStarted = deferred<undefined>();
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      negotiateTerminalColorMode: () => {
+        negotiationStarted.resolve(undefined);
+        return capability.promise;
+      },
+      createSession: async () => assert.fail("create used a stale workspace"),
+    }),
+  });
+  await controller.openWorkspace("/first");
+  const creating = controller.createSession({});
+  await negotiationStarted.promise;
+  await controller.openWorkspace("/second");
+  capability.resolve({ terminalColorMode: "light" });
+  assert.equal(await creating, false);
+  controller.dispose();
+});
 
 test("the controller starts one polling loop only when explicitly enabled", async () => {
   const polling = scheduler();
@@ -601,6 +676,74 @@ for (const invalidation of ["admission", "workspace", "dispose"] as const) {
   });
 }
 
+for (const result of ["accepted", "workspace-unavailable", "unknown", "invalid-receipt"] as const) {
+  test(`creation recovery observes ${result} after workspace invalidation without publishing stale state`, async (t) => {
+    const reply = deferred<Response>();
+    const sent = deferred<void>();
+    const outcomes: CreationReceiptOutcome[] = [];
+    const selected: Array<string | null> = [];
+    const snapshots: string[][] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      assert.equal(init?.method, "POST");
+      sent.resolve();
+      return reply.promise;
+    });
+    const controller = createWorkspaceSessionController({
+      deps: deps({ createSession: apiCreateSession }),
+      onActiveSession: id => selected.push(id),
+      onSessions: rows => snapshots.push(rows.map(row => row.id)),
+    });
+    const pending = controller.createSession({ initialPrompt: "Original draft" }, () => true, outcome => outcomes.push(outcome));
+    await sent.promise;
+    assert.deepEqual(outcomes, ["unconfirmed"]);
+    controller.setAdmissionEnabled(false);
+    if (result === "accepted") reply.resolve(Response.json(session("late")));
+    else if (result === "workspace-unavailable") reply.resolve(new Response(null, { status: 409 }));
+    else if (result === "invalid-receipt") reply.resolve(Response.json({}));
+    else reply.reject(new Error("network lost"));
+    assert.equal(await pending, false);
+    assert.deepEqual(outcomes, result === "accepted" || result === "workspace-unavailable" ? ["unconfirmed", result] : ["unconfirmed"]);
+    assert.deepEqual(selected, []);
+    assert.deepEqual(snapshots, []);
+    controller.dispose();
+  });
+}
+
+test("malformed current creation receipts keep recovery unconfirmed and publish no session", async (t) => {
+  const outcomes: CreationReceiptOutcome[] = [];
+  const selected: Array<string | null> = [];
+  const snapshots: string[][] = [];
+  let receipt: unknown = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
+  const controller = createWorkspaceSessionController({
+    deps: deps({ createSession: apiCreateSession }),
+    onActiveSession: id => selected.push(id),
+    onSessions: rows => snapshots.push(rows.map(row => row.id)),
+  });
+  for (const value of [{}, { id: " " }]) {
+    receipt = value;
+    await assert.rejects(controller.createSession({ initialPrompt: "Keep draft" }, () => true, outcome => outcomes.push(outcome)), /Couldn't start a new session/);
+  }
+  assert.deepEqual(outcomes, ["unconfirmed", "unconfirmed"]);
+  assert.deepEqual(selected, []);
+  assert.deepEqual(snapshots, []);
+  controller.dispose();
+});
+
+test("recovery does not classify a creation invalidated before dispatch as unconfirmed", async () => {
+  const backend = deferred<string>();
+  const outcomes: CreationReceiptOutcome[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({ getBackendUrl: () => backend.promise, createSession: async () => assert.fail("stale request dispatched") }),
+  });
+  const pending = controller.createSession({ initialPrompt: "Draft" }, () => true, outcome => outcomes.push(outcome));
+  controller.setAdmissionEnabled(false);
+  backend.resolve("http://backend");
+  assert.equal(await pending, false);
+  assert.deepEqual(outcomes, []);
+  controller.dispose();
+});
+
 test("disabling admission invalidates an in-flight create", async () => {
   const create = deferred<SessionInfo>();
   const active: Array<string | null> = [];
@@ -645,6 +788,64 @@ test("active-session writes commit in renderer selection order", async () => {
   assert.deepEqual(await Promise.all([older, newer]), [true, true]);
   assert.deepEqual(writes, ["one", "two"]);
   assert.equal(remembered, "two");
+  controller.dispose();
+});
+
+test("background active-session saves skip superseded queued selections without skipping explicit submissions", async () => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      setActiveWorkspaceSession: async (_baseUrl, id) => {
+        writes.push(id);
+        if (id === "one") {
+          started.resolve();
+          await release.promise;
+        }
+      },
+    }),
+  });
+
+  controller.selectSession("one");
+  const inFlight = controller.rememberActiveSession("one");
+  await started.promise;
+  controller.selectSession("two");
+  const obsolete = controller.rememberActiveSession("two");
+  const explicit = controller.submitActiveSession("handoff", controller.captureAdmission());
+  controller.selectSession("three");
+  const latest = controller.rememberActiveSession("three");
+  controller.selectSession("three"); // React selection ID is unchanged, so no new background effect.
+  assert.equal(await controller.rememberActiveSession("two"), false, "a stale effect cannot replace the current save");
+  assert.deepEqual(writes, ["one"]);
+  release.resolve();
+  assert.deepEqual(await Promise.all([inFlight, obsolete, explicit, latest]), [true, false, true, true]);
+  assert.deepEqual(writes, ["one", "handoff", "three"]);
+  controller.dispose();
+});
+
+test("background active-session saves recheck selection after backend lookup", async () => {
+  const lookupStarted = deferred<void>();
+  const backend = deferred<string>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      getBackendUrl: () => {
+        lookupStarted.resolve();
+        return backend.promise;
+      },
+      setActiveWorkspaceSession: async (_baseUrl, id) => { writes.push(id); },
+    }),
+  });
+
+  controller.selectSession("one");
+  const obsolete = controller.rememberActiveSession("one");
+  await lookupStarted.promise;
+  controller.selectSession("two");
+  const latest = controller.rememberActiveSession("two");
+  backend.resolve("http://127.0.0.1:1234");
+  assert.deepEqual(await Promise.all([obsolete, latest]), [false, true]);
+  assert.deepEqual(writes, ["two"]);
   controller.dispose();
 });
 
@@ -721,7 +922,7 @@ test("foreground session submission returns stale after admission closes during 
   controller.dispose();
 });
 
-test("a text launch rejected with an explicit effort offers a safe retry", async (t) => {
+test("text launch rejection messages offer safe retries for effort and workspace conflicts", async (t) => {
   const requests: Array<CreateSessionOptions> = [];
   let status = 400;
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
@@ -735,6 +936,8 @@ test("a text launch rejected with an explicit effort offers a safe retry", async
     [400, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session. Try selecting tool default effort."],
     [400, draft, "Couldn't start a new session."],
     [500, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session."],
+    [409, draft, "Couldn't start a new session. Check that the intended workspace is open and try again."],
+    [409, { ...draft, reasoningEffort: "high" }, "Couldn't start a new session. Check that the intended workspace is open and try again."],
   ] as const) {
     status = responseStatus;
     const errors: string[] = [];
@@ -743,23 +946,28 @@ test("a text launch rejected with an explicit effort offers a safe retry", async
       onError: error => errors.push(error.message),
       scheduler: scheduler().scheduler,
     });
-    assert.equal(await controller.createSession(options), false);
+    await assert.rejects(controller.createSession(options), { message });
     assert.deepEqual(requests.at(-1), options);
-    assert.deepEqual(errors, [message]);
+    assert.deepEqual(errors, []);
     controller.dispose();
   }
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 5);
 });
 
-test("failed session creation reports failure so the composer can preserve its draft", async () => {
+test("image and worktree launch rejections keep their inline details", async () => {
   const errors: string[] = [];
   const controller = createWorkspaceSessionController({
-    deps: deps({ createSession: async () => { throw new Error("offline"); } }),
+    deps: deps({ createSession: async () => { throw new Error("Launch details"); } }),
     onError: error => errors.push(error.message),
     scheduler: scheduler().scheduler,
   });
-  assert.equal(await controller.createSession({}), false);
-  assert.equal(errors.length, 1);
+  for (const options of [
+    { initialImages: [{ name: "fixture.png", mimeType: "image/png", dataBase64: "aA==" }] },
+    { worktreeMode: "new" },
+  ] satisfies CreateSessionOptions[]) {
+    await assert.rejects(controller.createSession(options), { message: "Launch details" });
+  }
+  assert.deepEqual(errors, []);
   controller.dispose();
 });
 
@@ -1134,6 +1342,87 @@ test("recovery, workspace replacement and an explicit refresh cancel the deferre
 });
 
 for (const opening of ["adopt", "open"] as const) {
+  for (const enableInCallback of [true, false]) {
+    test(`workspace startup shares the initial list with fallback: ${opening}, synchronous enable=${enableInCallback}`, async t => {
+      const response = deferred<SessionInfo[]>();
+      const poll = scheduler();
+      let reads = 0;
+      const controller = createWorkspaceSessionController({
+        scheduler: poll.scheduler,
+        deps: deps({ listSessions: () => { reads++; return response.promise; } }),
+        onWorkspace: info => { if (info && enableInCallback) controller.setPollingEnabled(true); },
+      });
+      t.after(() => { response.resolve([]); controller.dispose(); });
+
+      const startup = opening === "adopt"
+        ? controller.adoptRestoredWorkspace(workspace("/workspace"))
+        : controller.openWorkspace("/workspace");
+      await new Promise(resolve => setImmediate(resolve));
+      if (!enableInCallback) controller.setPollingEnabled(true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, 1, "the pending startup read is the first fallback read");
+      assert.equal(poll.callbacks.length, 0, "fallback waits for the startup read to settle");
+
+      response.resolve([session("selected")]);
+      await startup;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(poll.callbacks.length, 1);
+      poll.callbacks.shift()!();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, 2, "fallback can read again after its normal delay");
+    });
+  }
+}
+
+test("workspace replacement cancels the previous startup before backend discovery dispatches it", async t => {
+  const oldBackend = deferred<string>();
+  let urlLookups = 0;
+  const reads: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      getBackendUrl: () => ++urlLookups === 1 ? oldBackend.promise : Promise.resolve("http://new"),
+      listSessions: async url => { reads.push(url); return []; },
+    }),
+  });
+  t.after(() => { oldBackend.resolve("http://old"); controller.dispose(); });
+
+  const previous = controller.adoptRestoredWorkspace(workspace("/old"));
+  await new Promise(resolve => setImmediate(resolve));
+  await controller.adoptRestoredWorkspace(workspace("/new"));
+  oldBackend.resolve("http://old");
+  await previous;
+  assert.deepEqual(reads, ["http://new"]);
+});
+
+test("workspace replacement never reuses or publishes the previous startup read", async t => {
+  const old = deferred<SessionInfo[]>();
+  const current = deferred<SessionInfo[]>();
+  let reads = 0;
+  const snapshots: string[][] = [];
+  const controller = createWorkspaceSessionController({
+    scheduler: scheduler().scheduler,
+    deps: deps({ listSessions: () => (++reads === 1 ? old : current).promise }),
+    onWorkspace: info => { if (info) controller.setPollingEnabled(true); },
+    onSessions: rows => snapshots.push(rows.map(row => row.id)),
+  });
+  t.after(() => { old.resolve([]); current.resolve([]); controller.dispose(); });
+
+  const previous = controller.adoptRestoredWorkspace(workspace("/old"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  const replacement = controller.adoptRestoredWorkspace(workspace("/new"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+
+  old.resolve([session("stale")]);
+  await previous;
+  assert.deepEqual(snapshots.at(-1), []);
+  current.resolve([session("current")]);
+  await replacement;
+  assert.deepEqual(snapshots.at(-1), ["current"]);
+});
+
+for (const opening of ["adopt", "open"] as const) {
   for (const userNavigates of [false, true]) {
     test(`${opening}: stream winning initial REST restores the remembered session; navigation=${userNavigates}`, async () => {
       const delayed = deferred<SessionInfo[]>();
@@ -1332,7 +1621,7 @@ for (const entry of ["restore", "open"] as const) {
       }),
     } as MessageEvent);
     assert.deepEqual(snapshots.at(-1), ["pushed"]);
-    assert.equal(workspaceUpdateSignal(path).healthy, true);
+    assert.equal(workspaceUpdateSignal(workspaceIdentity).healthy, true);
   });
 }
 

@@ -51,6 +51,7 @@ interface SessionDetailPanelProps {
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
   onOpenSettings: () => void;
   onReviewPlan?: (kind?: PlanDocumentKind) => void;
+  onPreviewPlan?: (kind: PlanDocumentKind) => void;
   onReviewChanges?: () => void;
   onRequestPlanReview?: (sessionId: string) => Promise<void>;
   onOpenRecommendation?: (id: string) => void;
@@ -62,7 +63,7 @@ interface SessionDetailPanelProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
+function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -75,12 +76,21 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const [workflowObservations, setWorkflowObservations] = useState<WorkflowObservationEntry[]>([]);
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
+  const [documentStepsSessionId, setDocumentStepsSessionId] = useState<string | null>(null);
   const [pendingActionSessionIds, setPendingActionSessionIds] = useState<Set<string>>(() => new Set());
   const [removingWorktreeSessionIds, setRemovingWorktreeSessionIds] = useState<Set<string>>(() => new Set());
   const activityButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const menuFocus = useRef<"activity" | "back" | null>(null);
   const active = sessions.find((s) => s.id === visibleSessionId);
+  // Keep the disclosure mounted through a pending refresh without retaining old document data.
+  const showDocumentSteps = !!active && (
+    !!active.planDocuments || (active.enrichment?.state === "pending" && documentStepsSessionId === active.id)
+  );
+  const nextDocumentStepsSessionId = showDocumentSteps ? active.id : null;
+  if (documentStepsSessionId !== nextDocumentStepsSessionId) {
+    setDocumentStepsSessionId(nextDocumentStepsSessionId);
+  }
   const showingActivity = !!active && activitySessionId === active.id;
   // An inspected subject change must never restore the previous subject's subpage.
   if (activitySessionId !== null && activitySessionId !== active?.id) setActivitySessionId(null);
@@ -102,11 +112,11 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     return nextRefresh;
   }, [active?.id, active?.peonLastInference, active?.lastActivityAt, active?.created_at, active?.archivedAt, active?.usageLimitLatchedAt, active?.usageLimitEvidence?.observedAt]));
 
-  // Reset synchronously (during render, not in an effect) so a session
-  // switch never paints the previous session's task history under the new
-  // one's header while the fetch below is still in flight.
-  if (active && active.id !== summaryLogSessionId) {
-    setSummaryLog({ entries: [], status: "loading", sessionId: active.id });
+  // Only the Activity subpage uses checkpoints. Reset synchronously when
+  // opening, leaving, or switching subjects so no old history can paint.
+  const summaryLogSubjectId = showingActivity ? active.id : null;
+  if (summaryLogSubjectId !== summaryLogSessionId) {
+    setSummaryLog({ entries: [], status: "loading", sessionId: summaryLogSubjectId });
   }
   if (active && active.id !== workflowObservationsSessionId) {
     setWorkflowObservationsSessionId(active.id);
@@ -118,9 +128,9 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const lastTriggeredActivityRef = useRef<{ id: string; lastActivityAt?: string } | null>(null);
 
   useEffect(() => {
-    if (!active) return;
+    if (!summaryLogSubjectId) return;
     let current = true;
-    const sessionId = active.id;
+    const sessionId = summaryLogSubjectId;
     const poller = startAbortablePolling(async (signal) => {
       const markUnavailable = () => {
         if (!current) return;
@@ -151,7 +161,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       poller.stop();
       if (summaryLogPollerRef.current === poller) summaryLogPollerRef.current = null;
     };
-  }, [active?.id]);
+  }, [summaryLogSubjectId]);
 
   useEffect(() => {
     if (!active || !showDebugMetadata) return;
@@ -182,8 +192,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     }
     const previous = lastTriggeredActivityRef.current;
     lastTriggeredActivityRef.current = { id: active.id, lastActivityAt: active.lastActivityAt };
-    // The mount effects above already start an immediate fetch for the active session;
-    // only coalesce subsequent lastActivityAt advances onto the single-flight pollers.
+    // The visible pollers above fetch immediately; only coalesce subsequent
+    // lastActivityAt advances onto the currently running single-flight pollers.
     if (previous?.id === active.id && previous.lastActivityAt !== active.lastActivityAt) {
       summaryLogPollerRef.current?.trigger();
       workflowObservationsPollerRef.current?.trigger();
@@ -434,7 +444,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
         </button>
       ) : (
         <nav className="session-menu" aria-label="Session navigation">
-          {(!active.planDocuments || (active.hasOpenablePlan && !active.planDocuments.steps.some(step => step.available))) && <button type="button" className="session-menu-item" data-session-plan
+          {(!showDocumentSteps || (active.hasOpenablePlan && !active.planDocuments?.steps.some(step => step.available))) && <button type="button" className="session-menu-item" data-session-plan
             disabled={!active.hasOpenablePlan || !onReviewPlan}
             title={active.hasOpenablePlan ? "Review this session's plan" : "No available plan for this session"}
             onClick={() => onReviewPlan?.()}>
@@ -473,8 +483,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
             : "Git and document information may be out of date"}
         </p>
       )}
-      {!showingActivity && active.planDocuments && onReviewPlan && <BranchDocumentSteps key={active.id}
-        sessionId={active.id} documents={active.planDocuments} onOpen={kind => onReviewPlan(kind)}
+      {!showingActivity && showDocumentSteps && onReviewPlan && <BranchDocumentSteps key={active.id}
+        sessionId={active.id} documents={active.planDocuments} onOpen={kind => onReviewPlan(kind)} onPreview={onPreviewPlan}
         onRetry={() => onTitleUpdated?.()}
         onReset={async recoveryId => { try { await window.orkworks.resetSavedPlanDocuments(active.id, recoveryId); } finally { onTitleUpdated?.(); } }}
         onUseLatest={async (kind, selectionId) => { await window.orkworks.useLatestPlanDocument(active.id, kind, selectionId); onTitleUpdated?.(); }} />}

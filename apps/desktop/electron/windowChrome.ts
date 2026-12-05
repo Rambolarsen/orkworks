@@ -1,17 +1,52 @@
 import type { BrowserWindow, BrowserWindowConstructorOptions, Menu } from "electron";
+import type { WindowChromeColors } from "./appearance.ts";
 
 const WINDOWS_TITLE_BAR_HEIGHT = 38;
 
-export function getWindowChromeOptions(platform: NodeJS.Platform): BrowserWindowConstructorOptions {
+const DEFAULT_TITLEBAR_OVERLAY = { color: "#0c0d10", symbolColor: "#eceef1", height: WINDOWS_TITLE_BAR_HEIGHT - 1 };
+
+export function getWindowChromeOptions(
+  platform: NodeJS.Platform,
+  colors?: WindowChromeColors,
+): BrowserWindowConstructorOptions {
+  const background = colors ? { backgroundColor: colors.backgroundColor } : {};
   if (platform === "win32") {
     return {
+      ...background,
       titleBarStyle: "hidden",
       autoHideMenuBar: true,
-      // Match the app's dark tokens, independently of the OS theme.
-      titleBarOverlay: { color: "#0c0d10", symbolColor: "#eceef1", height: WINDOWS_TITLE_BAR_HEIGHT },
+      // The renderer uses the final pixel of the header for its full-width divider.
+      titleBarOverlay: colors
+        ? { ...DEFAULT_TITLEBAR_OVERLAY, color: colors.titleBarColor, symbolColor: colors.symbolColor }
+        : DEFAULT_TITLEBAR_OVERLAY,
     };
   }
-  return platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {};
+  return platform === "darwin" ? { ...background, titleBarStyle: "hiddenInset" } : { ...background };
+}
+
+export interface WindowChromeTarget {
+  setBackgroundColor(backgroundColor: string): void;
+  setIcon(iconPath: string): void;
+  setTitleBarOverlay?(options: { color: string; symbolColor: string; height: number }): void;
+}
+
+export function applyWindowChrome(
+  target: WindowChromeTarget,
+  platform: NodeJS.Platform,
+  colors: WindowChromeColors,
+  iconPath: string,
+): void {
+  target.setBackgroundColor(colors.backgroundColor);
+  if (platform === "win32" || platform === "linux") {
+    target.setIcon(iconPath);
+  }
+  if (platform === "win32" && typeof target.setTitleBarOverlay === "function") {
+    target.setTitleBarOverlay({
+      color: colors.titleBarColor,
+      symbolColor: colors.symbolColor,
+      height: DEFAULT_TITLEBAR_OVERLAY.height,
+    });
+  }
 }
 
 export function installWindowsApplicationMenu(
@@ -43,7 +78,8 @@ export function installWindowsApplicationMenu(
       menu.popup({
         window,
         x: 16,
-        y: Math.round(WINDOWS_TITLE_BAR_HEIGHT * window.webContents.getZoomFactor()),
+        // The renderer keeps the header at least as tall as the native controls and divider.
+        y: Math.round(WINDOWS_TITLE_BAR_HEIGHT * Math.max(1, window.webContents.getZoomFactor())),
         callback: () => { openingOrOpen = false; },
       });
     });

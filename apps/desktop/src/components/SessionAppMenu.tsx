@@ -9,6 +9,10 @@ type Availability = { label: string; available: boolean; reason?: string; instal
 
 export default function SessionAppMenu({ workspacePath, session, disabled, compact = false }: { workspacePath: string; session: SessionInfo; disabled: boolean; compact?: boolean }) {
   const sessionId = session.id;
+  const cwd = session.cwd;
+  const worktreeRoot = session.worktreeBinding?.root;
+  const locationPending = session.enrichment?.state === "pending";
+  const [resolvedLocation, setResolvedLocation] = useState({ cwd, worktreeRoot });
   const [open, setOpen] = useState(false);
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [folderAvailability, setFolderAvailability] = useState<Availability | null>(null);
@@ -21,6 +25,14 @@ export default function SessionAppMenu({ workspacePath, session, disabled, compa
   const refreshAvailability = useRef<(() => void) | null>(null);
   const panelId = useId();
   useCompactPopover(open && compact, trigger, panel, "end");
+
+  useLayoutEffect(() => {
+    // Pending status rows omit location. Keep the last resolved location as
+    // the warm-check key until a later row supplies a real change.
+    if (!locationPending && (cwd !== resolvedLocation.cwd || worktreeRoot !== resolvedLocation.worktreeRoot)) {
+      setResolvedLocation({ cwd, worktreeRoot });
+    }
+  }, [cwd, locationPending, resolvedLocation, worktreeRoot]);
 
   useLayoutEffect(() => {
     setAvailability(null);
@@ -72,7 +84,7 @@ export default function SessionAppMenu({ workspacePath, session, disabled, compa
       window.clearTimeout(warmTimer);
       pending.forEach(timer => window.clearTimeout(timer));
     };
-  }, [disabled, workspacePath, sessionId, session.harnessId, session.resume?.harnessSessionId, session.lifecycle, session.cwd, session.worktreeBinding?.root]);
+  }, [disabled, workspacePath, sessionId, session.harnessId, session.resume?.harnessSessionId, session.lifecycle, resolvedLocation]);
 
   useEffect(() => {
     if (!open || disabled) return;

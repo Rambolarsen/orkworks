@@ -5,7 +5,8 @@ import "@xterm/xterm/css/xterm.css";
 import { getTerminalOutput } from "../api";
 import { loadTerminalReplay } from "../terminalReplay";
 import { computeReplayScale, availableContentBox } from "../terminalReplayScale";
-import { orkworksTerminalOptions } from "../terminalTheme";
+import { getTerminalAppearanceOptions, orkworksTerminalOptions } from "../terminalTheme";
+import { getCurrentTerminalAppearanceOptions, subscribeAppearance } from "../theme";
 import { markTerminalScrollback } from "../terminalScrollbar";
 import { createTerminalPlanLinkProvider, terminalLinkHandler } from "../terminalLinks";
 import {
@@ -40,18 +41,26 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     let terminal: Terminal | null = null;
     let observer: ResizeObserver | null = null;
     let planLinks: { dispose(): void } | undefined;
     let disposeMouseGuards: (() => void) | undefined;
     let loadedSize: { cols: number; rows: number } | null = null;
+    const unsubscribeAppearance = subscribeAppearance((appearance) => {
+      if (terminal && current) {
+        terminal.options = getTerminalAppearanceOptions(
+          appearance.palette, appearance.resolvedTheme, appearance.terminalFollowsLightMode,
+        );
+      }
+    });
 
     setContextMenu(null);
     setReplay({ sessionId, state: "loading", size: null });
 
     void window.orkworks.getBackendUrl()
       .then((baseUrl) => loadTerminalReplay(
-        () => getTerminalOutput(baseUrl, sessionId),
+        () => getTerminalOutput(baseUrl, sessionId, { signal: controller.signal }),
         () => current,
         ({ cols, rows }) => {
           const container = containerRef.current;
@@ -61,6 +70,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
           if (hasFixedSize) loadedSize = { cols, rows };
           terminal = new Terminal({
             ...orkworksTerminalOptions,
+            ...getCurrentTerminalAppearanceOptions(),
             disableStdin: true,
             cursorBlink: false,
             scrollback: 2000,
@@ -160,6 +170,8 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
     return () => {
       current = false;
+      controller.abort();
+      unsubscribeAppearance();
       observer?.disconnect();
       disposeMouseGuards?.();
       planLinks?.dispose();

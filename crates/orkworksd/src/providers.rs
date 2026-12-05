@@ -298,7 +298,7 @@ pub struct PeonTestAndApplyRequest {
     pub skip_test: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct PeonAppliedState {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -310,6 +310,16 @@ pub struct PeonAppliedState {
     pub applied_at: Option<String>,
     #[serde(rename = "connectionRevision")]
     pub connection_revision: u64,
+}
+
+/// Exact model/route snapshot, not a persisted grant or admission token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Source-only privacy qualification; no dispatch caller yet.
+pub(crate) struct PeonPrivacySelection {
+    pub(crate) model: String,
+    pub(crate) origin: String,
+    pub(crate) connection_revision: u64,
+    pub(crate) settings_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -759,6 +769,11 @@ fn set_inference_environment(command: &mut Command) {
 }
 
 trait ProviderRunner: Send + Sync {
+    #[cfg(test)]
+    fn uses_fake_provider(&self, _id: &str) -> bool {
+        false
+    }
+
     fn run_prepared(
         &self,
         _id: &str,
@@ -1040,6 +1055,17 @@ impl ProviderRunner for CompositeRunner {
 }
 
 struct ProcessRunner;
+
+fn harness_provider_command(command: &str) -> Command {
+    // Only bare names participate in PATH lookup. Keep explicit relative paths intact.
+    #[cfg(windows)]
+    if std::path::Path::new(command).file_name() == Some(std::ffi::OsStr::new(command)) {
+        if let Some(tool) = crate::harness::detect::probe_installed_tool(command) {
+            return Command::new(tool.executable);
+        }
+    }
+    Command::new(command)
+}
 
 enum ProcessOutcome {
     Finished(InvocationResult),
@@ -1349,6 +1375,7 @@ impl ProviderRunner for ProcessRunner {
             false,
             gate,
             Some(control),
+            None,
         )
     }
     fn run(
@@ -1360,7 +1387,7 @@ impl ProviderRunner for ProcessRunner {
         timeout_secs: u64,
         _model: Option<&str>,
     ) -> InvocationResult {
-        let mut cmd = Command::new(command);
+        let mut cmd = harness_provider_command(command);
         for arg in args {
             cmd.arg(arg);
         }
@@ -1409,6 +1436,29 @@ impl ProviderRunner for ProcessRunner {
 }
 
 impl ProcessRunner {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn run_verified_prepared(
+        &self,
+        id: &str,
+        cmd: &mut Command,
+        prompt: &str,
+        timeout_secs: u64,
+        gate: &mut ProviderDispatchGate<'_>,
+        control: Option<&InferenceControl>,
+        verify_child: &dyn Fn(&std::process::Child) -> std::io::Result<()>,
+    ) -> InvocationResult {
+        self.run_prepared_with_control_and_gate(
+            id,
+            cmd,
+            prompt,
+            timeout_secs,
+            false,
+            gate,
+            control,
+            Some(verify_child),
+        )
+    }
+
     fn run_prepared_with_dispatch_gate(
         &self,
         id: &str,
@@ -1426,6 +1476,7 @@ impl ProcessRunner {
             strict_stdout,
             gate,
             None,
+            None,
         )
     }
 
@@ -1438,6 +1489,7 @@ impl ProcessRunner {
         strict_stdout: bool,
         gate: &mut ProviderDispatchGate<'_>,
         control: Option<&InferenceControl>,
+        verify_child: Option<&dyn Fn(&std::process::Child) -> std::io::Result<()>>,
     ) -> InvocationResult {
         if stopped(control) {
             return control_failure();
@@ -1450,6 +1502,7 @@ impl ProcessRunner {
             timeout_secs,
             strict_stdout,
             control,
+            verify_child,
             |command, prepare_child| {
                 let mut child = None;
                 let mut spawn = || {
@@ -1529,6 +1582,7 @@ impl ProcessRunner {
                 timeout_secs,
                 strict_stdout,
                 None,
+                None,
                 |cmd, prepare_child| {
                     let spawn_result = cmd.spawn();
                     launch_failure = matches!(
@@ -1561,6 +1615,7 @@ impl ProcessRunner {
         timeout_secs: u64,
         strict_stdout: bool,
         control: Option<&InferenceControl>,
+        verify_child: Option<&dyn Fn(&std::process::Child) -> std::io::Result<()>>,
         spawn: impl FnOnce(
             &mut Command,
             &mut dyn FnMut(&mut std::process::Child) -> std::io::Result<()>,
@@ -1593,7 +1648,10 @@ impl ProcessRunner {
 
         #[cfg(windows)]
         let mut prepare_child = |child: &mut std::process::Child| {
-            if let Err(error) = job.attach_and_resume(child) {
+            let setup = job.attach_and_resume_with(child, || {
+                verify_child.map_or(Ok(()), |verify| verify(child))
+            });
+            if let Err(error) = setup {
                 let _ = job.terminate();
                 let _ = child.kill();
                 if control.is_some() {
@@ -1611,7 +1669,8 @@ impl ProcessRunner {
             Ok(())
         };
         #[cfg(not(windows))]
-        let mut prepare_child = |_child: &mut std::process::Child| Ok(());
+        let mut prepare_child =
+            |child: &mut std::process::Child| verify_child.map_or(Ok(()), |verify| verify(child));
         let child = match spawn(cmd, &mut prepare_child)? {
             Ok(c) => c,
             Err(e) => {
@@ -2290,6 +2349,7 @@ pub struct ProviderManager {
     session_checking: Arc<RwLock<HashSet<String>>>,
     operation_state: Arc<Mutex<ProviderOperationState>>,
     apply_lock: Arc<Mutex<()>>,
+    privacy_authority: Option<Arc<crate::privacy_authority::Store>>,
     #[cfg(test)]
     apply_parse_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -2321,11 +2381,118 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            #[cfg(not(test))]
+            privacy_authority: dirs::home_dir()
+                .map(|home| Arc::new(crate::privacy_authority::Store::new(home.join(".orkworks")))),
+            #[cfg(test)]
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         };
         manager.reconcile_harness_provider_settings();
         manager
+    }
+
+    pub(crate) fn privacy_authority(&self) -> Option<Arc<crate::privacy_authority::Store>> {
+        self.privacy_authority.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_privacy_authority_for_tests(
+        &mut self,
+        store: Arc<crate::privacy_authority::Store>,
+    ) {
+        self.privacy_authority = Some(store);
+    }
+
+    /// Capture the current applied Ollama model and explicit origin, only
+    /// when the saved selection agrees. This is a conservative snapshot: a
+    /// later consent or admission operation must use the live mutation fences,
+    /// not simply trust these renderer-supplied settings revision numbers.
+    #[allow(dead_code)] // Source-only privacy qualification.
+    pub(crate) fn privacy_peon_selection(
+        &self,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        let applied = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            .clone();
+        let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
+        let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
+        if applied.connection_revision == 0
+            || applied.provider.as_deref() != Some("ollama")
+            || configured.provider != "ollama"
+        {
+            return Err(Error::Unavailable);
+        }
+        if applied.model.as_deref() != Some(configured.model.as_str())
+            || applied.ollama_base_url != configured.ollama_base_url
+        {
+            return Err(Error::Conflict);
+        }
+        if applied.reasoning_effort.is_some()
+            || configured.reasoning_effort.is_some()
+            || configured.model.is_empty()
+        {
+            return Err(Error::Unavailable);
+        }
+        let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
+        let mut entries = settings
+            .providers
+            .iter()
+            .filter(|entry| entry.id == "ollama");
+        let entry = entries.next().ok_or(Error::Unavailable)?;
+        if entries.next().is_some()
+            || matches!(
+                entry.effective_state(),
+                ProviderEffectiveState::Disabled | ProviderEffectiveState::Capped
+            )
+        {
+            return Err(Error::Unavailable);
+        }
+        let selection = PeonPrivacySelection {
+            model: configured.model.clone(),
+            origin,
+            connection_revision: applied.connection_revision,
+            settings_revision: settings.revision,
+        };
+        drop(settings);
+        // No nested workspace/provider/catalog locks. The code-owned HTTP
+        // route must be unambiguous, not an overlapping custom definition.
+        let definitions = self.definitions();
+        let mut matches = definitions
+            .iter()
+            .filter(|definition| definition.id == "ollama");
+        let definition = matches.next().ok_or(Error::Unavailable)?;
+        if matches.next().is_some()
+            || !definition.command.is_empty()
+            || !definition.default_args.is_empty()
+            || definition.supports_model
+            || definition.model_arg_template.is_some()
+            || definition.prompt_transport != PromptTransport::Stdin
+            || !definition.reasoning_effort_args.is_empty()
+            || !matches!(definition.model_discovery, Some(ModelCapability::Http))
+        {
+            return Err(Error::Unavailable);
+        }
+        if self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            != applied
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(selection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_peon_applied_for_privacy_tests(&self, applied: PeonAppliedState) {
+        self.operation_state.lock().unwrap().applied = applied;
     }
 
     fn definitions(&self) -> Vec<ProviderDefinition> {
@@ -2852,6 +3019,148 @@ impl ProviderManager {
         )
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn invoke_registered_codex_taskmaster_prompt(
+        &self,
+        binding: &native_inference::RegisteredCodexBinding,
+        model: &str,
+        reasoning_effort: Option<&str>,
+        prompt: String,
+        response_shape: Option<native_inference::NativeResponseShape>,
+        dispatch_gate: &mut ProviderDispatchGate<'_>,
+        control: Option<&InferenceControl>,
+    ) -> Result<String, ProviderOperationError> {
+        let stale = || ProviderOperationError {
+            code: ProviderOperationErrorCode::StaleGeneration,
+            message: "registered Codex executable changed".into(),
+        };
+        if stopped(control) {
+            return Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::Timeout,
+                message: "inference cancelled or timed out".into(),
+            });
+        }
+        if !binding.is_current() {
+            return Err(stale());
+        }
+        let definition = native_inference::NativeProfile::Codex.definition();
+        let mut invocation = inference::prepare_with_response_shape(
+            &definition,
+            model,
+            reasoning_effort,
+            prompt,
+            response_shape,
+            #[cfg(test)]
+            self.runner.uses_fake_provider("codex"),
+        )?;
+        invocation.bind_registered_program(binding.program());
+        self.check_registered_codex_version(binding, &invocation, control)?;
+        let result = self.run_registered_prepared(
+            binding,
+            &mut invocation.command,
+            &invocation.stdin,
+            definition.timeout_secs,
+            dispatch_gate,
+            control,
+            Some(model),
+        );
+        if !binding.is_current() {
+            return Err(stale());
+        }
+        if !result.success {
+            let (code, reason) = inference::native_cli_failure_details(
+                "codex",
+                &result.stderr,
+                &result.stdout,
+                result.launch_failure,
+                result.exit_code,
+            );
+            return Err(ProviderOperationError {
+                code,
+                message: format!("inference-only CLI invocation failed ({reason})"),
+            });
+        }
+        invocation.decode(&result.stdout)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn check_registered_codex_version(
+        &self,
+        binding: &native_inference::RegisteredCodexBinding,
+        invocation: &inference::PreparedInference,
+        control: Option<&InferenceControl>,
+    ) -> Result<(), ProviderOperationError> {
+        let mut rejected = false;
+        let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
+            if binding.is_current() {
+                Some(start())
+            } else {
+                rejected = true;
+                None
+            }
+        };
+        let result = self.run_registered_prepared(
+            binding,
+            &mut invocation.version_command(),
+            "",
+            5,
+            &mut gate,
+            control,
+            None,
+        );
+        if rejected || !binding.is_current() {
+            return Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::StaleGeneration,
+                message: "registered Codex executable changed".into(),
+            });
+        }
+        invocation.validate_version_result(result)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn run_registered_prepared(
+        &self,
+        binding: &native_inference::RegisteredCodexBinding,
+        command: &mut Command,
+        prompt: &str,
+        timeout_secs: u64,
+        gate: &mut ProviderDispatchGate<'_>,
+        control: Option<&InferenceControl>,
+        _model: Option<&str>,
+    ) -> InvocationResult {
+        #[cfg(test)]
+        if self.runner.uses_fake_provider("codex") {
+            if let Some(control) = control {
+                return self.runner.run_prepared_controlled(
+                    "codex",
+                    command,
+                    prompt,
+                    timeout_secs,
+                    _model,
+                    gate,
+                    control,
+                );
+            }
+            return self.runner.run_prepared_with_dispatch_gate(
+                "codex",
+                command,
+                prompt,
+                timeout_secs,
+                _model,
+                gate,
+            );
+        }
+        ProcessRunner.run_verified_prepared(
+            "codex",
+            command,
+            prompt,
+            timeout_secs,
+            gate,
+            control,
+            &|child| binding.verify_child(child),
+        )
+    }
+
     fn invoke_taskmaster_definition(
         &self,
         definition: &ProviderDefinition,
@@ -2889,6 +3198,8 @@ impl ProviderManager {
                 reasoning_effort,
                 prompt,
                 response_shape,
+                #[cfg(test)]
+                self.runner.uses_fake_provider(provider),
             )?;
             invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
             let result = if let Some(control) = control {
@@ -3049,6 +3360,38 @@ impl ProviderManager {
         profile: native_inference::NativeProfile,
         ollama_base_url: Option<&str>,
     ) -> Result<Vec<ProviderModelOption>, ProviderOperationError> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if profile == native_inference::NativeProfile::Codex {
+            use native_inference::InstalledCodexSelection;
+            let unavailable = || ProviderOperationError {
+                code: ProviderOperationErrorCode::VerificationRequired,
+                message: "installed Codex selection could not be verified".into(),
+            };
+            return match native_inference::RegisteredCodexBinding::resolve_current()
+                .map_err(|_| unavailable())?
+            {
+                InstalledCodexSelection::Registered(binding) => {
+                    self.discover_registered_codex_models(&binding)
+                }
+                InstalledCodexSelection::Inherited => {
+                    let tool = crate::harness::detect::probe_inherited_tool("codex")
+                        .filter(|tool| tool.executable.is_absolute())
+                        .ok_or_else(unavailable)?;
+                    self.discover_taskmaster_models_with_codex_command(
+                        profile,
+                        ollama_base_url,
+                        tool.executable.to_str().ok_or_else(unavailable)?,
+                    )
+                    .map_err(|error| ProviderOperationError {
+                        code: error.code,
+                        message: "Codex model discovery failed".into(),
+                    })
+                }
+                InstalledCodexSelection::Missing | InstalledCodexSelection::Indeterminate => {
+                    Err(unavailable())
+                }
+            };
+        }
         self.discover_taskmaster_models_with_codex_command(
             profile,
             ollama_base_url,
@@ -3056,6 +3399,75 @@ impl ProviderManager {
                 .cli_command()
                 .expect("Codex profile defines a CLI command"),
         )
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn discover_registered_codex_models(
+        &self,
+        binding: &native_inference::RegisteredCodexBinding,
+    ) -> Result<Vec<ProviderModelOption>, ProviderOperationError> {
+        use std::os::windows::process::CommandExt;
+        let stale = || ProviderOperationError {
+            code: ProviderOperationErrorCode::StaleGeneration,
+            message: "registered Codex executable changed".into(),
+        };
+        let unavailable = || ProviderOperationError {
+            code: ProviderOperationErrorCode::ProviderFailure,
+            message: "registered Codex model discovery failed".into(),
+        };
+        if !binding.is_current() {
+            return Err(stale());
+        }
+        let definition = native_inference::NativeProfile::Codex.definition();
+        // No selected model or workspace prompt is sent by model discovery.
+        // Reuse the native private directory, frozen environment and version gate.
+        let mut invocation = inference::prepare_with_response_shape(
+            &definition,
+            "default",
+            None,
+            String::new(),
+            None,
+            #[cfg(test)]
+            self.runner.uses_fake_provider("codex"),
+        )?;
+        invocation.bind_registered_program(binding.program());
+        self.check_registered_codex_version(binding, &invocation, None)?;
+        let job = windows_process::ProcessJob::new().map_err(|_| unavailable())?;
+        let mut command = invocation.related_command(&CODEX_APP_SERVER_ARGS);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        if !binding.is_current() {
+            return Err(stale());
+        }
+        let mut child = command.spawn().map_err(|_| unavailable())?;
+        let selection_current = binding.is_current();
+        if !selection_current
+            || job
+                .attach_and_resume_with(&child, || binding.verify_child(&child))
+                .is_err()
+        {
+            let _ = job.terminate();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(if !selection_current || !binding.is_current() {
+                stale()
+            } else {
+                unavailable()
+            });
+        }
+        let result = Self::read_codex_model_list(&mut child, "codex", definition.timeout_secs);
+        let _ = job.terminate();
+        let _ = child.wait();
+        if !binding.is_current() {
+            return Err(stale());
+        }
+        result.map_err(|message| ProviderOperationError {
+            code: classify_invocation_error(&message),
+            message: "registered Codex model discovery failed".into(),
+        })
     }
 
     fn discover_taskmaster_models_with_codex_command(
@@ -3436,111 +3848,128 @@ impl ProviderManager {
         let command = definition
             .codex_app_server_command()
             .ok_or_else(|| "Codex app-server command is not configured".to_string())?;
-        #[cfg(windows)]
-        let executable = crate::harness::detect::probe_installed_tool(command)
-            .map(|tool| tool.executable)
-            .unwrap_or_else(|| command.into());
-        #[cfg(not(windows))]
-        let executable = std::path::PathBuf::from(command);
-        let mut child = Command::new(executable)
+        let mut child = harness_provider_command(command)
             .args(CODEX_APP_SERVER_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("failed to run {command}: {error}"))?;
-        let result = (|| -> Result<Vec<ProviderModelOption>, String> {
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "Codex app-server stdin was unavailable".to_string())?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "Codex app-server stdout was unavailable".to_string())?;
-            let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
-            std::thread::spawn(move || {
-                let mut reader = std::io::BufReader::new(stdout);
-                loop {
-                    let mut line = String::new();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            if tx.send(Ok(line)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            let _ = tx.send(Err(error));
-                            break;
-                        }
-                    }
-                }
-            });
-            let started = Instant::now();
-            let timeout = Duration::from_secs(definition.timeout_secs);
-            let receive_line = || -> Result<String, String> {
-                match rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
-                    Ok(Ok(line)) => Ok(line),
-                    Ok(Err(error)) => {
-                        Err(format!("failed to read Codex app-server output: {error}"))
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                        "{command} timed out after {}s",
-                        definition.timeout_secs
-                    )),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        Err("Codex app-server exited before returning the expected response".into())
-                    }
-                }
-            };
-            let mut write_request = |request: &str| {
-                stdin
-                    .write_all(request.as_bytes())
-                    .and_then(|_| stdin.write_all(b"\n"))
-                    .map_err(|error| format!("failed to write Codex app-server request: {error}"))
-            };
-            let initialize_request = format!(
-                r#"{{"method":"initialize","id":1,"params":{{"clientInfo":{{"name":"orkworks","title":"OrkWorks","version":"{}"}},"capabilities":{{}}}}}}"#,
-                env!("CARGO_PKG_VERSION")
-            );
-            write_request(&initialize_request)?;
-            loop {
-                let line = receive_line()?;
-                let value: serde_json::Value =
-                    serde_json::from_str(line.trim()).map_err(|error| {
-                        format!("failed to parse Codex app-server response: {error}")
-                    })?;
-                if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
-                    continue;
-                }
-                if let Some(error) = value.get("error") {
-                    let message = error
-                        .get("message")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("Codex app-server initialization failed");
-                    return Err(message.to_string());
-                }
-                break;
-            }
-            write_request(r#"{"method":"initialized"}"#)?;
-            write_request(r#"{"method":"model/list","id":2,"params":{}}"#)?;
-            // Keep stdin open until the response arrives: EOF shuts down app-server.
-            loop {
-                let line = match receive_line() {
-                    Ok(line) => line,
-                    Err(error) => break Err(error),
-                };
-                match parse_codex_model_list(line.trim()) {
-                    Ok(models) => break Ok(models),
-                    Err(_error) if !line.contains("\"error\"") => continue,
-                    Err(error) => break Err(error),
-                }
-            }
-        })();
+        let result = Self::read_codex_model_list(&mut child, command, definition.timeout_secs);
         let _ = child.kill();
         let _ = child.wait();
         result
+    }
+
+    fn read_codex_model_list(
+        child: &mut std::process::Child,
+        command: &str,
+        timeout_secs: u64,
+    ) -> Result<Vec<ProviderModelOption>, String> {
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Codex app-server stdin was unavailable".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Codex app-server stdout was unavailable".to_string())?;
+        Self::query_codex_model_list(stdin, stdout, command, timeout_secs)
+    }
+
+    fn query_codex_model_list(
+        mut stdin: impl std::io::Write,
+        stdout: impl std::io::Read + Send + 'static,
+        command: &str,
+        timeout_secs: u64,
+    ) -> Result<Vec<ProviderModelOption>, String> {
+        // Model descriptors can be larger than a normal provider reply.
+        // Bound total bytes, including a single unterminated line, and
+        // the number of queued messages before the consumer reads them.
+        const MAX_MODEL_LIST_BYTES: usize = 1024 * 1024;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<String>>(8);
+        std::thread::spawn(move || {
+            let mut reader =
+                std::io::BufReader::new(stdout.take((MAX_MODEL_LIST_BYTES + 1) as u64));
+            let mut total = 0usize;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        total += count;
+                        if total > MAX_MODEL_LIST_BYTES {
+                            let _ = tx.send(Err(std::io::Error::other(
+                                "model-list output exceeded limit",
+                            )));
+                            break;
+                        }
+                        if tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        let started = Instant::now();
+        let timeout = Duration::from_secs(timeout_secs);
+        let receive_line = || -> Result<String, String> {
+            match rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+                Ok(Ok(line)) => Ok(line),
+                Ok(Err(error)) => Err(format!("failed to read Codex app-server output: {error}")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    Err(format!("{command} timed out after {}s", timeout_secs))
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("Codex app-server exited before returning the expected response".into())
+                }
+            }
+        };
+        let mut write_request = |request: &str| {
+            stdin
+                .write_all(request.as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"))
+                .map_err(|error| format!("failed to write Codex app-server request: {error}"))
+        };
+        let initialize_request = format!(
+            r#"{{"method":"initialize","id":1,"params":{{"clientInfo":{{"name":"orkworks","title":"OrkWorks","version":"{}"}},"capabilities":{{}}}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        );
+        write_request(&initialize_request)?;
+        loop {
+            let line = receive_line()?;
+            let value: serde_json::Value = serde_json::from_str(line.trim())
+                .map_err(|error| format!("failed to parse Codex app-server response: {error}"))?;
+            if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
+                continue;
+            }
+            if let Some(error) = value.get("error") {
+                let message = error
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Codex app-server initialization failed");
+                return Err(message.to_string());
+            }
+            break;
+        }
+        write_request(r#"{"method":"initialized"}"#)?;
+        write_request(r#"{"method":"model/list","id":2,"params":{}}"#)?;
+        // Keep stdin open until the response arrives: EOF shuts down app-server.
+        loop {
+            let line = match receive_line() {
+                Ok(line) => line,
+                Err(error) => break Err(error),
+            };
+            match parse_codex_model_list(line.trim()) {
+                Ok(models) => break Ok(models),
+                Err(_error) if !line.contains("\"error\"") => continue,
+                Err(error) => break Err(error),
+            }
+        }
     }
 
     pub fn verify_ollama(&self, base_url: &str) -> OllamaVerificationResponse {
@@ -4222,6 +4651,10 @@ struct FakeRunner {
 
 #[cfg(test)]
 impl ProviderRunner for FakeRunner {
+    fn uses_fake_provider(&self, id: &str) -> bool {
+        self.specs.contains_key(id)
+    }
+
     fn run_prepared(
         &self,
         id: &str,
@@ -4334,6 +4767,7 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         };
@@ -4362,6 +4796,7 @@ impl ProviderManager {
             session_checking: Arc::new(RwLock::new(HashSet::new())),
             operation_state: Arc::new(Mutex::new(ProviderOperationState::default())),
             apply_lock: Arc::new(Mutex::new(())),
+            privacy_authority: None,
             #[cfg(test)]
             apply_parse_hook: None,
         }
@@ -4914,6 +5349,38 @@ mod tests {
             );
             assert_eq!(summary, "provider failure");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_provider_launch_resolves_bare_shim_and_preserves_explicit_path() {
+        use crate::test_support::FakePath;
+
+        if isolated_cli_config(
+            "providers::tests::windows_provider_launch_resolves_bare_shim_and_preserves_explicit_path",
+        ) {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let command = "orkworks-peon-provider-fixture";
+        let shim = dir.path().join(format!("{command}.cmd"));
+        std::fs::write(
+            &shim,
+            "@echo off\r\nif not \"%~1\"==\"exec\" exit /b 9\r\necho provider-ready\r\n",
+        )
+        .unwrap();
+        let _path = FakePath::prepend(dir.path());
+
+        let result = ProcessRunner.run("codex", command, &["exec".into()], "", 10, None);
+        assert!(result.success, "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), "provider-ready");
+
+        let explicit = format!(r".\{command}.cmd");
+        assert_eq!(
+            harness_provider_command(&explicit).get_program(),
+            std::ffi::OsStr::new(&explicit),
+        );
     }
 
     #[cfg(unix)]
@@ -6157,7 +6624,21 @@ exit 17
         std::fs::write(dir.path().join(name), "#!/bin/sh\nexit 99\n").unwrap();
         std::fs::write(
             dir.path().join(format!("{name}.cmd")),
-            "@echo off\r\nset /p first=\r\necho {\"id\":1,\"result\":{}}\r\nset /p second=\r\nset /p third=\r\necho {\"id\":2,\"result\":{\"data\":[{\"id\":\"windows-shim-model\"}]}}\r\n",
+            // Read complete lines even when consecutive requests arrive together.
+            concat!(
+                "@echo off\r\n",
+                "powershell.exe -NoProfile -NonInteractive -Command \"",
+                "$ErrorActionPreference = 'Stop'; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'initialize' -or $request.id -ne 1) { exit 1 }; ",
+                "@{id = 1; result = @{}} | ConvertTo-Json -Compress; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'initialized') { exit 2 }; ",
+                "$request = [Console]::ReadLine() | ConvertFrom-Json; ",
+                "if ($request.method -ne 'model/list' -or $request.id -ne 2) { exit 3 }; ",
+                "@{id = 2; result = @{data = @(@{id = 'windows-shim-model'})}} ",
+                "| ConvertTo-Json -Compress -Depth 4\"\r\n",
+            ),
         )
         .unwrap();
         let _path = FakePath::prepend(dir.path());
@@ -6170,13 +6651,9 @@ exit 17
     #[cfg(unix)]
     #[test]
     fn codex_app_server_discovery_performs_handshake_and_returns_capabilities() {
-        use crate::test_support::make_test_executable;
-
         let dir = tempfile::tempdir().unwrap();
         let command = dir.path().join("codex");
-        std::fs::write(
-            &command,
-            r#"#!/usr/bin/env python3
+        let script = r#"#!/usr/bin/env python3
 import json
 import select
 import sys
@@ -6193,10 +6670,9 @@ for line in sys.stdin:
         print('{"id":2,"result":{"data":[{"id":"gpt-live","displayName":"GPT Live","supportedReasoningEfforts":[{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"high"}]}}', flush=True)
         break
 "#
-            .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION")),
-        )
-        .unwrap();
-        make_test_executable(&command);
+        .replace("__ORKWORKS_VERSION__", env!("CARGO_PKG_VERSION"));
+        crate::test_support::write_test_executable(&command, &script);
+
         let manager = ProviderManager::for_tests_with_registry(
             vec![ProviderDefinition {
                 id: "codex".into(),
@@ -7549,4 +8025,213 @@ done
             );
         }
     }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn verified_runner_marker_child() {
+    if let Some(path) = std::env::var_os("ORKWORKS_VERIFIED_RUNNER_MARKER") {
+        std::fs::write(path, b"fixture ran").unwrap();
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn verified_runner_rejects_suspended_child_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "providers::verified_runner_marker_child"]);
+    command.env("ORKWORKS_VERIFIED_RUNNER_MARKER", &marker);
+    let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
+    let verified = std::cell::Cell::new(false);
+    let reject = |_: &std::process::Child| {
+        verified.set(true);
+        Err(std::io::Error::other("synthetic child identity mismatch"))
+    };
+    let result =
+        ProcessRunner.run_verified_prepared("codex", &mut command, "", 5, &mut gate, None, &reject);
+    assert!(verified.get());
+    assert!(!result.success);
+    assert!(!marker.exists());
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn registered_runner_rechecks_selection_after_exact_child_spawn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let current = Arc::new(AtomicBool::new(true));
+    let binding = native_inference::RegisteredCodexBinding::fixture(
+        &std::env::current_exe().unwrap(),
+        current.clone(),
+    )
+    .unwrap();
+    let run = |marker: &std::path::Path, change_after_spawn: bool| {
+        let mut command = Command::new(binding.program());
+        command.args(["--exact", "providers::verified_runner_marker_child"]);
+        command.env("ORKWORKS_VERIFIED_RUNNER_MARKER", marker);
+        let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
+            assert!(binding.is_current());
+            Some(start())
+        };
+        let entered = std::cell::Cell::new(false);
+        let verify = |child: &std::process::Child| {
+            entered.set(true);
+            if change_after_spawn {
+                current.store(false, Ordering::SeqCst);
+            }
+            binding.verify_child(child)
+        };
+        let result = ProcessRunner.run_verified_prepared(
+            "codex",
+            &mut command,
+            "",
+            5,
+            &mut gate,
+            None,
+            &verify,
+        );
+        assert!(entered.get());
+        result.success
+    };
+    let positive = dir.path().join("positive");
+    assert!(run(&positive, false), "exact current child must resume");
+    assert!(positive.exists());
+    let rejected = dir.path().join("rejected");
+    assert!(!run(&rejected, true), "stale selection must prevent resume");
+    assert!(!rejected.exists(), "stale child ran configured code");
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "actual installed Codex version-only qualification; no inference request"]
+fn registered_codex_bound_version_only() {
+    let binding = native_inference::RegisteredCodexBinding::capture_current()
+        .unwrap()
+        .expect("expected eligible registered stable candidate");
+    let definition = native_inference::NativeProfile::Codex.definition();
+    let mut invocation = inference::prepare_with_response_shape(
+        &definition,
+        "gpt-6.2-sol",
+        None,
+        String::new(),
+        Some(native_inference::NativeResponseShape::DiscoveryV1),
+        true,
+    )
+    .unwrap();
+    invocation.bind_registered_program(binding.program());
+    let mut probe = invocation.version_command();
+    assert_eq!(probe.get_program(), binding.program().as_os_str());
+    assert_eq!(
+        probe.get_args().collect::<Vec<_>>(),
+        vec![std::ffi::OsStr::new("--version")]
+    );
+    let mut gate =
+        |start: &mut dyn FnMut() -> std::io::Result<()>| binding.is_current().then(|| start());
+    let result = ProcessRunner.run_verified_prepared(
+        "codex",
+        &mut probe,
+        "",
+        5,
+        &mut gate,
+        None,
+        &|child| binding.verify_child(child),
+    );
+    invocation.validate_version_result(result).unwrap();
+    assert!(binding.is_current());
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn registered_codex_model_discovery_rejects_changed_selection_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("codex.exe");
+    std::fs::write(&executable, b"inert fixture").unwrap();
+    let binding =
+        native_inference::RegisteredCodexBinding::fixture_with_selection(&executable, || false)
+            .unwrap();
+    let manager = ProviderManager::for_tests(ProviderSettingsPayload::default(), vec![]);
+    let error = manager
+        .discover_registered_codex_models(&binding)
+        .unwrap_err();
+    assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
+}
+
+#[cfg(test)]
+#[test]
+fn model_list_uses_bounded_synthetic_handshake() {
+    // More notifications than the queue can hold must not prevent either
+    // waiting consumer from reaching its response.
+    let notification = b"{\"method\":\"fixture/notification\"}\n";
+    let mut response = notification.repeat(16);
+    response.extend_from_slice(b"{\"id\":1,\"result\":{}}\n");
+    response.extend_from_slice(&notification.repeat(16));
+    response.extend_from_slice(b"{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-model\",\"displayName\":\"Fixture\"}]}}\n");
+    let mut sent = Vec::new();
+    let models = ProviderManager::query_codex_model_list(
+        &mut sent,
+        std::io::Cursor::new(response),
+        "codex",
+        1,
+    )
+    .unwrap();
+    assert_eq!(models[0].id, "fixture-model");
+    let methods: Vec<String> = String::from_utf8(sent)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["method"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(methods, ["initialize", "initialized", "model/list"]);
+    let mut sent = Vec::new();
+    let oversized = vec![b'x'; 1024 * 1024 + 1];
+    let error = ProviderManager::query_codex_model_list(
+        &mut sent,
+        std::io::Cursor::new(oversized),
+        "codex",
+        1,
+    )
+    .unwrap_err();
+    assert!(error.contains("output exceeded"), "{error}");
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn registered_version_probe_selection_change_is_stale_for_both_consumers() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("codex.exe");
+    std::fs::write(&executable, b"inert fixture").unwrap();
+    let make_binding = || {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        native_inference::RegisteredCodexBinding::fixture_with_selection(&executable, move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        })
+        .unwrap()
+    };
+    let manager = ProviderManager::for_tests(
+        ProviderSettingsPayload::default(),
+        vec![FakeProvider::new("codex").version("codex-cli 0.172.0")],
+    );
+    let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
+    let error = manager
+        .invoke_registered_codex_taskmaster_prompt(
+            &make_binding(),
+            "fixture",
+            None,
+            "synthetic never sent".into(),
+            None,
+            &mut gate,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
+    let error = manager
+        .discover_registered_codex_models(&make_binding())
+        .unwrap_err();
+    assert_eq!(error.code, ProviderOperationErrorCode::StaleGeneration);
 }

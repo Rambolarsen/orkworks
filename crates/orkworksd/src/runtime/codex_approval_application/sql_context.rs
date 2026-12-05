@@ -393,7 +393,13 @@ pub(crate) fn begin_sql_observation(
         {
             return None;
         }
-        Some(tracker.tick_sql(&h.runtime.attention_owner, Instant::now()))
+        let effects = tracker.tick_sql(&h.runtime.attention_owner, Instant::now());
+        #[cfg(test)]
+        if let Some(sink) = &tracker.diagnostic {
+            sink.lock().unwrap().sql_begin_reducer_locked =
+                Some(tracker.reducer.diagnostic_locked());
+        }
+        Some(effects)
     })();
     h.runtime.native_approval = Some(tracker);
     let effects = effects?;
@@ -439,6 +445,7 @@ pub(crate) fn finish_sql_observation(
         return None;
     }
     let tracker = h.runtime.native_approval.as_mut()?;
+    let now = Instant::now();
     #[cfg(test)]
     if let Some(sink) = &tracker.diagnostic {
         let mut metrics = sink.lock().unwrap();
@@ -449,15 +456,19 @@ pub(crate) fn finish_sql_observation(
                 metrics.last_error = None;
                 metrics.singleton = observation.complete_singleton_root;
                 metrics.observation_age_ms = observation.started_at.elapsed().as_millis();
+                metrics.sql_observation_fresh = Some(ApprovalReducer::observation_is_fresh(
+                    observation.started_at,
+                    now,
+                ));
             }
             Err(error) => {
                 metrics.last_status = None;
                 metrics.last_error = Some(*error);
                 metrics.singleton = false;
+                metrics.sql_observation_fresh = None;
             }
         }
     }
-    let now = Instant::now();
     let effects = match result {
         Ok(observation) => tracker.observe_sql(
             &h.runtime.attention_owner,
@@ -471,6 +482,12 @@ pub(crate) fn finish_sql_observation(
             tracker.tick_sql(&h.runtime.attention_owner, now)
         }
     };
+    #[cfg(test)]
+    if let Some(sink) = &tracker.diagnostic {
+        let mut metrics = sink.lock().unwrap();
+        metrics.sql_effects_issued = Some(effects.len());
+        metrics.sql_reducer_locked = Some(tracker.reducer.diagnostic_locked());
+    }
     tracker.live_revision = h.runtime.attention_owner.snapshot();
     Some(effects)
 }

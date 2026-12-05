@@ -12,7 +12,11 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub(super) const PROMPT_VERSION: &str = "taskmaster-readiness-v5";
+pub(super) const INERT_PROMPT_VERSION: &str = "taskmaster-readiness-v6";
+pub(super) const PROMPT_VERSION: &str = INERT_PROMPT_VERSION;
+pub(super) fn inert_versions() -> Value {
+    json!({"collector":4,"discoverySchema":2,"finalSchema":1,"prompt":INERT_PROMPT_VERSION,"scoring":1})
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Admission {
@@ -75,7 +79,7 @@ fn identity(
         collector: Collector::Readiness(repository.manifest()),
         observations_digest: hash(&observations)?,
     };
-    let versions = json!({"collector":super::assessment_context::READINESS_COLLECTOR_VERSION,"discoverySchema":2,"finalSchema":1,"prompt":PROMPT_VERSION,"scoring":1});
+    let versions = inert_versions();
     let full = inference_identity(e);
     let stable_custom=full["custom"].as_object().map(|custom|json!({"adapter":custom.get("adapter"),"capability":custom.get("capability"),"trustGeneration":custom.get("trust_generation")}));
     let guidance = e.knowledge.as_ref().map(|b| {
@@ -612,7 +616,7 @@ fn run_suggestion(
     }
 }
 
-fn refresh_after_evidence(c: &mut Capture) -> Result<(), String> {
+fn refresh_after_evidence(c: &mut Capture) -> Result<(), &'static str> {
     let refreshed = identity(
         &c.path,
         c.instance,
@@ -620,20 +624,42 @@ fn refresh_after_evidence(c: &mut Capture) -> Result<(), String> {
         &c.rubric,
         &c.repository,
         &c.observations,
-    )?;
+    )
+    .map_err(|_| "evidence_identity_inputs_changed")?;
     // Collection may add permitted facts, never rebind admission Git identity.
     if refreshed.git != c.identity.git {
-        return Err("Git identity changed during readiness evidence collection".into());
+        return Err("evidence_git_inputs_changed");
     }
     c.identity = refreshed;
     Ok(())
 }
 
+// The collector's internal errors may include local I/O detail. Persist only
+// known fixed categories, never a path, selected file name, content or prose.
+fn evidence_follow_up_failure(error: &str) -> &'static str {
+    match error {
+        "Governing instruction directory coverage is incomplete" => {
+            "evidence_instruction_coverage_incomplete"
+        }
+        "Governing instructions are inaccessible" | "Invalid governing instruction path" => {
+            "evidence_instruction_unavailable"
+        }
+        "Assessment evidence access denied" | "Assessment evidence is ignored" => {
+            "evidence_access_denied"
+        }
+        "Assessment evidence contains sensitive data" => "evidence_sensitive_content",
+        "Assessment evidence is not text" => "evidence_not_text",
+        "Evidence changed during preference admission" => "evidence_preference_inputs_changed",
+        _ => "evidence_evidence_unavailable",
+    }
+}
+
 fn execution_failure(stage: &str, error: &str) -> String {
-    let cause = if error == "Readiness inputs changed" {
-        "inputs_changed"
-    } else {
-        "metadata_unavailable"
+    // Keep the existing `_inputs_changed` suffix used by both terminal owners.
+    let cause = match (stage, error) {
+        ("evidence", "Readiness inputs changed") => "guard_inputs_changed",
+        (_, "Readiness inputs changed") => "inputs_changed",
+        _ => "metadata_unavailable",
     };
     format!("{stage}_{cause}")
 }
@@ -671,14 +697,14 @@ fn execute(
     if c.repository.follow_up(
         &ids,
         "repository agent readiness instructions architecture domain setup tooling verification feedback oversight",
-    ).map_err(|_| "evidence_evidence_unavailable")? == FollowUp::EvidenceLimit {
+    ).map_err(|error| evidence_follow_up_failure(&error))? == FollowUp::EvidenceLimit {
         return Err("evidence_evidence_limit".into());
     }
     c.repository.bind_discovery(
         &serde_json::to_string(&json!({"version":2,"preferredFileIds":ids}))
             .map_err(|_| "evidence_invalid_response")?,
     );
-    refresh_after_evidence(&mut c).map_err(|_| "evidence_inputs_changed")?;
+    refresh_after_evidence(&mut c)?;
     guarded(state, runtime, &c, || {
         run.phase = Some(Phase::ScoringReadiness);
         run.input_identity = Some(c.identity.clone());
@@ -928,6 +954,74 @@ pub(crate) fn status(state: &Arc<crate::AppState>, runtime_root: PathBuf) -> Sta
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_evidence_failure_reports_only_fixed_cause() {
+        for (error, expected) in [
+            (
+                "Governing instruction directory coverage is incomplete",
+                "evidence_instruction_coverage_incomplete",
+            ),
+            (
+                "Governing instructions are inaccessible",
+                "evidence_instruction_unavailable",
+            ),
+            (
+                "Assessment evidence access denied",
+                "evidence_access_denied",
+            ),
+            ("Assessment evidence is ignored", "evidence_access_denied"),
+            (
+                "Assessment evidence contains sensitive data",
+                "evidence_sensitive_content",
+            ),
+            ("Assessment evidence is not text", "evidence_not_text"),
+            (
+                "Evidence changed during preference admission",
+                "evidence_preference_inputs_changed",
+            ),
+            (
+                "Assessment evidence cannot be safely opened",
+                "evidence_evidence_unavailable",
+            ),
+            (
+                "private unknown path /do-not-disclose",
+                "evidence_evidence_unavailable",
+            ),
+        ] {
+            assert_eq!(evidence_follow_up_failure(error), expected);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("README.md"), "Synthetic instructions").unwrap();
+        std::fs::write(
+            dir.path().join("src/example.rs"),
+            "// synthetic API_KEY marker, not a credential",
+        )
+        .unwrap();
+        let mut context = RepositoryContext::collect_for_readiness(
+            dir.path(),
+            super::super::runtime::ContextLevel::SourceCode,
+            &[],
+            "now",
+        )
+        .unwrap();
+        let id = context
+            .catalog
+            .iter()
+            .position(|path| path == "src/example.rs")
+            .unwrap();
+        let before = context.manifest();
+        let error = context.follow_up(&[id], "verification").unwrap_err();
+        assert_eq!(
+            evidence_follow_up_failure(&error),
+            "evidence_sensitive_content"
+        );
+        assert_eq!(
+            context.manifest(),
+            before,
+            "rejection must not admit any evidence"
+        );
+    }
     #[tokio::test]
     async fn missing_signed_rubric_defers_without_mutating_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -987,7 +1081,7 @@ mod tests {
             assert!(historical.validate().is_ok());
         }
         let mut unsupported = manifest.clone();
-        unsupported.prompt_version = "taskmaster-readiness-v6".into();
+        unsupported.prompt_version = "taskmaster-readiness-v7".into();
         assert!(unsupported.validate().is_err());
         unsupported.prompt_version = manifest.prompt_version.clone();
         unsupported.purpose = None;
@@ -1341,7 +1435,7 @@ mod integration_tests {
         );
         assert_eq!(
             final_prompt["readinessPromptVersion"],
-            "taskmaster-readiness-focus-v3"
+            "taskmaster-readiness-focus-v4"
         );
         assert!(final_prompt["repositoryFacts"]
             .as_array()
@@ -1507,6 +1601,11 @@ mod integration_tests {
         let focus =
             super::super::readiness_focus::ReadinessFocus::capture(w, &c.0.evaluation, &reference)
                 .unwrap();
+        assert!(focus.context["areas"][1].get("nextTransition").is_none());
+        assert_eq!(
+            focus.context["areas"][1]["nextLevelCriterion"],
+            json!(c.0.rubric.concepts[1].levels[3])
+        );
         assert!(focus.context["areas"][0]["maturity"].is_null());
         assert!(focus.context["areas"][0]["nextLevelCriterion"].is_null());
         assert_eq!(focus.context["areas"][13]["maturity"], 4);
@@ -1721,6 +1820,11 @@ mod integration_tests {
                             | "invalid_rating"
                             | "invalid_response"
                             | "evidence_unavailable"
+                            | "instruction_coverage_incomplete"
+                            | "instruction_unavailable"
+                            | "access_denied"
+                            | "sensitive_content"
+                            | "not_text"
                             | "evidence_limit"
                     )
             });
@@ -2273,6 +2377,7 @@ mod integration_tests {
             (2, "taskmaster-readiness-v2", 1),
             (4, "taskmaster-readiness-v3", 2),
             (4, "taskmaster-readiness-v4", 2),
+            (4, "taskmaster-readiness-v5", 2),
         ]
         .into_iter()
         .enumerate()
@@ -2464,8 +2569,81 @@ mod integration_tests {
         let store = ReadinessStore::new(&f.workspace_root());
         let run = terminal_run(&store).await;
         assert_eq!(run.state, RunState::Interrupted);
-        assert_eq!(run.error_code.as_deref(), Some("evidence_inputs_changed"));
+        assert_eq!(
+            run.error_code.as_deref(),
+            Some("evidence_guard_inputs_changed")
+        );
+        assert_eq!(store.run().unwrap().unwrap().error_code, run.error_code);
         assert!(store.history().unwrap().snapshots.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evidence_interruption_preserves_prior_snapshot_and_combined_parent() {
+        let (f, runtime) = setup();
+        let root = f.workspace_root();
+        let store = ReadinessStore::new(&root);
+        assert_eq!(
+            schedule_with_runtime(f.state.clone(), runtime.clone()).outcome,
+            "scheduled"
+        );
+        assert_eq!(terminal_run(&store).await.state, RunState::Succeeded);
+        for _ in 0..3000 {
+            if runtime.try_analysis_lease().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let prior = store.history().unwrap().snapshots;
+        assert_eq!(prior.len(), 1);
+        let dispatched = f.dir.path().join("provider-dispatched");
+        let release = f.dir.path().join("provider-dispatched.release");
+        std::fs::remove_file(&dispatched).unwrap();
+        std::fs::remove_file(&release).unwrap();
+        assert_eq!(
+            schedule_mode(f.state.clone(), runtime, true).outcome,
+            "scheduled"
+        );
+        for _ in 0..3000 {
+            if dispatched.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(dispatched.exists());
+        let workspace = f
+            .state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+        std::fs::write(workspace.join("README.md"), "Changed repository evidence").unwrap();
+        std::fs::write(release, "go").unwrap();
+        let parent = combined_terminal(&root).await;
+        assert_eq!(parent.state, RunState::Interrupted);
+        assert_eq!(parent.reason_code.as_deref(), Some("inputs_changed"));
+        let run = terminal_run(&store).await;
+        assert_eq!(run.state, RunState::Interrupted);
+        assert_eq!(
+            run.error_code.as_deref(),
+            Some("evidence_guard_inputs_changed")
+        );
+        assert_eq!(store.history().unwrap().snapshots, prior);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_identity_refresh_reports_fixed_unavailable_category() {
+        use std::os::unix::ffi::OsStringExt;
+        let (f, runtime) = setup();
+        let mut captured = capture(&f.state, &runtime).unwrap();
+        captured.path.push(std::ffi::OsString::from_vec(vec![0xff]));
+        assert_eq!(
+            refresh_after_evidence(&mut captured).unwrap_err(),
+            "evidence_identity_inputs_changed"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2481,9 +2659,9 @@ mod integration_tests {
                 "confidence": "medium",
                 "repositoryFactIds": [0],
                 "rubricPageId": concept.page_id,
-                "rationale": "Currentness and use across common tasks are not established.",
+                "rationale": "The documented pnpm test invocation does not establish runtime behavior.",
                 "limits": ["This is just documentation", "Make workflow ownership explicit"],
-                "nextTransition": "Evidence of verified build reliability",
+                "nextTransition": "Evidence of pnpm test integration",
                 "unassessedReason": null,
             })).collect::<Vec<_>>(),
         });
@@ -2505,13 +2683,34 @@ mod integration_tests {
         assert_eq!(saved.overall_score, Some(50));
         assert_eq!(
             saved.concepts[0].next_transition,
-            "Evidence of verified build reliability"
+            "Evidence of pnpm test integration"
+        );
+        assert_eq!(saved.identity.versions["prompt"], "taskmaster-readiness-v6");
+        assert_eq!(
+            saved.concepts[0].rationale,
+            "The documented pnpm test invocation does not establish runtime behavior."
         );
         let mut invalid = reloaded.snapshots[0].clone();
         invalid.id = uuid::Uuid::new_v4().to_string();
         invalid.data.as_mut().unwrap().concepts[0].next_transition =
             "Evidence of verified tests, which passed".into();
         assert!(store.append(invalid).is_err());
+        for bad in [
+            "The tests passed.",
+            "Line\nbreak",
+            "Hidden \u{202e} text",
+            &"x".repeat(501),
+        ] {
+            let mut invalid = reloaded.snapshots[0].clone();
+            invalid.id = uuid::Uuid::new_v4().to_string();
+            invalid.data.as_mut().unwrap().concepts[0].rationale = bad.into();
+            assert!(store.append(invalid).is_err(), "rejected {bad:?}");
+        }
+        let mut mismatched = reloaded.snapshots[0].clone();
+        mismatched.id = uuid::Uuid::new_v4().to_string();
+        mismatched.data.as_mut().unwrap().identity.versions["prompt"] =
+            json!("taskmaster-readiness-v5");
+        assert!(store.append(mismatched).is_err());
         assert_eq!(store.history().unwrap().snapshots.len(), 1);
     }
 
@@ -2701,7 +2900,10 @@ mod integration_tests {
             &[],
         )
         .unwrap();
-        assert!(refresh_after_evidence(&mut captured).is_err());
+        assert_eq!(
+            refresh_after_evidence(&mut captured).unwrap_err(),
+            "evidence_git_inputs_changed"
+        );
     }
 }
 

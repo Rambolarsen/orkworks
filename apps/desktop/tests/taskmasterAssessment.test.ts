@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -23,14 +24,14 @@ import {
 
 const require = createRequire(import.meta.url);
 const compiledSummary = await build({
-  entryPoints: [new URL("../src/components/TaskmasterAssessmentSummary.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/TaskmasterAssessmentSummary.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const summaryModule = { exports: {} as Record<string, unknown> };
 new Function("require", "module", "exports", compiledSummary.outputFiles[0].text)(require, summaryModule, summaryModule.exports);
 const TaskmasterAssessmentSummary = summaryModule.exports.default as (props: { assessment: TaskmasterAssessmentStatus }) => ReactElement;
 const compiledPanel = await build({
-  entryPoints: [new URL("../src/components/RecommendationsPanel.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/RecommendationsPanel.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const panelModule = { exports: {} as Record<string, unknown> };

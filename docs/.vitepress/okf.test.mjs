@@ -68,8 +68,8 @@ for (const [name, content, expected] of [
 test('checks new files recursively and reports missing index entries', t => {
   const errors = validateBundle(fixture(t, { 'new.md': concept, 'nested/new.md': '# Missing metadata' }))
   assert.ok(errors.some(e => e.includes('new.md') && /index entry/.test(e)))
-  assert.ok(errors.some(e => e.includes('nested\/new.md') && /frontmatter/.test(e)))
-  assert.ok(errors.some(e => e.includes('nested\/index.md') && /missing/.test(e)))
+  assert.ok(errors.some(e => e.startsWith(`${join('nested', 'new.md')}: `) && /frontmatter/.test(e)))
+  assert.ok(errors.some(e => e.startsWith(`${join('nested', 'index.md')}: `) && /missing/.test(e)))
 })
 
 test('rejects invalid root versions and concept metadata in reserved indexes', t => {
@@ -78,7 +78,7 @@ test('rejects invalid root versions and concept metadata in reserved indexes', t
     'nested/index.md': concept,
   }))
   assert.ok(errors.some(e => e.startsWith('index.md:') && /okf_version/.test(e)))
-  assert.ok(errors.some(e => e.includes('nested\/index.md') && /frontmatter/.test(e)))
+  assert.ok(errors.some(e => e.startsWith(`${join('nested', 'index.md')}: `) && /frontmatter/.test(e)))
 })
 
 test('rejects broken index links and entries without descriptions', t => {
@@ -119,5 +119,5 @@ test('recognizes escaped brackets in index labels', t => {
 
 test('does not exclude nested authored directories named like root tooling', t => {
   const errors = validateBundle(fixture(t, { 'nested/.vitepress/guide.md': '# Missing metadata' }))
-  assert.ok(errors.some(e => e.includes('nested/.vitepress/guide.md') && /frontmatter/.test(e)))
+  assert.ok(errors.some(e => e.startsWith(`${join('nested', '.vitepress', 'guide.md')}: `) && /frontmatter/.test(e)))
 })

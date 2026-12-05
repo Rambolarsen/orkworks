@@ -18,6 +18,10 @@ const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024 + 8192;
 #[derive(Debug)]
 pub(crate) enum CoordinatorStoreError {
     Io(io::Error),
+    IoOperation {
+        operation: &'static str,
+        error: io::Error,
+    },
     Invalid(String),
     Stale,
 }
@@ -26,13 +30,25 @@ impl std::fmt::Display for CoordinatorStoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
+            Self::IoOperation { operation, error } => write!(f, "{operation}: {error}"),
             Self::Invalid(reason) => write!(f, "invalid coordinator record: {reason}"),
             Self::Stale => write!(f, "stale or conflicting coordinator record"),
         }
     }
 }
 
-impl std::error::Error for CoordinatorStoreError {}
+impl std::error::Error for CoordinatorStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) | Self::IoOperation { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+fn io_operation(operation: &'static str) -> impl FnOnce(io::Error) -> CoordinatorStoreError {
+    move |error| CoordinatorStoreError::IoOperation { operation, error }
+}
 
 impl From<io::Error> for CoordinatorStoreError {
     fn from(error: io::Error) -> Self {
@@ -121,7 +137,8 @@ impl CoordinatorStore {
             resume_clock: Mutex::new(None),
         };
         let lock = store.lock_file()?;
-        lock.sync_all()?;
+        lock.sync_all()
+            .map_err(io_operation("flush coordinator lock file"))?;
         sync_dir(
             store
                 .dir
@@ -416,13 +433,18 @@ impl CoordinatorStore {
             .read(true)
             .write(true)
             .create(true)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
+            .open(path)
+            .map_err(io_operation("open coordinator lock file"))?;
+        if !file
+            .metadata()
+            .map_err(io_operation("inspect coordinator lock file"))?
+            .is_file()
+        {
             return Err(CoordinatorStoreError::Invalid(
                 "coordinator lock type".into(),
             ));
         }
-        fs2::FileExt::lock_exclusive(&file)?;
+        fs2::FileExt::lock_exclusive(&file).map_err(io_operation("acquire coordinator lock"))?;
         Ok(file)
     }
 
@@ -475,8 +497,10 @@ impl CoordinatorStore {
 
     fn recover_inner(&self) -> Result<(), CoordinatorStoreError> {
         self.read_all()?;
-        for plan_dir in fs::read_dir(&self.dir)? {
-            let plan_dir = plan_dir?;
+        for plan_dir in
+            fs::read_dir(&self.dir).map_err(io_operation("list coordinator plans for recovery"))?
+        {
+            let plan_dir = plan_dir.map_err(io_operation("read coordinator recovery listing"))?;
             if !plan_dir.file_type()?.is_dir() {
                 continue;
             }
@@ -501,8 +525,8 @@ impl CoordinatorStore {
 
     fn read_all(&self) -> Result<Vec<StoredPlan>, CoordinatorStoreError> {
         let mut records = Vec::new();
-        for plan_dir in fs::read_dir(&self.dir)? {
-            let plan_dir = plan_dir?;
+        for plan_dir in fs::read_dir(&self.dir).map_err(io_operation("list coordinator plans"))? {
+            let plan_dir = plan_dir.map_err(io_operation("read coordinator plan listing"))?;
             if !plan_dir.file_type()?.is_dir() {
                 return Err(CoordinatorStoreError::Invalid("plan directory type".into()));
             }
@@ -764,7 +788,7 @@ fn ensure_durable_directory_with(
         }
         Ok(_) => return Err(CoordinatorStoreError::Invalid("directory type".into())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(io_operation("inspect coordinator directory")(error)),
     }
     let parent = path
         .parent()
@@ -773,12 +797,16 @@ fn ensure_durable_directory_with(
     match fs::create_dir(path) {
         Ok(()) => sync(parent)?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !fs::symlink_metadata(path)?.file_type().is_dir() {
+            if !fs::symlink_metadata(path)
+                .map_err(io_operation("inspect existing coordinator directory"))?
+                .file_type()
+                .is_dir()
+            {
                 return Err(CoordinatorStoreError::Invalid("directory type".into()));
             }
             sync(parent)?;
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(io_operation("create coordinator directory")(error)),
     }
     Ok(())
 }
@@ -788,7 +816,11 @@ fn sync_dir(path: &Path) -> Result<(), CoordinatorStoreError> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
-    if !fs::symlink_metadata(path)?.file_type().is_dir() {
+    if !fs::symlink_metadata(path)
+        .map_err(io_operation("inspect coordinator directory before sync"))?
+        .file_type()
+        .is_dir()
+    {
         return Err(CoordinatorStoreError::Invalid("directory type".into()));
     }
     // Opening a directory requires BACKUP_SEMANTICS. FlushFileBuffers needs
@@ -797,14 +829,19 @@ fn sync_dir(path: &Path) -> Result<(), CoordinatorStoreError> {
     OpenOptions::new()
         .write(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?
-        .sync_all()?;
+        .open(path)
+        .map_err(io_operation("open coordinator directory for sync"))?
+        .sync_all()
+        .map_err(io_operation("flush coordinator directory"))?;
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn sync_dir(path: &Path) -> Result<(), CoordinatorStoreError> {
-    File::open(path)?.sync_all()?;
+    File::open(path)
+        .map_err(io_operation("open coordinator directory for sync"))?
+        .sync_all()
+        .map_err(io_operation("flush coordinator directory"))?;
     Ok(())
 }
 
@@ -837,13 +874,58 @@ mod durability_tests {
     }
 
     #[test]
+    fn store_open_identifies_lock_file_open_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let coordinator = root.path().join("coordinator");
+        fs::create_dir(&coordinator).unwrap();
+        let lock_path = coordinator.join(".coordinator.lock");
+        #[cfg(not(windows))]
+        fs::create_dir(&lock_path).unwrap();
+        #[cfg(windows)]
+        let _exclusive = {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(&lock_path)
+                .unwrap()
+        };
+
+        let error = CoordinatorStore::open(root.path().to_path_buf(), "instance", "workspace")
+            .err()
+            .expect("the fixture lock path cannot be opened by the store");
+        assert!(
+            error
+                .to_string()
+                .starts_with("open coordinator lock file: "),
+            "{error:?}"
+        );
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("the original OS error is retained");
+        #[cfg(windows)]
+        assert_eq!(source.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+        #[cfg(not(windows))]
+        assert!(source.raw_os_error().is_some(), "{source:?}");
+    }
+
+    #[test]
     fn directory_sync_propagates_open_failure() {
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("missing");
-        assert!(matches!(
-            sync_dir(&missing),
-            Err(CoordinatorStoreError::Io(_))
-        ));
+        let error = sync_dir(&missing).unwrap_err();
+        let operation = if cfg!(windows) {
+            "inspect coordinator directory before sync"
+        } else {
+            "open coordinator directory for sync"
+        };
+        assert!(error.to_string().starts_with(operation), "{error:?}");
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("the original OS error is retained");
+        assert_eq!(source.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

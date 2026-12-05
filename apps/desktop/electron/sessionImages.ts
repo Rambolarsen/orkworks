@@ -1,8 +1,16 @@
 import { sidecarSend, errorFromBody, type SidecarFetchImpl } from "./sidecarClient.ts";
 export interface ImageCreation {
+  terminalColorMode?: "light" | "dark";
+  terminalColorReplyVersion?: 1;
   harnessId: string; model?: string; reasoningEffort?: string; initialPrompt?: string; expectedWorkspacePath: string;
   initialImages: Array<{name: string; mimeType: string; dataBase64: string}>;
 }
+export function normalizeTerminalColor(input: Record<string, unknown>): Pick<ImageCreation, "terminalColorMode" | "terminalColorReplyVersion"> {
+  const { terminalColorMode, terminalColorReplyVersion } = input;
+  if (terminalColorMode !== "light" && terminalColorMode !== "dark") return {};
+  return terminalColorReplyVersion === 1 ? { terminalColorMode, terminalColorReplyVersion } : { terminalColorMode };
+}
+
 export function normalizeImageCreation(value: unknown): ImageCreation {
   if (!value || typeof value !== "object") throw new Error("Invalid image session request.");
   const input = value as Record<string,unknown>;
@@ -23,7 +31,9 @@ export function normalizeImageCreation(value: unknown): ImageCreation {
     if (!matches) throw new Error("Image type does not match its contents.");
     return {name,mimeType,dataBase64};
   });
-  return {harnessId:input.harnessId, reasoningEffort:input.reasoningEffort as string | undefined, model:input.model as string | undefined, initialPrompt:input.initialPrompt as string | undefined, expectedWorkspacePath:input.imageWorkspacePath, initialImages};
+  return {harnessId:input.harnessId, reasoningEffort:input.reasoningEffort as string | undefined, model:input.model as string | undefined, initialPrompt:input.initialPrompt as string | undefined, expectedWorkspacePath:input.imageWorkspacePath, initialImages,
+    ...normalizeTerminalColor(input),
+  };
 }
 export async function submitImageSession(port: number, token: string, request: ImageCreation, signal?: AbortSignal, fetchImpl?: SidecarFetchImpl): Promise<unknown> {
   const response = await sidecarSend(port,"session-image-context",{signal,timeoutMs:10000,fetchImpl});

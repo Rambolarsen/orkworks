@@ -35,22 +35,37 @@ GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
 cat > "$fixture/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
+state= head= base= search=
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = '--head' ]; then
-    printf '%s\n' "$2" >> "$WORKTREE_TEST_LOOKUPS"
-    break
-  fi
+  case "$1" in
+    --state) state="$2"; shift ;;
+    --head) head="$2"; shift ;;
+    --base) base="$2"; shift ;;
+    --search) search="$2"; shift ;;
+  esac
   shift
 done
-case "$WORKTREE_TEST_PR" in
-  open) printf '1\n' ;;
-  absent) printf '0\n' ;;
-  denied) printf '0\n'; exit 1 ;;
+printf '%s %s\n' "$state" "$head" >> "$WORKTREE_TEST_LOOKUPS"
+if [ "$state" = merged ]; then
+  [ "$base" = main ] && [ "$search" = "$WORKTREE_TEST_STALE_TIP" ] || exit 2
+fi
+case "$state:$WORKTREE_TEST_PR" in
+  open:open) printf '1\n' ;;
+  open:denied) printf '0\n'; exit 1 ;;
+  open:*) printf '0\n' ;;
+  merged:absent) ;;
+  merged:merged) printf '%s\t42\tfalse\n' "$WORKTREE_TEST_STALE_TIP" ;;
+  merged:other-tip) printf '%s\t41\tfalse\n' "$WORKTREE_TEST_MAIN_TIP" ;;
+  merged:fork) printf '%s\t43\ttrue\n' "$WORKTREE_TEST_STALE_TIP" ;;
+  merged:merged-denied) printf '%s\t42\tfalse\n' "$WORKTREE_TEST_STALE_TIP"; exit 1 ;;
+  *) exit 2 ;;
 esac
 GH
 chmod +x "$fixture/bin/gh"
 export PATH="$fixture/bin:$PATH"
 export WORKTREE_TEST_LOOKUPS="$fixture/lookups"
+export WORKTREE_TEST_STALE_TIP="$(git -C "$fixture/stale" rev-parse HEAD)"
+export WORKTREE_TEST_MAIN_TIP="$(git -C "$repo" rev-parse HEAD)"
 cd "$repo"
 
 run_check() {
@@ -92,18 +107,52 @@ assert_candidates() {
   assert_omits 'remove worktree + delete branch'
 }
 
+run_check merged
+assert_contains 'exact tip merged in PR #42, clean'
+assert_contains 'confirm the owned task is finished before cleanup'
+assert_omits 'no open PR'
+assert_lookups $'open stale\nmerged stale'
+
+printf 'local edit\n' >> "$fixture/stale/tracked"
+run_check merged
+assert_contains 'exact tip merged in PR #42, local changes present'
+assert_omits 'rebase & progress'
+
+rm "$fixture/stale/tracked"
+run_check merged
+assert_contains 'exact tip merged in PR #42, local changes present'
+assert_omits 'rebase & progress'
+git -C "$fixture/stale" restore -- tracked
+
+mv "$fixture/stale" "$fixture/stale moved"
+run_check merged
+assert_contains 'exact tip merged in PR #42, cleanliness unknown'
+assert_omits 'rebase & progress'
+mv "$fixture/stale moved" "$fixture/stale"
+
+for unrelated in other-tip fork; do
+  run_check "$unrelated"
+  assert_omits 'exact tip merged'
+  assert_contains 'stale, no open PR'
+done
+
+run_check merged-denied
+assert_contains 'stale, merged PR status unknown'
+assert_omits 'exact tip merged'
+assert_omits 'rebase & progress'
+
 run_check absent
 assert_candidates
-assert_lookups stale
+assert_lookups $'open stale\nmerged stale'
 assert_contains 'stale, no open PR'
 assert_omits 'fresh ('
 
 run_check open
-assert_lookups stale
+assert_lookups 'open stale'
 assert_omits 'stale ('
 
 run_check denied
-assert_lookups stale
+assert_lookups 'open stale'
 assert_contains 'stale, open PR status unknown'
 assert_omits 'no open PR'
 

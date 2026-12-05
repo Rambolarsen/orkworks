@@ -798,3 +798,464 @@ fn root_bootstrap_retained_context_and_run_limits_are_inclusive() {
     assert_eq!(canon(&r).len(), 16385);
     rejects(&b, &r, &a, &g, "run bytes");
 }
+
+// Rebind the existing independent synthetic root to the dormant Codex preview
+// identity. This is not an observed executable, settings record or native receipt.
+fn codex_preview_fixture() -> (Value, Value, Vec<(Vec<u8>, String)>, String) {
+    let (mut b, mut r, mut a, g) = fixture();
+    for owner in ["harness", "capabilityEvidence"] {
+        b[owner]["harnessId"] = json!("codex");
+        b[owner]["adapterId"] = json!("codex-orchestrator-preview");
+        b[owner]["adapterVersion"] = json!("1");
+        b[owner]["toolVersion"] = json!("0.173.0");
+    }
+    for index in 0..a.len() {
+        let Ok(mut artifact) = serde_json::from_slice::<Value>(&a[index].0) else {
+            continue;
+        };
+        if matches!(
+            artifact["kind"].as_str(),
+            Some("root-startup-settings" | "root-model-policy")
+        ) {
+            artifact["harnessId"] = json!("codex");
+            artifact["adapterId"] = json!("codex-orchestrator-preview");
+            artifact["adapterVersion"] = json!("1");
+            replace_artifact(&mut b, &mut r, &mut a, index, canon(&artifact));
+        }
+    }
+    (b, r, a, g)
+}
+
+#[test]
+fn codex_preview_projects_exact_validated_instructions_and_native_intent() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    assert_eq!(
+        preview.rendered_instructions(),
+        b["renderedInstructions"].as_str().unwrap()
+    );
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+    assert_eq!(
+        preview.expected_projection(),
+        &json!({
+            "sourceBinding": {
+                "bootstrapDigest": b["bootstrapConfigurationDigest"],
+                "harness": b["harness"],
+                "model": b["model"]
+            },
+            "nativeSettings": {
+                "approvalPolicy": "never",
+                "sandbox": "read-only",
+                "model": b["model"]["modelId"],
+                "developerInstructionsDigest": b["renderedInstructionsDigest"]
+            },
+            "coordinationActionIds": b["permissions"]["requested"]["tools"],
+            "additionalNativeTools": []
+        })
+    );
+    assert!(preview
+        .check_projection(preview.expected_projection())
+        .is_ok());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+}
+
+#[test]
+fn codex_preview_rejects_foreign_identity_and_revision() {
+    let (b, r, a, g) = fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    assert!(codex_preview::CodexRolePreview::from_root(&root).is_err());
+    let (mut b, mut r, a, g) = codex_preview_fixture();
+    for owner in ["harness", "capabilityEvidence"] {
+        b[owner]["toolVersion"] = json!("0.174.0");
+    }
+    seal(
+        &mut b["capabilityEvidence"],
+        "evidenceDigest",
+        "orkworks.capability-evidence.v1",
+    );
+    b["harness"]["evidenceDigest"] = b["capabilityEvidence"]["evidenceDigest"].clone();
+    seal_bootstrap(&mut b, &mut r);
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    assert!(codex_preview::CodexRolePreview::from_root(&root).is_err());
+}
+
+#[test]
+fn codex_preview_projection_mismatch_never_promotes_eligibility() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    for (path, changed) in [
+        ("/sourceBinding/bootstrapDigest", json!("wrong")),
+        ("/sourceBinding/harness/toolVersion", json!("0.174.0")),
+        (
+            "/sourceBinding/harness/executableIdentity/executable/contentDigest",
+            json!("0".repeat(64)),
+        ),
+        ("/nativeSettings/approvalPolicy", json!("on-request")),
+        ("/nativeSettings/sandbox", json!("workspace-write")),
+        ("/nativeSettings/model", json!("other-model")),
+        (
+            "/nativeSettings/developerInstructionsDigest",
+            json!("0".repeat(64)),
+        ),
+        ("/coordinationActionIds", json!([])),
+        ("/additionalNativeTools", json!(["foreign"])),
+    ] {
+        let mut observed = preview.expected_projection().clone();
+        *observed.pointer_mut(path).unwrap() = changed;
+        assert!(preview.check_projection(&observed).is_err(), "{path}");
+    }
+    let mut observed = preview.expected_projection().clone();
+    observed["extra"] = json!(true);
+    assert!(preview.check_projection(&observed).is_err());
+    observed = preview.expected_projection().clone();
+    observed.as_object_mut().unwrap().remove("nativeSettings");
+    assert!(preview.check_projection(&observed).is_err());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+}
+
+#[test]
+fn codex_preview_rejects_validated_wider_or_mismatched_profiles() {
+    for widen_requested in [false, true] {
+        let (mut b, mut r, a, g) = codex_preview_fixture();
+        for profile in if widen_requested {
+            vec!["requested", "effective"]
+        } else {
+            vec!["effective"]
+        } {
+            b["permissions"][profile]["tools"]
+                .as_array_mut()
+                .unwrap()
+                .extend([
+                    json!("orkworks.result.receipt.read.v1"),
+                    json!("orkworks.result.submit.v1"),
+                ]);
+        }
+        for (field, profile) in [
+            ("requestedProfileDigest", "requested"),
+            ("effectiveProfileDigest", "effective"),
+        ] {
+            b["capabilityEvidence"][field] = json!(hash(&canon(&b["permissions"][profile])));
+        }
+        seal(
+            &mut b["capabilityEvidence"],
+            "evidenceDigest",
+            "orkworks.capability-evidence.v1",
+        );
+        b["harness"]["evidenceDigest"] = b["capabilityEvidence"]["evidenceDigest"].clone();
+        seal_bootstrap(&mut b, &mut r);
+        let root = validate(&canon(&b), &r, &a, &g).unwrap();
+        assert_eq!(
+            codex_preview::CodexRolePreview::from_root(&root)
+                .unwrap_err()
+                .0,
+            "codex preview profile"
+        );
+    }
+}
+
+#[test]
+fn codex_preview_rejects_tool_managed_model_without_fallback() {
+    let (mut b, mut r, mut a, g) = codex_preview_fixture();
+    let index = a
+        .iter()
+        .position(|(_, digest)| b["model"]["policyDigest"] == *digest)
+        .unwrap();
+    let mut policy: Value = serde_json::from_slice(&a[index].0).unwrap();
+    policy["mode"] = json!("tool-managed");
+    policy["modelId"] = Value::Null;
+    b["model"]["mode"] = json!("tool-managed");
+    b["model"]["modelId"] = Value::Null;
+    replace_artifact(&mut b, &mut r, &mut a, index, canon(&policy));
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    assert_eq!(
+        codex_preview::CodexRolePreview::from_root(&root)
+            .unwrap_err()
+            .0,
+        "codex preview model policy"
+    );
+}
+
+#[test]
+fn codex_preview_checks_supplied_startup_shape_and_exact_bytes() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    let source = &preview.expected_projection()["sourceBinding"];
+    let startup = json!({
+        "approvalPolicy": "never",
+        "sandbox": {"type": "readOnly", "networkAccess": false},
+        "model": b["model"]["modelId"]
+    });
+    let catalog = json!({
+        "coordinationActionIds": b["permissions"]["requested"]["tools"],
+        "additionalNativeTools": []
+    });
+    let instructions = b["renderedInstructions"].as_str().unwrap();
+    assert!(preview
+        .check_supplied_observation(source, &startup, instructions, &catalog)
+        .is_ok());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+
+    for path in ["/approvalPolicy", "/sandbox", "/model"] {
+        let mut missing = startup.clone();
+        missing.as_object_mut().unwrap().remove(&path[1..]);
+        assert!(
+            preview
+                .check_supplied_observation(source, &missing, instructions, &catalog)
+                .is_err(),
+            "{path}"
+        );
+    }
+    for (path, value) in [
+        ("/approvalPolicy", json!("on-request")),
+        ("/sandbox", json!("read-only")),
+        ("/sandbox/type", json!("workspaceWrite")),
+        ("/sandbox/networkAccess", json!(true)),
+        ("/sandbox/networkAccess", json!("false")),
+        ("/model", json!("other-model")),
+    ] {
+        let mut changed = startup.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            preview
+                .check_supplied_observation(source, &changed, instructions, &catalog)
+                .is_err(),
+            "{path}"
+        );
+    }
+    let mut missing_network = startup.clone();
+    missing_network["sandbox"]
+        .as_object_mut()
+        .unwrap()
+        .remove("networkAccess");
+    assert!(preview
+        .check_supplied_observation(source, &missing_network, instructions, &catalog)
+        .is_err());
+    for path in ["/sandbox", ""] {
+        let mut extra = startup.clone();
+        extra.pointer_mut(path).unwrap()["unknown"] = json!(true);
+        assert!(preview
+            .check_supplied_observation(source, &extra, instructions, &catalog)
+            .is_err());
+    }
+
+    let mut wrong_source = source.clone();
+    wrong_source["model"]["policyDigest"] = json!("0".repeat(64));
+    assert!(preview
+        .check_supplied_observation(&wrong_source, &startup, instructions, &catalog)
+        .is_err());
+    assert!(preview
+        .check_supplied_observation(source, &startup, &format!("{instructions}\n"), &catalog)
+        .is_err());
+    for key in ["coordinationActionIds", "additionalNativeTools"] {
+        let mut changed = catalog.clone();
+        changed[key]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("unexpected"));
+        assert!(preview
+            .check_supplied_observation(source, &startup, instructions, &changed)
+            .is_err());
+        let mut missing = catalog.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(preview
+            .check_supplied_observation(source, &startup, instructions, &missing)
+            .is_err());
+    }
+    let mut extra = catalog.clone();
+    extra["unknown"] = json!(true);
+    assert!(preview
+        .check_supplied_observation(source, &startup, instructions, &extra)
+        .is_err());
+    assert_eq!(
+        preview.classification(),
+        "unverified-configuration-preview-only"
+    );
+}
+
+#[test]
+fn codex_parent_startup_intent_and_single_reply_are_bound() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    let startup = codex_startup::CodexParentStartup::prepare(&root, 7).unwrap();
+    assert_eq!(startup.request_id(), 7);
+    assert_eq!(
+        startup.request_params(),
+        json!({
+            "approvalPolicy": "never", "sandbox": "read-only",
+            "model": b["model"]["modelId"], "cwd": "/fixture/main",
+            "developerInstructions": b["renderedInstructions"]
+        })
+    );
+    let reply = json!({
+        "id": 7,
+        "sourceBinding": preview.expected_projection()["sourceBinding"],
+        "startup": {"approvalPolicy": "never", "model": b["model"]["modelId"], "sandbox": {"type": "readOnly", "networkAccess": false}},
+        "cwd": "/fixture/main",
+        "thread": {"id": "native-thread", "sessionId": "native-session", "cliVersion": "0.173.0", "cwd": "/fixture/main", "parentThreadId": null, "forkedFromId": null, "turns": []}
+    });
+    let matched = startup.finish(&reply).unwrap();
+    assert_eq!(matched.thread_id(), "native-thread");
+    assert_eq!(matched.session_id(), "native-session");
+    assert_eq!(matched.bootstrap_digest(), root.bootstrap_digest());
+    assert_eq!(matched.request_id(), 7);
+    assert_eq!(
+        matched.classification(),
+        "unverified-parent-startup-match-only"
+    );
+}
+
+#[test]
+fn codex_parent_startup_rejects_wrong_or_incomplete_reply() {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    let preview = codex_preview::CodexRolePreview::from_root(&root).unwrap();
+    for id in [0, 9_007_199_254_740_992] {
+        assert!(codex_startup::CodexParentStartup::prepare(&root, id).is_err());
+    }
+    let reply = json!({
+        "id": 7,
+        "sourceBinding": preview.expected_projection()["sourceBinding"],
+        "startup": {"approvalPolicy": "never", "model": b["model"]["modelId"], "sandbox": {"type": "readOnly", "networkAccess": false}},
+        "cwd": "/fixture/main",
+        "thread": {"id": "native-thread", "sessionId": "native-session", "cliVersion": "0.173.0", "cwd": "/fixture/main", "parentThreadId": null, "forkedFromId": null, "turns": []}
+    });
+    for (path, value) in [
+        ("/id", json!(8)),
+        ("/id", json!("7")),
+        ("/sourceBinding/bootstrapDigest", json!("0".repeat(64))),
+        ("/startup/sandbox/networkAccess", json!(true)),
+        ("/cwd", json!("/foreign")),
+        ("/thread/cwd", json!("/foreign")),
+        ("/thread/cliVersion", json!("0.174.0")),
+        ("/thread/parentThreadId", json!("parent")),
+        ("/thread/forkedFromId", json!("fork")),
+        ("/thread/turns", json!([{}])),
+        ("/thread/id", json!("")),
+        ("/thread/sessionId", json!("x".repeat(129))),
+    ] {
+        let mut changed = reply.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            codex_startup::CodexParentStartup::prepare(&root, 7)
+                .unwrap()
+                .finish(&changed)
+                .is_err(),
+            "{path}"
+        );
+    }
+    for key in ["id", "sourceBinding", "startup", "cwd", "thread"] {
+        let mut missing = reply.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(
+            codex_startup::CodexParentStartup::prepare(&root, 7)
+                .unwrap()
+                .finish(&missing)
+                .is_err(),
+            "{key}"
+        );
+    }
+    let mut missing = reply.clone();
+    missing["thread"]
+        .as_object_mut()
+        .unwrap()
+        .remove("parentThreadId");
+    assert!(codex_startup::CodexParentStartup::prepare(&root, 7)
+        .unwrap()
+        .finish(&missing)
+        .is_err());
+    let mut extra = reply.clone();
+    extra["thread"]["preview"] = json!("not retained");
+    assert!(codex_startup::CodexParentStartup::prepare(&root, 7)
+        .unwrap()
+        .finish(&extra)
+        .is_err());
+}
+
+#[test]
+fn codex_parent_startup_rejects_non_utf8_or_non_unix_source_root() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    for (encoding, bytes) in [
+        ("unix-bytes", vec![b'/', 0xff]),
+        (
+            "windows-utf16le",
+            [67u16, 58, 92, 120]
+                .iter()
+                .flat_map(|n| n.to_le_bytes())
+                .collect(),
+        ),
+    ] {
+        let (mut b, mut r, a, g) = codex_preview_fixture();
+        let old_assignment = assignment_bytes(&b);
+        b["sourceWorktreeBinding"]["canonicalRoot"] =
+            json!({"encoding":encoding,"base64":STANDARD.encode(bytes)});
+        seal(
+            &mut b["sourceWorktreeBinding"],
+            "worktreeBindingDigest",
+            "orkworks.worktree-binding.v1",
+        );
+        r["sourceWorktreeBindingDigest"] =
+            b["sourceWorktreeBinding"]["worktreeBindingDigest"].clone();
+        b["assignment"]["worktreeScope"]["sourceWorktreeBindingDigest"] =
+            r["sourceWorktreeBindingDigest"].clone();
+        refresh_assignment(&mut b, &mut r, &old_assignment);
+        let root = validate(&canon(&b), &r, &a, &g).unwrap();
+        assert!(codex_startup::CodexParentStartup::prepare(&root, 1).is_err());
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn codex_parent_startup_test_fixture(
+    request_id: u64,
+) -> codex_startup::CodexParentStartup {
+    let (b, r, a, g) = codex_preview_fixture();
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    codex_startup::CodexParentStartup::prepare(&root, request_id).unwrap()
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn codex_parent_startup_native_fixture(
+    request_id: u64,
+    cwd: &str,
+    model: &str,
+) -> codex_startup::CodexParentStartup {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (mut b, mut r, mut a, g) = codex_preview_fixture();
+    let old_assignment = assignment_bytes(&b);
+    b["sourceWorktreeBinding"]["canonicalRoot"] =
+        json!({"encoding":"unix-bytes","base64":STANDARD.encode(cwd.as_bytes())});
+    seal(
+        &mut b["sourceWorktreeBinding"],
+        "worktreeBindingDigest",
+        "orkworks.worktree-binding.v1",
+    );
+    r["sourceWorktreeBindingDigest"] = b["sourceWorktreeBinding"]["worktreeBindingDigest"].clone();
+    b["assignment"]["worktreeScope"]["sourceWorktreeBindingDigest"] =
+        r["sourceWorktreeBindingDigest"].clone();
+    refresh_assignment(&mut b, &mut r, &old_assignment);
+    let index = a
+        .iter()
+        .position(|(_, digest)| b["model"]["policyDigest"] == *digest)
+        .unwrap();
+    let mut policy: Value = serde_json::from_slice(&a[index].0).unwrap();
+    policy["modelId"] = json!(model);
+    b["model"]["modelId"] = json!(model);
+    replace_artifact(&mut b, &mut r, &mut a, index, canon(&policy));
+    let root = validate(&canon(&b), &r, &a, &g).unwrap();
+    codex_startup::CodexParentStartup::prepare(&root, request_id).unwrap()
+}

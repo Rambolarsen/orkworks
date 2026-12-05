@@ -9,7 +9,7 @@ use crate::taskmaster::completion::CompletionMutationRequest;
 use crate::taskmaster::provider_catalog;
 use crate::taskmaster::store::StoreError;
 use crate::taskmaster::Recommendation;
-use crate::taskmaster::RecommendationType;
+use crate::taskmaster::{RecommendationStatus, RecommendationType};
 use crate::AppState;
 use axum::{
     body::Bytes,
@@ -108,8 +108,8 @@ fn active_recommendation_response(
     })
 }
 
-fn actionable_recommendations(recommendations: Vec<Recommendation>) -> Vec<Recommendation> {
-    let active_member_ids = recommendations
+fn active_rollup_member_ids(recommendations: &[Recommendation]) -> BTreeSet<String> {
+    recommendations
         .iter()
         .filter(|recommendation| {
             !recommendation.rollup_member_ids.is_empty()
@@ -120,8 +120,11 @@ fn actionable_recommendations(recommendations: Vec<Recommendation>) -> Vec<Recom
                 )
         })
         .flat_map(|recommendation| recommendation.rollup_member_ids.iter().cloned())
-        .collect::<BTreeSet<_>>();
+        .collect()
+}
 
+fn actionable_recommendations(recommendations: Vec<Recommendation>) -> Vec<Recommendation> {
+    let active_member_ids = active_rollup_member_ids(&recommendations);
     recommendations
         .into_iter()
         .filter(|recommendation| {
@@ -488,6 +491,155 @@ pub(crate) async fn list_recommendations(
         recommendations: actionable_recommendations(recommendations),
         diagnostics,
     })
+}
+
+const HISTORY_WINDOW_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum InboxView {
+    ToReview,
+    InProgress,
+    NeedsAttention,
+    History,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxTotals {
+    to_review: usize,
+    in_progress: usize,
+    needs_attention: usize,
+    history: usize,
+}
+impl InboxTotals {
+    fn increment(&mut self, view: InboxView) {
+        match view {
+            InboxView::ToReview => self.to_review += 1,
+            InboxView::InProgress => self.in_progress += 1,
+            InboxView::NeedsAttention => self.needs_attention += 1,
+            InboxView::History => self.history += 1,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryWindow {
+    limit: usize,
+    has_older: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecommendationInboxResponse {
+    workspace_id: String,
+    view: InboxView,
+    totals: InboxTotals,
+    recommendations: Vec<Recommendation>,
+    diagnostics: Vec<crate::workflow_observations::ObservationDiagnostic>,
+    history_window: Option<HistoryWindow>,
+}
+
+fn project_inbox(
+    workspace_id: String,
+    view: InboxView,
+    recommendations: Vec<Recommendation>,
+    diagnostics: Vec<crate::workflow_observations::ObservationDiagnostic>,
+) -> RecommendationInboxResponse {
+    let active_member_ids = active_rollup_member_ids(&recommendations);
+    let mut totals = InboxTotals::default();
+    let mut selected = Vec::new();
+    for recommendation in recommendations {
+        let classified = match recommendation.status {
+            RecommendationStatus::Proposed if !active_member_ids.contains(&recommendation.id) => {
+                InboxView::ToReview
+            }
+            RecommendationStatus::Accepted | RecommendationStatus::Executing => {
+                InboxView::InProgress
+            }
+            RecommendationStatus::Failed => InboxView::NeedsAttention,
+            RecommendationStatus::Completed
+            | RecommendationStatus::Dismissed
+            | RecommendationStatus::Superseded
+            | RecommendationStatus::Expired => InboxView::History,
+            RecommendationStatus::Proposed | RecommendationStatus::RolledUp => continue,
+        };
+        totals.increment(classified);
+        if classified == view {
+            selected.push(recommendation);
+        }
+    }
+    let history_window = (view == InboxView::History).then(|| {
+        selected.sort_by_cached_key(|item| {
+            (
+                std::cmp::Reverse(chrono::DateTime::parse_from_rfc3339(&item.updated_at).ok()),
+                item.id.clone(),
+            )
+        });
+        let has_older = selected.len() > HISTORY_WINDOW_LIMIT;
+        selected.truncate(HISTORY_WINDOW_LIMIT);
+        HistoryWindow {
+            limit: HISTORY_WINDOW_LIMIT,
+            has_older,
+        }
+    });
+    // Normalize only the new read projection: invalid reported timestamps
+    // sort last and never become apparently valid dates in the renderer.
+    for item in &mut selected {
+        if chrono::DateTime::parse_from_rfc3339(&item.updated_at).is_err() {
+            item.updated_at.clear();
+        }
+    }
+    RecommendationInboxResponse {
+        workspace_id,
+        view,
+        totals,
+        recommendations: selected,
+        diagnostics,
+        history_window,
+    }
+}
+
+pub(crate) async fn recommendation_inbox(
+    State(state): State<Arc<AppState>>,
+    Path(view_selector): Path<InboxView>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(status) = super::taskmaster_settings_handlers::authorize_taskmaster_request(&headers)
+    {
+        return status.into_response();
+    }
+    let view = match View::parse(&headers) {
+        Ok(view) => view,
+        Err(response) => return response,
+    };
+    if let Err(response) = view.require_v3() {
+        return response;
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).list_recommendations_with_workspace()
+    })
+    .await;
+    match result {
+        Ok(Ok((workspace_id, recommendations, diagnostics))) => {
+            if recommendations
+                .iter()
+                .any(|item| item.workspace_id != workspace_id)
+            {
+                return StatusCode::CONFLICT.into_response();
+            }
+            view.json(project_inbox(
+                workspace_id,
+                view_selector,
+                recommendations,
+                diagnostics,
+            ))
+        }
+        Ok(Err(RecommendationQueryError::Conflict)) => StatusCode::CONFLICT.into_response(),
+        Ok(Err(RecommendationQueryError::Store(error))) => store_error(error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 pub(crate) async fn get_recommendation(
@@ -1708,6 +1860,229 @@ mod tests {
         assert!(ids.contains(&"standalone"));
         assert!(!ids.contains(&member_id.as_str()));
         assert!(!ids.contains(&"dismissed"));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_inbox_route_returns_guarded_counts_and_recent_history() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let workspace_id = dir.path().display().to_string();
+        {
+            let guard = state.workspace.lock().unwrap();
+            let store = &guard.as_ref().unwrap().recommendation_store;
+            for (id, status) in [
+                ("proposal", RecommendationStatus::Proposed),
+                ("accepted", RecommendationStatus::Accepted),
+                ("executing", RecommendationStatus::Executing),
+                ("failed", RecommendationStatus::Failed),
+                ("completed", RecommendationStatus::Completed),
+                ("superseded", RecommendationStatus::Superseded),
+                ("expired", RecommendationStatus::Expired),
+            ] {
+                let mut item = recommendation_fixture(id, status, "session");
+                item.workspace_id = workspace_id.clone();
+                item.target_session_id = Some("session".into());
+                store.put(&item).unwrap();
+            }
+            for i in 0..52 {
+                let mut item = recommendation_fixture(
+                    &format!("dismissed-{i:02}"),
+                    RecommendationStatus::Dismissed,
+                    "session",
+                );
+                item.workspace_id = workspace_id.clone();
+                item.updated_at = format!("2026-12-02T10:{i:02}:00Z");
+                store.put(&item).unwrap();
+            }
+        }
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+        );
+        let request = |view: &str, token: bool, protocol: bool| {
+            let mut request =
+                Request::builder().uri(format!("/taskmaster/recommendation-inbox/{view}"));
+            request = if token {
+                request.header("x-orkworks-open-plan-token", "taskmaster-test-token")
+            } else {
+                request.header("x-orkworks-renderer-token", "renderer-token")
+            };
+            if protocol {
+                request = request.header("x-orkworks-advice-protocol", "3");
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(request("history", false, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(request("history", true, false))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UPGRADE_REQUIRED
+        );
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(request("unknown", true, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        for (view, expected) in [
+            ("to-review", 1),
+            ("in-progress", 2),
+            ("needs-attention", 1),
+            ("history", 50),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(view, true, true))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body["workspaceId"], workspace_id);
+            assert_eq!(body["protocolVersion"], 3);
+            assert_eq!(body["view"], view);
+            assert_eq!(
+                body["totals"],
+                serde_json::json!({"toReview":1,"inProgress":2,"needsAttention":1,"history":55})
+            );
+            assert_eq!(body["recommendations"].as_array().unwrap().len(), expected);
+            if view == "history" {
+                assert_eq!(
+                    body["historyWindow"],
+                    serde_json::json!({"limit":50,"hasOlder":true})
+                );
+                assert_eq!(body["recommendations"][0]["id"], "dismissed-51");
+                assert_eq!(body["recommendations"][49]["id"], "dismissed-02");
+            } else {
+                assert!(body["historyWindow"].is_null());
+            }
+        }
+        state.workspace.lock().unwrap().take();
+        let response = router
+            .oneshot(request("history", true, true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn lifecycle_projection_excludes_rollup_members_and_orders_history_by_time() {
+        let mut parent =
+            recommendation_fixture("parent", RecommendationStatus::Executing, "parent-session");
+        parent.rollup_member_ids = vec!["member".into()];
+        let mut member =
+            recommendation_fixture("member", RecommendationStatus::RolledUp, "member-session");
+        member.rolled_up_by = Some("parent".into());
+        let historical = |id: &str, timestamp: &str| {
+            let mut record = recommendation_fixture(id, RecommendationStatus::Completed, "session");
+            record.updated_at = timestamp.into();
+            record
+        };
+        let records = vec![
+            parent,
+            member,
+            historical("b", "2026-12-02T11:00:00+01:00"),
+            historical("a", "2026-12-02T10:00:00Z"),
+            historical("invalid", "not a timestamp"),
+            historical("latest", "2026-12-02T10:01:00Z"),
+        ];
+        let response = super::project_inbox(
+            "workspace-1".into(),
+            super::InboxView::History,
+            records.clone(),
+            vec![],
+        );
+        assert_eq!(response.totals.in_progress, 1);
+        assert_eq!(response.totals.history, 4);
+        assert_eq!(
+            response
+                .recommendations
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["latest", "a", "b", "invalid"]
+        );
+        assert_eq!(response.recommendations.last().unwrap().updated_at, "");
+        assert!(!response.history_window.unwrap().has_older);
+        let progress = super::project_inbox(
+            "workspace-1".into(),
+            super::InboxView::InProgress,
+            records,
+            vec![],
+        );
+        assert_eq!(progress.recommendations.len(), 1);
+        assert_eq!(progress.recommendations[0].id, "parent");
+    }
+
+    #[tokio::test]
+    async fn lifecycle_inbox_does_not_enumerate_unavailable_improvement_history() {
+        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session = "history-hidden-session";
+        let id = accepted_unverified(&state, session, "history-hidden-token");
+        clear_workflow_report_token(session);
+        {
+            let lock = state.workspace.lock().unwrap();
+            let store = &lock.as_ref().unwrap().recommendation_store;
+            store
+                .complete_accepted(&id, "2026-12-02T10:00:00Z".into())
+                .unwrap()
+                .unwrap();
+        }
+        let mut headers = assessment_authorized_headers();
+        headers.insert("x-orkworks-advice-protocol", "3".parse().unwrap());
+        let response = super::recommendation_inbox(
+            State(state.clone()),
+            Path(super::InboxView::History),
+            headers,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["totals"]["history"], 0);
+        assert_eq!(value["recommendations"], serde_json::json!([]));
+        assert!(!String::from_utf8_lossy(&body).contains("MODEL_TEXT"));
+        let lock = state.workspace.lock().unwrap();
+        let saved = lock
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .get(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.status, RecommendationStatus::Completed);
+        assert_eq!(
+            saved.title, "MODEL_TEXT",
+            "read projection must not rewrite stored history"
+        );
     }
 
     #[test]

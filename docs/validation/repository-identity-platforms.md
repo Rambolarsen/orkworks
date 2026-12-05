@@ -81,14 +81,100 @@ scratch directory, supplied initial component observations:
   fresh lock, the before-move cases had an intact stage and the expected absent
   or old target. The after-move cases had the exact new bytes and no stage.
 
-The probes exercised process exit and local visibility on one host. They did not
-exercise abrupt system interruption. Native Git worktree and clone bindings,
-junction and symlink aliases, unsupported volume refusal, private ACLs, and the
-full adapter recovery and durability gates remain open. Windows stays
-`identity_unsupported`.
+These initial probes established writer-process recovery and local visibility
+on one host.
+
+### Repeatable Windows identity probes
+
+Repeatable fixtures cover Git layouts, path handling, junctions, and directory
+symlinks. [PR #2400](https://github.com/Rambolarsen/orkworks/pull/2400) ·
+[PR #2496](https://github.com/Rambolarsen/orkworks/pull/2496)
+
+On Windows x64 with a fixed local NTFS temporary directory and permission
+to create directory symlinks, run:
+
+```powershell
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
+```
+
+The Windows CI job checks discovery and runs five probes. They use
+disposable paths and native APIs to compare primary and linked Git
+worktrees with a separate clone, reopen a long non-ASCII path, read a case
+alias, and distinguish relocation from replacement. The fixture uses
+`git2` to create and inspect the Git layouts.
+
+The junction and directory-symlink probes resolve an ordinary alias to the
+same normalized locator, volume serial, and 128-bit file ID as the target.
+After relocation, they redirect the original canonical path to the retained
+directory. An ordinary open still resolves to that directory. An open with
+`FILE_FLAG_OPEN_REPARSE_POINT` reports the reparse point and a different file
+ID at the old path.
+
+### Registry scratch path controls
+
+Run the local suite on non-elevated x64 Windows Python 3.13 or later from an owned
+checkout on fixed local NTFS with reviewed ancestor custody and
+permission to create directory and file symlinks.
+
+```powershell
+python -X dev -B scripts/qualification/ntfs_registry_durability.test.py
+```
+
+The suite checks the registry directory before lock acquisition. A retained generic-read
+handle without delete sharing blocks a rename with `ERROR_SHARING_VIOLATION`.
+The same rename succeeds after the handle closes. The recovery reader rejects
+symlinks at either registry directory or at `registry.lock`, `registry.json`,
+or `registry.pending`, even when they lead to valid synthetic fixture data.
+
+The disposable writer and reader verify the protected owner-only ACL on
+the opened registry objects. The controls refuse a protected default ACL
+with multiple entries, inherited ACLs, an extra explicit allow entry, and
+a replaced intermediate directory. A pre-move ACL failure preserves the
+old target. A post-move ACL failure leaves publication unconfirmed. The
+runner supplies the witnessed volume, ancestry and base identities. The
+writer records both registry directory identities, and recovery checks
+each identity before proceeding. The local harness rejects incomplete,
+oversized, ambiguous or out-of-order markers and checks the marker
+against the witnessed volume, native directory and lock IDs, and pinned
+digests before accepting an interruption.
+
+Production registry ACL admission, unsupported-volume refusal, other
+reparse targets, full adapter recovery, and survival of an acknowledged
+update across system interruption still need evidence. Windows continues
+to return `identity_unsupported` under ADR 0080.
+
 ## Remaining explicit limits
 
 - **Same-user TOCTOU and identifier reuse:** Opened handles and `O_NOFOLLOW` rechecks detect observable swaps, but cannot provide native filesystem confinement or prove that an unobserved same-user delete/recreate did not reuse an inode number.
 - **Direct byte-for-byte registry rollback:** Durable atomic publication protects against torn writes and crash-before/after-rename inconsistency, but does not prevent a same-user filesystem copy from restoring an older `registry.json`.
 - **Unverified OS/filesystem combinations remain unsupported:** `hfs`, `ext2`, `ext3`, `xfs`, `btrfs`, non-local/volatile filesystems, and Windows (handle-backed `GetFinalPathNameByHandleW`, `FileIdInfo`, NTFS/ReFS allowlisting, and `ReplaceFileW`/`MoveFileExW` durability) remain `identity_unsupported` until separately host-qualified.
 - **Runtime activation remains gated:** Enrollment requires the crate-internal `ElectronRunPreparationEnrollmentAuthority` witness; no HTTP endpoint, `AppState` instance, or `#610` orchestration consumer is wired by `#810`.
+
+### Hosted runner readiness for the orderly NTFS preflight
+
+The completed AppX job used the `ubuntu-24.04` x64 label and reported runner
+image `20261122.23.1`. After removing preinstalled tools, its filesystem
+report for `RUNNER_TEMP` showed 115 GiB available on a 145 GiB root filesystem.
+The Windows guest passed with KVM exposed inside its container. The archived
+log establishes capacity after cleanup and acceleration in that container.
+It leaves free space before cleanup and direct access by the runner process
+unmeasured. GitHub lists 14 GB of SSD for the standard public runner label,
+so use a measurement from the nominated image and workspace for the 40 GiB gate.
+[Archived AppX run](https://github.com/Rambolarsen/orkworks/actions/runs/46597548530/job/142476255454) ·
+[Pinned AppX workflow](https://github.com/Rambolarsen/orkworks/blob/f2096ed525c078e806c237d373f9d0f9f298cb39/.github/workflows/windows-appx-test.yml) ·
+[Runner image release](https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23) ·
+[GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+
+For a candidate runner, record the actual image version and architecture,
+available bytes on `RUNNER_TEMP` before provisioning, and whether the job user
+can open `/dev/kvm` for reading and writing directly. On that same image,
+record the exact installable versions of `qemu-system-x86`, `ovmf`, `swtpm`,
+and `xorriso` for the approval packet. Runner-label history and device presence
+alone leave these inputs unresolved. The merged workflow checks the approved
+revision and image, requires at least 40 GiB before installation, and requires
+direct KVM access before downloading guest media. Its QEMU run verifies enabled
+acceleration through QMP. Owner approval of the exact dispatch inputs and
+one-job budget remains a prerequisite.
+[Orderly preflight workflow](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/.github/workflows/windows-ntfs-preflight.yml#L37-L100) ·
+[QEMU acceleration check](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/scripts/qualification/ntfs_hosted_preflight.py#L193-L196) ·
+[Qualification plan](../superpowers/plans/2026-11-30-windows-repository-identity-qualification.md#hosted-kvm-preflight-proposal)

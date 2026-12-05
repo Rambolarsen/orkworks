@@ -751,6 +751,14 @@ impl WalkCells {
     }
 }
 
+/// Match filesystem walk entries to Git's slash-separated index paths.
+fn git_relative_path(path: &Path) -> Option<String> {
+    path.iter()
+        .map(|part| part.to_str())
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
 /// File-callback logic: budgeted comparisons of one worktree leaf.
 fn visit_worktree_entry(
     sets: &CaptureSets<'_>,
@@ -762,7 +770,7 @@ fn visit_worktree_entry(
     if cells.over(sets.start) {
         return false;
     }
-    let Some(p) = entry.path.to_str() else {
+    let Some(p) = git_relative_path(&entry.path) else {
         cells.exceeded.set(true);
         #[cfg(test)]
         if cells.exceeded_reason.get().is_none() {
@@ -772,11 +780,11 @@ fn visit_worktree_entry(
         }
         return true;
     };
-    if sets.gitlinks.contains(p) {
-        seen_modules.insert(p.to_owned());
+    if sets.gitlinks.contains(&p) {
+        seen_modules.insert(p.clone());
     }
-    if !sets.old.contains_key(p)
-        && !sets.tracked.contains(p)
+    if !sets.old.contains_key(&p)
+        && !sets.tracked.contains(&p)
         && sets
             .scratch
             .status_should_ignore(&entry.path)
@@ -785,10 +793,10 @@ fn visit_worktree_entry(
         return true;
     }
     if matches!(entry.content, Ok(None)) {
-        staging.visited.insert(p.to_owned());
+        staging.visited.insert(p);
         return true;
     }
-    if let Err(e) = staging.compare(p, entry.content.map(|b| b.map(|b| (b, entry.mode)))) {
+    if let Err(e) = staging.compare(&p, entry.content.map(|b| b.map(|b| (b, entry.mode)))) {
         *cells.failure.borrow_mut() = Some(e);
         return false;
     }
@@ -806,7 +814,7 @@ fn descend_worktree(
     if cells.over(sets.start) {
         return false;
     }
-    let Some(p) = path.to_str() else {
+    let Some(p) = git_relative_path(path) else {
         cells.exceeded.set(true);
         #[cfg(test)]
         if cells.exceeded_reason.get().is_none() {
@@ -816,7 +824,7 @@ fn descend_worktree(
         }
         return false;
     };
-    if is_dir && sets.gitlinks.contains(p) {
+    if is_dir && sets.gitlinks.contains(&p) {
         return false;
     }
     if is_dir {
@@ -826,8 +834,8 @@ fn descend_worktree(
         }
     }
     let prefix = format!("{p}/");
-    sets.old.contains_key(p)
-        || sets.tracked.contains(p)
+    sets.old.contains_key(&p)
+        || sets.tracked.contains(&p)
         || sets.tracked.iter().any(|k| k.starts_with(&prefix))
         || sets.old.keys().any(|k| k.starts_with(&prefix))
         || !sets.scratch.status_should_ignore(path).unwrap_or(true)
@@ -839,7 +847,8 @@ fn expect_worktree_mode(
     path: &Path,
     mode: i32,
 ) -> Result<(Option<Oid>, crate::git_changes_eol::Eol), String> {
-    let path = path.to_str().ok_or("Unsupported path.")?;
+    let git_path = git_relative_path(path).ok_or("Unsupported path.")?;
+    let path = git_path.as_str();
     let mode = sets.effective_mode(path, mode);
     let expected = sets
         .old
@@ -1988,7 +1997,11 @@ mod tests {
         std::fs::write(d.path().join("ignored/new.txt"), "staged content\n").unwrap();
         git(d.path(), &["add", "-f", "ignored/new.txt"]);
         let c = capture(d.path(), Comparison::Uncommitted, None).unwrap();
-        assert!(c.files.iter().any(|f| f.path == "ignored/new.txt"));
+        assert!(
+            c.files.iter().any(|f| f.path == "ignored/new.txt"),
+            "captured paths: {:?}",
+            c.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
     }
     #[test]
     fn deleted_binary_files_obey_the_aggregate_capture_budget() {
@@ -2011,6 +2024,8 @@ mod tests {
     fn unchanged_oversized_files_are_not_reported_as_deltas() {
         let d = init();
         std::fs::write(d.path().join("large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/large.bin"), vec![0; INPUT_LIMIT + 1]).unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-qm", "large baseline"]);
         let a = capture(d.path(), Comparison::Uncommitted, None).unwrap();
@@ -2295,63 +2310,80 @@ mod tests {
     #[test]
     fn forced_text_normalization_cannot_hide_large_raw_equal_changes() {
         let d = init();
+        git(d.path(), &["config", "core.autocrlf", "false"]);
         std::fs::write(d.path().join("large.txt"), "abc\r\n".repeat(230000)).unwrap();
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-qm", "raw CRLF"]);
         std::fs::write(d.path().join(".gitattributes"), "*.txt text\n").unwrap();
         let c = capture(d.path(), Comparison::Uncommitted, None).unwrap();
-        assert!(c.partial);
+        assert!(
+            c.partial,
+            "captured paths: {:?}",
+            c.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
         assert!(c.files.iter().any(|f| f.path == "large.txt"));
     }
     #[cfg(unix)]
     #[test]
-    fn git_control_fifos_fail_closed_without_hanging() {
+    fn git_control_fifo_gitattributes_fails_closed_without_hanging() {
+        assert_git_control_fifo_fails_closed(
+            ".gitattributes",
+            "git_changes::tests::git_control_fifo_gitattributes_fails_closed_without_hanging",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_control_fifo_gitignore_fails_closed_without_hanging() {
+        assert_git_control_fifo_fails_closed(
+            ".gitignore",
+            "git_changes::tests::git_control_fifo_gitignore_fails_closed_without_hanging",
+        );
+    }
+
+    #[cfg(unix)]
+    fn assert_git_control_fifo_fails_closed(name: &str, test_name: &str) {
         const CHILD: &str = "ORKWORKS_CONTROL_FIFO_TEST";
         if let Some(repo) = std::env::var_os(CHILD) {
             use std::ffi::CString;
             let repo = std::path::PathBuf::from(repo);
             let start = Instant::now();
-            eprintln!("FIFO child: setup started");
-            for name in [".gitattributes", ".gitignore"] {
-                let path = repo.join(name);
-                let c = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-                assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-                eprintln!(
-                    "FIFO child: {name} capture started after {:?}",
+            eprintln!("FIFO child: {name} setup started");
+            let path = repo.join(name);
+            let c = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: c is a valid NUL-terminated path in the owned fixture repo.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            eprintln!(
+                "FIFO child: {name} capture started after {:?}",
+                start.elapsed()
+            );
+            let outcome = capture(&repo, Comparison::Uncommitted, None);
+            match &outcome {
+                Err(error) => eprintln!(
+                    "FIFO child: {name} capture finished after {:?}; err={error}",
                     start.elapsed()
-                );
-                let outcome = capture(&repo, Comparison::Uncommitted, None);
-                match &outcome {
-                    Err(error) => eprintln!(
-                        "FIFO child: {name} capture finished after {:?}; err={error}",
-                        start.elapsed()
-                    ),
-                    Ok(captured) => panic!(
-                        "{name}: expected fail-closed error after {:?}, got Ok(partial={}, files={}, notice={:?})",
-                        start.elapsed(),
-                        captured.partial,
-                        captured.files.len(),
-                        captured.notice
-                    ),
-                }
-                std::fs::remove_file(path).unwrap();
+                ),
+                Ok(captured) => panic!(
+                    "{name}: expected fail-closed error after {:?}, got Ok(partial={}, files={}, notice={:?})",
+                    start.elapsed(),
+                    captured.partial,
+                    captured.files.len(),
+                    captured.notice
+                ),
             }
+            std::fs::remove_file(path).unwrap();
             return;
         }
-        // Prepare the synthetic repo before starting the 3-second hang watchdog
-        // so slow git subprocess setup under parallel test load is not billed as
-        // a FIFO capture hang.
+        // Each control file gets its own repo, child and unchanged 3-second
+        // hang watchdog: another capture must not consume its budget. Prepare
+        // the repo first so Git subprocess setup is not billed as a capture hang.
         let d = init();
         let log_dir = tempfile::tempdir().unwrap();
         let child_stderr_path = log_dir.path().join("fifo-child.stderr");
         let child_stderr = std::fs::File::create(&child_stderr_path).unwrap();
         let start = Instant::now();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "git_changes::tests::git_control_fifos_fail_closed_without_hanging",
-                "--nocapture",
-            ])
+            .args(["--exact", test_name, "--nocapture"])
             .env(CHILD, d.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::from(child_stderr))
@@ -2360,15 +2392,19 @@ mod tests {
         let deadline = start + Duration::from_secs(3);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                if !status.success() {
-                    let diagnostics =
-                        std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
-                    panic!(
-                        "Git control FIFO child exited with {status} after {:?}; child diagnostics:\n{}",
-                        start.elapsed(),
-                        diagnostics.trim()
-                    );
-                }
+                let diagnostics = std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
+                assert!(
+                    status.success(),
+                    "{name}: Git control FIFO child exited with {status} after {:?}; child diagnostics:\n{}",
+                    start.elapsed(),
+                    diagnostics.trim()
+                );
+                // libtest can exit successfully after matching zero tests.
+                assert!(
+                    diagnostics.contains(&format!("FIFO child: {name} capture finished after ")),
+                    "{name}: Git control FIFO child did not report capture completion; child diagnostics:\n{}",
+                    diagnostics.trim()
+                );
                 break;
             }
             if Instant::now() > deadline {
@@ -2376,7 +2412,7 @@ mod tests {
                 let _ = child.wait();
                 let diagnostics = std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
                 panic!(
-                    "Git control FIFO fixture parent deadline exceeded after {:?}; child diagnostics:\n{}",
+                    "{name}: Git control FIFO fixture parent deadline exceeded after {:?}; child diagnostics:\n{}",
                     start.elapsed(),
                     diagnostics.trim()
                 );

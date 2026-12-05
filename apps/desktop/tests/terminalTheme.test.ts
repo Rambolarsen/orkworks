@@ -4,12 +4,16 @@ import assert from "node:assert/strict";
 import { orkworksTerminalOptions, orkworksTerminalTheme } from "../src/terminalTheme.ts";
 
 test("defines a soft, muted ANSI palette for xterm", () => {
-  assert.equal(orkworksTerminalTheme.background, "#111319");
   assert.equal(orkworksTerminalTheme.foreground, "#c9ced6");
   assert.equal(orkworksTerminalTheme.red, "#e8837c");
   assert.equal(orkworksTerminalTheme.green, "#8fcf9c");
   assert.equal(orkworksTerminalTheme.yellow, "#e6cc82");
   assert.equal(orkworksTerminalTheme.blue, "#82aaf0");
+});
+
+test("uses opaque default cells for live and historical xterm", () => {
+  assert.equal(orkworksTerminalOptions.allowTransparency, false);
+  assert.equal(orkworksTerminalTheme.background, "#111319");
 });
 
 test("keeps the ork-lime cursor on the lifted graphite base", () => {

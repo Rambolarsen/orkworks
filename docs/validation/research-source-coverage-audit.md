@@ -379,3 +379,27 @@ The [offline witnesses](research-stage-report-components.md) cover first reports
 and corrections before and after the exact Main continuation. The negative
 cases check stale capture, immutable original outcomes and preserved collection
 ownership. Gate 2 remains **Investigate** and both #1689 and #1089 stay open.
+
+## Execution launch chain offline packet — 2026-11-29
+
+The [offline execution-launch-chain packet](research-execution-launch-components.md)
+exercises the five accepted choices from
+[#2340](https://github.com/Rambolarsen/orkworks/pull/2340) /
+[#2344](https://github.com/Rambolarsen/orkworks/pull/2344) via an independent
+Python generator, retained UTF-8/LF JSON oracle, data-only JavaScript checker,
+and 139 regression tests wired into `docs:check`. It covers positive `executing`
+approval and same-plan reapproval, `ResearchExecutionReservationSourceV1` and
+`ResearchExecutionAssignmentSourceV1` (`63 → 65`), byte-unchanged reuse of
+`research_allocations`/`research_attachments`/controls, proof-owned
+`research-execution-source-attach` dispatch with byte-identical ordinary
+schema-2 `orkworksHierarchyPreparation`, explicit zero-collection checks,
+idempotent reservation retry, capacity denial with a live completed research
+child, stale `researchBinding` and cross-plan worktree denials, interruption
+terminal/pause precedence, and ordinary child end/resume.
+
+Auth, transport, volatile `PlanExecutionGrant` and result-reporting credentials,
+#741 execution role/profile qualification, native worktree allocation, PTY
+spawn, paired H/G cutoffs, complete memberships, and ledgers stay explicitly
+supplied and unqualified. All prior validation artifact bytes and earlier audit
+statements remain unchanged. Gate 2 remains **Investigate**. #1689/#1089/#610
+stay open; #740 stays closed research.

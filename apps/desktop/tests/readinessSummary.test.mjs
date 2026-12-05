@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ import {build} from 'esbuild';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 const require=createRequire(import.meta.url);
-const result=await build({entryPoints:[new URL('../src/components/ReadinessSummary.tsx',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
+const result=await build({entryPoints:[fileURLToPath(new URL('../src/components/ReadinessSummary.tsx',import.meta.url))],bundle:true,write:false,platform:'node',format:'cjs',packages:'external'});
 const module={exports:{}};new Function('require','module','exports',result.outputFiles[0].text)(require,module,module.exports);const Summary=module.exports.default;
 const row={conceptId:'verification',maturity:3,confidence:'medium',repositoryFactHashes:['a'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented checks',limits:['Runtime behavior remains unverified'],nextTransition:'Retained failure evidence',unassessedReason:null};
 const snapshot=(id,score)=>({id,startedAt:'2026-10-25T00:00:00.000Z',completedAt:'2026-10-25T00:00:00.000Z',redacted:false,data:{coverage:14,rawTotal:42,overallScore:score,comparisonFingerprint:'same',summary:'Observed readiness',concepts:[row],git:{headOid:'abc123',dirty:true},repositoryEvidence:[{path:'README.md',sha256:'a'.repeat(64),excerpt:'A saved excerpt',observedAt:'now'}],knowledgeEvidence:[],inferenceIdentity:{selection:{provider:'codex',model:'selected'}},knowledgeIdentity:{version:'brain-2'}}});
@@ -80,4 +81,39 @@ test('budget-limited evidence is visible beside the saved score',()=>{
  const html=renderToStaticMarkup(createElement(Summary,{snapshot:value,freshness:'current'}));
  assert.match(html,/1 evidence selection did not fit/);
  assert.match(html,/Unread evidence remains unknown/);
+});
+
+test('area links use only exact accessible references from the loaded lifecycle', () => {
+ const saved = snapshot('e1426ee7-55aa-4e7b-8811-d20b8be42473', 75);
+ Object.assign(saved.data, {workspacePath:'/repo',rubricDigest:'a'.repeat(64)});
+ const reference = {snapshotId:saved.id,rubricDigest:saved.data.rubricDigest,conceptIds:['verification']};
+ const rec = (id,title,overrides={})=>({id,title,workspaceId:'/repo',assessment:{readinessReference:reference},...overrides});
+ const items = [
+   rec('match','Exact verification improvement'),
+   rec('old','Old assessment',{assessment:{readinessReference:{...reference,snapshotId:'e1426ee7-55aa-4e7b-8811-d20b8be42474'}}}),
+   rec('wrong-rubric','Wrong rubric',{assessment:{readinessReference:{...reference,rubricDigest:'b'.repeat(64)}}}),
+   rec('wrong-area','Wrong capability',{assessment:{readinessReference:{...reference,conceptIds:['observability']}}}),
+   rec('other-workspace','Other workspace',{workspaceId:'/other'}),
+   rec('redacted','Redacted recommendation',{assessment:{readinessReference:reference,accessRedacted:true}}),
+   rec('malformed','Malformed recommendation',{assessment:{readinessReference:{...reference,conceptIds:['verification','verification']}}}),
+   rec('unsupported','Unsupported recommendation',{producerVersion:999}),
+   rec('unrelated','No readiness reference',{assessment:undefined}),
+ ];
+ const renderLinks = items=>renderToStaticMarkup(createElement(Summary,{snapshot:saved,freshness:'unknown',recommendationLinks:{items,viewLabel:'To review',onOpen:()=>{}}}));
+ const html=renderLinks(items);
+ assert.match(html,/1 linked recommendation in To review/);
+ assert.match(html,/Exact verification improvement/);
+ assert.doesNotMatch(html,/Old assessment|Wrong rubric|Wrong capability|Other workspace|Redacted recommendation|Malformed recommendation|Unsupported recommendation|No readiness reference/);
+ assert.match(html,/Currentness could not be verified/);
+ const historical = {...saved,id:'e1426ee7-55aa-4e7b-8811-d20b8be42474'};
+ const oldHtml=renderToStaticMarkup(createElement(Summary,{snapshot:historical,freshness:'unknown',recommendationLinks:{items,viewLabel:'History',onOpen:()=>{}}}));
+ assert.match(oldHtml,/Old assessment/); assert.doesNotMatch(oldHtml,/Exact verification improvement/);
+ const unverified = renderLinks([rec('unverified','Unverified candidate',{producerVersion:3,protocolVersion:3,verificationStatus:'unverified'})]);
+ assert.ok(unverified.indexOf('Checks remain unverified')>=0 && unverified.indexOf('Checks remain unverified')<unverified.indexOf('Unverified candidate'));
+ assert.match(renderLinks([]),/0 linked recommendations in To review/);
+ assert.match(renderLinks(null),/Linked recommendations unavailable/);
+ assert.doesNotMatch(renderLinks(null),/0 linked recommendations/);
+ const redacted={...saved,redacted:true,data:null};
+ const hidden=renderToStaticMarkup(createElement(Summary,{snapshot:redacted,freshness:'redacted',recommendationLinks:{items,viewLabel:'To review',onOpen:()=>{}}}));
+ assert.doesNotMatch(hidden,/Exact verification improvement|linked recommendation in/);
 });

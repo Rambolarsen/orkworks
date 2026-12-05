@@ -67,6 +67,22 @@ approval, completion or permission to proceed. The underlying coding workflow
 owns all approvals and gates. Retain the explicit fixed independent-review
 action for the selected document and live session.
 
+The approved [side preview design](../docs/superpowers/specs/2026-11-30-markdown-side-preview-design.md)
+adds a separate **Preview beside terminal** action for an available step. It
+reads the exact validated selection in the shared right inspector while the
+selected terminal stays central at wide widths; the existing step action and
+**Review plan** still open central Review. An eligible clicked terminal path
+uses the same narrow explicit selection and revalidation contract, but opens
+the inspector's Document mode rather than central Review. The clicked path
+still pins its branch slot. The preview's **Open in Review** action promotes
+that exact selection to central Review. Preview reads, refreshes, and closing
+never request independent review or change approval state. The document API's
+supported roots, containment, 1 MiB read limit, and revalidation remain in
+force; this extension adds no arbitrary workspace-file read.
+If the existing link-selection endpoint returns no opaque branch selection for
+a validated legacy session association, retain its central Review behavior.
+Do not present it as an exact side-preview target.
+
 Default to the latest document of each kind on the branch. A branch may be
 reused for several work items; OrkWorks does not infer a work-item hierarchy or
 try to pair documents semantically. A new spec can temporarily appear with the
@@ -345,3 +361,68 @@ session-storage migration or general metadata cleanup authority.
   document steps; raw paths and record contents never enter the renderer.
 - [ ] A failed supplementary report remains visible through the branch notice
   without changing a committed metadata patch's successful acknowledgement.
+
+## Proposed Claude saved review attribution
+
+Status: proposed for owner review. [#2505](https://github.com/Rambolarsen/orkworks/issues/2505)
+tracks the source and fixture evidence for this extension. The
+[saved-read receipt](../docs/validation/claude-saved-review-evidence.md) shows
+which IDs the pinned SDK returned and where attribution remained ambiguous.
+
+The existing user-approved handoff sends a fixed prompt to the selected live
+session. Both `plan_review_requested` producers record delivery. The proposal
+adds evidence requirements for displaying a completed Claude subagent report
+in the existing Review surface. The current review action, prompt, and
+direct-review fallback retain their existing behavior.
+
+### Required provenance
+
+A future implementation may attribute a saved report only when trusted
+evidence joins all three stages of one request.
+
+| Stage | Required binding |
+| --- | --- |
+| Approved request | Identify the single user-authorized handoff, the selected OrkWorks session, the validated workspace and worktree, and the exact associated document revision. Bind the approved bytes through a content digest and keep separate request identities for repeated approvals of the same bytes. A delivery audit event alone cannot establish this binding. |
+| Actual reviewer input and invocation | Verify that the review used those exact document bytes. A digest captured at dispatch without evidence of what the reviewer read leaves this unresolved. Bind the specific handoff to the exact native parent session and turn, then to the Agent tool invocation that performed this review. Require an owner-observed identity at each join. The path, prompt text, turn order, title and timestamps may aid inspection but supply no identity proof. |
+| Saved completion | Require the successful result of that exact parent tool invocation and decisive evidence of one corresponding completed child output. Bind the child identity and the report's output boundary to that invocation, including across re-reads and resume. Child enumeration, nonempty assistant text or companion metadata alone do not establish completion. |
+
+Verify the selected worktree independently. The SDK directory option can read
+saved sessions from linked worktrees, so a successful lookup cannot establish
+that earlier work belonged to the selected worktree. Resolve every read from the
+authorized request and verified native identity. Return unavailable when a
+required identity or fact is missing, contradicted, or ambiguous.
+
+### Outcomes and review boundary
+
+Display only the bounded report or excerpt with its approved revision and
+native provenance when the complete join is proven. Do not attach an earlier
+revision's report to a changed document. A failed or interrupted invocation,
+an incomplete child, competing children, or a resume that obscures historical
+invocation IDs leaves the completed report unavailable. Do not retry, launch
+or resume a session to fill a gap. Retain only the minimum local provenance
+and supported excerpt. Raw transcripts, credentials and tool payloads stay
+outside the report evidence.
+
+Approve these evidence requirements before selecting a producer, record shape
+or storage and retention design. A later plan must demonstrate how it proves
+actual reviewer input, handoff-to-invocation identity and completion with the
+authorized saved-read path. This proposal does not qualify an installed
+runtime or authorize implementation.
+
+- [ ] A positive fixture proves the complete join from an explicit approval of
+  known bytes, through the selected-worktree parent turn and tool invocation, to
+  one completed child report. For two revisions at the same path and for two
+  approvals of the same bytes, prove distinct handoffs and their own reports.
+  Swapping the reports between those handoffs is unavailable.
+- [ ] A file edited between approval and reviewer input yields no report for
+  the earlier approval unless the earlier bytes are proven as the actual input.
+- [ ] Wrong-worktree, unrelated-turn and ambiguous-invocation results remain
+  unavailable even when their plan path or text matches.
+- [ ] Missing, failed, interrupted and duplicate-child cases yield no report
+  without a unique successful invocation and completed output.
+- [ ] A later resume preserves historical attribution when trusted original
+  invocation and output evidence still resolves the completed report. If a
+  re-read collapses invocation IDs or obscures where the earlier output ended,
+  attribution is unavailable unless trusted original evidence resolves it.
+- [ ] A legacy delivery event alone preserves the handoff audit and yields no
+  attributed saved review.

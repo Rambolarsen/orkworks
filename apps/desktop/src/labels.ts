@@ -27,6 +27,8 @@ export const VOCAB = {
   workspaceHistoryRecentSection: "Recent",
   workspaceHistoryEmpty: "No remembered workspaces yet.",
   workspaceHistoryOpenOtherFolder: "Open other folder…",
+  workspaceHistoryRetry: "Retry history",
+  workspaceHistoryRetrying: "Retrying history…",
   workspaceHistoryCurrent: "Current",
   pinWorkspace: "Pin workspace",
   unpinWorkspace: "Unpin workspace",

@@ -21,8 +21,12 @@ interface ActiveAlert {
 
 interface ActiveAutoArchiveAlert {
   scope: string;
-  key: string;
   close: () => void;
+}
+
+// A late callback must only remove the alert that created it.
+function removeCurrentAlert<T>(alerts: Map<string, T>, key: string, alert: T): boolean {
+  return alerts.get(key) === alert && alerts.delete(key);
 }
 
 export function useSessionAttentionAlerts(options: Options): void {
@@ -59,49 +63,44 @@ export function useSessionAttentionAlerts(options: Options): void {
   }, []);
 
   useLayoutEffect(() => {
+    const notificationScope = desktopEnabled ? scope : null;
     const currentWarningKeys = new Set<string>();
-    if (scope !== null && desktopEnabled) {
+    if (notificationScope !== null) {
       for (const session of sessions) {
-        if (session.sessionState !== "active" || session.favorited === true) continue;
         const key = autoArchiveWarningKey(session);
         if (key) currentWarningKeys.add(key);
       }
     }
     for (const [key, alert] of activeAutoArchive.current) {
-      if (desktopEnabled && scope !== null && alert.scope === scope && currentWarningKeys.has(key)) continue;
+      if (alert.scope === notificationScope && currentWarningKeys.has(key)) continue;
       activeAutoArchive.current.delete(key);
       alert.close();
     }
-    if (!desktopEnabled || scope === null) {
-      if (scope === null) autoArchiveState.current = null;
-      return;
-    }
-    const { state, toNotify } = collectNewAutoArchiveWarnings(autoArchiveState.current, scope, sessions);
+    if (scope === null) autoArchiveState.current = null;
+    if (notificationScope === null) return;
+
+    const { state, toNotify } = collectNewAutoArchiveWarnings(autoArchiveState.current, notificationScope, sessions);
     autoArchiveState.current = state;
     for (const session of toNotify) {
       const key = autoArchiveWarningKey(session);
       if (!key) continue;
       const notificationId = crypto.randomUUID();
       const alert: ActiveAutoArchiveAlert = {
-        scope,
-        key,
+        scope: notificationScope,
         close: () => {
           void window.orkworks.closeSessionAttentionNotification(notificationId).catch(() => {});
         },
       };
+      const complete = (clicked: boolean) => {
+        if (removeCurrentAlert(activeAutoArchive.current, key, alert) && clicked && !dialogOpenRef.current) {
+          openSession.current(session.id);
+        }
+      };
       activeAutoArchive.current.set(key, alert);
       void window.orkworks
         .showSessionAttentionNotification(notificationId, "auto_archive_warning")
-        .then((clicked) => {
-          const stillCurrent = activeAutoArchive.current.get(key) === alert;
-          if (stillCurrent) activeAutoArchive.current.delete(key);
-          if (clicked && stillCurrent && !dialogOpenRef.current) {
-            openSession.current(session.id);
-          }
-        })
-        .catch(() => {
-          if (activeAutoArchive.current.get(key) === alert) activeAutoArchive.current.delete(key);
-        });
+        .then(complete)
+        .catch(() => complete(false));
     }
   }, [scope, sessions, desktopEnabled]);
 
@@ -130,24 +129,21 @@ export function useSessionAttentionAlerts(options: Options): void {
       const delivery = sessionAlertDelivery(session.id, visibleSessionId, focused, desktopEnabled);
       if (!delivery) continue;
       const alert: ActiveAlert = { scope, delivery, close: () => {} };
-      const open = () => {
-        if (active.current.get(session.id) !== alert) return;
-        active.current.delete(session.id);
-        openSession.current(session.id);
+      const complete = (clicked: boolean) => {
+        if (removeCurrentAlert(active.current, session.id, alert) && clicked) {
+          openSession.current(session.id);
+        }
       };
       active.current.set(session.id, alert);
       if (delivery === "toast") {
-        const id = pushToast("warn", `${session.label} needs you`, 8000, { label: "Open session", run: open });
+        const id = pushToast("warn", `${session.label} needs you`, 8000, { label: "Open session", run: () => complete(true) });
         alert.close = () => dismissToast(id);
       } else {
         const id = crypto.randomUUID();
         alert.close = () => { void window.orkworks.closeSessionAttentionNotification(id).catch(() => {}); };
-        void window.orkworks.showSessionAttentionNotification(id).then((clicked) => {
-          if (clicked) open();
-          else if (active.current.get(session.id) === alert) active.current.delete(session.id);
-        }).catch(() => {
-          if (active.current.get(session.id) === alert) active.current.delete(session.id);
-        });
+        void window.orkworks.showSessionAttentionNotification(id)
+          .then(complete)
+          .catch(() => complete(false));
       }
     }
     deferred.current.clear();

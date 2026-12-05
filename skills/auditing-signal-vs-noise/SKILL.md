@@ -24,7 +24,7 @@ OrkWorks' product principles make the sessions list and detail panel the situati
 | Stale | What clears this value? Is there any state sequence where it's never cleared? |
 | Flicker | Can this transition fire transiently during startup/shutdown/switching? (e.g. a 1-tick "idle" flash) |
 | Overconfident | Metadata carries `source` and `confidence` — does the UI render an inference as if it were fact? |
-| Priority inversion | Does a lower-priority source (peon, process) visibly overwrite a higher one (user, agent) contrary to the priority order in `AGENTS.md`? |
+| Priority inversion | Does a lower-priority source (peon, process) visibly overwrite a higher one (user, agent) contrary to the priority order in the [metadata protocol](../../docs/agents/runtime-contracts.md#metadata-protocol)? |
 | Withheld | What does the backend know (blockers, questions, capacity hints) that this surface never shows? |
 | Clock lies | Do "last activity" style timestamps update on things that aren't activity? |
 

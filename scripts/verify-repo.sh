@@ -58,16 +58,23 @@ run_prerequisites() {
     echo '[verify] Node is missing. Install/select the Node version in .nvmrc before verification.' >&2
     return 1
   fi
-  node "$repo_root/scripts/verify-prerequisites.cjs"
+  node "$repo_root/scripts/verify-prerequisites.cjs" || return
+  if ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+    echo '[verify] A working python3 command is required on this Bash PATH for reporter tests.' >&2
+    echo '[verify] Add a Python 3 interpreter as python3, then confirm python3 --version in the same shell.' >&2
+    return 1
+  fi
 }
 
 run_step 'Verification prerequisites' run_prerequisites
 run_step 'Rust formatting' \
   cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
+run_step 'Ollama route policy dependency graph' \
+  bash "$repo_root/scripts/check-ollama-route-policy.sh"
 run_step 'Rust build' \
   cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
 run_step 'Rust tests' \
-  cargo test --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
+  bash "$repo_root/scripts/test-rust.sh"
 run_step 'OpenCode reporter tests' \
   run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
 run_step 'Desktop type-check' \

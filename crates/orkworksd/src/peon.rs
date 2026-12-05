@@ -132,15 +132,6 @@ impl RingBuffer {
             .back()
             .is_some_and(|(line_revision, _)| *line_revision > revision)
     }
-
-    pub fn last_n(&self, n: usize) -> Vec<String> {
-        self.lines
-            .iter()
-            .rev()
-            .take(n)
-            .map(|(_, line)| line.to_string())
-            .collect()
-    }
 }
 
 /// References are newest-first; classification never holds an application lock.
@@ -308,6 +299,15 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
 }
 
 const USAGE_LIMIT_EVIDENCE_ROW_MAX_CHARS: usize = 200;
+pub(crate) const OPENCODE_FREE_MESSAGES_LIMIT: &str = "you've used today's free messages.";
+
+pub(crate) fn is_opencode_free_message_pattern(pattern: &str) -> bool {
+    pattern.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT)
+}
+
+pub(crate) fn opencode_free_message_reset_hint(row: &str) -> Option<String> {
+    banner_match(row, OPENCODE_FREE_MESSAGES_LIMIT).and_then(|(_, hint)| hint)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsageLimitMatch {
@@ -347,7 +347,8 @@ fn bounded_evidence_row(segment: &str) -> String {
     }
 }
 
-/// Normalize a retained line once, preserving first-row matching and hint order.
+/// Normalize a retained line once, preferring broad cap evidence while
+/// preserving the first match within each scope and the reset-hint order.
 pub(crate) fn capacity_line_evidence(
     patterns: &[String],
     text: &str,
@@ -356,22 +357,36 @@ pub(crate) fn capacity_line_evidence(
         return (None, None);
     }
     let plain = strip_ansi_for_usage_limit(text);
-    let matched = plain.split(['\r', '\n']).find_map(|segment| {
-        patterns.iter().find_map(|pattern| {
-            bounded_limit_match(segment, &pattern.to_ascii_lowercase()).then(|| UsageLimitMatch {
-                pattern: pattern.clone(),
-                matched_row: bounded_evidence_row(segment),
-            })
-        })
-    });
+    let mut matched = None;
+    'rows: for segment in plain.split(['\r', '\n']) {
+        for pattern in patterns {
+            if bounded_limit_match(segment, &pattern.to_ascii_lowercase()) {
+                let candidate = UsageLimitMatch {
+                    pattern: pattern.clone(),
+                    matched_row: bounded_evidence_row(segment),
+                };
+                if !is_opencode_free_message_pattern(pattern) {
+                    matched = Some(candidate);
+                    break 'rows;
+                }
+                if matched.is_none() {
+                    matched = Some(candidate);
+                }
+            }
+        }
+    }
     let hint = plain.split(['\r', '\n']).find_map(|segment| {
         patterns
             .iter()
+            // Keep the free-message hint with its selected match, never as a
+            // generic hint that a different row could share with the harness.
+            .filter(|p| !p.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT))
             .find_map(|p| colocated_banner_hint(segment, &p.to_ascii_lowercase()))
     });
     (matched, hint)
 }
 
+#[cfg(test)]
 pub fn detect_usage_limit<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
@@ -387,7 +402,7 @@ pub fn detect_usage_limit<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> bo
 }
 
 /// Returns true if recent terminal output looks like it prompted for a password or passphrase.
-/// Used to suppress raw input from being stored as the session label.
+#[cfg(test)]
 pub fn looks_like_password_prompt(recent_lines: &[String]) -> bool {
     recent_lines
         .iter()
@@ -396,7 +411,7 @@ pub fn looks_like_password_prompt(recent_lines: &[String]) -> bool {
         .any(|line| password_prompt_line(line))
 }
 
-fn password_prompt_line(line: &str) -> bool {
+pub(crate) fn password_prompt_line(line: &str) -> bool {
     let lower = strip_ansi(line).to_lowercase();
     let compact = lower.split_whitespace().collect::<String>();
     ["password", "passphrase", "pin:"]
@@ -416,20 +431,34 @@ pub fn is_descriptive_input(line: &str) -> bool {
         && trimmed.chars().any(char::is_alphabetic)
 }
 
+// These are source-content bounds, not encoded JSON/HTTP byte counts. The
+// desktop consent disclosure reads the same constants; any widening must
+// change the disclosure version before approval is possible.
+pub(crate) const TEXT_EXCERPT_MAX_SCALARS: usize = 4096;
+pub(crate) const PR_REFERENCE_MAX_COUNT: usize = 32;
+pub(crate) const PR_REFERENCE_MAX_DIGITS: usize = 20;
+
 fn explicit_pr_numbers(text: &str) -> Vec<String> {
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    let bytes = text.as_bytes();
     let mut numbers = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut index = 0;
 
-    while index < bytes.len() {
+    while index < bytes.len() && numbers.len() < PR_REFERENCE_MAX_COUNT {
         if index > 0 && bytes[index - 1].is_ascii_alphanumeric() {
             index += 1;
             continue;
         }
-        let prefix_len = if bytes[index..].starts_with(b"pr #") {
+        let remaining = &bytes[index..];
+        let prefix_len = if remaining
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pr #"))
+        {
             4
-        } else if bytes[index..].starts_with(b"pull request #") {
+        } else if remaining
+            .get(..14)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pull request #"))
+        {
             14
         } else {
             index += 1;
@@ -441,8 +470,15 @@ fn explicit_pr_numbers(text: &str) -> Vec<String> {
         while digits_end < bytes.len() && bytes[digits_end].is_ascii_digit() {
             digits_end += 1;
         }
-        if digits_end > digits_start {
-            numbers.push(lower[digits_start..digits_end].to_string());
+        // Skip an entire malformed/overlong token rather than invent a
+        // different PR by truncating it. ASCII prefix/digits form UTF-8 bounds.
+        if (1..=PR_REFERENCE_MAX_DIGITS).contains(&(digits_end - digits_start)) {
+            let digits = &text[digits_start..digits_end];
+            if let Ok(number) = digits.parse::<u64>() {
+                if number != 0 && seen.insert(number) {
+                    numbers.push(digits.to_string());
+                }
+            }
         }
         index = digits_end.max(index + prefix_len);
     }
@@ -647,8 +683,8 @@ fn is_prompt_example_label(normalized_label: &str) -> bool {
     words.starts_with(PROMPT_EXAMPLE_LABEL)
 }
 
-/// Returns whether an input-triggered label names the task and retains all PR
-/// numbers explicitly mentioned in the submitted input.
+/// Returns whether an input-triggered label names the task and retains the
+/// bounded explicit PR references extracted from the submitted input.
 pub fn is_usable_input_label(label: &str, input_hint: &str) -> bool {
     const GENERIC_PREFIXES: &[&str] = &[
         "instructing system",
@@ -798,6 +834,31 @@ fn validated_reset_hint(suffix_plain: &str, suffix_lower: &str) -> Option<String
     Some(hint)
 }
 
+/// The free-message row may stand alone or include the observed reset clause.
+/// An invalid clock still proves exhaustion, but unrelated trailing prose does not.
+fn opencode_free_message_suffix(suffix: &str) -> Option<Option<String>> {
+    const RESET_CLAUSE: &str = "they reset at";
+    let suffix = suffix.trim_matches(is_banner_chrome_char);
+    if suffix.is_empty() {
+        return Some(None);
+    }
+    let sentence = suffix.strip_suffix('.').unwrap_or(suffix);
+    let (phrase, time) = sentence.split_at_checked(RESET_CLAUSE.len())?;
+    if !phrase.eq_ignore_ascii_case(RESET_CLAUSE) {
+        return None;
+    }
+    if time.is_empty() {
+        return Some(None);
+    }
+    let time = time.strip_prefix(' ')?.trim();
+    if time.split_whitespace().count() > 1 {
+        return None;
+    }
+    let hint = (time.len() == 5 && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok())
+        .then(|| sentence.to_owned());
+    Some(hint)
+}
+
 /// Locates the first banner-shaped occurrence of `pattern_lower` in `plain`
 /// (one display row or raw segment), returning its end and an optional
 /// validated reset hint.
@@ -824,6 +885,9 @@ fn banner_match(plain: &str, pattern_lower: &str) -> Option<(usize, Option<Strin
         }
         let end = start + matched.len();
         let suffix_plain = &plain[end..];
+        if pattern_lower == OPENCODE_FREE_MESSAGES_LIMIT {
+            return opencode_free_message_suffix(suffix_plain).map(|hint| (end, hint));
+        }
         let suffix_lower = suffix_plain.to_ascii_lowercase();
         let suffix_lower = suffix_lower.as_str();
         if suffix_lower.chars().all(is_banner_chrome_char) {
@@ -889,11 +953,9 @@ fn safe_ansi_drop_offset(input: &str, requested_drop: usize) -> usize {
                 None => return offset,
             }
         } else {
-            offset += input[offset..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(1);
+            // ESC is ASCII and cannot occur inside a multibyte code point.
+            // The caller has already aligned requested_drop to a character boundary.
+            offset += 1;
         }
     }
     requested_drop
@@ -971,6 +1033,7 @@ fn suffix_anchor_chars(suffix_lower: &str) -> Option<usize> {
 }
 
 /// Detects usage limit in a raw text blob (for TUI apps that use cursor positioning, not newlines).
+#[cfg(test)]
 pub fn detect_usage_limit_raw<S: AsRef<str>>(patterns: &[S], text: &str) -> bool {
     if patterns.is_empty() {
         return false;
@@ -1020,6 +1083,7 @@ fn extract_reset_hint(plain: &str, lower: &str) -> Option<String> {
 /// The blob is matched per newline/CR segment: the hint comes from a row that
 /// itself carries a banner-shaped pattern match, anchored just after that
 /// match — never from an unrelated row elsewhere in the blob.
+#[cfg(test)]
 pub fn detect_usage_limit_hint_raw<S: AsRef<str>>(patterns: &[S], text: &str) -> Option<String> {
     if patterns.is_empty() {
         return None;
@@ -1036,6 +1100,7 @@ pub fn detect_usage_limit_hint_raw<S: AsRef<str>>(patterns: &[S], text: &str) ->
 /// Only rows that carry a banner-shaped pattern match contribute a hint, and
 /// the hint must sit just after the match — prose elsewhere on the row is
 /// ignored.
+#[cfg(test)]
 pub fn detect_usage_limit_hint<S: AsRef<str>>(patterns: &[S], lines: &[String]) -> Option<String> {
     if patterns.is_empty() {
         return None;
@@ -1428,13 +1493,13 @@ pub(crate) fn build_title_prompt(input: &str, context: &[String]) -> String {
         .join("\n")
         .chars()
         .rev()
-        .take(4096)
+        .take(TEXT_EXCERPT_MAX_SCALARS)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .collect();
     let data = serde_json::json!({
-        "userInstruction": input.chars().take(4096).collect::<String>(),
+        "userInstruction": input.chars().take(TEXT_EXCERPT_MAX_SCALARS).collect::<String>(),
         "recentOutput": recent,
         "contextualRefinement": !context.is_empty(),
         "requiredPrReferences": explicit_pr_numbers(input),
@@ -1460,8 +1525,8 @@ pub fn build_prompt(output: &[String]) -> String {
         .map(|number| format!("#{number}"))
         .collect::<Vec<_>>();
 
-    let truncated: String = if output_text.len() > 4096 {
-        output_text.chars().take(4096).collect()
+    let truncated: String = if output_text.len() > TEXT_EXCERPT_MAX_SCALARS {
+        output_text.chars().take(TEXT_EXCERPT_MAX_SCALARS).collect()
     } else {
         output_text
     };
@@ -2328,6 +2393,21 @@ mod tests {
     }
 
     #[test]
+    fn truncate_usage_scan_buffer_keeps_a_split_escape_after_unicode() {
+        let mut retained = "é🧪\x1b[".to_string();
+        truncate_usage_scan_buffer(&mut retained, 1);
+        assert_eq!(retained, "\x1b[");
+
+        let banner = "■usage limit reached";
+        retained.push('H');
+        retained.push_str(banner);
+        truncate_usage_scan_buffer(&mut retained, banner.len() + 1);
+
+        assert_eq!(retained, banner);
+        assert!(detect_usage_limit_raw(&["usage limit reached"], &retained));
+    }
+
+    #[test]
     fn truncate_usage_scan_buffer_bounds_unterminated_escape() {
         let mut retained = format!("\x1b]0;{}", "x".repeat(MAX_INCOMPLETE_ANSI_BYTES * 2));
         truncate_usage_scan_buffer(&mut retained, 64);
@@ -2778,6 +2858,56 @@ mod tests {
         let prompt = build_prompt(&[long_input]);
 
         assert!(prompt.contains("Required PR references: #249"));
+    }
+
+    #[test]
+    fn prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata() {
+        let references = (1..=40).map(|n| format!(" PR #{n}")).collect::<String>();
+        let source = format!(
+            "首{}尾{} PR #{} PR #0 PR #18446744073709551616{}",
+            "界".repeat(4095),
+            " PR #1".repeat(40),
+            "9".repeat(21),
+            references
+        );
+        let expected = (1..=32).map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(explicit_pr_numbers(&source), expected);
+        let output = build_prompt(&[source.clone()]);
+        let (excerpt, refs) = output
+            .split_once("Terminal output:\n```\n")
+            .unwrap()
+            .1
+            .split_once("\n```\nRequired PR references: ")
+            .unwrap();
+        assert_eq!(excerpt, format!("首{}", "界".repeat(4095)));
+        assert_eq!(
+            refs.split(", ").collect::<Vec<_>>(),
+            expected.iter().map(|r| format!("#{r}")).collect::<Vec<_>>()
+        );
+        let title = build_title_prompt(&source, &[format!("首{}尾", "好".repeat(4095))]);
+        let payload: serde_json::Value =
+            serde_json::from_str(title.split_once("Context (JSON):\n").unwrap().1).unwrap();
+        assert_eq!(
+            payload["userInstruction"].as_str().unwrap(),
+            format!("首{}", "界".repeat(4095))
+        );
+        assert_eq!(
+            payload["recentOutput"].as_str().unwrap(),
+            format!("{}尾", "好".repeat(4095))
+        );
+        assert_eq!(payload["requiredPrReferences"], serde_json::json!(expected));
+        assert_eq!(
+            explicit_pr_numbers("PR #18446744073709551615 PR #18446744073709551616 PR #0 PR #249"),
+            vec!["18446744073709551615", "249"]
+        );
+        assert_eq!(
+            explicit_pr_numbers("PR #001 PR #1 pull request #2"),
+            vec!["001", "2"]
+        );
+        assert!(is_usable_input_label(
+            "Review PR #001 and PR #2",
+            "Review PR #001 and PR #1 and PR #2"
+        ));
     }
 
     #[test]

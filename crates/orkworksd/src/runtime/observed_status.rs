@@ -361,6 +361,7 @@ pub(crate) fn mirror_committed_attention(
     }
     match options.provenance {
         ProvenanceSync::Full => {
+            handle.info.summary.clone_from(&stored.summary);
             handle.info.provenance = stored.provenance.clone();
         }
         ProvenanceSync::AttentionOnly => {
@@ -420,11 +421,15 @@ pub(crate) fn mirror_agent_metadata_patch(
             stored.provenance.work_metadata_updated_at.clone();
     }
     if updates_summary {
-        handle.info.summary = stored.summary.clone();
-        handle.info.provenance.summary_source = stored.provenance.summary_source.clone();
-        handle.info.provenance.summary_confidence = stored.provenance.summary_confidence;
-        handle.info.provenance.summary_observed_at = stored.provenance.summary_observed_at.clone();
+        mirror_current_summary(&mut handle.info, stored);
     }
+}
+
+pub(crate) fn mirror_current_summary(info: &mut SessionInfo, stored: &metadata::SessionMetadata) {
+    info.summary = stored.summary.clone();
+    info.provenance.summary_source = stored.provenance.summary_source.clone();
+    info.provenance.summary_confidence = stored.provenance.summary_confidence;
+    info.provenance.summary_observed_at = stored.provenance.summary_observed_at.clone();
 }
 
 /// Clears the live attention tuple and active prompt kind after prompt-authority
@@ -553,6 +558,24 @@ struct CommittedInputDecision {
     commit_working: bool,
 }
 
+fn owns_codex_permission_prompt(handle: &SessionHandle) -> bool {
+    handle
+        .runtime
+        .native_approval
+        .as_ref()
+        .is_some_and(|tracker| {
+            tracker.protects_permission_wait(&handle.runtime.attention_owner, &handle.info)
+        })
+}
+
+pub(crate) fn can_clear_input_summary(handle: &SessionHandle) -> bool {
+    handle.info.lifecycle == "alive"
+        && handle.info.lifecycle_phase == "active"
+        && handle.info.attention_reason != Some(crate::session_types::AttentionReason::Approval)
+        && handle.runtime.active_prompt_kind != Some(RuntimePromptKind::Permission)
+        && !owns_codex_permission_prompt(handle)
+}
+
 fn evaluate_committed_input(
     handle: &SessionHandle,
     id: &str,
@@ -568,13 +591,7 @@ fn evaluate_committed_input(
         && handle.pending_work_signal.is_none();
     // A hook-reported prompt normally defers to the hook for the working
     // transition. A validated permission prompt can be answered with one key.
-    let codex_permission_owned = handle
-        .runtime
-        .native_approval
-        .as_ref()
-        .is_some_and(|tracker| {
-            tracker.protects_permission_wait(&handle.runtime.attention_owner, &handle.info)
-        });
+    let codex_permission_owned = owns_codex_permission_prompt(handle);
     let validated_harness_prompt = matches!(
         handle
             .info
@@ -688,21 +705,28 @@ fn apply_committed_working_to_handle(handle: &mut SessionHandle, fields: &Proces
 /// (`buf_grew`), gating the narrow single-key direct-commit path for
 /// hook-sourced `needs_you` prompts without waiting on PTY output redraws.
 /// Every accepted frame advances the input generation and idle baseline even
-/// when it does not commit a working attention transition.
-pub(crate) fn mark_committed_input_working(state: &Arc<AppState>, id: &str, input: CommittedInput) {
+/// when it does not commit a working attention transition. Returns whether
+/// the submitted line may clear the summary, using prompt ownership before
+/// this frame can acknowledge and remove it.
+pub(crate) fn mark_committed_input_working(
+    state: &Arc<AppState>,
+    id: &str,
+    input: CommittedInput,
+) -> bool {
     let ws_guard = state.workspace.lock().unwrap();
     let mut sessions = state.sessions.lock().unwrap();
     let Some(handle) = sessions.get_mut(id) else {
-        return;
+        return false;
     };
     if handle.info.lifecycle != "alive" {
-        return;
+        return false;
     }
     let decision = evaluate_committed_input(handle, id, input);
     let Some(next_generation) = handle.runtime.input_generation.checked_add(1) else {
         tracing::warn!(session_id = %id, "input generation overflow");
-        return;
+        return false;
     };
+    let can_clear_summary = input.line_completed && can_clear_input_summary(handle);
     let accepted_at = chrono::Utc::now();
     let cleared_auto_archive_warning = handle.runtime.record_interactive_activity(accepted_at);
     if decision.committed_input {
@@ -727,7 +751,7 @@ pub(crate) fn mark_committed_input_working(state: &Arc<AppState>, id: &str, inpu
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return;
+        return can_clear_summary;
     }
     let fields = process_transition_fields(ProcessTransition::CommittedWorking);
     if ws_guard.is_none() {
@@ -749,7 +773,7 @@ pub(crate) fn mark_committed_input_working(state: &Arc<AppState>, id: &str, inpu
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return;
+        return can_clear_summary;
     }
     let ws = ws_guard.as_ref().expect("workspace checked above");
     let live_observed_status = handle.info.observed_status.clone();
@@ -816,7 +840,7 @@ pub(crate) fn mark_committed_input_working(state: &Arc<AppState>, id: &str, inpu
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return;
+        return can_clear_summary;
     }
     apply_committed_working_to_handle(handle, &fields);
     finish_input_fences(
@@ -832,6 +856,7 @@ pub(crate) fn mark_committed_input_working(state: &Arc<AppState>, id: &str, inpu
         state.updates.sessions_changed();
     }
     record_peon_output_touch(state, id);
+    can_clear_summary
 }
 
 #[cfg(test)]
@@ -1117,6 +1142,35 @@ mod tests {
         );
         assert!(handle.pending_work_signal.is_none());
         assert_eq!(handle.runtime.active_prompt_kind, None);
+    }
+
+    #[test]
+    fn full_provenance_mirror_keeps_summary_text_with_committed_provenance() {
+        let mut handle = live_handle("s-summary");
+        handle.info.summary = Some("Previous summary".into());
+        let mut stored = sample_meta("s-summary");
+
+        mirror_committed_attention(&mut handle, &stored, AttentionMirrorOptions::peon(false));
+        assert_eq!(handle.info.summary.as_deref(), Some("Updated summary"));
+        assert_eq!(
+            handle.info.provenance.summary_source.as_deref(),
+            Some("agent")
+        );
+        assert_eq!(handle.info.provenance.summary_confidence, Some(0.95));
+        assert_eq!(
+            handle.info.provenance.summary_observed_at.as_deref(),
+            Some("after-summary")
+        );
+
+        stored.summary = None;
+        stored.provenance.summary_source = None;
+        stored.provenance.summary_confidence = None;
+        stored.provenance.summary_observed_at = None;
+        mirror_committed_attention(&mut handle, &stored, AttentionMirrorOptions::peon(false));
+        assert!(handle.info.summary.is_none());
+        assert!(handle.info.provenance.summary_source.is_none());
+        assert!(handle.info.provenance.summary_confidence.is_none());
+        assert!(handle.info.provenance.summary_observed_at.is_none());
     }
 
     #[test]

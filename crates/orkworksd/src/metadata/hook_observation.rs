@@ -126,6 +126,7 @@ impl Store {
             clear,
         }
     }
+    #[cfg(test)]
     pub(crate) fn write(
         self: &Arc<Self>,
         observation: &CodexHookObservation,

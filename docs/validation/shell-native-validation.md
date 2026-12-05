@@ -1,7 +1,7 @@
 ---
 type: Validation Report
 title: Fixed shell native validation
-description: Partial macOS native walkthrough evidence and remaining release gates for the fixed desktop shell.
+description: Recorded macOS and Windows shell validation and the manual evidence still required for release.
 tags: [orkworks, desktop, accessibility, validation]
 status: draft
 ---
@@ -16,6 +16,23 @@ walkthrough. Automated layout fixtures cannot complete the remaining native gate
 The expected behavior comes from the
 [application-shell contract](../superpowers/specs/2026-10-05-application-shell-navigation-design.md#keyboard-accessibility-and-motion)
 and [MVP shell scope](../../specs/orkworks-mvp.md#electron-desktop-shell).
+
+## Remaining release evidence
+
+This summary maps the evidence recorded through December 1 to the manual
+release checklist in [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+Each observation applies to its recorded build, platform and input method.
+
+| Release check | Recorded evidence | Still needed |
+| --- | --- | --- |
+| macOS native chrome | At measured 200% zoom, native automation exercised Close, Minimize and Finder restore, fullscreen, and green-control Zoom. The live Shell survived fullscreen and Zoom. [Close](#november-30-macos-native-close-at-200-zoom) · [Minimize and restore](#november-30-macos-native-minimize-and-restore-at-200-zoom) · [Fullscreen](#november-30-macos-native-green-button-fullscreen-at-200-zoom) · [Zoom and edge comparison](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) | Complete the manual narrow-window pass at 200%, including title dragging, pointer edge resizing, and the native controls. |
+| Windows native chrome | Measured 200% picker samples exercised caption controls, Alt and Alt+Space, reserved space and top-edge resize. A separate default-zoom sample moved the picker by dragging its title bar. At measured 200%, a right-edge drag narrowed a live Shell window and native keyboard Move repositioned it, preserving its terminal connection in both samples. [Native menu](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Pointer move](#november-30-windows-pointer-drag-on-isolated-picker) · [Measured zoom](#november-30-windows-shell-checks-at-measured-zoom) · [Live Shell edge resize](#december-1-windows-live-shell-edge-resize-at-200) · [Live Shell Move](#december-1-windows-live-shell-move-and-actual-size-at-200) | Complete human pointer drag and resize checks with a live terminal at narrow width and measured 200%. |
+| Linux native chrome | The short Actions regression ran in a rendered fixture on Ubuntu x64 under WSL2. [Actions regression](https://github.com/Rambolarsen/orkworks/pull/2542) | Verify native Linux window controls, dragging and resizing at narrow width and measured 200%. |
+| Screen reader | The walkthroughs recorded accessible labels, pressed state, separator values and focus. The October VoiceOver attempt could not capture spoken output. [VoiceOver attempt](#october-22-continuation) · [Windows accessibility samples](#november-30-windows-shell-checks-at-measured-zoom) | Record reader and version, spoken navigation and selection, region headings, separator orientation and bounds, utility returns and focus announcements. |
+| Keyboard | Samples covered Sessions arrows and Terminal focus, utility returns, scoped Escape, separator bounds, saved Details and Jump commands, and modal dismissal. [October keyboard checks](#observed-checks) · [Saved Details command](#october-23-continuation) · [Saved Jump command](#november-30-macos-saved-jump-to-session-shortcut-at-200) · [Jump dismissal](#november-30-macos-jump-to-session-dismissal-at-200-zoom) · [macOS wide and compact traversal](#december-1-macos-keyboard-traversal-in-wide-and-compact-layouts) · [Windows keyboard checks](#november-30-windows-shell-checks-at-measured-zoom) | Complete the manual keyboard walkthrough across the layouts, including full Tab order, focus visibility, shortcuts and terminal input passthrough. |
+| Reduced motion | macOS system Reduce Motion stopped the live Working spinner and preserved sampled Actions navigation. The Windows renderer also responded to an emulated preference. [Live macOS sample](#october-22-continuation) · [macOS Actions](#november-30-actions-walkthrough-with-macos-reduce-motion) · [Windows renderer sample](#november-30-windows-shell-checks-at-measured-zoom) | Exercise the Windows system preference and remaining live attention transitions and status cues. |
+| Native zoom and narrow layout | macOS Zoom retained the same live Shell at measured 200% in compact mode. Windows View → Actual Size crossed to the wide layout, retained output from a live Shell while Terminal was hidden, and preserved the Details heading focus. [macOS live Shell](#november-30-macos-native-zoom-and-edge-drag-comparison-at-200) · [Windows live breakpoint transition](#december-1-windows-live-shell-move-and-actual-size-at-200) | Complete the human cross-platform narrow-to-wide walkthrough, including reachable controls, one central surface and retained terminal output. |
+| Defect follow-up | The Windows Alt-menu correction was retested at 200%. Rendered fixtures also reproduced and verified the short Actions outline correction. A live Windows Shell retest verified the working-directory fix. [Alt-menu retest](#november-30-windows-title-bar-and-application-menu-at-200-zoom) · [Actions retest](https://github.com/Rambolarsen/orkworks/pull/2542) · [Shell working-directory retest](#windows-shell-working-directory-follow-up) | Repeat affected walkthroughs on the release candidate after confirmed fixes. The focused Open in Escape report still needs physical-keyboard evidence. [#1961](https://github.com/Rambolarsen/orkworks/issues/1961) |
 
 ## Build and observation context
 
@@ -80,30 +97,6 @@ Each result below applies only to the stated steps and build.
 - Existing keyboard-focus work is tracked by
   [#850](https://github.com/Rambolarsen/orkworks/issues/850). This report does not
   accept its fix or substitute for current-head validation.
-
-## Remaining release evidence
-
-Keep #836 open. None of its broad acceptance checkboxes is fully established
-by this partial run.
-
-- Human macOS title drag, minimize/restore, fullscreen and close/control checks,
-  including narrow and exact 200% conditions.
-- Exact 200% zoom qualification. The recorded native zoom was 207.36%; do not
-  relabel it as 200%. Repeat at target zoom with explicit measurement.
-- Full keyboard walkthrough, including inspector separator bounds, utility
-  return variants, terminal Escape/arrow passthrough, saved custom shortcuts,
-  focus visibility and modal interaction.
-- Screen-reader walkthrough with reader/version, spoken names, list selection,
-  headings, separator orientation/current/min/max, return controls and meaningful
-  focus announcements. Native AX visibility alone cannot satisfy this gate.
-- Reduced-motion live attention/transition checks, beyond preference detection
-  and static navigation, with the original OS setting restored afterward.
-- Windows titlebar overlay, reserved controls, Alt menu and native window checks;
-  Linux native chrome/window checks, each at narrow width and target zoom.
-- Retest any confirmed defects after fixes on an explicitly identified build;
-  rerun relevant checks when the shell or build changes. Review, Actions and
-  Workflow delivery remain separately gated.
-
 
 ## October 16 continuation
 
@@ -353,8 +346,148 @@ before launching the fixture, then used the native Minimize button and
 Finder's accessibility Open action. The repeat recorded zero renderer
 keydown events, zero terminal input and zero selection changes, and passed.
 
-This samples restoration through Finder. Dock restoration, reopening after
-Close, and live session persistence remain open under #836.
+This samples restoration of a minimized window through Finder. Dock restoration
+remains open under #836.
+
+
+## November 30 macOS close and reopen with a live Shell
+
+The desktop and sidecar were built from commit
+`fe70d7cb2c2dec203b9615fd656a92147ad8345d` and ran on macOS 26.6.2
+(25G83), arm64, with Electron 45.4.1. The test used an isolated profile,
+workspace and data directory. A fixture-only override of the sidecar's home
+directory lookup kept metadata and startup cleanup in that directory. The
+ordinary Shell used a real PTY. Both windows ran at 100% zoom, with content
+areas of 1400 × 868 before Close and 1400 × 870 after reopening.
+
+| Step | Observed result |
+| --- | --- |
+| Close the last window with the native red button | Electron destroyed the window and kept the app running. The same Shell PID emitted the second marker while there were zero windows, and the sidecar retained it. |
+| Open the already-running app from Finder | The same Electron process created a new window. Its backend listed the same session ID as alive at the same endpoint. |
+| Select the existing Shell in the new window | The terminal displayed both the original marker and the marker produced while the window was closed. A new command printed a third marker with the same Shell PID. |
+| Exit the disposable Shell and quit OrkWorks | The fixture exited with status zero. |
+
+This samples live session continuity across closing and reopening the last
+window within one app and sidecar lifetime.
+
+
+## November 30 macOS native green button fullscreen at 200% zoom
+
+The disposable app ran on macOS 27.2.1 (26B131), arm64, with Electron
+45.4.1. It reused the desktop and sidecar built from commit
+`fe70d7cb2c2dec203b9615fd656a92147ad8345d` and the fixture-only data
+directory override from the close and reopen walkthrough. The check selected
+the ordinary Shell before setting the window to 200% zoom.
+
+Clicking the native green button entered fullscreen. The viewport moved from
+500 × 300 to 756 × 474 CSS pixels. Control–Command–F exited fullscreen and
+restored the original 1000 × 600 logical content area and 500 × 300 CSS-pixel
+viewport. Electron reported zoom factor 2 at all three checkpoints. All
+three had a compact layout with the Terminal visible. The bounds of Sessions,
+Actions, Show next action and Details fit inside each viewport.
+
+The same Electron window, xterm element and live Shell session survived both
+transitions. The terminal displayed its original marker at each checkpoint.
+After return, a new command printed a second marker from the same Shell PID.
+The disposable Shell and app exited cleanly.
+
+
+## November 30 macOS native Zoom and edge-drag comparison at 200%
+
+Tested on macOS 27.2.1 (26B131), arm64, with Electron 45.4.1 and the
+OrkWorks build from `fe70d7cb2c2dec203b9615fd656a92147ad8345d`. The
+OrkWorks fixture used the same data directory override and real Shell PTY
+as the earlier fullscreen check.
+
+The edge-drag comparison started both OrkWorks and a stock framed Electron
+window at the same 1000 × 600 outer size and screen position. At 200% text
+zoom, the same inward right-edge and bottom-edge drags emitted resize
+completion events in both windows. Both windows retained their original
+bounds. The stock window expanded and returned through its native
+Zoom action. Pointer-edge resizing at exact 200% remains open under #836.
+
+The OrkWorks Zoom walkthrough started at the 900 × 500 native minimum
+and used the green control's **zoom the window** accessibility action.
+The first invocation expanded the window to 1512 × 870. The second returned
+it to its original bounds. Text zoom stayed at 200% and the compact
+viewport changed from 450 × 250 to 756 × 435 CSS pixels and back.
+Sessions, Actions, Show next action and Details were within the viewport
+and passed pointer hit testing at their centers at each size.
+
+The same window, xterm element and live Shell session survived both
+resizes. The original output marker stayed visible. A new command after
+return printed a second marker from the same Shell PID. The fixture
+exited cleanly.
+
+
+## November 30 macOS saved Jump to Session shortcut at 200%
+
+The desktop and sidecar were built from
+`82e4ffb4abd53dbad7fbe03333636e24dbd1398a` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used two live Shell
+PTYs in a disposable workspace and the same isolated data-directory override
+as the window-reopen walkthrough. It saved Command–Shift–J through the normal
+settings IPC in the disposable profile, read it back, and verified the native
+View menu accelerator. The 900 × 500 logical window exposed a 450 × 250
+CSS-pixel viewport at 200% zoom.
+
+- Command–Shift–J opened the picker within the viewport and focused Search
+  sessions. Tab moved to Close, and the next Tab returned to search. Arrow
+  Down changed the highlighted result while the original session stayed
+  selected.
+- Searching for the short ID in the second Shell's generated title filtered
+  to one result. Escape closed the picker and restored focus to the original
+  terminal input. Its output was still visible.
+- Opening and filtering again, then pressing Enter, selected the matching
+  session and focused its terminal input. Both sessions stayed alive.
+  WebSocket observation counted zero terminal input frames from either picker
+  interaction. A deliberate command after selection ran in the second Shell,
+  with a different PID from the first. The fixture quit cleanly.
+
+
+## November 30 macOS Jump to Session opens an ended Shell's history
+
+The desktop and sidecar were built from commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74` and ran on macOS
+27.2.1 (26B131), arm64, with Electron 45.4.1. The fixture used a disposable
+Git workspace on branch `fixture-history` and the same isolated data-directory
+override as the window-reopen walkthrough. One Shell stayed live. The other
+printed a marker and exited before the picker check.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport.
+Command–P opened the native modal within the viewport and focused Search
+sessions. The query `Omega fixture-history` combined a word from the ended
+Shell's title with its branch. The only result displayed the title, Ended
+status and branch.
+
+Enter closed the picker, focused the selected session heading, and displayed
+the marker in Saved terminal output. The replay showed its recorded
+144 × 42 terminal size. The renderer fetched the output and issued zero
+resume requests, opened zero new terminal WebSockets and sent zero terminal
+input frames during selection. The selected Shell stayed ended and the
+other Shell stayed alive. The fixture quit cleanly.
+
+
+## November 30 macOS Jump to Session dismissal at 200% zoom
+
+The desktop and sidecar used commit
+`c85e5433a56e856b0cd29d6ceee6a3df2c892b74`, Electron 45.4.1, and macOS
+27.2.1 (26B131), arm64. The fixture used a disposable Git workspace and the
+same isolated data-directory override as the window-reopen walkthrough.
+Two real Shells stayed live, with the selected Shell attached to the terminal.
+
+At 200% zoom, the 900 × 500 window exposed a 450 × 250 CSS-pixel viewport in
+compact mode. Command–P opened the native modal with two results and focused
+Search sessions. Tab and Shift–Tab each cycled from Search sessions to Close
+and back. A query with no matches displayed “No matching sessions.” Pressing
+Return in the search field kept the dialog open and the selected Shell in place.
+
+Escape restored focus to the original terminal input. Opening the dialog again,
+tabbing to Close and pressing Return restored focus to the same input. The
+selected Shell kept its original terminal connection. The second Shell stayed
+unattached, and neither terminal received input frames during either dialog
+interaction. A command entered afterward ran in the original shell process.
+The fixture quit cleanly.
 
 
 ## November 30 Windows title bar and application menu at 200% zoom
@@ -380,3 +513,241 @@ capture, loss of focus, duplicate Windows messages, and other window commands.
 Pointer dragging and edge resizing remain open under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
 Automated title dragging also failed in a stock framed control. Windows
 recognized that control's title bar hit, but the move loop did not start.
+
+
+### Windows keyboard move, minimize and restore
+
+The follow-up used source
+[3b3992ed](https://github.com/Rambolarsen/orkworks/commit/3b3992eda8ce530daab954db4d3b67ad394cf4d3)
+on Windows build 26300 x64 with Electron 45.4.1. The isolated development
+profile opened on the workspace picker. Display scaling was 100%. The window
+started at 1200 × 700, with a 600 × 350 CSS pixel viewport at 200% zoom and
+68 CSS pixels reserved for the native controls.
+
+- **Keyboard Move:** Alt+Space opened the Windows system menu. Selecting Move,
+  pressing Right and then Enter changed the window's position. Electron recorded
+  entry to and exit from the native move loop. The window size, renderer zoom,
+  and control clearance stayed the same.
+- **Minimize and restore:** Alt+Space then N minimized the window. Activating
+  the same window through Windows Computer Use restored its original position,
+  size, zoom, and control clearance. The workspace picker and native Minimize
+  button returned in the accessibility tree.
+
+The walkthrough used automated keyboard input and window activation. A direct
+click on the Minimize caption button was inconclusive because the automation
+tool did not supply usable click coordinates. Physical title bar dragging
+and edge resizing remain open under #836.
+
+## November 30 Windows pointer drag on isolated picker
+
+The desktop and sidecar were built from `3e4c3c929976beba98abb75e1b6b9b4adde101a9`
+in an owned sibling checkout with Node 22.22.2 and Electron 45.4.1. The host
+reported Windows build 26300.9974, x64. A fresh development profile on port
+5286 opened the workspace picker; no workspace, coding tool or live terminal
+was opened. Another OrkWorks window on port 5173 was left untouched.
+
+Windows Computer Use captured the isolated window at screen origin
+`(1019, 246)` with a `1402 x 901` screenshot. One injected pointer drag
+from title-bar point `(650, 19)` to `(450, 90)` moved the captured window to
+`(819, 317)`, exactly 200 pixels left and 71 pixels down, while its captured
+size remained `1402 x 901`. The picker and native caption controls remained
+visible. This is positive native pointer-input evidence for the title-bar hit
+area at the fresh profile's default zoom; renderer zoom was not measured.
+
+A right-edge drag from `(1400, 400)` to `(1200, 400)` and a left-edge drag
+from `(2, 450)` to `(152, 450)` each left the captured origin and size
+unchanged. These attempts are inconclusive for edge resizing: the automation
+may not have entered the native resize hit area. A bottom-edge attempt was
+interrupted by detected user input before an action result; no resize outcome
+is attributed to it. The isolated development process was stopped and its
+window disappeared. The 200% zoom, human pointer and live-terminal resize
+walkthroughs remain open under #836.
+
+## November 30 Windows pointer resize at enlarged zoom
+
+The desktop and sidecar were built from `843415ce573bf344182489e00bdf24ec67b850ab`
+in an owned sibling checkout with Node 22.22.2 and Electron 45.4.1. The host
+reported Windows build 26300.9974, x64. An isolated development profile on
+port 5294 opened only the workspace picker; no workspace, coding tool, or live
+terminal was opened. The separate OrkWorks window on port 5173 was untouched.
+
+At the fresh profile's default zoom, Windows Computer Use captured the window
+at screen origin `(1019, 246)` with a `1402 x 901` screenshot. A drag from the
+outermost bottom pixel `(700, 900)` to `(700, 720)` reduced its captured height
+to 721 pixels. A drag from the outermost right pixel `(1401, 360)` to
+`(1211, 360)` reduced its captured width to 1212 pixels. The origin stayed
+fixed. This identifies the resize hit area missed by the earlier inset-edge
+attempts.
+
+The native View menu and its Zoom In accelerator were used for eight Zoom In
+actions. The picker's captured width grew by approximately 2.07 times, but
+the renderer zoom factor was not directly measured in this run. At that zoom,
+dragging the outermost right pixel from `(1211, 360)` to `(900, 360)` reduced
+the captured width from 1212 to 902 pixels. Dragging the outermost bottom
+pixel from `(450, 720)` to `(450, 490)` reduced the captured height from 721
+to 501 pixels. The origin stayed fixed at `(1019, 246)`. The resulting capture
+was `902 x 501`, consistent with the window's 900 x 500 minimum plus its
+captured border.
+
+At the narrow size, a title-bar drag from `(500, 40)` to `(390, 110)` moved
+the window origin to `(909, 316)`, exactly 110 pixels left and 70 pixels down,
+without changing its size. The native Minimize button minimized the window;
+activating it restored the `902 x 501` picker with its caption controls.
+The native Maximize button expanded it to a `3440 x 1392` capture; the Restore
+button returned it to `902 x 501`. The picker and native caption controls
+remained present in the accessibility tree after each restore. The isolated
+development process was then stopped and port 5294 no longer listened.
+
+These injected pointer actions support native move and resize behavior at an
+enlarged zoom. Exact 200% zoom, human pointer operation, and live-terminal
+resize behavior remain unverified under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## November 30 Windows shell checks at measured zoom
+
+The source was [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300 x64 with Electron 45.4.1. The native chrome check
+used the source-built picker and a disposable profile. Shell checks used the
+real renderer, sample sessions, and a simulated terminal connection.
+
+- **Native chrome.** At exact 200%, the 900 × 580 picker exposed a
+  450 × 290 CSS-pixel viewport with 68 CSS pixels reserved for the native
+  buttons. The divider spanned the header, Close worked, and a top-edge
+  pointer drag reduced the window height to 534 pixels. Right-clicking the
+  caption at 100% opened the Windows system menu. In this run, injected
+  caption drags left the window in place at 100% and 200%. The same drag
+  also left a minimal Electron overlay window in place at 100%.
+- **Watermark.** Comparing captures with the actual SVG enabled and
+  disabled showed painted watermark pixels in the picker at 200% and in
+  the main view and active terminal at 100% and 200%. The same asset and
+  4.5% opacity applied to all three surfaces.
+- **Keyboard navigation.** At 200% in the 900 × 580 window, Up and Down
+  changed the session selection while focus stayed on the named Sessions
+  list. Chromium exposed the current row button as pressed. Enter focused
+  Terminal input, Space opened Details from its toolbar button, Tab reached
+  Back to Terminal, and Escape restored the Details button and the same
+  terminal. The navigation sent zero terminal input.
+- **Separators.** At 100% with a 1280 × 700 viewport, the Sessions and
+  Inspector width separators retained focus while the arrow keys moved the
+  widths in 16-pixel steps. Home and End reached 200 and 320 pixels for
+  Sessions and 280 and 420 pixels for the Inspector. Their accessible
+  values agreed with the rendered widths.
+- **Native View menu.** With Details open at 200%, bare Alt opened the
+  production Windows menu. Selecting View → Actual Size restored the wide
+  1280 × 700 CSS-pixel viewport with the native window bounds unchanged.
+  Details moved to the Inspector and kept heading focus. The same xterm
+  instance and simulated connection retained output delivered while
+  Terminal was hidden.
+- **Reduced motion.** Emulating the preference in Chromium stopped the
+  Working indicator's rotation while retaining its icon and accessible
+  name. At 200%, Show next action focused the session needing attention.
+  Escape restored toolbar focus and sent zero terminal input.
+
+Human pointer operation, the Windows system reduced-motion preference, and
+spoken screen-reader output remain open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836). See the live Shell
+sample below for a Windows edge resize.
+
+## December 1 Windows live Shell edge resize at 200%
+
+The desktop and sidecar came from [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300 x64 with Electron 45.4.1. The test used a disposable
+Electron profile and workspace. A fixture-only home directory override kept
+the sidecar's files separate. The Shell used a real Windows pseudoterminal.
+
+At exactly 200%, an injected drag from the outer right edge narrowed the
+window from 1280 × 700 to 1040 × 700. Windows entered and exited its native
+resize loop. The left edge stayed fixed, and the CSS-pixel viewport narrowed
+from 640 × 350 to 520 × 350. The terminal sent a resize from 88 × 24 to
+80 × 24 columns and rows.
+
+The same Shell session and terminal connection stayed active and delivered
+new output after the drag. Details then covered Terminal. The Shell produced a
+marker while hidden, and the returned Terminal displayed that marker and the
+earlier post-resize output. The disposable Shell and sidecar then exited.
+
+This sample covers native edge resizing with injected pointer input and a
+live Shell. Human pointer operation remains open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## December 1 macOS keyboard traversal in wide and compact layouts
+
+Tested the desktop and sidecar from
+[4a6b0da9](https://github.com/Rambolarsen/orkworks/commit/4a6b0da9d2526c1d6dc17a3d6dd57e82653e20a4)
+on macOS 27.2.1 (26B131), arm64, with Electron 45.4.1. Native automation
+sent keystrokes and inspected accessibility focus and screenshots. The
+isolated development profile used a disposable Git workspace and one live
+Shell. Developer tools were closed. The window started in the wide layout.
+The native View menu's Zoom In command moved it to the compact layout.
+
+- **Wide.** Command–Shift–S focused the Sessions list. Tab moved through
+  Settings, the Sessions width splitter, and the session header controls
+  to Details. The Details button showed a visible outline. Return opened
+  the inspector and focused its heading while Sessions and Terminal
+  remained visible. Tab reached Pin inspector, Close inspector, Favorite,
+  Changes, Activity, Design & plan, and Session info, then continued into
+  workspace navigation. In a repeat from the Details heading, Escape
+  closed the inspector and returned focus to the Details button.
+- **Compact.** Command–Shift–S opened Sessions in the central area and
+  focused its list. Tab moved through Settings, workspace navigation,
+  Back to Terminal, and the session-state filter before returning to the
+  list. Return opened the same Shell and focused Terminal input.
+  Command–Shift–D from Terminal opened Details in the central area and
+  focused the Details heading. Tab reached the selected Details control
+  and then Back to Terminal, which showed a visible outline. Escape from
+  that button closed Details and restored focus to Terminal input.
+- **Live terminal input.** Command–Shift–T focused Terminal in both
+  layouts. Escape, Left Arrow, and Tab kept focus there. A raw-mode
+  process in the Shell recorded `1b 1b 5b 44 09 77` in wide layout
+  and `1b 1b 5b 44 09 63` in compact layout. These are Escape, Left
+  Arrow, Tab, and a printable marker (`w` or `c`). The capture stayed
+  active during the Sessions and Details checks and recorded no
+  additional bytes from their navigation or dismissal.
+
+The physical-keyboard and spoken VoiceOver walkthroughs remain open under
+[#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+## December 1 Windows live Shell Move and Actual Size at 200%
+
+The desktop and sidecar came from [a4e1ad59](https://github.com/Rambolarsen/orkworks/commit/a4e1ad59a7af2bf4b59e0f65bbe8b2f073ba5c2f)
+on Windows build 26300.9974 x64 with Electron 45.4.1. The runs used separate
+disposable profiles and workspaces, with the fixture-only sidecar home
+directory override from the edge resize sample. Each used a real Windows
+pseudoterminal and one terminal connection.
+
+- **Native keyboard Move.** At exactly 200%, Alt+Space, Move, Right twice,
+  Down and Enter moved the 1280 × 700 window 22 pixels right and 11 down.
+  Windows entered and exited the native move loop. The 640 × 350 CSS-pixel
+  viewport and 88 × 24 terminal size did not change. The same Shell session
+  and connection delivered a post-move marker. In a separate live run,
+  direct injected title-bar drags left the window in place, while a caption
+  right-click opened the Windows system menu.
+- **View → Actual Size.** At 200%, Details covered Terminal in the compact
+  layout. The Shell produced output while Terminal was hidden. Bare Alt
+  opened the production menu, and View → Actual Size restored 100% with
+  the native bounds unchanged. In the wide 1280 × 700 CSS-pixel viewport,
+  Details moved into the Inspector and kept heading focus. The original
+  Shell session became visible with the hidden marker and a post-reset
+  marker. Its single connection stayed active and its size changed from
+  88 × 24 to 144 × 33.
+
+Both disposable Shells and their sidecars exited cleanly. These samples
+establish native keyboard Move and zoom behavior for the recorded build;
+they do not complete the human pointer or spoken screen-reader walkthrough
+under [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+### Windows Shell working-directory follow-up
+
+During the zoom run, the native command prompt rejected the canonical
+local-drive workspace path and started in `C:\Windows`.
+[#2627](https://github.com/Rambolarsen/orkworks/issues/2627) recorded the
+defect, and [#2629](https://github.com/Rambolarsen/orkworks/pull/2629)
+corrected the Windows command prompt launch path.
+
+For an independent retest, the exact landed Windows working-directory
+module from [b82f1af7](https://github.com/Rambolarsen/orkworks/commit/b82f1af774c858583d978e79520e236c83854884)
+replaced that module in the original a4e1ad59 sidecar fixture. This was
+not a full build of b82f1af7. With a disposable workspace name containing
+spaces and an ampersand, native `cd` output matched the selected workspace
+and the startup fallback warning was absent. Saved session metadata
+retained the canonical workspace and cwd paths. The Shell and sidecar
+exited cleanly.

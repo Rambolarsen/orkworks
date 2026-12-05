@@ -10,6 +10,7 @@ import {
   CreateSessionError,
   createSession as apiCreateSession,
   listSessions as apiListSessions,
+  negotiateTerminalColorMode,
   resumeSession as apiResumeSession,
   setActiveWorkspaceSession as apiSetActiveWorkspaceSession,
   setWorkspace as apiSetWorkspace,
@@ -18,6 +19,7 @@ import {
   type WorkspaceInfo,
 } from "./api.ts";
 import type { CreateSessionOptions } from "./harnessTypes.ts";
+import type { CreationReceiptOutcome } from "./creationDraftRecovery.ts";
 import { resolvePendingCreates, trackPendingCreate } from "./pendingCreate.ts";
 import { browserScheduler, startSessionPolling, type PollScheduler } from "./sessionPolling.ts";
 import { mergeSessionsById } from "./sessionSort.ts";
@@ -28,6 +30,7 @@ export interface WorkspaceSessionControllerDeps {
   startUpdates?: typeof startWorkspaceUpdates;
   setWorkspace: typeof apiSetWorkspace;
   listSessions: typeof apiListSessions;
+  negotiateTerminalColorMode: typeof negotiateTerminalColorMode;
   createSession: typeof apiCreateSession;
   resumeSession: typeof apiResumeSession;
   sessionAction: typeof apiSessionAction;
@@ -68,9 +71,11 @@ export interface WorkspaceSessionController {
   openWorkspace(path: string): Promise<void>;
   adoptRestoredWorkspace(workspace: WorkspaceInfo | null): Promise<void>;
   refreshSessions(): Promise<readonly SessionInfo[] | null>;
-  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean): Promise<boolean>;
+  /** Rejects current request failures with a user-facing message. Returns false if superseded. */
+  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean, observeReceipt?: (outcome: CreationReceiptOutcome) => void): Promise<boolean>;
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
+  rememberActiveSession(id: string): Promise<boolean>;
   selectSession(id: string): boolean;
   sessionAction(id: string, action: SessionAction, token: string): Promise<PreservedWorktreeNotice | void>;
   removeManagedWorktree(id: string, token: string): Promise<ManagedWorktreeRemoveResult | void>;
@@ -81,6 +86,7 @@ const defaultDeps: WorkspaceSessionControllerDeps = {
   getBackendUrl: () => window.orkworks.getBackendUrl(),
   setWorkspace: apiSetWorkspace,
   listSessions: apiListSessions,
+  negotiateTerminalColorMode,
   createSession: apiCreateSession,
   resumeSession: apiResumeSession,
   sessionAction: apiSessionAction,
@@ -98,6 +104,7 @@ export function createWorkspaceSessionController(
   let admissionEnabled = options.initialAdmissionEnabled ?? true;
   let admissionGeneration = 0;
   let foregroundGeneration = 0;
+  let createGeneration = 0;
   let selectionGeneration = 0;
   let pollingEpoch = 0;
   let sourceGeneration = 0;
@@ -108,7 +115,13 @@ export function createWorkspaceSessionController(
   let stream: ReturnType<typeof startWorkspaceUpdates> | null = null;
   let streamHealthy = false;
   let reconnectingForRefresh = false;
+  let workspaceListRead: {
+    foreground: number;
+    source: number;
+    result: Promise<readonly SessionInfo[] | null>;
+  } | null = null;
   let workspaceGeneration = 0;
+  let rememberVersion = 0;
   let activeSessionWrites = {
     admission: admissionGeneration,
     workspace: workspaceGeneration,
@@ -190,15 +203,31 @@ export function createWorkspaceSessionController(
     return next;
   }
 
+  function requestWorkspaceList(foreground: number): Promise<readonly SessionInfo[] | null> {
+    const source = sourceGeneration;
+    const refresh = refreshGeneration;
+    // Reserve the first read before notifying consumers that can enable fallback.
+    // Start it after those callbacks so loading and selection publish first.
+    const result = Promise.resolve().then(() =>
+      isCurrent(foreground) && source === sourceGeneration && refresh === refreshGeneration
+        ? requestSessionList("workspace")
+        : null);
+    workspaceListRead = { foreground, source, result };
+    const clear = () => {
+      if (workspaceListRead?.result === result) workspaceListRead = null;
+    };
+    void result.then(clear, clear);
+    return result;
+  }
+
   async function refreshSessions({
-    allowDuringTransition = false,
     resyncConnecting = false,
-  }: { allowDuringTransition?: boolean; resyncConnecting?: boolean } = {}): Promise<readonly SessionInfo[] | null> {
-    const source = allowDuringTransition ? "workspace" : resyncConnecting ? "post-action" : "explicit";
+  }: { resyncConnecting?: boolean } = {}): Promise<readonly SessionInfo[] | null> {
+    const source = resyncConnecting ? "post-action" : "explicit";
     const updates = streamHealthy || resyncConnecting ? stream : null;
     const hadReconnectGrace = cancelReconnectGrace();
     if (!updates) {
-      const refresh = requestSessionList(source, undefined, allowDuringTransition);
+      const refresh = requestSessionList(source);
       if (hadReconnectGrace) startFallback(refresh);
       return refresh;
     }
@@ -211,16 +240,16 @@ export function createWorkspaceSessionController(
     } finally {
       reconnectingForRefresh = false;
     }
-    const refresh = requestSessionList(source, undefined, allowDuringTransition);
+    const refresh = requestSessionList(source);
     startFallback(refresh);
     return refresh;
   }
 
   async function requestSessionList(
     source: SessionListSource,
-    epoch: number | undefined,
-    allowDuringTransition: boolean,
+    epoch?: number,
   ): Promise<readonly SessionInfo[] | null> {
+    const allowDuringTransition = source === "workspace";
     const admissionToken = admissionGeneration;
     if (!allowDuringTransition && !admissionEnabled) return null;
     const token = foregroundGeneration;
@@ -231,6 +260,7 @@ export function createWorkspaceSessionController(
       && (epoch === undefined || epoch === pollingEpoch);
     try {
       const baseUrl = await deps.getBackendUrl();
+      if (allowDuringTransition && !canPublish()) return null;
       if (import.meta.env?.DEV) console.debug("[session-list] GET /sessions", source);
       const list = await deps.listSessions(baseUrl);
       if (!canPublish()) return null;
@@ -274,10 +304,13 @@ export function createWorkspaceSessionController(
       return;
     }
 
+    const startup = workspaceListRead;
+    const firstRead = initialRefresh ?? (startup?.foreground === foregroundGeneration
+      && startup.source === sourceGeneration ? startup.result : undefined);
     const epoch = ++pollingEpoch;
     stopPolling = startSessionPolling(
-      () => requestSessionList("fallback", epoch, false),
-      options.pollDelayMs, scheduler, initialRefresh,
+      () => requestSessionList("fallback", epoch),
+      options.pollDelayMs, scheduler, firstRead,
     );
   }
   function setPollingEnabled(enabled: boolean): void {
@@ -287,7 +320,7 @@ export function createWorkspaceSessionController(
       synchronizationEpoch++; sourceGeneration++;
       streamHealthy = false;
       const old = stream; stream = null; old?.dispose();
-      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.path, false);
+      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.workspaceIdentity, false);
       stopFallback();
       return;
     }
@@ -304,7 +337,7 @@ export function createWorkspaceSessionController(
           streamHealthy = healthy;
           if (healthy) { sourceGeneration++; stopFallback(); }
           else startFallback(undefined, reconnectingWithRows);
-          publishWorkspaceUpdateSignal(selected.path, healthy);
+          publishWorkspaceUpdateSignal(selected.workspaceIdentity, healthy);
         },
         onSessions(list) {
           if (!current() || !streamHealthy) return;
@@ -313,7 +346,7 @@ export function createWorkspaceSessionController(
           sourceGeneration++;
           acceptSessionList(list);
         },
-        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.path); },
+        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.workspaceIdentity); },
       });
     }
   }
@@ -345,13 +378,14 @@ export function createWorkspaceSessionController(
       if (!isCurrent(token)) return;
       selectedWorkspace = info;
       pendingRestoration = { id: info.lastActiveSessionId ?? null, foreground: token };
+      const initialList = requestWorkspaceList(token);
       options.onWorkspace?.(info);
       activeSessionId = null;
       options.onActiveSession?.(null);
       publishSessions([]);
       options.onSessionSourceStatus?.("loading");
       if (synchronizationEnabled) setPollingEnabled(true);
-      await refreshSessions({ allowDuringTransition: true });
+      await initialList;
     } catch {
       if (isCurrent(token)) publishError("workspace", "Couldn't open workspace.");
     }
@@ -366,24 +400,44 @@ export function createWorkspaceSessionController(
     const token = ++foregroundGeneration;
     pendingCreateIds = new Set();
     pendingRestoration = workspace ? { id: workspace.lastActiveSessionId ?? null, foreground: token } : null;
+    const initialList = workspace ? requestWorkspaceList(token) : null;
     reportedErrors.clear();
     activeSessionId = null;
     options.onActiveSession?.(null);
     publishSessions([]);
     options.onSessionSourceStatus?.("loading");
     options.onWorkspace?.(workspace);
-    if (!workspace || !isCurrent(token)) return;
-
-    await refreshSessions({ allowDuringTransition: true });
+    await initialList;
   }
 
-  async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
+  async function createSession(
+    optionsForCreate: CreateSessionOptions,
+    shouldSelect: () => boolean = () => true,
+    observeReceipt?: (outcome: CreationReceiptOutcome) => void,
+  ): Promise<boolean> {
     const admissionToken = requireAdmission();
+    const workspaceToken = workspaceGeneration;
+    const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
+    let dispatched = false;
+    const reportReceipt = (outcome: CreationReceiptOutcome) => {
+      try { observeReceipt?.(outcome); } catch { /* Presentation observation does not own creation. */ }
+    };
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
-      const created = await deps.createSession(baseUrl, optionsForCreate);
+      const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
+      const terminalColor = colorModeRequest && await colorModeRequest;
+      // A newer create supersedes this request. Unrelated row actions only fence its receipt.
+      if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
+      const launchOptions = terminalColor ? { ...optionsForCreate, ...terminalColor } : optionsForCreate;
+      dispatched = true;
+      reportReceipt("unconfirmed");
+      const created = await deps.createSession(baseUrl, launchOptions);
+      if (typeof created?.id !== "string" || !created.id.trim()) {
+        throw new CreateSessionError("Couldn't start a new session.");
+      }
+      reportReceipt("accepted");
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       // A list started while creation was pending may not include this record.
       // Fence it before publishing so it cannot drop the card or prune its terminal.
@@ -404,13 +458,13 @@ export function createWorkspaceSessionController(
       }
       return true;
     } catch (error) {
-      const preserveLaunchDraft = Boolean(optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new");
-      if (isCurrent(token)) {
-        const showMessage = error instanceof CreateSessionError || (error instanceof Error && preserveLaunchDraft);
-        publishError("create", showMessage ? error.message : "Couldn't start a new session.");
+      if (dispatched && error instanceof CreateSessionError && error.reason === "workspace-conflict") {
+        reportReceipt("workspace-unavailable");
       }
-      if (preserveLaunchDraft) throw error;
-      return false;
+      if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
+      const showLaunchDetails = optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new";
+      if (error instanceof CreateSessionError || (showLaunchDetails && error instanceof Error)) throw error;
+      throw new CreateSessionError("Couldn't start a new session.");
     }
   }
 
@@ -430,7 +484,12 @@ export function createWorkspaceSessionController(
       const baseUrl = await deps.getBackendUrl();
       // Workspace replacement clears the reservation even if admission stays open.
       if (!ownsResume()) return;
-      const resumed = await deps.resumeSession(baseUrl, id, strategy);
+      const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
+      const terminalColor = colorModeRequest && await colorModeRequest;
+      if (!ownsResume()) return;
+      const resumed = await (terminalColor
+        ? deps.resumeSession(baseUrl, id, strategy, terminalColor)
+        : deps.resumeSession(baseUrl, id, strategy));
       if (!ownsResume()) return;
       // Reads begun during resume can still carry the previous runtime.
       sourceGeneration++;
@@ -453,7 +512,13 @@ export function createWorkspaceSessionController(
     }
   }
 
-  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null): Promise<boolean> {
+  function rememberActiveSession(id: string): Promise<boolean> {
+    if (activeSessionId !== id) return Promise.resolve(false);
+    const version = ++rememberVersion;
+    return submitActiveSession(id, undefined, () => activeSessionId === id && version === rememberVersion);
+  }
+
+  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null, shouldSubmit = () => true): Promise<boolean> {
     if (expectedAdmissionToken === null) return false;
     const admissionToken = expectedAdmissionToken ?? requireAdmission();
     const workspaceToken = workspaceGeneration;
@@ -463,11 +528,12 @@ export function createWorkspaceSessionController(
       activeSessionWrites = { admission: admissionToken, workspace: workspaceToken, tail: Promise.resolve() };
     }
 
-    // The sidecar remembers the last write it receives. Keep it in selection order.
+    // The sidecar remembers the last write it receives. Serialize dispatched writes;
+    // only background selection saves may be skipped before dispatch.
     const result = activeSessionWrites.tail.then(async () => {
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       const baseUrl = await deps.getBackendUrl();
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       await deps.setActiveWorkspaceSession(baseUrl, id);
       return current();
     });
@@ -595,6 +661,7 @@ export function createWorkspaceSessionController(
     createSession,
     resumeSession,
     submitActiveSession,
+    rememberActiveSession,
     selectSession,
     sessionAction,
     removeManagedWorktree,

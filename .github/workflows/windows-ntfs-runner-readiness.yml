@@ -1,0 +1,88 @@
+name: Windows NTFS runner readiness
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Exact owner-authorized diagnostic revision on main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ntfs-orderly-preflight
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.actor == 'Rambolarsen' &&
+      github.triggering_actor == 'Rambolarsen' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      LC_ALL: C
+      EXPECTED_REVISION: ${{ inputs.revision }}
+    steps:
+      - name: Read runner resources and cached package candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_REVISION"
+          python3 - <<'PY'
+          import fcntl
+          import json
+          import os
+          import platform
+          import shutil
+          import stat
+          import subprocess
+
+          free = shutil.disk_usage(os.environ["RUNNER_TEMP"]).free
+          kvm = {"openReadWrite": False, "apiVersion": None}
+          try:
+              fd = os.open("/dev/kvm", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+              try:
+                  if stat.S_ISCHR(os.fstat(fd).st_mode):
+                      kvm["openReadWrite"] = True
+                      kvm["apiVersion"] = fcntl.ioctl(fd, 0xAE00, 0)
+              finally:
+                  os.close(fd)
+          except OSError as error:
+              kvm["errno"] = error.errno
+
+          cache_options = ["-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache="]
+          packages = {}
+          for package in ("qemu-system-x86", "ovmf", "swtpm", "xorriso"):
+              result = subprocess.run(["apt-cache", *cache_options, "policy", package],
+                                      capture_output=True, text=True, timeout=20)
+              candidate = next((line.split(":", 1)[1].strip()
+                                for line in result.stdout.splitlines()
+                                if line.strip().startswith("Candidate:")), None)
+              packages[package] = candidate if result.returncode == 0 and candidate != "(none)" else None
+          resolvable = False
+          if all(packages.values()):
+              result = subprocess.run(
+                  ["apt-get", *cache_options, "--simulate", "--no-install-recommends", "install",
+                   *(f"{name}={version}" for name, version in packages.items())],
+                  capture_output=True, timeout=40)
+              resolvable = result.returncode == 0
+
+          record = {
+              "revision": os.environ["GITHUB_SHA"],
+              "imageVersion": os.environ.get("ImageVersion"),
+              "runnerArch": os.environ["RUNNER_ARCH"],
+              "machine": platform.machine(),
+              "freeBytes": free,
+              "meets40GiB": free >= 40 * 1024**3,
+              "kvm": kvm,
+              "cachedCandidates": packages,
+              "cachedInstallSimulationPassed": resolvable,
+          }
+          print("NTFS_RUNNER_READINESS=" + json.dumps(record, sort_keys=True))
+          PY

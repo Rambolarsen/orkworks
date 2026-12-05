@@ -15,10 +15,42 @@ import {
   resumeSession,
   getSessionWorkflowObservations,
   listHarnesses,
+  negotiateTerminalColorMode,
   removeHarnessProfile,
   runAdviceAudit,
   saveHarnessConfiguration,
 } from "../src/api.ts";
+
+test("terminal color negotiation uses committed mode and keeps legacy resume bodies", async (t) => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousWindow = globals.window;
+  globals.window = { orkworks: { getInitialAppearance: () => ({ resolvedTheme: "light" }) } };
+  t.after(() => {
+    if (previousWindow === undefined) delete globals.window;
+    else globals.window = previousWindow;
+  });
+  const bodies: Array<BodyInit | null | undefined> = [];
+  let capabilities: unknown = {};
+  t.mock.method(globalThis, "fetch", async (url: string, options?: RequestInit) => {
+    if (url.endsWith("/harnesses")) return Response.json(capabilities);
+    bodies.push(options?.body);
+    return Response.json({ id: "resumed" });
+  });
+
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  capabilities = { terminalColorHintVersion: 3 };
+  await resumeSession("http://fixture", "one", "exact", await negotiateTerminalColorMode("http://fixture"));
+  capabilities = { terminalColorHintVersion: 1 };
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  capabilities = { terminalColorHintVersion: 1, terminalColorReplyVersion: 1 };
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  capabilities = { terminalColorHintVersion: 1, terminalColorReplyVersion: "1" };
+  await resumeSession("http://fixture", "one", undefined, await negotiateTerminalColorMode("http://fixture"));
+  assert.deepEqual(bodies, [
+    undefined, '{"strategy":"exact"}', '{"terminalColorMode":"light"}',
+    '{"terminalColorMode":"light","terminalColorReplyVersion":1}', '{"terminalColorMode":"light"}',
+  ]);
+});
 
 test("resume uses local startup diagnostics and bounds response reads to 1 KiB", async () => {
   const originalFetch = globalThis.fetch;

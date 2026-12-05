@@ -189,17 +189,37 @@ podman compose -p orkworks-sonar -f compose.sonar.yaml --env-file "$HOME/.config
 ```
 
 On Windows use `--env-file "$env:LOCALAPPDATA\OrkWorks\sonar.env"` instead.
-If scan locking fails, another process already owns this checkout; wait for it
-or use your own worktree. Windows/Linux helper tests run in PR CI, including
-real lock contention and credential round trips. They do not exercise a
-Windows Podman VM; verify `up` and a completed scan on your Windows machine.
+`SonarQube stack is in use` means the helper could not acquire the host-wide
+stack lock.
+Scans, report refreshes, and service lifecycle commands share this lock across
+worktrees. Wait for the active operation to finish, then retry the original
+command. A checkout-specific lock reports that another scan already owns
+the checkout. Wait for that scan and use a distinct label for the next report
+when needed.
+
+Windows/Linux helper tests run in PR CI, including real lock contention and
+credential round trips. Verify `up` and a completed scan on your Windows
+machine to exercise the Podman VM.
 
 If the helper is force-killed, its detached scanner may remain running. Identify
 only containers for the affected project's key with `podman ps -a`, then remove
 the matching `orkworks-<key>-scan-<id>` container explicitly with `podman rm -f`.
 Do not remove another worktree's active scanner.
 
-For refused connections, verify that the Podman VM and Compose provider work.
+For a refused connection, check the VM (on macOS or Windows), the Compose
+provider, and the service's loopback status before changing the stack:
+
+```bash
+podman machine list
+podman compose version
+curl --noproxy 127.0.0.1 --max-time 5 --fail --silent --show-error http://127.0.0.1:9000/api/system/status
+```
+
+Use `curl.exe` in Windows PowerShell. An `UP` response confirms readiness
+from the context that issued the request. If the current sandbox denies
+Podman or loopback access, report the restriction and use an authorized
+read-only check if available. Check service status and ownership before
+starting or restarting the stack.
 For Elasticsearch bootstrap failures, verify VM kernel limits and service
 ulimits. For port conflicts, identify the existing owner before starting.
 Authentication failure with retained volumes requires the matching saved

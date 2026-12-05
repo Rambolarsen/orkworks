@@ -54,25 +54,31 @@ pub(crate) struct RevisionedSession {
 pub(crate) struct WriteScope {
     pub(crate) attention: bool,
     pub(crate) work: bool,
+    #[serde(skip)]
+    pub(crate) summary: bool,
 }
 
 impl WriteScope {
     pub(crate) const ALL: Self = Self {
         attention: true,
         work: true,
+        summary: true,
     };
     pub(crate) const ATTENTION: Self = Self {
         attention: true,
         work: false,
+        summary: false,
     };
     #[cfg(test)]
     pub(crate) const WORK: Self = Self {
         attention: false,
         work: true,
+        summary: false,
     };
     pub(crate) const NONE: Self = Self {
         attention: false,
         work: false,
+        summary: false,
     };
 }
 
@@ -117,6 +123,18 @@ impl MetadataStore {
         id: &str,
     ) -> io::Result<Option<RevisionedSession>> {
         read_revisioned_session_at(&self.sessions_dir().join(format!("{id}.json")), id)
+    }
+
+    pub(crate) fn try_read_revisioned_session_with_prepared(
+        &self,
+        id: &str,
+        prepared: PreparedSessionRecord,
+    ) -> io::Result<Option<RevisionedSession>> {
+        read_revisioned_session_using(
+            &self.sessions_dir().join(format!("{id}.json")),
+            id,
+            Some(prepared),
+        )
     }
 
     /// Attempt publication without parking behind another writer under the workspace lock.
@@ -188,21 +206,51 @@ impl StagedOutputRecency {
     }
 }
 
+pub(crate) struct PreparedSessionRecord {
+    bytes: Vec<u8>,
+    record: RevisionedSession,
+}
+
+impl PreparedSessionRecord {
+    #[cfg(unix)]
+    pub(crate) fn decode(bytes: Vec<u8>, id: &str) -> io::Result<Self> {
+        let record = decode_revisioned_record(&bytes, id)?;
+        Ok(Self { bytes, record })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREPARED_READ_REUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn take_prepared_read_reuses() -> usize {
+    PREPARED_READ_REUSES.with(|count| count.replace(0))
+}
+
 fn read_revisioned_session_at(path: &Path, id: &str) -> io::Result<Option<RevisionedSession>> {
+    read_revisioned_session_using(path, id, None)
+}
+
+fn read_revisioned_session_using(
+    path: &Path,
+    id: &str,
+    prepared: Option<PreparedSessionRecord>,
+) -> io::Result<Option<RevisionedSession>> {
     let bytes = match crate::durable_file::read_metadata_file(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut record: RevisionedSession = serde_json::from_slice(&bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if record.metadata.id != id {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "session identity mismatch",
-        ));
-    }
-    record.metadata = normalize_session_metadata(record.metadata);
+    let mut record = match prepared {
+        Some(prepared) if prepared.bytes == bytes && prepared.record.metadata.id == id => {
+            #[cfg(test)]
+            PREPARED_READ_REUSES.with(|count| count.set(count.get() + 1));
+            prepared.record
+        }
+        _ => decode_revisioned_record(&bytes, id)?,
+    };
     record.metadata.provenance.hydrate_legacy(
         &record.metadata.metadata_source,
         record.metadata.metadata_confidence,
@@ -211,6 +259,19 @@ fn read_revisioned_session_at(path: &Path, id: &str) -> io::Result<Option<Revisi
             .and_then(|stamp| stamp.modified().ok()),
     );
     Ok(Some(record))
+}
+
+fn decode_revisioned_record(bytes: &[u8], id: &str) -> io::Result<RevisionedSession> {
+    let mut record: RevisionedSession = serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if record.metadata.id != id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "session identity mismatch",
+        ));
+    }
+    record.metadata = normalize_session_metadata(record.metadata);
+    Ok(record)
 }
 
 impl MetadataStore {
@@ -275,20 +336,19 @@ impl MetadataStore {
     /// Stage the record, run a required side effect under the same session
     /// lane, then publish. A side-effect failure leaves the original record,
     /// revision, clocks, and attention ownership intact.
-    pub(crate) fn mutate_session_optional_before_replace(
+    pub(crate) fn mutate_session_decided_before_replace(
         &self,
         id: &str,
-        scope: WriteScope,
-        mutate: impl FnOnce(&mut SessionMetadata) -> io::Result<bool>,
+        mutate: impl FnOnce(&mut SessionMetadata) -> io::Result<Option<WriteScope>>,
         before_replace: impl FnOnce(&SessionMetadata) -> io::Result<()>,
     ) -> Result<Option<RevisionedSession>, SessionTransactionError> {
         self.with_session_write_lock(id, || {
             let mut record = self
                 .try_read_revisioned_session(id)?
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "session record missing"))?;
-            if !mutate(&mut record.metadata)? {
+            let Some(scope) = mutate(&mut record.metadata)? else {
                 return Ok(None);
-            }
+            };
             let next_revision = record.revision.next()?;
             self.commit_session_record_with_revision_before_replace(
                 id,
@@ -405,6 +465,9 @@ impl MetadataStore {
         super::atomic_write::publish(staged, &path, || {
             if scope.attention {
                 let _ = self.accept_session_write(id);
+            }
+            if scope.summary {
+                self.accept_summary_write(id);
             }
         })?;
         Ok(())

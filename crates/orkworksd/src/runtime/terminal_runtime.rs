@@ -464,23 +464,38 @@ fn snapshot_input_context(state: &Arc<AppState>, id: &str) -> (bool, u64) {
     validate_input_sensitivity(state, id, &captured)
 }
 
+struct PendingTerminalInput {
+    data: String,
+    is_sensitive: bool,
+    output_boundary: u64,
+    identity_reset_prepared: bool,
+    summary: Option<metadata::SummaryWritePosition>,
+}
+
 /// The PTY control channel is the delivery authority. Only advance metadata
 /// after its command future succeeds; a closed channel means the user input
 /// was rejected and must leave any prompt state intact.
 fn record_input_after_delivery(
     state: &Arc<AppState>,
     id: &str,
-    pending: Option<&(String, bool, u64, bool)>,
+    pending: Option<&PendingTerminalInput>,
     result: &Result<(), ()>,
 ) {
-    if let Some((input, is_sensitive, output_boundary, identity_reset_prepared)) = pending {
+    if let Some(input) = pending {
         if result.is_ok() {
-            record_peon_input_side_effects(state, id, input, *is_sensitive, *output_boundary);
-            if *identity_reset_prepared {
+            let _ = record_terminal_input_impl(
+                state,
+                id,
+                &input.data,
+                Some(input.is_sensitive),
+                Some(input.output_boundary),
+                input.summary.as_ref(),
+            );
+            if input.identity_reset_prepared {
                 crate::session_application::SessionApplication::new(state.clone())
                     .commit_prompt_identity_reset_after_input(id);
             }
-        } else if *identity_reset_prepared {
+        } else if input.identity_reset_prepared {
             let application = crate::session_application::SessionApplication::new(state.clone());
             application.cancel_codex_identity_reset(id);
             application.cancel_prompt_identity_reset(id);
@@ -493,32 +508,54 @@ fn capture_pending_terminal_input(
     id: &str,
     data: String,
     context: &InputSensitivity,
-) -> (String, bool, u64, bool) {
+) -> PendingTerminalInput {
     let (is_sensitive, output_boundary) = validate_input_sensitivity(state, id, context);
-    // A reset can only be recognized when this frame completes a line. Avoid
-    // copying and reparsing the accumulated buffer on ordinary keystrokes.
-    let identity_reset_prepared = if is_sensitive || !data.contains(['\r', '\n']) {
-        false
-    } else {
-        let mut buffer = state
-            .peon
-            .input_buf
-            .read()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .unwrap_or_default();
-        let (line, _) = collect_input_line(&mut buffer, &data);
-        line.is_some_and(|line| {
-            let application = crate::session_application::SessionApplication::new(state.clone());
-            if !application.is_persisted_harness_label_reset(id, &line) {
-                return false;
-            }
-            application.prepare_codex_identity_reset(id)
-                || application.prepare_prompt_identity_reset(id, line.trim())
-        })
+    let mut pending = PendingTerminalInput {
+        data,
+        is_sensitive,
+        output_boundary,
+        identity_reset_prepared: false,
+        summary: None,
     };
-    (data, is_sensitive, output_boundary, identity_reset_prepared)
+    // Parse a copy only for a potentially submitted, non-sensitive line.
+    if is_sensitive || !pending.data.contains(['\r', '\n']) {
+        return pending;
+    }
+    let mut buffer = state
+        .peon
+        .input_buf
+        .read()
+        .unwrap()
+        .get(id)
+        .cloned()
+        .unwrap_or_default();
+    let (line, _) = collect_input_line(&mut buffer, &pending.data);
+    let Some(line) = line else {
+        return pending;
+    };
+    let application = crate::session_application::SessionApplication::new(state.clone());
+    let reset = application.is_persisted_harness_label_reset(id, &line);
+    if reset || peon::is_descriptive_input(&line.chars().take(100).collect::<String>()) {
+        let workspace = state.workspace.lock().unwrap();
+        let sessions = state.sessions.lock().unwrap();
+        if let Some(workspace) = workspace.as_ref().filter(|_| {
+            sessions
+                .get(id)
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        }) {
+            match workspace.metadata.capture_summary_write_position(id) {
+                Ok(position) => pending.summary = position,
+                Err(error) => {
+                    tracing::warn!(session_id = %id, %error, "could not capture summary before input")
+                }
+            }
+        }
+    }
+    if reset {
+        pending.identity_reset_prepared = application.prepare_codex_identity_reset(id)
+            || application.prepare_prompt_identity_reset(id, line.trim());
+    }
+    pending
 }
 
 /// Scans one raw PTY input frame for both the label-worthy completed line (if
@@ -654,6 +691,7 @@ fn contains_mouse_button_event(data: &str) -> bool {
 /// Records accepted terminal input for usage-limit rechecks, labels, and pending work signals.
 /// Call only once delivery is actually accepted — never for input dropped by
 /// `PendingActionQueue`.
+#[cfg(test)]
 fn record_peon_input_side_effects(
     state: &Arc<AppState>,
     id: &str,
@@ -661,11 +699,19 @@ fn record_peon_input_side_effects(
     is_sensitive: bool,
     output_boundary: u64,
 ) {
-    let _ = record_terminal_input_impl(state, id, data, Some(is_sensitive), Some(output_boundary));
+    let _ = record_terminal_input_impl(
+        state,
+        id,
+        data,
+        Some(is_sensitive),
+        Some(output_boundary),
+        None,
+    );
 }
 
 /// Submits a sidecar-owned, user-approved prompt through the same accepted-input
 /// bookkeeping used by the terminal transport.
+#[cfg(test)]
 pub(crate) async fn submit_approved_input(
     state: &Arc<AppState>,
     id: &str,
@@ -680,6 +726,7 @@ pub(crate) async fn submit_approved_input(
 }
 
 /// Uses the runtime selected at approval, never a sender resolved after resume.
+#[cfg(test)]
 pub(crate) async fn submit_approved_input_to_runtime(
     state: &Arc<AppState>,
     id: &str,
@@ -854,9 +901,24 @@ async fn submit_input_with_admission(
         if let Err(error) = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _bookkeeping_guard = StageExitGuard::enter_bookkeeping(&bookkeeping_diag);
-            with_current_runtime_input(&worker_state, &worker_id, &identity, || {
-                record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
-            });
+            with_current_runtime_input_fenced(
+                &worker_state,
+                &worker_id,
+                &identity,
+                || {
+                    #[cfg(test)]
+                    bookkeeping_diag.set_stage(
+                        crate::runtime::session_runtime::InputOwnerStage::BookkeepingValidatingRuntime,
+                    );
+                },
+                || {
+                    #[cfg(test)]
+                    bookkeeping_diag.set_stage(
+                        crate::runtime::session_runtime::InputOwnerStage::BookkeepingApplyingEffects,
+                    );
+                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
+                },
+            );
         }).await {
             // A bookkeeping failure must not turn a confirmed delivery into a
             // rejected prompt that callers might submit a second time.
@@ -875,9 +937,20 @@ pub(crate) fn with_current_runtime_input<T>(
     identity: &crate::runtime::session_runtime::RuntimeIdentity,
     apply: impl FnOnce() -> T,
 ) -> Option<T> {
+    with_current_runtime_input_fenced(state, id, identity, || {}, apply)
+}
+
+fn with_current_runtime_input_fenced<T>(
+    state: &Arc<AppState>,
+    id: &str,
+    identity: &crate::runtime::session_runtime::RuntimeIdentity,
+    projection_acquired: impl FnOnce(),
+    apply: impl FnOnce() -> T,
+) -> Option<T> {
     // Resume admission and workspace replacement share this projection gate.
     // Keep it across validation and all synchronous effect sinks, never await.
     let _projection = state.projection_lock.lock().unwrap();
+    projection_acquired();
     let owns_runtime = state
         .sessions
         .lock()
@@ -893,7 +966,7 @@ pub(crate) fn with_current_runtime_input<T>(
 /// the buffer can move on during the real async PTY round-trip.
 #[cfg(test)]
 pub(crate) fn record_terminal_input(state: &Arc<AppState>, id: &str, data: &str) -> Option<()> {
-    record_terminal_input_impl(state, id, data, None, None)
+    record_terminal_input_impl(state, id, data, None, None, None)
 }
 
 fn record_terminal_input_impl(
@@ -902,6 +975,7 @@ fn record_terminal_input_impl(
     data: &str,
     sensitivity_override: Option<bool>,
     output_boundary: Option<u64>,
+    summary: Option<&metadata::SummaryWritePosition>,
 ) -> Option<()> {
     if !data.is_empty() {
         crate::session_application::SessionApplication::new(state.clone())
@@ -925,7 +999,7 @@ fn record_terminal_input_impl(
         (line, completed, grew)
     };
 
-    if !data.is_empty() {
+    let can_clear_summary = if !data.is_empty() {
         // `line_completed`: whether this frame contains a line terminator
         // outside any bracketed paste, not whether the accumulated line was
         // non-empty — collect_input_line reports no completed line for a bare
@@ -942,8 +1016,11 @@ fn record_terminal_input_impl(
                 printable_keystroke: buf_grew,
                 mouse_button_event: contains_mouse_button_event(data),
             },
-        );
-    }
+        )
+    } else {
+        false
+    };
+    let summary = summary.filter(|_| can_clear_summary);
 
     let line = collected_line?;
     // Labels are display-bounded; echo-gating below uses the full `line`.
@@ -952,7 +1029,7 @@ fn record_terminal_input_impl(
     // A harness-declared fresh-conversation command (ADR 0040) ends the
     // current topic instead of describing one, so it is never itself a label
     // and is never recorded as the last user input.
-    if !is_sensitive && reset_label_for_declared_command(state, id, &line) {
+    if !is_sensitive && reset_label_for_declared_command(state, id, &line, summary) {
         return Some(());
     }
     let label_worthy = !is_sensitive && peon::is_descriptive_input(&label_line);
@@ -968,7 +1045,12 @@ fn record_terminal_input_impl(
         with_label_epoch_read(state, id, |epoch| {
             let queue_topic_inference =
                 crate::session_application::SessionApplication::new(state.clone())
-                    .record_user_input_topic(id, &label_line, label_worthy);
+                    .record_user_input_topic(
+                        id,
+                        &label_line,
+                        label_worthy,
+                        summary.filter(|_| label_worthy),
+                    );
 
             // Reuses the same decision as the metadata write above (rather
             // than re-checking the in-memory label independently) so the two
@@ -990,12 +1072,17 @@ fn record_terminal_input_impl(
 ///
 /// Call only for input that was actually delivered and classified
 /// non-sensitive.
-fn reset_label_for_declared_command(state: &Arc<AppState>, id: &str, line: &str) -> bool {
+fn reset_label_for_declared_command(
+    state: &Arc<AppState>,
+    id: &str,
+    line: &str,
+    summary: Option<&metadata::SummaryWritePosition>,
+) -> bool {
     let application = crate::session_application::SessionApplication::new(state.clone());
     if !application.is_persisted_harness_label_reset(id, line) {
         return false;
     }
-    application.reset_session_topic(id)
+    application.reset_session_topic(id, summary)
 }
 
 /// Queues Peon's `InputLabel` refinement for `line`, tagged with the
@@ -1399,18 +1486,18 @@ async fn send_replay<S: TerminalSocket>(
     attachment: &crate::runtime::session_runtime::AttachmentClaim,
     deadline: tokio::time::Instant,
 ) -> SocketWriteOutcome {
-    let start_outcome = send_with_deadline(
-        ws,
-        Message::Text(
-            serde_json::json!({
-                "type": "replay-start",
-                "cursor": attachment.replay_from,
-            })
-            .to_string(),
-        ),
-        deadline,
-    )
-    .await;
+    let mut start_frame = serde_json::json!({
+        "type": "replay-start",
+        "cursor": attachment.replay_from,
+    });
+    if let Some(color) = attachment.terminal_color {
+        start_frame["terminalColorMode"] = serde_json::json!(color.mode);
+        if let Some(palette) = color.reply_palette {
+            start_frame["terminalColorReplyPalette"] = serde_json::json!(palette);
+        }
+    }
+    let start_outcome =
+        send_with_deadline(ws, Message::Text(start_frame.to_string()), deadline).await;
     if start_outcome != SocketWriteOutcome::Sent {
         return start_outcome;
     }
@@ -1468,26 +1555,54 @@ async fn send_output_recovery<S: TerminalSocket>(
     SocketWriteOutcome::Sent
 }
 
-pub(crate) async fn handle_session_terminal(ws: WebSocket, id: String, state: Arc<AppState>) {
-    handle_session_terminal_with_timeout(ws, id, state, TERMINAL_WS_WRITE_TIMEOUT).await;
+pub(crate) async fn handle_session_terminal(
+    ws: WebSocket,
+    id: String,
+    state: Arc<AppState>,
+    supports_managed_color_replies: bool,
+) {
+    handle_session_terminal_socket(
+        ws,
+        id,
+        state,
+        TERMINAL_WS_WRITE_TIMEOUT,
+        supports_managed_color_replies,
+    )
+    .await;
 }
 
+#[cfg(test)]
 async fn handle_session_terminal_with_timeout<S: TerminalSocket>(
-    mut ws: S,
+    ws: S,
     id: String,
     state: Arc<AppState>,
     write_timeout: Duration,
 ) {
-    let attachment = match crate::runtime::session_runtime::claim_attachment(&state, &id) {
-        Some(claim) => claim,
-        None => {
+    handle_session_terminal_socket(ws, id, state, write_timeout, false).await;
+}
+
+async fn handle_session_terminal_socket<S: TerminalSocket>(
+    mut ws: S,
+    id: String,
+    state: Arc<AppState>,
+    write_timeout: Duration,
+    supports_managed_color_replies: bool,
+) {
+    use super::session_runtime::{claim_renderer_attachment, AttachmentRefusal};
+    let attachment = match claim_renderer_attachment(&state, &id, supports_managed_color_replies) {
+        Ok(claim) => claim,
+        Err(refusal) => {
+            let reason = match refusal {
+                AttachmentRefusal::Unavailable => "already-attached",
+                AttachmentRefusal::IncompatibleColorReply => "terminal-color-reply-version",
+            };
             tracing::warn!(session_id = %id, "rejected terminal WebSocket: session unavailable for attach");
             let outcome = send_bounded(
                 &mut ws,
                 Message::Text(
                     serde_json::json!({
                         "type": "terminal-unavailable",
-                        "reason": "already-attached"
+                        "reason": reason,
                     })
                     .to_string(),
                 ),
@@ -1904,6 +2019,247 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn summary_clear_after_delivered_input_respects_summary_writes_and_keeps_activity() {
+        use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
+
+        #[derive(Debug)]
+        enum DuringDelivery {
+            NoWrite,
+            WorkOnly,
+            IdenticalSummary,
+            Ending,
+            Replacement,
+            Sensitive,
+            PermissionWithBufferedText,
+        }
+
+        for (line, acknowledged, during_delivery, cleared) in [
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::NoWrite,
+                true,
+            ),
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::WorkOnly,
+                true,
+            ),
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::IdenticalSummary,
+                false,
+            ),
+            (
+                "implement the retry logic\r",
+                false,
+                DuringDelivery::NoWrite,
+                false,
+            ),
+            ("/clear\r", true, DuringDelivery::NoWrite, true),
+            ("y\r", true, DuringDelivery::NoWrite, false),
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::Replacement,
+                false,
+            ),
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::Sensitive,
+                false,
+            ),
+            (
+                "implement the retry logic\r",
+                true,
+                DuringDelivery::Ending,
+                false,
+            ),
+            (
+                "\r",
+                true,
+                DuringDelivery::PermissionWithBufferedText,
+                false,
+            ),
+        ] {
+            let id = "input-summary";
+            let (state, _root) = prompted_session_state(id);
+            set_harness(&state, id, "codex");
+            let (runtime, mut commands) = SessionRuntime::live(24, 80);
+            state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
+
+            let write_summary = |store: &metadata::MetadataStore| {
+                assert_eq!(
+                    store.merge_agent_attention_signal_with_plan(
+                        id,
+                        "working",
+                        Some("Earlier summary"),
+                        &metadata::PlanPathUpdate::Unchanged,
+                        "2026-11-30T00:00:00Z",
+                        "agent",
+                        1.0,
+                        false,
+                    ),
+                    metadata::AttentionMergeResult::Accepted
+                );
+            };
+            let events_path = {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata;
+                store
+                    .mutate_session(
+                        id,
+                        metadata::session_transactions::WriteScope::NONE,
+                        |meta| {
+                            meta.label = "My title".into();
+                            meta.label_source = metadata::LabelSource::User;
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                write_summary(store);
+                let saved = store.read_session(id).unwrap();
+                let mut sessions = state.sessions.lock().unwrap();
+                let info = &mut sessions.get_mut(id).unwrap().info;
+                info.label = saved.label;
+                info.summary = saved.summary;
+                info.provenance = saved.provenance;
+                store.events_dir().join(format!("{id}.ndjson"))
+            };
+            if matches!(during_delivery, DuringDelivery::PermissionWithBufferedText) {
+                state
+                    .peon
+                    .input_buf
+                    .write()
+                    .unwrap()
+                    .insert(id.into(), "implement the retry logic".into());
+                bind_validated_codex_permission(&state, id);
+                let workspace = state.workspace.lock().unwrap();
+                workspace
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .mutate_session(
+                        id,
+                        metadata::session_transactions::WriteScope::ATTENTION,
+                        |meta| {
+                            meta.observed_status = Some("waiting_for_input".into());
+                            meta.attention = Some("needs_you".into());
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+            if matches!(during_delivery, DuringDelivery::Sensitive) {
+                state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get_mut(id)
+                    .unwrap()
+                    .output_buffer
+                    .push("Password:".into());
+            }
+            let history_before = std::fs::read(&events_path).unwrap();
+
+            let worker = state.clone();
+            let pending =
+                tokio::spawn(async move { submit_approved_input(&worker, id, line.into()).await });
+            let RuntimeCommand::Input {
+                accepted: Some(acknowledge),
+                ..
+            } = tokio::time::timeout(Duration::from_secs(2), commands.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected an owned input command");
+            };
+
+            {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata;
+                match during_delivery {
+                    DuringDelivery::NoWrite
+                    | DuringDelivery::PermissionWithBufferedText
+                    | DuringDelivery::Sensitive => {}
+                    DuringDelivery::Replacement => {
+                        state.sessions.lock().unwrap().get_mut(id).unwrap().runtime =
+                            SessionRuntime::detached(24, 80);
+                    }
+                    DuringDelivery::Ending => {
+                        let mut sessions = state.sessions.lock().unwrap();
+                        crate::runtime::observed_status::mark_handle_ending(
+                            sessions.get_mut(id).unwrap(),
+                            crate::workspace_runtime::iso_now(),
+                        );
+                    }
+                    DuringDelivery::WorkOnly => {
+                        store
+                            .mutate_session(
+                                id,
+                                metadata::session_transactions::WriteScope::NONE,
+                                |meta| {
+                                    meta.next_action = Some("Unrelated update".into());
+                                    Ok(())
+                                },
+                            )
+                            .unwrap();
+                    }
+                    DuringDelivery::IdenticalSummary => write_summary(store),
+                }
+            }
+            acknowledge
+                .send(if acknowledged { Ok(()) } else { Err(()) })
+                .unwrap();
+            assert_eq!(pending.await.unwrap().is_ok(), acknowledged);
+
+            let workspace = state.workspace.lock().unwrap();
+            let saved = workspace
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            let sessions = state.sessions.lock().unwrap();
+            let info = &sessions[id].info;
+            let expected = (!cleared).then_some("Earlier summary");
+            assert_eq!(
+                saved.summary.as_deref(),
+                expected,
+                "{line:?} during {during_delivery:?}"
+            );
+            assert_eq!(
+                info.summary.as_deref(),
+                expected,
+                "{line:?} during {during_delivery:?}"
+            );
+            for provenance in [&saved.provenance, &info.provenance] {
+                assert_eq!(
+                    provenance.summary_source.as_deref(),
+                    (!cleared).then_some("agent")
+                );
+                assert_eq!(provenance.summary_confidence, (!cleared).then_some(1.0));
+                assert_eq!(
+                    provenance.summary_observed_at.as_deref(),
+                    (!cleared).then_some("2026-11-30T00:00:00Z")
+                );
+            }
+            if matches!(during_delivery, DuringDelivery::WorkOnly) {
+                assert_eq!(saved.next_action.as_deref(), Some("Unrelated update"));
+            }
+            assert_eq!(saved.label, "My title");
+            assert_eq!(info.label, "My title");
+            assert!(std::fs::read(&events_path)
+                .unwrap()
+                .starts_with(&history_before));
+        }
+    }
+
+    #[tokio::test]
     async fn accepted_input_finishes_after_caller_cancellation() {
         use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
         let id = "canceled-input-owner";
@@ -2222,7 +2578,7 @@ mod tests {
             "r".into(),
             &prepare_input_sensitivity(&state, id),
         );
-        assert!(!typing.3);
+        assert!(!typing.identity_reset_prepared);
         assert_eq!(state.peon.input_buf.read().unwrap()[id], "/clea");
 
         // Preflight parses a copy; only accepted delivery changes the real buffer.
@@ -2232,7 +2588,7 @@ mod tests {
             "r\r".into(),
             &prepare_input_sensitivity(&state, id),
         );
-        assert!(submitted.3);
+        assert!(submitted.identity_reset_prepared);
         assert_eq!(state.peon.input_buf.read().unwrap()[id], "/clea");
         record_input_after_delivery(&state, id, Some(&submitted), &Err(()));
     }
@@ -2578,6 +2934,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -3324,7 +3681,13 @@ mod tests {
         record_input_after_delivery(
             &state,
             session_id,
-            Some(&("y".to_string(), false, 0, false)),
+            Some(&PendingTerminalInput {
+                data: "y".into(),
+                is_sensitive: false,
+                output_boundary: 0,
+                identity_reset_prepared: false,
+                summary: None,
+            }),
             &Err(()),
         );
 
@@ -3612,7 +3975,7 @@ mod tests {
         let reset_id = id.to_string();
         let (reset_done_tx, reset_done_rx) = std::sync::mpsc::channel();
         let reset = std::thread::spawn(move || {
-            let reset = reset_label_for_declared_command(&reset_state, &reset_id, "/new");
+            let reset = reset_label_for_declared_command(&reset_state, &reset_id, "/new", None);
             reset_done_tx.send(reset).unwrap();
         });
 
@@ -3671,7 +4034,7 @@ mod tests {
             "/clear\r".into(),
             &prepare_input_sensitivity(&state, id),
         );
-        assert!(pending.3);
+        assert!(pending.identity_reset_prepared);
         assert!(
             crate::codex_session_store::native_identity_reset_is_authorized(
                 id,
@@ -3835,6 +4198,12 @@ mod tests {
             ("claude-code /reset", "claude-code", "/reset"),
             ("opencode /clear", "opencode", "/clear"),
             ("opencode /new", "opencode", "/new"),
+            ("codex /clear", "codex", "/clear"),
+            ("codex /new", "codex", "/new"),
+            ("antigravity /clear", "antigravity", "/clear"),
+            ("antigravity /new", "antigravity", "/new"),
+            ("aider /clear", "aider", "/clear"),
+            ("aider /reset", "aider", "/reset"),
             ("copilot /clear", "copilot", "/clear"),
             ("copilot /new", "copilot", "/new"),
         ] {
@@ -3909,14 +4278,34 @@ mod tests {
     fn near_miss_reset_commands_leave_the_label_lifecycle_untouched() {
         // Only an exact, trimmed match resets (ADR 0040): no extra arguments,
         // no missing prefix, no case folding.
-        for (case, input) in [
-            ("trailing argument", "/new extra\r"),
-            ("missing slash prefix", "new\r"),
-            ("different case", "/NEW\r"),
+        for (case, harness, input) in [
+            (
+                "claude-code trailing argument",
+                "claude-code",
+                "/new extra\r",
+            ),
+            ("claude-code missing slash prefix", "claude-code", "new\r"),
+            ("claude-code different case", "claude-code", "/NEW\r"),
+            (
+                "antigravity trailing argument",
+                "antigravity",
+                "/clear extra\r",
+            ),
+            (
+                "antigravity new with argument",
+                "antigravity",
+                "/new task\r",
+            ),
+            ("antigravity missing slash prefix", "antigravity", "clear\r"),
+            ("antigravity different case", "antigravity", "/NEW\r"),
+            ("aider trailing argument", "aider", "/clear extra\r"),
+            ("aider reset with argument", "aider", "/reset files\r"),
+            ("aider missing slash prefix", "aider", "reset\r"),
+            ("aider different case", "aider", "/RESET\r"),
         ] {
             let id = "label-reset-near-miss";
             let (state, _dir) = prompted_session_state(id);
-            set_harness(&state, id, "claude-code");
+            set_harness(&state, id, harness);
             set_label(&state, id, "Old conversation title");
             seed_label_hint(&state, id, "old topic", 0);
 
@@ -3928,17 +4317,106 @@ mod tests {
 
     #[test]
     fn declared_reset_is_scoped_to_the_harness_that_declares_it() {
-        // Aider declares no reset commands, so Claude Code's `/new` is inert
-        // in an Aider session.
-        let id = "label-reset-aider";
-        let (state, _dir) = prompted_session_state(id);
-        set_harness(&state, id, "aider");
-        set_label(&state, id, "Old conversation title");
-        seed_label_hint(&state, id, "old topic", 0);
+        // Generic shell declares no reset commands, and cross-harness commands
+        // (`/new` in Aider, `/reset` in Antigravity) stay inert.
+        for (case, harness, input) in [
+            ("generic-shell /clear", "generic-shell", "/clear\r"),
+            ("generic-shell /new", "generic-shell", "/new\r"),
+            ("generic-shell /reset", "generic-shell", "/reset\r"),
+            ("aider undeclared /new", "aider", "/new\r"),
+            ("antigravity undeclared /reset", "antigravity", "/reset\r"),
+        ] {
+            let id = "label-reset-scoped";
+            let (state, _dir) = prompted_session_state(id);
+            set_harness(&state, id, harness);
+            set_label(&state, id, "Old conversation title");
+            seed_label_hint(&state, id, "old topic", 0);
 
-        record_terminal_input(&state, id, "/new\r");
+            record_terminal_input(&state, id, input);
 
-        assert_label_lifecycle_untouched(&state, id, "aider session");
+            assert_label_lifecycle_untouched(&state, id, case);
+        }
+    }
+
+    #[test]
+    fn antigravity_and_aider_label_resets_preserve_identity_and_require_delivery() {
+        for (case, harness, command) in [
+            ("antigravity /clear", "antigravity", "/clear"),
+            ("antigravity /new", "antigravity", "/new"),
+            ("aider /clear", "aider", "/clear"),
+            ("aider /reset", "aider", "/reset"),
+        ] {
+            let id = "label-reset-isolated";
+            let (state, _dir) = prompted_session_state(id);
+            set_harness(&state, id, harness);
+            set_label(&state, id, "Old conversation title");
+            seed_label_hint(&state, id, "old topic", 0);
+            let initial_resume = crate::harness::ResumeMemory {
+                state: crate::harness::ResumeState::Available,
+                preferred_strategy: crate::harness::ResumeStrategy::Exact,
+                harness_session_id: Some("native-id-preserved".into()),
+                latest_fallback: false,
+                last_seen_at: Some("before".into()),
+            };
+            {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata;
+                let mut metadata = store.read_session(id).unwrap();
+                metadata.resume = Some(initial_resume.clone());
+                store.write_session(&metadata);
+            }
+
+            let pending = capture_pending_terminal_input(
+                &state,
+                id,
+                format!("{command}\r"),
+                &prepare_input_sensitivity(&state, id),
+            );
+            assert!(
+                !pending.identity_reset_prepared,
+                "{case}: label reset must not arm native identity replacement"
+            );
+
+            // Failed PTY delivery must leave label state and resume untouched.
+            record_input_after_delivery(&state, id, Some(&pending), &Err(()));
+            assert_label_lifecycle_untouched(&state, id, &format!("{case} failed delivery"));
+            let after_failed = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            assert_eq!(after_failed.resume, Some(initial_resume.clone()), "{case}");
+
+            // Successful PTY delivery resets only the label lifecycle, not native identity.
+            record_input_after_delivery(&state, id, Some(&pending), &Ok(()));
+            let placeholder = crate::session_types::placeholder_label(id);
+            assert_eq!(live_label(&state, id), placeholder, "{case}");
+            assert_eq!(stored_label(&state, id), placeholder, "{case}");
+            assert!(
+                state.peon.label_hint.read().unwrap().get(id).is_none(),
+                "{case}"
+            );
+            assert!(
+                !state.peon.label_pending.read().unwrap().contains(id),
+                "{case}"
+            );
+            assert_eq!(label_epoch(&state, id), 1, "{case}");
+            let after_delivered = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            assert_eq!(after_delivered.last_user_input, None, "{case}");
+            assert_eq!(after_delivered.resume, Some(initial_resume), "{case}");
+        }
     }
 
     #[test]
@@ -5116,6 +5594,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5277,6 +5756,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5474,6 +5954,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5720,6 +6201,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -6733,7 +7215,7 @@ mod tests {
     async fn terminal_ws_recovers_lagged_output_before_the_final_event() {
         use crate::runtime::session_runtime::{ReplayBuffer, RuntimeEvent, SessionRuntime};
 
-        let chunks: [&[u8]; 4] = [b"\x1b[?2004h", b"lost", b"retained", b"tail"];
+        let chunks: [&[u8]; 4] = [b"\x1b[?2004h", b"lost", b"\x1b]10;?\x1b\\", b"tail"];
         for capacity in [2, 4] {
             let id = "ws-lag";
             let (state, _root) = prompted_session_state(id);

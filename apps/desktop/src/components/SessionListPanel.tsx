@@ -1,5 +1,5 @@
 import { isHistoricalSession } from "../sessionRuntimeState";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
 import type { SessionAction, SessionInfo, WorkspaceInfo } from "../api";
 import { formatAutoArchiveRemaining, nextAutoArchiveCountdownRefreshMs } from "../autoArchiveWarning";
@@ -7,6 +7,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
+import { filterSessionsForList, type SessionListFilter } from "../sessionJump";
 import {
   VOCAB,
   attentionAccessibleLabel,
@@ -14,7 +15,7 @@ import {
   attentionRowLabel,
   attentionTone,
   isLoudTone,
-  lastActivity,
+  relativeTime,
   lastActivityTimestamp,
   liveAttentionReason,
   minDelay,
@@ -44,6 +45,8 @@ interface SessionListPanelProps {
   acknowledgedIds: ReadonlySet<string>;
   harnesses: HarnessConfig[];
   onSelectSession: (id: string) => void;
+  filter?: SessionListFilter;
+  onFilterChange?: (filter: SessionListFilter) => void;
   actionsEnabled?: boolean;
   onSessionAction?: (id: string, action: SessionAction, token: string) => Promise<void>;
   resumingSessionIds?: ReadonlySet<string>;
@@ -62,6 +65,7 @@ interface SessionListRowProps {
   menuOpen: boolean;
   harnesses: HarnessConfig[];
   activityTime: string;
+  activityTimestamp: string | undefined;
   archiveCountdown: string | null;
   itemRefs: Map<string, HTMLLIElement>;
   onSelect: (id: string) => void;
@@ -78,6 +82,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     prev.menuOpen !== next.menuOpen ||
     prev.harnesses !== next.harnesses ||
     prev.activityTime !== next.activityTime ||
+    prev.activityTimestamp !== next.activityTimestamp ||
     prev.archiveCountdown !== next.archiveCountdown ||
     prev.itemRefs !== next.itemRefs ||
     prev.onSelect !== next.onSelect ||
@@ -112,7 +117,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
 // Pass the displayed age text so clock ticks only redraw labels that changed.
 const SessionListRow = memo(function SessionListRow({
   session: s, selected, isUnread, acknowledged, pendingAction, resuming,
-  menuOpen, harnesses, activityTime, archiveCountdown, itemRefs, onSelect, onOpenMenu,
+  menuOpen, harnesses, activityTime, activityTimestamp, archiveCountdown, itemRefs, onSelect, onOpenMenu,
 }: SessionListRowProps) {
   const attn = sessionAttentionStatus(s);
   const waitReason = liveAttentionReason(s, attn);
@@ -164,7 +169,7 @@ const SessionListRow = memo(function SessionListRow({
             label={attentionAccessibleLabel(attn, waitReason)}
             variant={unread ? "unread" : "status"}
           />
-          <span className="session-row-label">{s.label}</span>
+          <span className="session-row-label" title={s.label}>{s.label}</span>
           {s.favorited === true && (
             <Star size={12} className="session-row-favorite" aria-label="Favorited" />
           )}
@@ -223,7 +228,7 @@ const SessionListRow = memo(function SessionListRow({
             <span className="session-row-tool" aria-hidden={!tool}>
               {tool && <HarnessIcon tool={tool} />}
             </span>
-            <span className="session-row-time">{activityTime}</span>
+            <span className="session-row-time" title={activityTimestamp ? new Date(activityTimestamp).toLocaleString() : undefined}>{activityTime}</span>
           </span>
         </>}
       </span>
@@ -250,6 +255,8 @@ function SessionListPanel({
   acknowledgedIds,
   harnesses,
   onSelectSession,
+  filter: controlledFilter,
+  onFilterChange,
   actionsEnabled = true,
   onSessionAction,
   onResumeSession,
@@ -257,7 +264,8 @@ function SessionListPanel({
   onActivateSession,
   onOpenWorkspace,
 }: SessionListPanelProps) {
-  const [filter, setFilter] = useState<"all" | "active" | "closed" | "archived" | "favorites">("all");
+  const [localFilter, setLocalFilter] = useState<SessionListFilter>("all");
+  const filter = controlledFilter ?? localFilter;
   const filterRef = useRef<HTMLSelectElement>(null);
   const actionInvoker = useRef<HTMLElement | null>(null);
   const menuRef = useRef<SessionMenuAnchor | null>(null);
@@ -266,7 +274,7 @@ function SessionListPanel({
   const [pending, setPending] = useState<ReadonlyMap<string, SessionAction>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const workspaceIdentity = workspace?.workspaceIdentity ?? workspace?.path;
-  useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
+  useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setLocalFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
   const listRef = useRef<HTMLUListElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   useLayoutEffect(() => {
@@ -298,12 +306,15 @@ function SessionListPanel({
     return nextRefresh;
   }, [sessions]));
 
-  const filtered = useMemo(() => sessions.filter(session => {
-    if (filter === "favorites") return session.favorited === true;
-    const state = session.sessionState === undefined ? (session.lifecycle === "dead" ? "closed" : "active") : session.sessionState;
-    return filter === "all" ? state !== "archived" : state === filter;
-  }), [sessions, filter]);
+  const filtered = useMemo(() => filterSessionsForList(sessions, filter), [sessions, filter]);
   const grouped = useMemo(() => groupSessionList(filtered, now), [filtered, now]);
+  const activityTimes = useMemo(
+    () => new Map(filtered.map(session => {
+      const activityTimestamp = lastActivityTimestamp(session);
+      return [session, { activityTime: relativeTime(activityTimestamp, now), activityTimestamp }];
+    })),
+    [filtered, now],
+  );
   const dismissMenu = useCallback(() => {
     const current = menuRef.current;
     menuRef.current = null;
@@ -352,6 +363,20 @@ function SessionListPanel({
     listRef.current?.focus();
   }, [onSelectSession]);
 
+  // Keep the default elements stable across selection and attention updates.
+  const renderedGroups = useMemo(() => grouped.map(group => ({
+    key: group.key,
+    label: group.label,
+    rows: group.items.map(session => ({
+      session,
+      historical: isHistoricalSession(session),
+      element: <SessionListRow key={session.id} session={session} selected={false}
+        isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
+        menuOpen={false} harnesses={harnesses} {...activityTimes.get(session)!}
+        archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
+    })),
+  })), [grouped, activityTimes, harnesses, handleSelect, openMenu]);
+
   if (!workspace) {
     return (
       <div className="panel-content">
@@ -399,16 +424,16 @@ function SessionListPanel({
 
 
   return (
-    <div className="panel-content">
+    <div className="panel-content session-list-panel">
       <label className="session-state-filter">State
-        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { setFilter(event.target.value as typeof filter); menuRef.current = null; setMenu(null); }}>
+        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { (onFilterChange ?? setLocalFilter)(event.target.value as SessionListFilter); menuRef.current = null; setMenu(null); }}>
           <option value="all">All unarchived</option><option value="active">Active</option><option value="closed">Closed</option><option value="archived">Archived</option><option value="favorites">Favorites</option>
         </select>
       </label>
       {error && <p role="alert" className="session-action-error">{error}</p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
-        <EmptyState message={sessions.length ? "No sessions in this state." : "No sessions yet. Press ⌘N to start one."} />
+        <EmptyState message={sessions.length ? "No sessions in this state." : "No sessions yet. Select New session to get started."} />
       ) : (
         <ul
           id="sessions-list"
@@ -420,24 +445,28 @@ function SessionListPanel({
           tabIndex={0}
           onKeyDown={handleKeyDown}
         >
-          {grouped.map((group) => (
+          {renderedGroups.map((group) => (
             <Fragment key={group.key}>
               <li className="session-group-header" aria-hidden="true">
                 {group.label}
               </li>
-              {group.items.map((s) => {
+              {group.rows.map(({ session: s, historical, element }) => {
                 const archiveCountdown = s.sessionState === "active" && !s.favorited && s.autoArchiveWarning
                   ? formatAutoArchiveRemaining(
                     s.autoArchiveWarning.scheduledAt,
                     new Date(Math.max(now.getTime(), Date.now())),
                   )
                   : null;
-                return <SessionListRow key={s.id} session={s} selected={s.id === activeSessionId}
-                  isUnread={unreadIds.has(s.id)} acknowledged={acknowledgedIds.has(s.id)}
-                  pendingAction={pending.get(s.id)} resuming={!!resumingSessionIds?.has(s.id)}
-                  menuOpen={menu?.session.id === s.id} harnesses={harnesses} activityTime={lastActivity(s, now)}
-                  archiveCountdown={archiveCountdown}
-                  itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />;
+                const selected = s.id === activeSessionId;
+                const isUnread = !historical && unreadIds.has(s.id);
+                const acknowledged = !historical && acknowledgedIds.has(s.id);
+                const pendingAction = pending.get(s.id);
+                const resuming = !!resumingSessionIds?.has(s.id);
+                const menuOpen = menu?.session.id === s.id;
+                if (!selected && !isUnread && !acknowledged && !pendingAction && !resuming && !menuOpen && archiveCountdown === null) {
+                  return element;
+                }
+                return cloneElement(element, { selected, isUnread, acknowledged, pendingAction, resuming, menuOpen, archiveCountdown });
               })}
             </Fragment>
           ))}

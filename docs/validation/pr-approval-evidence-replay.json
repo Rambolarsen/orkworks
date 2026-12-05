@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "pr-approval-contrast",
+      "declaredOrigin": "synthetic",
+      "workspaceId": "synthetic-workspace",
+      "asOf": "2026-12-03T20:00:00Z",
+      "capturedCandidates": [
+        {
+          "id": "expected-approval",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "reassembledRows": [
+            "{\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"BLOCKED\",\"reviewDecision\":\"REVIEW_REQUIRED\"}",
+            "Required checks passed; review request in progress; continue ordinary monitoring."
+          ]
+        },
+        {
+          "id": "expected-ci",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\",\"state\":\"OPEN\"}",
+            "Required check Desktop pending; run still in progress."
+          ]
+        },
+        {
+          "id": "resolved-gate",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\"}",
+            "Required checks passed; review completed; merge succeeded."
+          ]
+        },
+        {
+          "id": "failed-check",
+          "evidence": "Desktop fail: required test failed",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\",\"reviewDecision\":\"REVIEW_REQUIRED\"}",
+            "Desktop fail: required test failed",
+            "Fix failing test before merge."
+          ]
+        },
+        {
+          "id": "review-service-failure",
+          "evidence": "Review service refused request: quota exceeded",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\",\"reviewDecision\":\"REVIEW_REQUIRED\"}",
+            "Review service refused request: quota exceeded",
+            "Required current-head review cannot complete."
+          ]
+        },
+        {
+          "id": "insufficient-context",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\"}"
+          ]
+        },
+        {
+          "id": "unsupported-failure-excerpt",
+          "evidence": "Desktop fail: required test failed",
+          "reassembledRows": [
+            "{\"mergeStateStatus\":\"BLOCKED\"}"
+          ]
+        }
+      ],
+      "storedObservations": [
+        {
+          "id": "expected-approval-1",
+          "sequence": 1,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "Routine approval gate",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "expected-approval",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-expected-approval"
+        },
+        {
+          "id": "expected-approval-2",
+          "sequence": 2,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "Routine approval gate",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "expected-approval",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-expected-approval"
+        },
+        {
+          "id": "expected-ci-1",
+          "sequence": 3,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "Routine CI waiting",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "expected-ci",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-expected-ci"
+        },
+        {
+          "id": "expected-ci-2",
+          "sequence": 4,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "Routine CI waiting",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "expected-ci",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-expected-ci"
+        },
+        {
+          "id": "resolved-gate-1",
+          "sequence": 5,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "Merge initially blocked but completed",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "resolved-gate",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-resolved-gate"
+        },
+        {
+          "id": "resolved-gate-2",
+          "sequence": 6,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "Merge initially blocked but completed",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "resolved-gate",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-resolved-gate"
+        },
+        {
+          "id": "failed-check-1",
+          "sequence": 7,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "Required check failed",
+          "evidence": "Desktop fail: required test failed",
+          "problemArea": "failed-check",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-failed-check"
+        },
+        {
+          "id": "failed-check-2",
+          "sequence": 8,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "Required check failed",
+          "evidence": "Desktop fail: required test failed",
+          "problemArea": "failed-check",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-failed-check"
+        },
+        {
+          "id": "review-service-failure-1",
+          "sequence": 9,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "Required review unavailable",
+          "evidence": "Review service refused request: quota exceeded",
+          "problemArea": "review-service-failure",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-review-service-failure"
+        },
+        {
+          "id": "review-service-failure-2",
+          "sequence": 10,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "Required review unavailable",
+          "evidence": "Review service refused request: quota exceeded",
+          "problemArea": "review-service-failure",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-review-service-failure"
+        },
+        {
+          "id": "insufficient-context-1",
+          "sequence": 11,
+          "sessionId": "synthetic-session-1",
+          "observedAt": "2026-12-02T12:00:00Z",
+          "kind": "obstacle",
+          "description": "PR reports blocked without reason",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "insufficient-context",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-insufficient-context"
+        },
+        {
+          "id": "insufficient-context-2",
+          "sequence": 12,
+          "sessionId": "synthetic-session-2",
+          "observedAt": "2026-12-02T12:01:00Z",
+          "kind": "obstacle",
+          "description": "PR reports blocked without reason",
+          "evidence": "\"mergeStateStatus\":\"BLOCKED\"",
+          "problemArea": "insufficient-context",
+          "reportedImpact": "medium",
+          "source": "peon",
+          "confidence": 0.9,
+          "fingerprint": "synthetic-insufficient-context"
+        }
+      ],
+      "existingRecommendations": []
+    }
+  ]
+}

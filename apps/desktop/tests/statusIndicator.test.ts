@@ -36,3 +36,16 @@ test("unread rendering stays hidden while a session is working", () => {
     /variant\s*===\s*"unread"\s*&&\s*tone\s*!==\s*"working"/,
   );
 });
+
+test("working status rotation is stepped inside the reduced-motion guard", () => {
+  const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const rules = css.match(
+    /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.status-indicator-spin[\s\S]*?^\}/m,
+  )?.[0];
+  assert.ok(rules, "status spinner reduced-motion rules missing");
+  assert.match(rules, /\.status-indicator-spin\s*\{\s*animation:\s*status-indicator-spin\s+1s\s+linear\s+infinite;/);
+  assert.match(
+    rules,
+    /\.status-indicator\[data-attention="working"\]\s*>\s*\.status-indicator-spin\s*\{\s*animation-timing-function:\s*steps\(8,\s*end\);/,
+  );
+});

@@ -1,3 +1,4 @@
+import { installPrivacyAuthorityIpc } from "./privacyAuthority";
 import { installTaskmasterIpc } from "./taskmasterIpc";
 import { homedir, release as osRelease } from "node:os";
 import { collectDesktopBuildMetadata, prepareStartupBugReportDiagnostics, readSidecarStartupDiagnostics } from "./startupBugReportContext";
@@ -63,7 +64,14 @@ import {
   type PlannedIntegrationMutation,
 } from "./activeHarnessIntegration";
 
-import { getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  getWindowChromeColors,
+  normalizeAppearanceSettings,
+  resolveAppearance,
+  type ResolvedAppearance,
+} from "./appearance";
+import { applyWindowChrome, getWindowChromeOptions, installWindowsApplicationMenu } from "./windowChrome";
 
 app.setName("OrkWorks");
 if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("ai.orkworks.desktop");
@@ -90,6 +98,7 @@ let currentSettings: AppSettings | null = null;
 let providerModels = new Map<string, { models: string[]; modelOptions?: import("./providerTypes").ProviderModelOption[] }>();
 const peonModelCatalogCache = new Map<string, { models: ProviderModelOption[]; observedAt: string }>();
 let hotkeyCaptureActive = false;
+let lastSyncedAppearanceKey: string | null = null;
 // Lower-privilege credential for the renderer and ordinary main-process calls
 // (ADR 0117). It lives for this app run; openPlanToken stays main-only.
 const rendererToken = randomBytes(32).toString("hex");
@@ -177,15 +186,28 @@ function getSidecarPath(): string {
   return getDevSidecarPath(__dirname);
 }
 
+function resolveCurrentAppearance(): ResolvedAppearance {
+  const appearance = currentSettings?.appearance ?? DEFAULT_APPEARANCE_SETTINGS;
+  return resolveAppearance(appearance, nativeTheme.shouldUseDarkColors);
+}
+
+function windowIconPath(theme: ResolvedAppearance["resolvedTheme"]): string {
+  const name = theme === "dark" ? "icon-dark" : "icon";
+  const extension = process.platform === "win32" ? "ico" : "png";
+  return path.join(__dirname, "../build", name + "." + extension);
+}
+
 function createWindow(clearSessionNotifications: () => void): void {
+  const initialAppearance = resolveCurrentAppearance();
+  const chromeColors = getWindowChromeColors(initialAppearance.resolvedTheme, initialAppearance.palette);
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 900,
     minHeight: 500,
     title: "OrkWorks",
-    icon: path.join(__dirname, "../build", process.platform === "win32" ? "icon.ico" : "icon.png"),
-    ...getWindowChromeOptions(process.platform),
+    icon: windowIconPath(initialAppearance.resolvedTheme),
+    ...getWindowChromeOptions(process.platform, chromeColors),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -269,14 +291,29 @@ function createWindow(clearSessionNotifications: () => void): void {
 }
 
 function updateDockIcon(): void {
-  const dark = nativeTheme.shouldUseDarkColors;
-  if (app.dock) {
-    const iconName = dark ? "icon-dark.png" : "icon.png";
-    app.dock.setIcon(path.join(__dirname, "../build", iconName));
-  } else if (process.platform === "win32" && mainWindow) {
-    const iconName = dark ? "icon-dark.ico" : "icon.ico";
-    mainWindow.setIcon(path.join(__dirname, "../build", iconName));
+  app.dock?.setIcon(windowIconPath(resolveCurrentAppearance().resolvedTheme));
+}
+
+function syncWindowAppearance(force = false): ResolvedAppearance {
+  const resolved = resolveCurrentAppearance();
+  const key = `${resolved.resolvedTheme}|${resolved.palette}|${resolved.mode}|${resolved.terminalFollowsLightMode}`;
+  if (!force && key === lastSyncedAppearanceKey) {
+    return resolved;
   }
+  lastSyncedAppearanceKey = key;
+  updateDockIcon();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    applyWindowChrome(
+      mainWindow,
+      process.platform,
+      getWindowChromeColors(resolved.resolvedTheme, resolved.palette),
+      windowIconPath(resolved.resolvedTheme),
+    );
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send("orkworks:appearance-changed", resolved);
+    }
+  }
+  return resolved;
 }
 
 function toWorkspaceHistoryDiagnostic(
@@ -300,15 +337,17 @@ function toWorkspaceHistorySnapshot(memory: ReturnType<typeof readWorkspaceMemor
 }
 
 app.whenReady().then(async () => {
-  updateDockIcon();
-  nativeTheme.on("updated", updateDockIcon);
-
   const appMemory = readWorkspaceMemory(app.getPath("userData"));
   if (appMemory.diagnostic) {
     console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
   }
   const initialHistoryDiagnostic = toWorkspaceHistoryDiagnostic(appMemory.diagnostic);
   currentSettings = loadSettingsForStartup(app.getPath("userData"));
+  nativeTheme.themeSource = currentSettings.appearance.mode;
+  updateDockIcon();
+  nativeTheme.on("updated", () => {
+    syncWindowAppearance();
+  });
   const shellLayoutMemory = createShellLayoutMemory(app.getPath("userData"));
   const workspaceNavigationMemory = createWorkspaceNavigationMemory(app.getPath("userData"));
 
@@ -823,7 +862,10 @@ app.whenReady().then(async () => {
   installTaskmasterIpc({
     handle: (name, handler) => ipcMain.handle(name, handler),
     withReady: (operation) => runtime.runReady(({ port, token, signal }) => operation(port, token, signal)),
-    workspacePath: () => runtime.getWorkspacePath(),
+    workspaceIdentity: () => {
+      const lifecycle = runtime.getLifecycle();
+      return lifecycle.state === "ready" ? lifecycle.workspace?.workspaceIdentity ?? null : null;
+    },
     getGeneration: () => runtime.getGeneration(),
     getReadiness: () => runtime.getReadiness(),
     getToken: () => runtime.getOpenPlanToken(),
@@ -839,6 +881,12 @@ app.whenReady().then(async () => {
       });
       return result.response === 1;
     },
+  });
+
+  installPrivacyAuthorityIpc({
+    handle: (name, handler) => ipcMain.handle(name, handler),
+    withReady: operation => runtime.runReady(operation),
+    enqueueSettingsWrite,
   });
 
   ipcMain.handle("save-hotkeys", async (_event, hotkeys: unknown) => {
@@ -898,6 +946,29 @@ app.whenReady().then(async () => {
     }
 
     return { ok: true, retentionApplyStatus };
+  });
+
+  ipcMain.on("get-initial-appearance-sync", (event) => {
+    event.returnValue = resolveCurrentAppearance();
+  });
+
+  ipcMain.handle("save-appearance", async (_event, appearance: unknown) => {
+    const { nextSettings, resolved } = await enqueueSettingsWrite(() => {
+      const baseSettings = readSettings(app.getPath("userData"));
+      const nextSettings: AppSettings = {
+        ...baseSettings,
+        version: 1,
+        appearance: normalizeAppearanceSettings(appearance),
+      };
+      writeSettings(app.getPath("userData"), nextSettings);
+      currentSettings = nextSettings;
+      if (nativeTheme.themeSource !== nextSettings.appearance.mode) {
+        nativeTheme.themeSource = nextSettings.appearance.mode;
+      }
+      const resolved = syncWindowAppearance();
+      return { nextSettings, resolved };
+    });
+    return { ok: true, settings: rendererSettings(nextSettings), resolved };
   });
 
   ipcMain.handle("save-debug-settings", async (_event, debug: unknown) => {

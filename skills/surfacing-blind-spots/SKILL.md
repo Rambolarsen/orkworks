@@ -73,7 +73,7 @@ Answer against the actual artifacts: the authoritative specs in `specs/`, the AD
 
 Every candidate finding passes this gate before becoming an issue. Findings that fail are dropped *with a one-line reason in your summary*, not silently.
 
-1. **Non-goal check** — if the finding implies work listed under "Explicit MVP Non-Goals" in `specs/orkworks-mvp.md` (repo workflow manager, worktree manager, automatic merging, …) or barred by the constraints in `AGENTS.md` (multi-terminal views per ADR 0013, autonomous Taskmaster actions, voice capture/proxying), drop it and cite the source.
+1. **Non-goal check** — if the finding implies work listed under "Explicit MVP Non-Goals" in `specs/orkworks-mvp.md` (repo workflow manager, worktree manager, automatic merging, …) or barred by the [product boundaries](../../docs/agents/product-boundaries.md) (parallel terminal views, unapproved Taskmaster actions, voice capture/proxying), drop it and cite the source. Apply the exact current spec and approval gates; do not treat proposed exceptions as implemented or authorized.
 2. **Spec alignment** — if the specs cover it: candidate for an implementation issue. If the specs do **not** cover it: file a *spec-gap* issue proposing the spec update instead of an implementation issue. Never file implementation work outside spec coverage.
 3. **Dedupe** — search open issues first. If an existing issue covers it, comment there if you have new evidence; do not file a duplicate.
 4. **Scope** — one deliverable-sized unit per issue. A finding that needs a refactor *and* a test suite *and* a doc update is multiple issues or one issue with explicitly ordered checkboxes — never a vague mega-issue.

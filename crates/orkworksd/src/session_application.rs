@@ -22,6 +22,7 @@ use crate::plan_handoff::{
     resolve_printed_plan_path_with_home,
 };
 use crate::runtime::observed_status::apply_live_attention_fields;
+use crate::runtime::peon_runtime::{AttemptContextView, PeonOutputCaptureIdentity};
 use crate::session_types::{MemoryState, SessionInfo};
 use crate::session_view::{connectivity_for_status, terminal_outcome_for_status};
 use crate::taskmaster::completion::CompletionMutationRequest;
@@ -335,6 +336,7 @@ pub(crate) enum WorktreeMode {
 
 #[derive(Default)]
 pub(crate) struct CreateSessionCommand {
+    pub(crate) terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     pub(crate) initial_images: Vec<crate::image_context::ImageInput>,
     pub(crate) expected_workspace_path: Option<String>,
     pub(crate) harness_id: Option<String>,
@@ -1231,12 +1233,27 @@ impl SessionApplication {
         ),
         RecommendationQueryError,
     > {
+        self.list_recommendations_with_workspace()
+            .map(|(_, recommendations, diagnostics)| (recommendations, diagnostics))
+    }
+
+    pub(crate) fn list_recommendations_with_workspace(
+        &self,
+    ) -> Result<
+        (
+            String,
+            Vec<crate::taskmaster::Recommendation>,
+            Vec<crate::workflow_observations::ObservationDiagnostic>,
+        ),
+        RecommendationQueryError,
+    > {
         crate::taskmaster::assessment_access::with_recommendations(
             &self.state,
             false,
             RecommendationQueryError::Store,
             |workspace, recommendations| {
                 Ok((
+                    workspace.path.display().to_string(),
                     recommendations,
                     workspace.workflow_observations.diagnostics(),
                 ))
@@ -1701,23 +1718,26 @@ impl SessionApplication {
             timestamp,
             None,
         )
+        .expect("the test observation has no attempt to supersede")
     }
 
+    /// Returns None when the output attempt or capture has been superseded.
     pub(crate) fn persist_peon_observation(
         &self,
-        context: &crate::runtime::peon_runtime::AttemptContextView,
+        context: &AttemptContextView,
+        capture: &PeonOutputCaptureIdentity,
         inference: Option<&peon::PeonInference>,
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-    ) -> PeonInferencePersistenceResult {
+    ) -> Option<PeonInferencePersistenceResult> {
         self.persist_peon_observation_inner(
             context.session_id(),
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            Some(context),
+            Some((context, capture)),
         )
     }
 
@@ -1728,16 +1748,16 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let result = self.persist_peon_observation_inner_locked(
             session_id,
             inference,
             provider_observation,
             history_summary,
             timestamp,
-            attempt,
-        );
+            output_attempt,
+        )?;
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1749,7 +1769,7 @@ impl SessionApplication {
         if authority.reset_commit_pending(session_id) && !clear_pending {
             self.commit_prompt_identity_reset(session_id);
         }
-        result
+        Some(result)
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1759,38 +1779,38 @@ impl SessionApplication {
         provider_observation: Option<&crate::providers::ProviderObservation>,
         history_summary: Option<&str>,
         timestamp: &str,
-        attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
-    ) -> PeonInferencePersistenceResult {
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
         let label_epochs = self.state.peon.label_epochs.read().unwrap();
         let captured_label_epoch = label_epochs.get(session_id).copied().unwrap_or(0);
         let workspace_guard = self.state.workspace.lock().unwrap();
+        // The workspace lock is acquired before the sessions lock to match
+        // the rest of the application layer. Validate the attempt and capture
+        // while holding both locks so neither runtime replacement nor accepted
+        // input can move the boundary before the durable inference write.
+        let mut sessions_guard = self.state.sessions.lock().unwrap();
+        if output_attempt.is_some_and(|(context, capture)| {
+            !sessions_guard.get(session_id).is_some_and(|handle| {
+                context.is_current_with_session(handle)
+                    && capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &context.attempt().runtime_identity,
+                    )
+            })
+        }) {
+            return None;
+        }
+
         let Some(workspace) = workspace_guard.as_ref() else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path: None,
-            };
+            });
         };
         let workspace_path = Some(workspace.path.clone());
-
-        // The workspace lock is acquired before the sessions lock to match
-        // the rest of the application layer. Keep the validation guard while
-        // persisting so a replacement cannot pass the check and then receive
-        // the old runtime's durable inference.
-        let mut sessions_guard = self.state.sessions.lock().unwrap();
-        if attempt.is_some_and(|context| {
-            !sessions_guard
-                .get(session_id)
-                .is_some_and(|handle| context.is_current_with_session(handle))
-        }) {
-            return PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path: None,
-            };
-        }
 
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
@@ -1807,12 +1827,12 @@ impl SessionApplication {
                         | metadata::AttentionMergeResult::Ignored
                 )
             {
-                return PeonInferencePersistenceResult {
+                return Some(PeonInferencePersistenceResult {
                     inference_persisted: false,
                     permanent_hold: false,
                     label_update: None,
                     workspace_path,
-                };
+                });
             }
             handle.runtime.prompt_tuple_clear_pending = false;
         }
@@ -1880,12 +1900,12 @@ impl SessionApplication {
         }
 
         let Some(inference) = inference else {
-            return PeonInferencePersistenceResult {
+            return Some(PeonInferencePersistenceResult {
                 inference_persisted: false,
                 permanent_hold: false,
                 label_update: None,
                 workspace_path,
-            };
+            });
         };
 
         // The merge enforces the source-priority ladder itself (issue #400);
@@ -1911,7 +1931,7 @@ impl SessionApplication {
                 attention_policy,
             );
 
-        match merge_result {
+        Some(match merge_result {
             Ok((metadata::PeonMergeOutcome::Applied, attention_written)) => {
                 if let (Some(handle), Some(stored)) = (
                     sessions_guard.get_mut(session_id),
@@ -1953,7 +1973,7 @@ impl SessionApplication {
                     workspace_path,
                 }
             }
-        }
+        })
     }
 
     fn hook_attention_policy(
@@ -2298,35 +2318,62 @@ impl SessionApplication {
         id: &str,
         label_line: &str,
         label_worthy: bool,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
     ) -> bool {
         let mut seeded_label = false;
+        let mut summary_cleared = false;
         let workspace_guard = self.state.workspace.lock().unwrap();
-        if let Some(workspace) = workspace_guard.as_ref() {
-            let saved = workspace
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
+        let Some(workspace) = workspace_guard.as_ref() else {
+            return false;
+        };
+        let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
+            summary_cleared = workspace
                 .metadata
-                .mutate_session(id, WriteScope::NONE, |metadata| {
-                    if label_worthy
-                        && (is_placeholder_label(&metadata.label, id)
-                            || metadata.label_from_initial_prompt)
-                        && metadata.label_source.accepts_peon()
-                    {
-                        metadata.label = label_line.to_string();
-                        metadata.label_source = metadata::LabelSource::TerminalInput;
-                        metadata.label_from_initial_prompt = false;
-                        metadata.label_context_refined = false;
-                        seeded_label = true;
-                    }
-                    metadata.last_user_input = Some(label_line.to_string());
-                    Ok(())
-                });
-            if saved.is_err() {
-                seeded_label = false;
+                .clear_summary_at_position(metadata, expected_summary);
+            if label_worthy
+                && (is_placeholder_label(&metadata.label, id) || metadata.label_from_initial_prompt)
+                && metadata.label_source.accepts_peon()
+            {
+                metadata.label = label_line.to_string();
+                metadata.label_source = metadata::LabelSource::TerminalInput;
+                metadata.label_from_initial_prompt = false;
+                metadata.label_context_refined = false;
+                seeded_label = true;
             }
+            metadata.last_user_input = Some(label_line.to_string());
+            Ok(Some(WriteScope {
+                summary: summary_cleared,
+                ..WriteScope::NONE
+            }))
+        });
+        let Ok(Some(saved)) = saved else {
+            return false;
+        };
+        if !seeded_label && !summary_cleared {
+            return false;
         }
+        let Some(handle) = summary_sessions
+            .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+            .get_mut(id)
+        else {
+            return seeded_label;
+        };
         if seeded_label {
-            if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-                handle.info.label = label_line.to_string();
-            }
+            handle.info.label = saved.metadata.label.clone();
+        }
+        if summary_cleared {
+            crate::runtime::observed_status::mirror_current_summary(
+                &mut handle.info,
+                &saved.metadata,
+            );
         }
         seeded_label
     }
@@ -2733,7 +2780,11 @@ impl SessionApplication {
     /// a harness-declared reset command. The label epoch write guard spans the
     /// epoch bump, queued-work clearing, and both label projections so an
     /// older refinement cannot restore the previous conversation's label.
-    pub(crate) fn reset_session_topic(&self, id: &str) -> bool {
+    pub(crate) fn reset_session_topic(
+        &self,
+        id: &str,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
+    ) -> bool {
         let mut placeholder = crate::session_types::placeholder_label(id);
         let harness_identity = self
             .state
@@ -2766,29 +2817,50 @@ impl SessionApplication {
         self.state.peon.label_hint.write().unwrap().remove(id);
         self.state.peon.label_pending.write().unwrap().remove(id);
 
-        {
-            let ws_guard = self.state.workspace.lock().unwrap();
-            if let Some(ref ws) = *ws_guard {
-                if let Err(error) = ws.metadata.mutate_session(id, WriteScope::NONE, |meta| {
-                    if meta.label_source == metadata::LabelSource::User {
-                        placeholder = meta.label.clone();
-                        return Ok(());
-                    }
+        let ws_guard = self.state.workspace.lock().unwrap();
+        // Retain the live ownership check through the durable write and mirror.
+        let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
+        let expected_summary = expected_summary.filter(|_| {
+            summary_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(id))
+                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
+        });
+        let mut cleared_summary = None;
+        if let Some(ref ws) = *ws_guard {
+            let mut summary_cleared = false;
+            match ws.metadata.mutate_session_decided(id, |meta| {
+                summary_cleared = ws
+                    .metadata
+                    .clear_summary_at_position(meta, expected_summary);
+                if meta.label_source == metadata::LabelSource::User {
+                    placeholder = meta.label.clone();
+                } else {
                     meta.label = placeholder.clone();
                     meta.label_source = metadata::LabelSource::Placeholder;
                     meta.label_from_initial_prompt = false;
                     meta.label_context_refined = false;
-                    Ok(())
-                }) {
-                    if !matches!(error, SessionTransactionError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound)
-                    {
-                        return false;
-                    }
                 }
+                Ok(Some(WriteScope {
+                    summary: summary_cleared,
+                    ..WriteScope::NONE
+                }))
+            }) {
+                Ok(Some(saved)) if summary_cleared => cleared_summary = Some(saved.metadata),
+                Err(SessionTransactionError::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+                Ok(_) => {}
             }
         }
-        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
+        if let Some(handle) = summary_sessions
+            .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+            .get_mut(id)
+        {
             handle.info.label = placeholder;
+            if let Some(saved) = cleared_summary {
+                crate::runtime::observed_status::mirror_current_summary(&mut handle.info, &saved);
+            }
         }
 
         true
@@ -3825,6 +3897,7 @@ impl SessionApplication {
                         SessionError::Internal("failed to open workflow observation store")
                     })?;
             retired = workspace.replace(WorkspaceState {
+                adopted_identity: Some(Arc::new(identity)),
                 evaluation_revocation: None,
                 path: path.clone(),
                 metadata: store,
@@ -3979,8 +4052,9 @@ impl SessionApplication {
         &self,
         id: &str,
         requested_strategy: Option<harness::ResumeStrategy>,
+        terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     ) -> Result<SessionInfo, SessionError> {
-        resume_session_workflow(self.state.clone(), id, requested_strategy).await
+        resume_session_workflow(self.state.clone(), id, requested_strategy, terminal_color).await
     }
 
     #[cfg(test)]
@@ -4073,6 +4147,10 @@ impl SessionApplication {
         &self,
         signal: AttentionMergeSignal,
     ) -> Result<metadata::AttentionMergeResult, SessionError> {
+        // Serialize plan-reference writes with projection admission. Ordinary
+        // attention reports keep the existing workspace/session lock path.
+        let _projection = (signal.plan_path != metadata::PlanPathUpdate::Unchanged)
+            .then(|| self.state.projection_lock.lock().unwrap());
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
@@ -4112,7 +4190,7 @@ impl SessionApplication {
         if let Some(stop) = reject_stale_hook_observation(handle, &signal) {
             return Ok(stop);
         }
-        let result = workspace.metadata.merge_agent_attention_signal_with_plan(
+        let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
             &signal.session_id,
             &signal.observed_status,
             signal.message.as_deref(),
@@ -4129,6 +4207,9 @@ impl SessionApplication {
         if result == metadata::AttentionMergeResult::Accepted {
             if let Some(handle) = sessions.get_mut(&signal.session_id) {
                 bind_accepted_attention(handle, workspace, &signal);
+            }
+            if plan_changed {
+                self.state.updates.session_inputs_changed();
             }
         }
         Ok(result)
@@ -4829,9 +4910,27 @@ impl SessionApplication {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn report_prompt_attention(
         &self,
         request: PromptAttentionRequest<'_>,
+    ) -> Result<(), SessionError> {
+        self.report_prompt_attention_with_effect(request).0
+    }
+
+    pub(crate) fn report_prompt_attention_with_effect(
+        &self,
+        request: PromptAttentionRequest<'_>,
+    ) -> (Result<(), SessionError>, bool) {
+        let mut write_attempted = false;
+        let result = self.apply_prompt_attention(request, &mut write_attempted);
+        (result, write_attempted)
+    }
+
+    fn apply_prompt_attention(
+        &self,
+        request: PromptAttentionRequest<'_>,
+        write_attempted: &mut bool,
     ) -> Result<(), SessionError> {
         let PromptAttentionRequest {
             id,
@@ -4958,6 +5057,9 @@ impl SessionApplication {
             }
             PromptEvent::ClearDialog | PromptEvent::ClearUrl => return Ok(()),
         };
+        // A failure from here can follow a durable write even if the live
+        // authority or projection was not updated.
+        *write_attempted = true;
         let committed = merge_prompt_record(&workspace.metadata, id, action)?;
         if prompt_wait && !authority.activate(id, harness_id, generation, native_session_id) {
             return Err(SessionError::EmptyBadRequest);
@@ -4965,12 +5067,7 @@ impl SessionApplication {
         handle.pending_work_signal = None;
         apply_prompt_commit(handle, committed, next_kind, observed_at, receipt_sequence);
         if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-            self.state
-                .peon
-                .reported_cwd
-                .write()
-                .unwrap()
-                .insert(id.to_string(), cwd.to_string());
+            update_reported_attention_cwd(&self.state, id, cwd.to_string());
         }
         Ok(())
     }
@@ -6374,12 +6471,7 @@ fn opencode_hook_by_source(source: &Option<String>) -> bool {
 /// non-descriptive buffered input that attention now explains.
 fn note_accepted_attention_buffers(state: &AppState, id: &str, cwd: Option<String>) {
     if let Some(cwd) = cwd {
-        state
-            .peon
-            .reported_cwd
-            .write()
-            .unwrap()
-            .insert(id.to_string(), cwd);
+        update_reported_attention_cwd(state, id, cwd);
     }
     let mut bufs = state.peon.input_buf.write().unwrap();
     if bufs
@@ -6387,6 +6479,14 @@ fn note_accepted_attention_buffers(state: &AppState, id: &str, cwd: Option<Strin
         .is_some_and(|buf| !peon::is_descriptive_input(buf))
     {
         bufs.remove(id);
+    }
+}
+
+fn update_reported_attention_cwd(state: &AppState, id: &str, cwd: String) {
+    let mut reported = state.peon.reported_cwd.write().unwrap();
+    if reported.get(id) != Some(&cwd) {
+        reported.insert(id.to_string(), cwd);
+        state.updates.session_inputs_changed();
     }
 }
 
@@ -6573,7 +6673,7 @@ pub(crate) fn try_install_claimed_resume_handle(
     {
         return Err(());
     }
-    let mut sessions = state.sessions.lock().unwrap();
+    let sessions = state.sessions.lock().unwrap();
     let current_generation = sessions
         .get(id)
         .map(|handle| handle.runtime.run_generation());
@@ -6811,6 +6911,7 @@ async fn resume_session_workflow(
     state: Arc<AppState>,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
+    terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = id.to_string();
     let now = iso_now();
@@ -7061,6 +7162,11 @@ async fn resume_session_workflow(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
     runtime.managed_worktree_root = managed_worktree_root.clone();
+    runtime.terminal_color = crate::runtime::terminal_color::resolve_launch(
+        terminal_color,
+        Some(meta.harness.as_str()),
+        &command,
+    );
     if let (Some(native_id), Some(harness)) = (
         resume_native_session_id.as_ref(),
         registry.get(&meta.harness),
@@ -7395,18 +7501,21 @@ async fn create_session_workflow(
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let (workspace_cwd, workspace_metadata_root) = state
-        .workspace
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|workspace| {
-            (
-                workspace.path.display().to_string(),
-                workspace.metadata.root_path(),
-            )
-        })
-        .unzip();
+    let (workspace_cwd, workspace_metadata_root, workspace_reader, workspace_lease) = {
+        let workspace = state.workspace.lock().unwrap();
+        match workspace.as_ref() {
+            Some(ws) => (
+                Some(ws.path.display().to_string()),
+                Some(ws.metadata.root_path()),
+                Some(ws.metadata.session_reader()),
+                ws.lease.clone(),
+            ),
+            None => (None, None, None, None),
+        }
+    };
+    if workspace_cwd.is_none() {
+        return Err(SessionError::Conflict);
+    }
     let wants_new_worktree = req.worktree_mode == Some(WorktreeMode::New);
     if !wants_new_worktree && req.base_ref.is_some() {
         return Err(SessionError::BadRequest(
@@ -7480,15 +7589,18 @@ async fn create_session_workflow(
         )?;
     }
 
+    let session_harness = resolved_launch
+        .session_harness_id
+        .as_deref()
+        .and_then(|id| registry.get(id));
     let (image_route, validated_images) = if req.initial_images.is_empty() {
         (None, Vec::new())
     } else {
         if req.expected_workspace_path.as_deref() != Some(cwd.as_str()) {
             return Err(SessionError::Conflict);
         }
-        let route = crate::image_context::delivery(
-            resolved_launch.session_harness_id.as_deref().unwrap_or_default(),
-            &resolved_launch.command.program,
+        let route = crate::image_context::delivery_for_harness(
+            session_harness,
             workspace_metadata_root.as_deref(),
         )
         .await
@@ -7497,11 +7609,7 @@ async fn create_session_workflow(
         ))?;
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            let crate::image_context::ImageDelivery::NativeWindowsCodex(qualified) = &route;
-            resolved_launch
-                .command
-                .program
-                .clone_from(&qualified.program);
+            resolved_launch.command.program = route.program().to_owned();
         }
         let image_inputs = req.initial_images;
         let image_prompt = req.initial_prompt.clone().unwrap_or_default();
@@ -7514,10 +7622,6 @@ async fn create_session_workflow(
         (Some(route), validated)
     };
 
-    let session_harness = resolved_launch
-        .session_harness_id
-        .as_deref()
-        .and_then(|id| registry.get(id));
     let integration_enabled = if let Some(harness) = session_harness {
         let metadata_root = workspace_metadata_root.clone();
         let harness_id = harness.definition.id.clone();
@@ -7906,21 +8010,37 @@ async fn create_session_workflow(
     } else {
         None
     };
-    let (initial_prompt, runtime_initial_prompt) = match image_bundle.as_ref() {
-        // A prompt delivered through argv already has a native submission owner.
-        Some(bundle) => (
-            Some(crate::image_context::apply_delivery(
+    let (initial_prompt, runtime_initial_prompt) =
+        match (image_route.as_ref(), image_bundle.as_ref()) {
+            // A prompt delivered through argv already has a native submission owner.
+            (Some(route), Some(bundle)) => match crate::image_context::apply_delivery(
+                route,
                 &mut resolved_launch.command,
                 req.initial_prompt.as_deref().unwrap_or_default(),
                 bundle.paths(),
-            )),
-            None,
-        ),
-        None => {
-            let runtime_prompt = resolved_launch.prepare_initial_prompt(req.initial_prompt.clone());
-            (req.initial_prompt, runtime_prompt)
-        }
-    };
+            ) {
+                Ok(prompt) => (Some(prompt), None),
+                Err(message) => {
+                    if let (Some(parent_ws), Some(provisioned)) = (
+                        parent_workspace_path.as_deref(),
+                        provisioned_worktree.as_ref(),
+                    ) {
+                        let _ = crate::managed_worktree::rollback_unused_worktree(
+                            parent_ws,
+                            &provisioned.record,
+                            &provisioned.base_oid,
+                        )
+                        .await;
+                    }
+                    return Err(SessionError::BadRequest(message));
+                }
+            },
+            _ => {
+                let runtime_prompt =
+                    resolved_launch.prepare_initial_prompt(req.initial_prompt.clone());
+                (req.initial_prompt, runtime_prompt)
+            }
+        };
     let command = resolved_launch.command.clone();
     let initial_prompt_label = initial_prompt
         .as_deref()
@@ -7955,6 +8075,11 @@ async fn create_session_workflow(
     runtime.managed_worktree_root = provisioned_worktree
         .as_ref()
         .map(|provisioned| provisioned.record.root.clone());
+    runtime.terminal_color = crate::runtime::terminal_color::resolve_launch(
+        req.terminal_color,
+        info.harness_id.as_deref(),
+        &resolved_launch.command,
+    );
     if let Some(harness) = session_harness {
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
@@ -7989,6 +8114,8 @@ async fn create_session_workflow(
         PathBuf::from(&info.cwd)
     };
     let mut meta_git_ctx = git_ctx;
+    let mut scanned_workspace_reader = workspace_reader;
+    let mut scanned_workspace_lease = workspace_lease;
     let created_at = info.created_at.clone();
     let mut startup_managed_rollback = None;
     let (workspace_conflict, persist_error): (bool, Option<&'static str>) = {
@@ -7996,6 +8123,16 @@ async fn create_session_workflow(
         let creation_workspace = loop {
             let next_cwd = {
                 let workspace = state.workspace.lock().unwrap();
+                let same_scan_owner = workspace.as_ref().is_some_and(|ws| {
+                    scanned_workspace_reader
+                        .as_ref()
+                        .is_some_and(|reader| Arc::ptr_eq(reader, &ws.metadata.session_reader()))
+                        && match (&scanned_workspace_lease, &ws.lease) {
+                            (None, None) => true,
+                            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                            _ => false,
+                        }
+                });
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 if let Some((_, lease)) = _image_namespace.as_ref() {
                     if workspace.as_ref().is_none_or(|ws| {
@@ -8008,13 +8145,26 @@ async fn create_session_workflow(
                     }
                 }
                 match workspace.as_ref() {
-                    Some(ws) if ws.path == metadata_git_cwd => break Some(workspace),
+                    Some(ws) if ws.path == metadata_git_cwd && same_scan_owner => {
+                        break Some(workspace);
+                    }
+                    Some(ws) if ws.path == metadata_git_cwd => {
+                        workspace_conflict = true;
+                        break None;
+                    }
                     _ if image_bundle.is_some() || provisioned_worktree.is_some() => {
                         workspace_conflict = true;
                         break None;
                     }
-                    Some(ws) => ws.path.clone(),
-                    None => break Some(workspace),
+                    Some(ws) => {
+                        scanned_workspace_reader = Some(ws.metadata.session_reader());
+                        scanned_workspace_lease = ws.lease.clone();
+                        ws.path.clone()
+                    }
+                    None => {
+                        workspace_conflict = true;
+                        break None;
+                    }
                 }
             };
             meta_git_ctx = scan_git(next_cwd.clone()).await?;
@@ -11828,7 +11978,7 @@ mod tests {
             .unwrap(),
             metadata::HarnessSessionMergeResult::Accepted
         );
-        assert!(app.reset_session_topic(id));
+        assert!(app.reset_session_topic(id, None));
 
         let stored_id = state
             .workspace
@@ -12055,7 +12205,10 @@ mod tests {
         let identity = crate::branch_documents::identity(root.path()).unwrap();
         let documents = workspace.metadata.branch_documents.load(&identity).unwrap();
         assert_eq!(documents.len(), 1);
-        assert_eq!(documents[0].reference.relative_path, reported);
+        assert_eq!(
+            Path::new(&documents[0].reference.relative_path),
+            Path::new(reported)
+        );
         assert_eq!(
             documents[0].reference.source,
             metadata::PlanSource::HookReported
@@ -12128,8 +12281,8 @@ mod tests {
             .unwrap();
         let reference = stored.plan_path.unwrap();
         assert_eq!(
-            reference.relative_path,
-            "docs/superpowers/plans/fallback.md"
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/plans/fallback.md")
         );
         assert_eq!(
             reference.worktree_root,
@@ -12193,8 +12346,8 @@ mod tests {
             Some(root.canonicalize().unwrap().display().to_string())
         );
         assert_eq!(
-            reference.relative_path,
-            "docs/superpowers/specs/fallback.md"
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/specs/fallback.md")
         );
         assert_eq!(reference.source, metadata::PlanSource::TerminalFallback);
     }
@@ -12272,7 +12425,10 @@ mod tests {
             reference.worktree_root,
             Some(linked.canonicalize().unwrap().display().to_string())
         );
-        assert_eq!(reference.relative_path, "specs/fallback.md");
+        assert_eq!(
+            Path::new(&reference.relative_path),
+            Path::new("specs/fallback.md")
+        );
     }
 
     #[test]
@@ -12771,7 +12927,10 @@ mod tests {
             .read_session(id)
             .unwrap();
         let reference = stored.plan_path.unwrap();
-        assert_eq!(reference.relative_path, "docs/superpowers/plans/plan.md");
+        assert_eq!(
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/plans/plan.md")
+        );
         assert_eq!(reference.source, metadata::PlanSource::HookReported);
         assert_eq!(stored.attention.as_deref(), Some("working"));
         let event = state
@@ -12892,6 +13051,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_without_a_workspace_does_not_start_an_untracked_session() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        *state.workspace.lock().unwrap() = None;
+        let application = SessionApplication::new(state.clone());
+
+        assert!(matches!(
+            application
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("generic-shell".into()),
+                    ..Default::default()
+                })
+                .await,
+            Err(SessionError::Conflict)
+        ));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_aborts_if_workspace_closes_during_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let request = git_creation_request(&state);
+        let state_for_scan = state.clone();
+
+        let result = create_session_workflow(state.clone(), request, move |cwd| {
+            *state_for_scan.workspace.lock().unwrap() = None;
+            git::detect(cwd)
+        })
+        .await;
+
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_aborts_if_workspace_is_replaced_at_same_path_during_git_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let replacement = crate::test_support::test_app_state_with_workspace(root.path());
+        let request = git_creation_request(&state);
+        let state_for_scan = state.clone();
+        let replacement_for_scan = replacement.clone();
+
+        let result = create_session_workflow(state.clone(), request, move |cwd| {
+            *state_for_scan.workspace.lock().unwrap() =
+                replacement_for_scan.workspace.lock().unwrap().take();
+            git::detect(cwd)
+        })
+        .await;
+
+        assert!(matches!(result, Err(SessionError::Conflict)));
+        assert!(state.sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn resume_without_a_workspace_returns_conflict() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
@@ -12899,7 +13114,7 @@ mod tests {
         let application = SessionApplication::new(state);
 
         assert!(matches!(
-            application.resume_session("missing", None).await,
+            application.resume_session("missing", None, None).await,
             Err(SessionError::Conflict)
         ));
     }
@@ -12937,7 +13152,7 @@ mod tests {
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex has no saved local session for this ID"
@@ -13037,7 +13252,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         match &result {
             Err(SessionError::BadRequest(
@@ -13114,7 +13329,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         assert!(matches!(
             SessionApplication::new(state)
-                .resume_session(id, None)
+                .resume_session(id, None, None)
                 .await,
             Err(SessionError::BadRequest(
                 "Codex session has no captured native ID"
@@ -13180,7 +13395,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         state.sessions.lock().unwrap().insert(id.into(), handle);
 
         let result = SessionApplication::new(state)
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         assert!(matches!(
@@ -13236,7 +13451,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         drop(ws);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, None)
+            .resume_session(id, None, None)
             .await;
 
         let error = result.unwrap_err();
@@ -13556,7 +13771,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let app = SessionApplication::new(state.clone());
-        app.resume_session(id, Some(harness::ResumeStrategy::Exact))
+        app.resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await
             .unwrap();
         let generation = {
@@ -16157,7 +16372,8 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             !SessionApplication::new(state.clone()).record_user_input_topic(
                 id,
                 "A new topic",
-                true
+                true,
+                None
             )
         );
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16554,7 +16770,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .write_session(&meta);
             crate::codex_session_store::block_native_label_refresh(&id, "previous-native");
 
-            assert!(SessionApplication::new(state).reset_session_topic(&id));
+            assert!(SessionApplication::new(state).reset_session_topic(&id, None));
             assert_eq!(
                 crate::codex_session_store::native_label_refresh_is_blocked(&id, "previous-native"),
                 keeps_previous,
@@ -16611,7 +16827,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         );
         state.peon.label_pending.write().unwrap().insert(id.into());
 
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(id, None));
 
         let placeholder = crate::session_types::placeholder_label(id);
         assert_eq!(state.sessions.lock().unwrap()[id].info.label, placeholder);
@@ -16661,7 +16877,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write()
             .unwrap()
             .insert(metadata_only_id.into(), 2);
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(metadata_only_id, None));
         assert_eq!(
             state
                 .workspace
@@ -16692,7 +16908,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .unwrap()
             .insert(live_only_id.into(), 7);
         crate::codex_session_store::block_native_label_refresh(live_only_id, "retained-native");
-        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id));
+        assert!(SessionApplication::new(state.clone()).reset_session_topic(live_only_id, None));
         assert!(crate::codex_session_store::native_label_refresh_is_blocked(
             live_only_id,
             "retained-native",
@@ -17234,8 +17450,12 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&metadata);
 
-        let queued =
-            SessionApplication::new(state.clone()).record_user_input_topic(id, "follow up", false);
+        let queued = SessionApplication::new(state.clone()).record_user_input_topic(
+            id,
+            "follow up",
+            false,
+            None,
+        );
 
         assert!(!queued);
         let stored = state
@@ -17284,6 +17504,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "add retry logic",
                 true,
+                None
             )
         );
         assert_eq!(
@@ -17295,6 +17516,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 id,
                 "replace topic",
                 true,
+                None
             )
         );
         let stored = state
@@ -17311,6 +17533,117 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     #[test]
+    fn record_user_input_topic_clears_summary_without_queueing_label_refinement() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "input-topic-summary-only";
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Existing topic",
+            root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        meta.label_source = metadata::LabelSource::TerminalInput;
+        meta.summary = Some("Prior activity".into());
+        meta.provenance.summary_source = Some("peon".into());
+        meta.provenance.summary_confidence = Some(0.8);
+        meta.provenance.summary_observed_at = Some("2026-12-05T00:00:00Z".into());
+        let position = {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            store.write_session(&meta);
+            store.capture_summary_write_position(id).unwrap().unwrap()
+        };
+        let mut handle = attention_test_handle(id, root.path());
+        handle.info.lifecycle = "alive".into();
+        handle.info.lifecycle_phase = "active".into();
+        handle.info.label = meta.label.clone();
+        crate::runtime::observed_status::mirror_current_summary(&mut handle.info, &meta);
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+
+        assert!(
+            !SessionApplication::new(state.clone()).record_user_input_topic(
+                id,
+                "follow up",
+                true,
+                Some(&position)
+            )
+        );
+        let stored = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(id)
+            .unwrap();
+        assert_eq!(stored.last_user_input.as_deref(), Some("follow up"));
+        assert_eq!(stored.label, "Existing topic");
+        assert!(stored.summary.is_none());
+        assert!(stored.provenance.summary_source.is_none());
+        assert!(stored.provenance.summary_confidence.is_none());
+        assert!(stored.provenance.summary_observed_at.is_none());
+        let sessions = state.sessions.lock().unwrap();
+        let info = &sessions[id].info;
+        assert_eq!(info.label, "Existing topic");
+        assert!(info.summary.is_none());
+        assert!(info.provenance.summary_source.is_none());
+        assert!(info.provenance.summary_confidence.is_none());
+        assert!(info.provenance.summary_observed_at.is_none());
+    }
+
+    #[test]
+    fn record_user_input_topic_seed_without_live_handle_still_requests_refinement() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "input-topic-offline-seed";
+        let placeholder = crate::session_types::placeholder_label(id);
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            &placeholder,
+            root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.label_source = metadata::LabelSource::Placeholder;
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+
+        assert!(
+            SessionApplication::new(state.clone()).record_user_input_topic(
+                id,
+                "describe work",
+                true,
+                None
+            )
+        );
+        let stored = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(id)
+            .unwrap();
+        assert_eq!(stored.label, "describe work");
+        assert_eq!(stored.last_user_input.as_deref(), Some("describe work"));
+        assert!(!state.sessions.lock().unwrap().contains_key(id));
+    }
+
+    #[test]
     fn record_user_input_topic_missing_state_is_safe_noop() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
@@ -17319,6 +17652,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             "missing-input-topic",
             "describe work",
             true,
+            None
         ));
     }
 
@@ -22843,7 +23177,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .metadata
             .write_session(&meta);
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -22903,7 +23237,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 .unwrap();
         }
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         assert!(matches!(
             result,
@@ -22943,7 +23277,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             ws.metadata.organization.reserve(id).unwrap()
         };
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::Exact))
+            .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
             .await;
         drop(reservation);
         assert!(matches!(
@@ -22991,7 +23325,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             let state = state.clone();
             async move {
                 SessionApplication::new(state)
-                    .resume_session(id, Some(harness::ResumeStrategy::Exact))
+                    .resume_session(id, Some(harness::ResumeStrategy::Exact), None)
                     .await
             }
         });
@@ -23075,21 +23409,21 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         let app = SessionApplication::new(state.clone());
         assert!(matches!(
-            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(opencode_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::ConflictWithMessage(
                 crate::resume_diagnostics::REASON_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact))
+            app.resume_session(codex_id, Some(harness::ResumeStrategy::Exact), None)
                 .await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
         ));
         assert!(matches!(
-            app.resume_session(codex_id, None).await,
+            app.resume_session(codex_id, None, None).await,
             Err(SessionError::BadRequest(
                 crate::resume_diagnostics::REASON_CODEX_NO_CAPTURED_ID
             ))
@@ -23129,7 +23463,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .write_session(&meta);
 
         let result = SessionApplication::new(state.clone())
-            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo))
+            .resume_session(id, Some(harness::ResumeStrategy::LatestRepo), None)
             .await;
         assert!(matches!(
             result,
