@@ -12202,7 +12202,10 @@ mod tests {
         let identity = crate::branch_documents::identity(root.path()).unwrap();
         let documents = workspace.metadata.branch_documents.load(&identity).unwrap();
         assert_eq!(documents.len(), 1);
-        assert_eq!(documents[0].reference.relative_path, reported);
+        assert_eq!(
+            Path::new(&documents[0].reference.relative_path),
+            Path::new(reported)
+        );
         assert_eq!(
             documents[0].reference.source,
             metadata::PlanSource::HookReported
@@ -12275,8 +12278,8 @@ mod tests {
             .unwrap();
         let reference = stored.plan_path.unwrap();
         assert_eq!(
-            reference.relative_path,
-            "docs/superpowers/plans/fallback.md"
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/plans/fallback.md")
         );
         assert_eq!(
             reference.worktree_root,
@@ -12340,8 +12343,8 @@ mod tests {
             Some(root.canonicalize().unwrap().display().to_string())
         );
         assert_eq!(
-            reference.relative_path,
-            "docs/superpowers/specs/fallback.md"
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/specs/fallback.md")
         );
         assert_eq!(reference.source, metadata::PlanSource::TerminalFallback);
     }
@@ -12419,7 +12422,10 @@ mod tests {
             reference.worktree_root,
             Some(linked.canonicalize().unwrap().display().to_string())
         );
-        assert_eq!(reference.relative_path, "specs/fallback.md");
+        assert_eq!(
+            Path::new(&reference.relative_path),
+            Path::new("specs/fallback.md")
+        );
     }
 
     #[test]
@@ -12918,7 +12924,10 @@ mod tests {
             .read_session(id)
             .unwrap();
         let reference = stored.plan_path.unwrap();
-        assert_eq!(reference.relative_path, "docs/superpowers/plans/plan.md");
+        assert_eq!(
+            Path::new(&reference.relative_path),
+            Path::new("docs/superpowers/plans/plan.md")
+        );
         assert_eq!(reference.source, metadata::PlanSource::HookReported);
         assert_eq!(stored.attention.as_deref(), Some("working"));
         let event = state

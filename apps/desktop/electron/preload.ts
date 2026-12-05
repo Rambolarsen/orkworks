@@ -111,6 +111,8 @@ contextBridge.exposeInMainWorld("orkworks", {
   acceptAdviceRecommendation: (workspacePath: string, id: string, options: TaskmasterAcceptOptions): Promise<Record<string, unknown>> => ipcRenderer.invoke("accept-advice-recommendation", workspacePath, id, options),
   applyDebugAttention: (id: string, attention: string, message?: string): Promise<void> =>
     ipcRenderer.invoke("apply-debug-attention", id, attention, message),
+  getPrivacyAuthority: (): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("get-privacy-authority"),
+  mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("mutate-privacy-authority", request),
   getInferenceTrust: (): Promise<import("./inferenceTrust").InferenceAdapterView[]> => ipcRenderer.invoke("get-inference-trust"),
   approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest): Promise<boolean> => ipcRenderer.invoke("approve-inference-adapter", request),
   revokeInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest): Promise<void> => ipcRenderer.invoke("revoke-inference-adapter", request),

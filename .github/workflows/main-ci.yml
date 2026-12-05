@@ -112,6 +112,9 @@ jobs:
         with:
           workspaces: crates/orkworksd
 
+      - name: Check Ollama route policy dependency graph
+        run: bash scripts/check-ollama-route-policy.sh
+
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 

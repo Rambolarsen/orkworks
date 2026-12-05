@@ -1151,7 +1151,7 @@ mod tests {
             .apply_agent_patch(id, &before.revision, &patch)
             .unwrap();
         let plan = after.metadata.plan_path.unwrap();
-        assert_eq!(plan.relative_path, "specs/plan.md");
+        assert_eq!(Path::new(&plan.relative_path), Path::new("specs/plan.md"));
         assert_eq!(plan.source, PlanSource::AgentReported);
         assert_eq!(
             plan.worktree_root.as_deref(),
@@ -1300,7 +1300,10 @@ mod tests {
                 .branch_documents
                 .load(&crate::branch_documents::identity(dir.path()).unwrap())
                 .unwrap();
-            assert_eq!(documents[0].reference.relative_path, "specs/new.md");
+            assert_eq!(
+                Path::new(&documents[0].reference.relative_path),
+                Path::new("specs/new.md")
+            );
             assert!(!documents[0].pinned);
         }
     }

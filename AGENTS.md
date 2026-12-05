@@ -110,6 +110,12 @@ Before GitHub work, use
 to confirm an authorized path to the exact target. A sandbox block is not an
 authentication failure; read access does not establish write permission.
 
+A Git warning that the user-level ignore file is unreadable does not by itself
+establish command failure. Check the command's exit status and actual output;
+qualify findings that depend on ignore rules (such as untracked/ignored file
+classification). Leave user-level Git configuration and access permissions
+unchanged without owner authorization.
+
 If the verified diff implements an active Taskmaster recommendation, complete
 it through the authenticated sidecar API **before the PR reaches a terminal
 state**, following [recommendation tie-off](docs/agents/development-workflow.md#taskmaster-recommendation-tie-off).
@@ -145,6 +151,7 @@ passing required checks and the applicable review gate; no direct-to-main
 pushes. Squash by default. Use `babysitting-pull-requests` after opening/adopting
 a PR, with the bounded budget and complete comment inventory. Clean up owned
 merged worktrees using `bash scripts/finish-pr.sh <PR_NUMBER_OR_URL>`.
+If cleanup fails, follow the [worktree cleanup failure procedure](docs/agents/development-workflow.md#when-worktree-cleanup-fails) before retrying.
 
 GitHub rejects approval from the PR author; do not retry `gh pr review --approve`.
 Non-maintainers stop at the external approval gate. As maintainer, wait for every required status check to pass

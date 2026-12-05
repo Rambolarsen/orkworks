@@ -226,3 +226,67 @@ Model-free tests cover exact intent fields, response correlation, path/identity
 drift, missing or non-root data and unverified outcome. Keep all live execution,
 transport ownership, catalog/delivery qualification and #610 authority/storage
 admission gates separate. No product activation or new probe budget follows.
+
+
+## Test-gated owned stdio startup exchange — 2026-12-04
+
+[#2952](https://github.com/Rambolarsen/orkworks/issues/2952) connects the
+one-shot transaction to the existing direct-child process ownership primitive,
+without expanding the passive status observer or adding a production launcher.
+Only a Unix test-only constructor may take the child's piped stdin/stdout;
+production cannot construct the exchange. Use an owner borrow until the
+exchange ends and require the child to remain alive before and after it.
+The existing owner retains cleanup responsibility. The test peer is a local
+scripted non-Codex process; no native harness or model is started.
+
+The already-initialized-channel assumption is explicit: initialization and
+actual native ownership/provenance are not implemented or qualified here. Send
+one fixed startup request, never arbitrary methods, turn or child launch.
+Use a single two-second deadline and 1 MiB frame cap, require newline framing,
+closed correlated reply envelope, and reject server requests/errors or
+ambiguous critical fields. Decode only the needed startup/root projection;
+ignore unrelated native fields, do not retain or log raw frames, and reject
+nonempty thread preview/turns or non-null ancestry. Missing policy/root data
+is not defaulted. Construct the source binding from the same transaction,
+not peer text. Return only the existing unverified startup match; owned pipes
+prove neither exact native executable origin, descendant exclusion, complete
+tool delivery nor production eligibility. Test-only construction and #610
+activation/qualification gates remain binding.
+
+
+## One-shot native startup packet preparation — 2026-12-04
+
+[#2975](https://github.com/Rambolarsen/orkworks/issues/2975) prepares an ignored
+macOS arm64 test, not an authorization to execute. The recovered official
+0.173.0 release archive (SHA-256
+`b86f5558ea21fbbbbd17bab6144484ef22988cc9cefb3e58e2d438b463ad949e`)
+contains the exact prior executable
+`c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2`.
+Use this side-by-side artifact, never ambient Homebrew. The packet generator
+is model-free: it seals the exact fixed scope, compiled test executable and
+fixture/source bytes against the private packet directory. Live preparation
+requires the exact packet and separate approval bytes plus a create-new spent
+marker before any listener or native process. Default tests cannot run the opt-in
+native case; no fallback, retries, sign-in or executable substitution.
+
+The single live candidate is one owned App Server stdio process, isolated
+HOME/CODEX_HOME/TMPDIR/cwd and no inherited credentials. Initialize with the
+source-defined non-originating `codex_app_server_daemon` client and then the
+existing consuming parent-startup transaction; no turn/start or child launch.
+Use one local loopback sentinel provider, rejecting any observed connection
+rather than serving inference. Require returned model provider and startup
+metadata to match; no evidence of hosted behavior, actual skill/tool delivery,
+complete network confinement, native eligibility or runtime activation follows.
+The pinned [initialization source](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/request_processors/initialize_processor.rs)
+identifies non-originating clients; the v1 InitializeResponse and v2
+ThreadStartResponse schemas supply response fields. Unknown traffic and
+shape mismatches stop, not broaden the parser.
+
+Reuse the existing owned-child shutdown, check the process group is gone,
+observe zero sentinel connections, discard bounded raw temporary contents, and
+retain only fixed pass/failure outcome. File-size checks inspect metadata,
+not a hard OS resource quota. One two-second initialize deadline, one two-second
+startup deadline, bounded owned cleanup; no raw line or prompt retained.
+Explicitly review the final generated packet and get fresh exact owner approval
+before invoking the ignored test. Preparation and model-free tests spend zero
+native budget; even failure of the separately authorized batch ends it.

@@ -7301,6 +7301,33 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     }
 
     #[cfg(windows)]
+    fn confirm_hard_wrap_preparation(
+        cwd: &std::path::Path,
+        result: Result<
+            (crate::probe_process::CapturedOutput, bool),
+            crate::probe_process::ProbeError,
+        >,
+    ) {
+        let stage = if cwd.join("wrap-prepare-compiled").is_file() {
+            "compile-completed"
+        } else if cwd.join("wrap-prepare-entered").is_file() {
+            "compile-entered"
+        } else {
+            "script-entry-not-observed"
+        };
+        let assembly_present = cwd.join("wrap-fixture.dll").is_file();
+        let (output, prepared) = result.unwrap_or_else(|error| {
+            panic!("prepare hard-wrap fixture assembly outside the PTY: {error:?}, stage={stage}, assembly_present={assembly_present}")
+        });
+        assert!(
+            prepared && assembly_present,
+            "hard-wrap fixture assembly preparation failed: stage={stage}, process_success={prepared}, assembly_present={assembly_present}, stdout_bytes={}, stderr_bytes={}",
+            output.stdout.len(),
+            output.stderr.len(),
+        );
+    }
+
+    #[cfg(windows)]
     async fn windows_hard_wrap_fixture(
         cwd: &std::path::Path,
         payload: &str,
@@ -7328,7 +7355,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         // Prepare the owned fixture DLL outside the PTY with bounded cleanup.
         let mut prepare = std::process::Command::new(&program);
         prepare.args(&args).arg("-Prepare").current_dir(cwd);
-        let (output, prepared) = crate::probe_process::run_allowing_failure(
+        let result = crate::probe_process::run_allowing_failure(
             &mut prepare,
             crate::probe_process::ProbePolicy {
                 max_bytes: 8 * 1024,
@@ -7337,14 +7364,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             },
             Duration::from_secs(30),
         )
-        .await
-        .expect("prepare hard-wrap fixture assembly outside the PTY");
-        assert!(
-            prepared && cwd.join("wrap-fixture.dll").is_file(),
-            "hard-wrap fixture assembly preparation failed: {} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
+        .await;
+        confirm_hard_wrap_preparation(cwd, result);
         if hold_open {
             args.push("-HoldOpen".into());
         }
@@ -7361,8 +7382,39 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let dir = tempfile::tempdir().unwrap();
         let command = windows_hard_wrap_fixture(dir.path(), "fixture", false).await;
         assert!(dir.path().join("wrap-fixture.dll").is_file());
+        assert!(dir.path().join("wrap-prepare-entered").is_file());
+        assert!(dir.path().join("wrap-prepare-compiled").is_file());
         assert!(!dir.path().join("wrap-progress.txt").exists());
         assert!(!command.args.iter().any(|arg| arg == "-Prepare"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hard_wrap_preparation_timeout_retains_observed_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        for (receipt, stage, assembly_present) in [
+            (None, "script-entry-not-observed", false),
+            (Some("wrap-prepare-entered"), "compile-entered", false),
+            (Some("wrap-prepare-compiled"), "compile-completed", true),
+        ] {
+            if let Some(receipt) = receipt {
+                std::fs::write(dir.path().join(receipt), b"").unwrap();
+            }
+            if assembly_present {
+                std::fs::write(dir.path().join("wrap-fixture.dll"), b"").unwrap();
+            }
+            let failure = std::panic::catch_unwind(|| {
+                confirm_hard_wrap_preparation(
+                    dir.path(),
+                    Err(crate::probe_process::ProbeError::Timeout),
+                );
+            })
+            .expect_err("preparation failure must remain a failure");
+            assert_eq!(
+                failure.downcast_ref::<String>().unwrap(),
+                &format!("prepare hard-wrap fixture assembly outside the PTY: Timeout, stage={stage}, assembly_present={assembly_present}")
+            );
+        }
     }
 
     #[cfg(windows)]

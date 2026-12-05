@@ -174,8 +174,28 @@ the observed interrupted or bounded corrupt state, never replay an older grant.
 Unreadable/oversized state requires explicit repair before dispatch can be
 qualified. A failed local revoke fences that instance until the matching retry
 or explicit deny-all recovery; unrelated mutations cannot clear that fence.
-This slice is not connected to provider transport or desktop API yet. Native
-Windows qualification and the dependent admission/UI tests remain gates.
+Desktop-only management can inspect stored grants and revoke an exact grant
+revision or all grants under the observed document revision; explicit empty
+recovery uses the observed pending or corruption token. This global management
+of stored entries does not derive a new workspace binding and does not approve
+a grant. The management view explicitly reports that dispatch is not integrated.
+Native Windows qualification and the dependent admission/UI tests remain gates.
+
+The owner-approved initial Ollama qualification policy permits only a fixed
+canonical origin and direct application-level POST `/api/generate` transport.
+The reviewed locked reqwest/hyper-util graph supports ambient environment
+proxy matching only. A local/CI preflight rejects unreviewed versions or
+OS-level proxy discovery; preserve frozen dependency inputs. The initial
+policy rejects every nonempty conventional proxy setting (including NO_PROXY
+exemptions) rather than bypassing it. The qualified client disallows redirects and reqwest request-policy retries; underlying
+pre-transmission connection recovery remains an activation qualification gate.
+The sidecar captures the
+versioned transport fingerprint with the exact origin and treats execution as
+unknown, even on loopback. Future admission must recheck current qualification
+at each guarded start/poll and use this same transport owner. The policy is
+source-only until those gates are wired; existing live calls and setup probes
+remain unchanged. More nuanced proxy support requires explicit qualification
+and disclosure, not a silent direct fallback.
 
 ## Dispatch admission
 

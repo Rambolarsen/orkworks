@@ -4,7 +4,13 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt; adoption pending for #2570.
+
+- [Qualify the fixed direct Ollama authorization route](2026-12-04-privacy-ollama-route-qualification.md) — Bounded non-activating route-policy prerequisite for #2174.
+
 - [Paused disk-first provisioning restart inventory](2026-12-04-claude-disk-first-paused-inventory.md) — Exact one-shot diagnostic delta and host-pin refusal evidence for #2570.
+
+- [Desktop-only provider authority management](2026-12-04-privacy-authority-management.md) — Bounded #2174 inspection, revocation and recovery; no dispatch activation.
 
 - [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture.md) — Accepted gated implementation plan; source-only prerequisite before live integration.
 
@@ -461,6 +467,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Recover interrupted ordinary text session drafts](2026-12-02-session-creation-draft-recovery.md) — Accepted bounded renderer recovery plan for #1009.
 
 - [Lifecycle-aware Recommendations inbox](2026-12-02-recommendation-lifecycle-inbox.md) - Accepted scoped recommendation lifecycle read, bounded history and renderer delivery plan for #2760.
+
+- [Bridge stored provider authority through desktop main](2026-12-04-desktop-privacy-authority-bridge.md) — Narrow authenticated stored-grant IPC prerequisite.
 
 - [Deliver inert readiness prose](2026-12-04-inert-readiness-prose.md) - Accepted bounded text-policy and focus isolation plan for #2905.
 
