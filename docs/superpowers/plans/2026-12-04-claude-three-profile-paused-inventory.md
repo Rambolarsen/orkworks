@@ -4,7 +4,7 @@ title: Refreshed three-profile paused inventory
 description: Proposed exact synthetic paused diagnostic for the newly measured QEMU build, with independent comparison and an explicit one-job approval gate.
 tags: [orkworks, claude, review, qualification, windows]
 status: draft
-workflow_status: observed-pending-profile-adoption
+workflow_status: adopted-for-offline-preparation
 ---
 
 # Refreshed three-profile paused inventory
@@ -233,7 +233,7 @@ confirmed the following:
   The existing scratch cleanup trap and hosted job teardown completed;
   the receipt does not independently enumerate the removed filesystem paths.
 
-**Review disposition — observed candidates match; owner adoption pending.**
+**Review disposition at observation — matched; owner adoption was pending.**
 The complete observed device and backend configuration of all three
 profiles on the newly fingerprinted toolchain is suitable for proposing
 an offline-preparation allowlist, subject to owner adoption. These are
@@ -246,3 +246,10 @@ resulting installed base/phase evidence remain separate unresolved
 deliverables. Actual provisioning, qualification boot and native execution
 require their own approvals. A new input or profile
 drift requires renewed scoped review.
+
+**Owner decision — adopted for offline preparation on 2026-12-05.** The
+owner replied “keep going” to the recommendation following #2965 to adopt
+all three observed configurations and prepare installer/provisioning work.
+The [offline provisioning design](2026-12-05-claude-offline-provisioning-controller.md)
+requires separate review of its new media/controller choices. Actual
+provisioning, qualification boot and native Claude execution are not approved.
