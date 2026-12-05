@@ -94,6 +94,8 @@ claude_harmless:
   - 'scripts/qualification/claude_provisioning.test.py'
   - 'scripts/qualification/claude_stopped_evidence.py'
   - 'scripts/qualification/claude_stopped_evidence.test.py'
+  - 'scripts/qualification/claude_synthetic_readers.py'
+  - 'scripts/qualification/claude_synthetic_readers.test.py'
   - 'scripts/qualification/claude_provisioning_answer.xml.in'
   - 'scripts/qualification/claude_provisioning_witnesses.json.in'
   - 'scripts/qualification/claude-guest-isolation.ps1'
