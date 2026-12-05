@@ -4426,20 +4426,40 @@ if (process.versions.electron) {
             const signal=row.querySelector('.session-row-attention, .session-row-worktree-warning');
             const tool=row.querySelector('.session-row-tool'),more=row.querySelector('.session-row-more');
             const inside=el=>{const r=el.getBoundingClientRect(),b=row.getBoundingClientRect();return r.width>0&&r.left>=b.left&&r.right<=b.right};
-            return {title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
+            return {height:row.getBoundingClientRect().height,title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
           })()`);
           await sidebarWidth(200);
           const narrow=await rowSpace('other');
           assert.ok(narrow.title>=48,'narrow attention row reserves useful title space: '+JSON.stringify(narrow));
           assert.ok(narrow.age<=1&&narrow.ageText,'only crowded rows yield their visual age, retaining its text');
           assert.ok(narrow.signalVisible&&narrow.tool&&narrow.more,'attention, tool, and More remain in the row');
+          assert.equal(narrow.height,45,'a single attention indicator retains the compact height');
           assert.ok((await rowSpace('coding')).age>1,'ordinary narrow rows still show their age');
           await evaluate('fixture.setSessionOverrides({coding:{managedWorktree:{root:"/tmp/test",cleanupStatus:"retained_dirty"}}})');
           await waitFor('document.querySelector("[data-session-id=coding] .session-row-worktree-warning")');
           const recovery=await rowSpace('coding');
           assert.ok(recovery.signalVisible&&recovery.more&&recovery.age<=1&&recovery.title>0,'recovery warning stays visible alongside the title');
+          await evaluate('fixture.setSessionOverrides({other:{capacityCheckPending:true,managedWorktree:{root:"/tmp/test",cleanupStatus:"removal_failed"}}})');
+          await waitFor('document.querySelector("[data-session-id=other] .session-row-checking") && document.querySelector("[data-session-id=other] .session-row-worktree-warning")');
+          const simultaneousWarnings = async () => evaluate(`(()=>{
+            const row=document.querySelector('[data-session-id=other]');
+            const selectors=['.session-row-label','.session-row-attention','.session-row-checking','.session-row-worktree-warning','.session-row-tool','.session-row-more'];
+            const elements=selectors.map(selector=>row.querySelector(selector));
+            const bounds=elements.map(el=>el.getBoundingClientRect());
+            const r=row.getBoundingClientRect();
+            const fits=b=>b.width>0&&b.height>0&&b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom;
+            const overlap=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+            return {title:bounds[0].width,warningText:elements.slice(1,4).map(el=>el.textContent),allFit:bounds.every(fits),overlap:bounds.some((a,i)=>bounds.slice(i+1).some(b=>overlap(a,b))),height:r.height,ordinaryHeight:document.querySelector('[data-session-id=coding]').getBoundingClientRect().height};
+          })()`);
+          for (const width of [200,320]) {
+            await sidebarWidth(width);
+            const crowded=await simultaneousWarnings();
+            assert.ok(crowded.title>=48&&crowded.allFit&&!crowded.overlap&&crowded.height>crowded.ordinaryHeight,'simultaneous warnings remain readable without covering title or More at '+width+'px: '+JSON.stringify(crowded));
+            assert.deepEqual(crowded.warningText,['Needs you','Checking capacity','Worktree cleanup failed']);
+          }
+          await sidebarWidth(200);
           await evaluate('fixture.setSessionOverrides({})');
-          await waitFor('!document.querySelector("[data-session-id=coding] .session-row-worktree-warning")');
+          await waitFor('!document.querySelector("[data-session-id=other] .session-row-worktree-warning")');
           await sidebarWidth(320);
           const expanded=await rowSpace('other');
           assert.ok(expanded.age>1&&expanded.signalVisible&&expanded.more,'expanded sidebar restores the complete metadata');
@@ -4974,7 +4994,7 @@ if (process.versions.electron) {
           assert.ok(anchors.footerBottom<=anchors.sidebarBottom,'footer stays in the viewport');
           assert.ok(anchors.scrolled,'long history actually scrolls');
           assert.equal(anchors.filterTop,scrollbar.filterTop,'State filter stays in view above scrolling history');
-          await evaluate('fixture.setSessionOverrides(Object.fromEntries(Array.from({length:40},(_,i)=>["history-"+(i+40),{lifecycle:"dead",status:"ended",sessionState:"closed"}])))');
+          await evaluate('fixture.setSessionOverrides({...Object.fromEntries(Array.from({length:40},(_,i)=>["history-"+(i+40),{lifecycle:"dead",status:"ended",sessionState:"closed"}])),other:{attention:"needs_you",capacityCheckPending:true,managedWorktree:{root:"/tmp/test",cleanupStatus:"removal_failed"}}})');
           await waitFor('document.querySelectorAll("#sessions-list .session-group-header").length===2');
           const pinnedHeading = async scroll => evaluate(`(()=>{
             const list=document.getElementById('sessions-list');list.scrollTop=${scroll};
@@ -4988,6 +5008,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
           await waitFor('fixture.activeSessionId==="other"');
+          assert.ok(await evaluate('document.querySelector("[data-session-id=other]").getBoundingClientRect().height>document.querySelector("[data-session-id=coding]").getBoundingClientRect().height'),'keyboard navigation reaches the expanded warning row');
           await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-settings]").click()');
           assert.equal(await evaluate('fixture.settingsOpened'),1);
