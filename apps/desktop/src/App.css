@@ -1617,6 +1617,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  container: session-list / inline-size;
   /* A heading has one space-4 line plus space-4/space-1 vertical padding. */
   scroll-padding-top: calc(2 * var(--space-4) + var(--space-1));
   list-style: none;
@@ -3571,6 +3572,20 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-row-more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm); padding: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .session-row-more:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--surface-active); color: var(--text-primary); }
 .session-row-more:disabled { opacity: 0.5; cursor: default; }
+/* At narrow Sessions widths, status and title outrank the relative age.
+   Keep age text in the accessibility tree and restore it when widened. */
+@container session-list (max-width: 240px) {
+  .session-row, .session-row-select, .session-row-primary { gap: var(--space-1); }
+  .session-row-meta { column-gap: var(--space-1); }
+  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-meta { grid-template-columns: 12px; column-gap: 0; }
+  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-time {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 .session-state-filter { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); font-size: var(--text-xs); }
 .session-state-filter select { min-width: 0; flex: 1; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px; }
 .session-context-menu { z-index: 1000; display: flex; flex-direction: column; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-toast); }

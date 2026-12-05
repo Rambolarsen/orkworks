@@ -4416,6 +4416,34 @@ if (process.versions.electron) {
           })()`);
           assert.equal(longTitle.truncated,true,'the long session title is visibly truncated');
           assert.equal(longTitle.tooltip,longTitle.text,'the native tooltip exposes the full untruncated title');
+          const sidebarWidth = async width => {
+            await evaluate('fixture.setPreferences(old=>({...old,sessionsWidth:'+width+'}))');
+            await waitFor('document.querySelector("[data-shell-region=sessions]").getBoundingClientRect().width==='+width);
+          };
+          const rowSpace = async id => evaluate(`(()=>{
+            const row=document.querySelector('[data-session-id='+${javascriptLiteral(id)}+']');
+            const label=row.querySelector('.session-row-label'),age=row.querySelector('.session-row-time');
+            const signal=row.querySelector('.session-row-attention, .session-row-worktree-warning');
+            const tool=row.querySelector('.session-row-tool'),more=row.querySelector('.session-row-more');
+            const inside=el=>{const r=el.getBoundingClientRect(),b=row.getBoundingClientRect();return r.width>0&&r.left>=b.left&&r.right<=b.right};
+            return {title:label.clientWidth,age:age.clientWidth,ageText:age.textContent,signal:signal?.textContent,signalVisible:signal?inside(signal):null,tool:inside(tool),more:inside(more)&&more.clientWidth===24};
+          })()`);
+          await sidebarWidth(200);
+          const narrow=await rowSpace('other');
+          assert.ok(narrow.title>=48,'narrow attention row reserves useful title space: '+JSON.stringify(narrow));
+          assert.ok(narrow.age<=1&&narrow.ageText,'only crowded rows yield their visual age, retaining its text');
+          assert.ok(narrow.signalVisible&&narrow.tool&&narrow.more,'attention, tool, and More remain in the row');
+          assert.ok((await rowSpace('coding')).age>1,'ordinary narrow rows still show their age');
+          await evaluate('fixture.setSessionOverrides({coding:{managedWorktree:{root:"/tmp/test",cleanupStatus:"retained_dirty"}}})');
+          await waitFor('document.querySelector("[data-session-id=coding] .session-row-worktree-warning")');
+          const recovery=await rowSpace('coding');
+          assert.ok(recovery.signalVisible&&recovery.more&&recovery.age<=1&&recovery.title>0,'recovery warning stays visible alongside the title');
+          await evaluate('fixture.setSessionOverrides({})');
+          await waitFor('!document.querySelector("[data-session-id=coding] .session-row-worktree-warning")');
+          await sidebarWidth(320);
+          const expanded=await rowSpace('other');
+          assert.ok(expanded.age>1&&expanded.signalVisible&&expanded.more,'expanded sidebar restores the complete metadata');
+          await sidebarWidth(240);
           await evaluate('fixture.setSessionState({detectedQuestion:["First?","","Second?"].join(String.fromCharCode(10))})');
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
           const attentionBefore = await evaluate('document.querySelectorAll(".session-row--unread.session-row--loud").length');
