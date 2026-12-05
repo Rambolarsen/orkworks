@@ -192,10 +192,27 @@ revocation with that revision before writing the preference. That internal
 operation is desktop-private and unavailable to the renderer mutation IPC.
 Failed revocation or a stale workspace generation prevents the preference
 publication; unchanged selections do not discard grants. The first ordinary
-sidecar restoration has no established selection to replace. Distinguishing
-first-restore provenance and settings backup recovery, other preference writers,
-atomic grant approval and admission remain separate gates; this is not
-dispatch qualification.
+sidecar restoration has no established selection to replace.
+Electron settings load distinguishes current normalized primary data from
+pending backup/default/migration recovery. Reads never copy or publish a
+candidate. Missing files are ambiguous, including a fresh profile; the
+existing source remains the durable evidence across failure/restart.
+The main-process settings owner pauses writes and Peon mutation/review/
+approval while pending, allows stored-authority inspection and denial, and
+uses the existing ready-generation/settings-write queue to revoke Peon at
+the observed authority revision before atomically publishing recovered
+preferences. Recheck generation and candidate before publication; failed
+revocation or write leaves recovery pending and the original source intact.
+Provider settings push and applied selection restoration wait for recovery
+and successful synchronization. Catalog normalization that changes the
+selected Peon route or availability likewise revokes before writing. The
+transient Settings status offers explicit retry. If denial and publication
+succeed but provider synchronization fails, writes to other desktop
+preferences are released while Peon mutation/consent remain blocked until
+the separately reported synchronization succeeds. Other purpose grants are
+preserved; a supported backup/default/migration restore cannot renew Peon
+authority. External profile rollback and other preference writers and
+live admission remain separate gates; this is not dispatch qualification.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
@@ -283,9 +300,9 @@ the Peon grant while preserving unrelated purpose and workspace grants. Store
 revocations/recoveries and local denial fences invalidate pending reviews. The
 desktop-main bridge and Settings UI expose this two-step review and explicit
 confirmation flow while preserving the separate read-only preview, and
-`dispatchIntegration` remains `"not-integrated"` until first-restore/backup
-provenance, remaining preference writers, and live Peon admission wiring are
-qualified.
+`dispatchIntegration` remains `"not-integrated"` until remaining preference
+writers, supported-platform recovery qualification, and live Peon admission
+wiring are qualified.
 
 
 ## Dispatch admission

@@ -255,9 +255,9 @@ current adopted workspace using `PreparedTaskmasterRoute` and the code-owned
 Taskmaster observation, recommendation, rollup, catalog, and repository-context
 bounds (`taskmaster/context.rs`, `taskmaster/assessment_context.rs`,
 `taskmaster/assessment_context/improvement.rs`, and `taskmaster/rollup.rs`),
-with neither raw prompts/files nor fingerprints, approval tokens, or grants. No live dispatch route is
-activated; Taskmaster preference-revocation ordering and consent,
-first-restore/backup provenance, other preference writers, and
+with neither raw prompts/files nor fingerprints, approval tokens, or grants.
+No live dispatch route is activated; Taskmaster preference-revocation ordering
+and consent, remaining preference writers, supported-platform recovery and
 transport-start/retry admission qualification remain gates. This
 does not replace custom adapter trust.
 
@@ -704,9 +704,21 @@ transaction also uses the fixed bridge to revoke Peon grants at the observed
 authority revision before persisting a changed selection, under the existing
 ready-generation and settings-write owners. The Rust provider manager orders
 revocation before changing established saved or applied Peon selections.
-The renderer cannot invoke the internal purpose-wide action. First-restore
-and backup provenance, other preference writers, and live
-admission remain separate activation gates.
+The renderer cannot invoke the internal purpose-wide action. The main
+settings owner reads primary, backup or default candidates without publishing;
+non-current-primary input (including migration) leaves recovery pending and
+blocks desktop settings writes and Peon review/approval/mutation. The existing
+provider restore/ready queue obtains a durable Peon-only denial before
+publishing recovered preferences, rechecks the generation and candidate, then
+pushes provider settings and restores the applied Peon route. Catalog-driven
+route/availability changes also revoke before saving. Failure leaves the
+original source in place across restart; the Settings retry action uses the
+same queue. Provider synchronization has a separate generation-scoped pending
+status: a failed push after committed recovery still offers retry and blocks
+Peon mutation/approval, without disabling unrelated desktop preference writes.
+Authority inspection/removal/recovery remains available while pending.
+Remaining preference writers, supported-platform recovery and live admission
+remain separate activation gates.
 
 ### Startup failure responses
 

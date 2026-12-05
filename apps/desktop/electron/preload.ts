@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   previewSkillAdd: (request: import("./skillTypes").SkillAddRequest & { expectedWorkspace: string | null }): Promise<import("./skillTypes").SkillPreview> => ipcRenderer.invoke("preview-skill-add", request),
   installSkillAdd: (id: string): Promise<import("./skillTypes").SkillInstallResult> => ipcRenderer.invoke("install-skill-add", id),
   getSettings: (): Promise<unknown> => ipcRenderer.invoke("get-settings"),
+  retrySettingsRecovery: (): Promise<unknown> => ipcRenderer.invoke("retry-settings-recovery"),
   getTaskmasterSettings: (): Promise<unknown> => ipcRenderer.invoke("get-taskmaster-settings"),
   refreshTaskmasterModels: (provider: "codex" | "ollama", ollamaBaseUrl?: string): Promise<{ id: string; displayName: string }[]> => ipcRenderer.invoke("refresh-taskmaster-models", provider, ollamaBaseUrl),
   getAdviceReadinessStatus: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-readiness-status", workspacePath),

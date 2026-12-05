@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import {
@@ -49,6 +49,8 @@ export interface AppSettings {
 // IPC projection includes main-owned defaults in addition to persisted settings.
 export interface RendererSettings extends AppSettings {
   defaultHotkeys: HotkeySettings;
+  settingsRecoveryRequired?: true;
+  providerSettingsRestorePending?: true;
 }
 
 export interface HotkeySettings {
@@ -262,7 +264,7 @@ function normalizeSettingsWithDefinitions(
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return defaultSettings();
   }
-  const { desktopSessionNotifications, ...parsed } = value as Record<string, unknown>;
+  const { desktopSessionNotifications, settingsRecoveryRequired: _settingsRecoveryRequired, providerSettingsRestorePending: _providerSettingsRestorePending, ...parsed } = value as Record<string, unknown>;
   return {
     ...parsed,
     ...(desktopSessionNotifications === true ? { desktopSessionNotifications: true } : {}),
@@ -560,61 +562,87 @@ export function readSettings(userDataPath: string): AppSettings {
   return readSettingsWithMigration(userDataPath).settings;
 }
 
-export function readSettingsWithMigration(userDataPath: string): { settings: AppSettings; migrated: boolean } {
-  const path = settingsPath(userDataPath);
-  if (!existsSync(path)) {
-    const backup = `${path}.backup`;
-    if (existsSync(backup)) {
-      try {
-        copyFileSync(backup, path);
-      } catch {
-        // Continue with defaults if recovery cannot publish the backup.
-      }
-    }
-  }
-  if (!existsSync(path)) {
-    return { settings: defaultSettings(), migrated: false };
-  }
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8"));
-    const migrated = migrateRawProviderSettings(raw);
-    const rawProviderSettings = migrated.value && typeof migrated.value === "object" && !Array.isArray(migrated.value)
-      ? (migrated.value as Record<string, unknown>).providers
-      : undefined;
-    const settings = normalizeSettingsWithDefinitions(
-      migrated.value,
-      providerDefinitionsForStoredSettings(rawProviderSettings),
-    );
-    const rawProviders = migrated.value && typeof migrated.value === "object" && !Array.isArray(migrated.value)
-      ? (migrated.value as Record<string, unknown>).providers
-      : undefined;
-    return { settings, migrated: migrated.migrated || !jsonValuesEqual(settings.providers, rawProviders) };
-  } catch {
-    const backup = `${path}.backup`;
-    try {
-      const recovered = normalizeSettings(JSON.parse(readFileSync(backup, "utf8")));
-      copyFileSync(backup, path);
-      return { settings: recovered, migrated: false };
-    } catch {
-      // Fall through to safe defaults when neither file is readable.
-    }
-    return { settings: defaultSettings(), migrated: false };
-  }
+export interface SettingsLoad {
+  settings: AppSettings;
+  migrated: boolean;
+  source: "primary" | "backup" | "defaults";
 }
 
-export function loadSettingsForStartup(
+// Loading is read-only. In particular, never copy a backup over a damaged or
+// missing primary: its provenance must survive process exit until denial.
+export function readSettingsWithMigration(userDataPath: string): SettingsLoad {
+  const path = settingsPath(userDataPath);
+  const readCandidate = (candidate: string, source: "primary" | "backup"): SettingsLoad | null => {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(candidate, "utf8"));
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const record = raw as Record<string, unknown>;
+      const migrated = migrateRawProviderSettings(raw);
+      const rawProviders = (migrated.value as Record<string, unknown>).providers;
+      const settings = normalizeSettingsWithDefinitions(
+        migrated.value,
+        providerDefinitionsForStoredSettings(rawProviders),
+      );
+      return {
+        settings,
+        migrated: migrated.migrated || !jsonValuesEqual(settings, record),
+        source,
+      };
+    } catch {
+      return null;
+    }
+  };
+  return readCandidate(path, "primary") ?? readCandidate(`${path}.backup`, "backup")
+    ?? { settings: defaultSettings(), migrated: false, source: "defaults" };
+}
+
+export const SETTINGS_RECOVERY_REQUIRED =
+  "Settings recovery requires durable Peon revocation. Open a workspace, inspect provider authority, and retry recovery.";
+
+// The main-process settings queue serializes callers of this owner. It
+// deliberately has no independent on-disk marker: we leave the uncommitted
+// source in place across failure/restart.
+export function createSettingsRecovery(
   userDataPath: string,
   persist: (path: string, settings: AppSettings) => void = writeSettings,
-): AppSettings {
-  const loaded = readSettingsWithMigration(userDataPath);
-  if (loaded.migrated) {
-    try {
-      persist(userDataPath, loaded.settings);
-    } catch {
-      // The repaired settings remain safe for this process; retry persistence next startup.
-    }
+) {
+  let recoveryPending = false;
+  function inspect(): SettingsLoad {
+    const loaded = readSettingsWithMigration(userDataPath);
+    if (loaded.source !== "primary" || loaded.migrated) recoveryPending = true;
+    return loaded;
   }
-  return loaded.settings;
+  function pending(): boolean {
+    inspect();
+    return recoveryPending;
+  }
+  function assertWritable(): void {
+    if (pending()) throw Error(SETTINGS_RECOVERY_REQUIRED);
+  }
+  return {
+    read: () => inspect().settings,
+    pending,
+    assertWritable,
+    write(settings: AppSettings): void {
+      assertWritable();
+      persist(userDataPath, settings);
+    },
+    async recover(revoke: () => Promise<void>, assertCurrent: () => void): Promise<AppSettings> {
+      assertCurrent();
+      const observed = inspect();
+      if (!recoveryPending) return observed.settings;
+      await revoke();
+      assertCurrent();
+      const current = inspect();
+      if (!jsonValuesEqual(observed, current)) {
+        throw Error("Settings changed during recovery. Retry recovery.");
+      }
+      assertCurrent();
+      persist(userDataPath, current.settings);
+      recoveryPending = false;
+      return current.settings;
+    },
+  };
 }
 
 export function writeSettings(userDataPath: string, settings: AppSettings): void {
@@ -661,16 +689,6 @@ export function settingsWithPeonSelection(baseSettings: AppSettings, selection: 
   }, providerDefinitionsForStoredSettings(baseSettings.providers));
   if (!providers.peonSelection) throw new Error("Invalid Peon provider selection.");
   return { ...baseSettings, version: 1, providers };
-}
-
-export function savePeonSelection(
-  userDataPath: string,
-  selection: PeonSelection,
-  persist: (path: string, settings: AppSettings) => void = writeSettings,
-): AppSettings {
-  const nextSettings = settingsWithPeonSelection(readSettings(userDataPath), selection);
-  persist(userDataPath, nextSettings);
-  return nextSettings;
 }
 
 export { peonSelectionMatchesAppliedState };

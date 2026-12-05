@@ -5,7 +5,7 @@ import { installPrivacyAuthorityIpc, revokePeonBeforePreferenceChange } from "..
 const revision = Array.from({length: 16}, (_, i) => i === 6 ? 64 : i === 8 ? 128 : i);
 const stored = { dispatchIntegration: "not-integrated", state: "stored", revision: null, locallyDenied: false, grants: [] };
 const mutated = {...stored, revision};
-function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch") {
+function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch", assertPeonSettingsRestored = () => {}) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
   const calls: { url: string; init?: RequestInit }[] = [];
   const abort = new AbortController();
@@ -13,6 +13,7 @@ function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch") {
   let queued = 0;
   installPrivacyAuthorityIpc({
     handle: (name, handler) => handlers.set(name, handler),
+    assertPeonSettingsRestored,
     withReady: async (operation) => operation({ port: 1234, token: "synthetic-desktop-token", signal: abort.signal, assertCurrent: () => { if (!current) throw Error("Sidecar changed"); } }),
     enqueueSettingsWrite: async (operation) => { queued++; if (changeAt === "queue") current = false; return operation(); },
     fetcher: async (url, init) => { calls.push({url,init}); if (changeAt === "fetch") current = false; return response instanceof Response ? response : new Response(JSON.stringify(response === undefined ? (init?.method === "POST" ? mutated : stored) : response)); },
@@ -395,6 +396,7 @@ test("approvePeon mutation accepts only observed revision and 32-byte reviewToke
   const copyHandlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
   installPrivacyAuthorityIpc({
     handle: (name, handler) => copyHandlers.set(name, handler),
+    assertPeonSettingsRestored: () => {},
     withReady: async (op) => op({ port: 1234, token: "tok", signal: new AbortController().signal, assertCurrent: () => {} }),
     enqueueSettingsWrite: async (op) => { await queuedGate; return op(); },
     fetcher: async (_url, init) => { copyCalls.push(init?.body as string); return new Response(JSON.stringify(mutated)); },
@@ -428,5 +430,15 @@ test("approvePeon mutation accepts only observed revision and 32-byte reviewToke
   ]) {
     await assert.rejects(f.invoke("mutate-privacy-authority", invalid), /Invalid privacy authority request/);
   }
+  assert.equal(f.calls.length, 2);
+});
+
+test("pending settings recovery blocks review and approval but not authority inspection or revoke", async () => {
+  const f = fixture(undefined, undefined, () => { throw Error("Settings recovery required"); });
+  await assert.rejects(f.invoke("prepare-peon-disclosure-review"), /Settings recovery required/);
+  await assert.rejects(f.invoke("mutate-privacy-authority", { action: "approvePeon", expectedRevision: null, reviewToken: Array(32).fill(7) }), /Settings recovery required/);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(await f.invoke("get-privacy-authority"), stored);
+  assert.deepEqual(await f.invoke("mutate-privacy-authority", { action: "revokeAll", expectedRevision: null }), mutated);
   assert.equal(f.calls.length, 2);
 });

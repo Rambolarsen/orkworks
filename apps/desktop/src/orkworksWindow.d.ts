@@ -183,6 +183,7 @@ declare global {
     previewSkillAdd: (request: import("./skillTypes").SkillAddRequest & { expectedWorkspace: string | null }) => Promise<import("./skillTypes").SkillPreview>;
     installSkillAdd: (id: string) => Promise<import("./skillTypes").SkillInstallResult>;
     getSettings: () => Promise<AppSettings>;
+    retrySettingsRecovery: () => Promise<AppSettings>;
       getTaskmasterSettings: () => Promise<import("./taskmasterSettings").TaskmasterSettingsStatus>;
       refreshTaskmasterModels: (provider: "codex" | "ollama", ollamaBaseUrl?: string) => Promise<{ id: string; displayName: string }[]>;
       getAdviceReadinessStatus: (workspacePath: string) => Promise<Record<string, unknown>>;

@@ -12,8 +12,9 @@ import {
   createBackendRestorationCoordinator,
   WorkspaceRestorationFailure,
 } from "./backendRestoration.ts";
+import { revokePeonBeforePreferenceChange } from "./privacyAuthority.ts";
 import { providerSettingsSyncError, pushProviderSettings } from "./providerSettingsSync.ts";
-import type { ProviderDefinition } from "./providerTypes.ts";
+import type { ProviderDefinition, ProviderSettings } from "./providerTypes.ts";
 import { DEFAULT_RETENTION, normalizeProviderSettings, type AppSettings, type RetentionSettings } from "./settingsMemory.ts";
 import { sidecarAccessHeaders, sidecarSend, sidecarUrl } from "./sidecarClient.ts";
 import { createSidecarLifecycle, type SidecarProcess, type SidecarState } from "./sidecarLifecycle.ts";
@@ -109,6 +110,9 @@ export interface WorkspaceRuntimeOptions {
   getRetention?(): RetentionSettings;
   enqueueSettingsWrite<T>(operation: () => T | Promise<T>): Promise<T>;
   clearProviderModelsCache(): void;
+  assertProviderSettingsRestored?(): void;
+  prepareProviderSettings?(context: { port: number; token: string; signal: AbortSignal; assertCurrent(): void }): Promise<void>;
+  onProviderSettingsRestored?(context: { port: number; signal: AbortSignal; isCurrent(): boolean }): void;
   initialHistoryDiagnostic: WorkspaceHistoryDiagnostic | null;
   onLifecycleChange?(event: BackendLifecycleEvent): void;
   onReadySideEffects?(context: WorkspaceRuntimeSideEffectsContext): void;
@@ -123,6 +127,8 @@ export interface WorkspaceRuntime {
     select: () => Promise<string | null>,
   ): Promise<WorkspaceSwitchResult<BackendLifecycleWorkspace, WorkspaceHistoryDiagnostic> | null>;
   retry(): Promise<BackendRetryResult>;
+  retryProviderSettings(): Promise<void>;
+  getProviderSettingsRestorePending(): boolean;
   close(): Promise<
     | { ok: true; state: "picker"; generation: number }
     | { ok: false; state: "unresolved"; generation: number; failure: WorkspaceLifecycleFailure }
@@ -176,6 +182,7 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
   let currentHistoryDiagnostic: WorkspaceHistoryDiagnostic | null = options.initialHistoryDiagnostic;
   let openPlanToken = "";
   let generation = 0;
+  let providerSettingsRestorePending = false;
   let activeHarnessRevision = 0;
   let generationController = new AbortController();
   const requestControllers = new Set<AbortController>();
@@ -188,6 +195,7 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
 
   function invalidateGeneration(): void {
     generation += 1;
+    providerSettingsRestorePending = false;
     if (!generationController.signal.aborted) {
       generationController.abort(new StaleBackendGenerationError(STALE_BACKEND_GENERATION_MESSAGE));
     }
@@ -331,8 +339,22 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
   }
 
   async function syncSavedProviderSettings(port: number, signal: AbortSignal): Promise<void> {
-    return options.enqueueSettingsWrite(async () => {
+    const capturedGeneration = generation;
+    const generationSignal = generationController.signal;
+    const token = openPlanToken;
+    const isCurrent = () => !generationSignal.aborted && generation === capturedGeneration && token === openPlanToken;
+    const assertCurrent = () => {
       signal.throwIfAborted();
+      if (!isCurrent()) throw new StaleBackendGenerationError();
+    };
+    const context = { port, token, signal, assertCurrent };
+    assertCurrent();
+    providerSettingsRestorePending = true;
+    return options.enqueueSettingsWrite(async () => {
+      assertCurrent();
+      providerSettingsRestorePending = true;
+      await options.prepareProviderSettings?.(context);
+      assertCurrent();
       const settings = options.getSettings();
       const providerResponse = await send(port, "providers", { signal });
       if (!providerResponse.ok) throw new Error(`provider catalog sync failed: ${providerResponse.status}`);
@@ -361,8 +383,20 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
       const normalizedProviders = normalizeProviderSettings(settings.providers, definitions);
       const nextSettings: AppSettings = { ...settings, providers: normalizedProviders };
       if (JSON.stringify(settings.providers) !== JSON.stringify(normalizedProviders)) {
+        const available = (providers: ProviderSettings) => {
+          const selected = providers.providers.find(entry => entry.id === providers.peonSelection?.provider);
+          return !!providers.peonSelection && selected?.enabled !== false
+            && (selected?.overrideState ?? selected?.defaultState) !== "capped";
+        };
+        if (JSON.stringify(settings.providers.peonSelection ?? null) !== JSON.stringify(normalizedProviders.peonSelection ?? null)
+          || available(settings.providers) !== available(normalizedProviders)) {
+          await revokePeonBeforePreferenceChange(context, fetchImpl);
+        }
+        assertCurrent();
         options.writeSettings(nextSettings);
       }
+      assertCurrent();
+      options.assertProviderSettingsRestored?.();
       const abortableFetch: typeof fetch = (input, init) => {
         const headers = new Headers(init?.headers);
         for (const [name, value] of Object.entries(sidecarAccessHeaders())) headers.set(name, value);
@@ -373,10 +407,13 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
         normalizedProviders,
         abortableFetch,
       );
-      signal.throwIfAborted();
+      assertCurrent();
       const syncError = providerSettingsSyncError(result);
       if (syncError) throw syncError;
+      options.assertProviderSettingsRestored?.();
       options.clearProviderModelsCache();
+      providerSettingsRestorePending = false;
+      options.onProviderSettingsRestored?.({ port, signal: generationSignal, isCurrent });
     });
   }
 
@@ -694,6 +731,14 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
           && sameWorkspaceIdentity(workspacePath, workspaceIdentity)
           && generation === capturedGeneration,
       };
+    },
+
+    retryProviderSettings(): Promise<void> {
+      return this.runReady(({ port, signal }) => syncSavedProviderSettings(port, signal));
+    },
+
+    getProviderSettingsRestorePending(): boolean {
+      return providerSettingsRestorePending;
     },
 
     getReadiness(): Promise<number> {

@@ -79,7 +79,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  t.after(()=>{cleanup?.();globalThis.window=prev;});
  const hooks={...React,useState(initial){const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=v;}];},useRef(initial){return hooks.useState({current:initial})[0];},useEffect(fn){if(!effect)effect=fn;}};
  const mod={exports:{}};new Function("require","module","exports",compiled.outputFiles[0].text)(id=>id==="react"?hooks:require(id),mod,mod.exports);
- const render=()=>{index=0;return mod.exports.default();};render();cleanup=effect();await new Promise(setImmediate);
+ const render=()=>{index=0;return mod.exports.default({settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
  const click=async label=>{const btn=nodes(render()).find(x=>x.type==="button"&&text(x)===label);assert.ok(btn,label);assert.equal(!!btn.props.disabled,false);btn.props.onClick();await new Promise(setImmediate);};
  return {
   render,click,calls,previewCalls,reviewCalls,
@@ -318,4 +318,13 @@ test("peon review coalesces duplicate clicks and ignores late resolution or reje
   await new Promise(setImmediate);
   assert.doesNotMatch(text(f4.render()),/late-reopen-model/);
   assert.equal(nodes(f4.render()).some(n=>n.type==="button"&&text(n)==="Confirm Peon approval"),false);
+});
+
+test("pending desktop settings recovery disables Peon review while stored grant removal remains available", async t => {
+  const f = await fixture(t, stored, false, null, {}, {settingsRecoveryRequired:true});
+  const reviewButton = nodes(f.render()).find(n => n.type === "button" && text(n) === "Review Peon disclosure for approval");
+  assert.equal(reviewButton.props.disabled, true);
+  assert.equal(f.reviewCalls.length, 0);
+  await f.click("Revoke stored grant");
+  assert.equal(f.calls[0].action, "revokeGrant");
 });

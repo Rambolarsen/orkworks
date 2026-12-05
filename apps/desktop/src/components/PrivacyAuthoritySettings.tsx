@@ -52,7 +52,7 @@ function renderPeonDisclosureFacts(disclosure: PeonDisclosurePreview | PeonDiscl
   </dl>;
 }
 
-export default function PrivacyAuthoritySettings() {
+export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = false }: { settingsRecoveryRequired?: boolean } = {}) {
   const [view, setView] = useState<PrivacyAuthorityView | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +150,7 @@ export default function PrivacyAuthoritySettings() {
     };
   }, []);
 
-  const canStartPeonReview = !busy && !reviewBusy && view?.state === "stored" && !view.locallyDenied;
+  const canStartPeonReview = !settingsRecoveryRequired && !busy && !reviewBusy && view?.state === "stored" && !view.locallyDenied;
 
   return <section aria-labelledby="privacy-authority-heading" className="settings-section">
     <h3 id="privacy-authority-heading">Stored provider authorizations</h3>
@@ -194,7 +194,7 @@ export default function PrivacyAuthoritySettings() {
       {review ? <>
         <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving stores a Peon grant for this workspace only; live dispatch enforcement is not integrated yet.</p>
         {renderPeonDisclosureFacts(review)}
-        <button type="button" disabled={busy || reviewBusy} onClick={() => void update({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
+        <button type="button" disabled={busy || reviewBusy || settingsRecoveryRequired} onClick={() => void update({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
         <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button>
       </> : <>
         <p className="settings-section-copy">Review a fresh sidecar disclosure before storing a Peon automatic-observation authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>

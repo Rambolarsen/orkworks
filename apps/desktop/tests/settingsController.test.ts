@@ -26,8 +26,10 @@ test("Peon bridge keeps Apply separate from durable Save and exposes applied ide
   const saveStart = mainSource.indexOf('ipcMain.handle("save-peon-selection"');
   assert.notEqual(applyStart, -1);
   assert.notEqual(saveStart, -1);
-  assert.doesNotMatch(mainSource.slice(applyStart, saveStart), /writeSettings\(/);
-  assert.match(mainSource.slice(saveStart), /writeSettings\(/);
+  assert.doesNotMatch(mainSource.slice(applyStart, saveStart), /(?:writeSettings|settingsOwner\.write)\(/);
+  const saveHandler = mainSource.slice(saveStart, mainSource.indexOf("// Compatibility IPC", saveStart));
+  assert.match(saveHandler, /assertPeonSettingsRestored\(\)/);
+  assert.match(saveHandler, /settingsOwner\.write\(nextSettings\)/);
 
   assert.match(preloadSource, /verifyPeonProvider:/);
   assert.match(preloadSource, /testAndApplyPeonProvider:/);
@@ -47,11 +49,9 @@ test("Peon bridge keeps Apply separate from durable Save and exposes applied ide
   ]) {
     const start = mainSource.indexOf(route);
     const end = mainSource.indexOf("ipcMain.handle(", start + route.length);
-    assert.match(mainSource.slice(start, end === -1 ? undefined : end), /writeSettings\(/);
+    assert.match(mainSource.slice(start, end === -1 ? undefined : end), /settingsOwner\.write\(/);
   }
 
-  const savePeonStart = mainSource.indexOf('ipcMain.handle("save-peon-selection"');
-  assert.match(mainSource.slice(savePeonStart), /writeSettings\(/);
 });
 
 function transactionHarness(overrides: Partial<PeonSelectionTransport> = {}) {

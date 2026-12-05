@@ -316,6 +316,7 @@ test("secondary restoration step failures are logged without failing readiness",
   });
 
   await harness.openReady("/repo/secondary", 4320);
+  await settle(); // Secondary provider restoration is independent of ready.
 
   assert.equal(harness.runtime.getLifecycle().state, "ready");
   assert.ok(
