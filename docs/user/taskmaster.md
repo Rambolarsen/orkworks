@@ -160,6 +160,19 @@ A recent report still needs your judgment: its wording does not prove the
 problem remains unresolved. Older installers may retain the earlier selection
 behavior.
 
+## Stored provider authorizations
+
+Current source builds include **Stored provider authorizations** under
+**Settings → Recommendations** for Peon and Taskmaster across workspaces.
+Inspect the recorded destination, model, execution classification and content
+scope, remove an individual grant or all stored grants, or explicitly recover
+an interrupted or corrupt authority document as empty. These actions apply
+immediately and independently of **Save recommendation settings**. Refresh before retrying
+an unconfirmed update. This is stored-authority management only: live provider
+dispatch enforcement and grant issuance are not integrated yet. Removing a
+stored grant does not stop current provider requests or change preferences.
+Older installers may not have this section.
+
 ## Model choices and analysis status
 
 In current source builds, **Settings → Recommendations** shows a model dropdown
