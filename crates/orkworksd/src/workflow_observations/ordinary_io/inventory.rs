@@ -38,7 +38,7 @@ impl OrdinaryIo {
         &self,
         deadline: Instant,
     ) -> io::Result<Inventory> {
-        self.scan_inventory(deadline, Limits::DEFAULT)
+        self.scan_inventory(deadline, Limits::DEFAULT, Ok)
     }
 
     #[cfg(test)]
@@ -47,16 +47,34 @@ impl OrdinaryIo {
         deadline: Instant,
         limits: Limits,
     ) -> io::Result<Inventory> {
-        self.scan_inventory(deadline, limits)
+        self.scan_inventory(deadline, limits, Ok)
     }
 
-    fn scan_inventory(&self, deadline: Instant, limits: Limits) -> io::Result<Inventory> {
+    /// Keep the original manifest alive through bounded, pure decoding.
+    /// The candidate is not returned until all original entry stamps,
+    /// namespace and physical/lease binding have been rechecked.
+    pub(in crate::workflow_observations) fn with_verified_inventory<T>(
+        &self,
+        deadline: Instant,
+        decode: impl FnOnce(Inventory) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.scan_inventory(deadline, Limits::DEFAULT, decode)
+    }
+
+    fn scan_inventory<T>(
+        &self,
+        deadline: Instant,
+        limits: Limits,
+        decode: impl FnOnce(Inventory) -> io::Result<T>,
+    ) -> io::Result<T> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
         check(deadline)?;
         let dir = self.directory()?;
         check(deadline)?;
         let manifest = Manifest::capture(&dir, deadline, limits)?;
-        let result = manifest.read_files(&dir, deadline)?;
+        let inventory = manifest.read_files(&dir, deadline)?;
+        check(deadline)?;
+        let result = decode(inventory)?;
         manifest.verify(&dir, deadline)?;
         self.validate()?;
         check(deadline)?;

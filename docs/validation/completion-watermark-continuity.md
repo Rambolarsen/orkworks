@@ -765,3 +765,106 @@ passed, docs build, diff, documentation and worktree checks. Documentation
 currency warned about public claims; no user-facing behavior or installer
 changed, so no public page adjustment is warranted. Worktree warnings
 concerned other tasks, which were not modified.
+
+Reconciliation on December 5: the unchanged decoder and tests also ran on
+hosted Linux in [PR #2971's original Rust job](https://github.com/Rambolarsen/orkworks/actions/runs/47421671277/job/145351629610):
+all eight reconstruction tests passed; 4,040 bulk tests passed, zero failed
+(27 ignored). The original head was
+`ccf2bd7e3ad9b4fbacaa5fe21356fd2a79ff84ef`.
+Reconciled with merged main `0a1fc1b80913b2637cf47fb59429c15de019d17b`
+after #2936 (physical registry), #2958 (bounded inventory) and #2974 (bounded
+window selector); retained the entire current evidence document and exact
+reconstruction append. The two decoder/test source SHA-256 values above
+and the parent module-registration edit bytes remain identical. Local
+macOS arm64 focused command above exited 0: 176 passed, zero failed,
+including all the staged prerequisites. This is a combined source/test
+control, not integrated domain admission or runtime continuity proof.
+
+Reconciled full local verifier exited 0 after rebuilding the existing
+host-Node fs-ext ABI as directed by its prerequisite check. Rust formatting,
+Ollama route policy dependency graph, build, 4,097 bulk Rust tests passed
+(zero failed, 30 ignored) plus isolated and integration controls; reporter,
+desktop type/native ABI, 2,079 desktop tests passed (five skipped), desktop
+build, 2,798 docs checks and docs site build, diff and currency checks all
+passed. Documentation currency warnings cover already merged main changes
+and the staged source-only decoder, which changes no user-facing behavior,
+release input or architecture decision; no additional public/README claim
+change is warranted. Worktree warnings concern other tasks. No production
+caller was added and the restricted pilot remains unavailable.
+
+## Source-only integrated existing-store starting proof - 2026-12-05
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7436501413)
+on merged base `0ebbea28f7cef472e727f99ad2d1126804385648`. The new
+Linux/macOS `workflow_observations/operation/starting.rs` seam reserves
+the exact physically bound owner and starts pending. It checks the existing
+`format.json` and `session-store` refusal markers relative to the retained
+root without following or opening marker contents; marker absence is not a
+SQL grant. Under original admission and one inner guard, it attempts strict
+reconstruction once. The candidate uses the existing `StoreInner` cache and
+issued counter; no second cache or raw inventory is published.
+
+The native inventory's original manifest now remains retained throughout
+bounded pure decoding. Original leaf stamps, directory stamp and exact physical
+root/child/lease binding are verified after decoding, followed by a bounded
+checked read of the canonical counter and SQL-marker/currentness checks
+before making the cache available. A missing or zero initial counter remains
+unproved; no inferred maximum or exclusive-new-store creation is implemented.
+A counter inode alone is not continuity: an exact same-value replacement is
+allowed, but a detected missing, changed, malformed or exhausted value,
+physical/lease/SQL-marker uncertainty or expired proof permanently makes this
+generation unavailable. The single cooperative two-second budget covers
+inventory, decode and the final checks; fixed syscalls are not a hard real-time
+guarantee. Unsupported arbitrary external edits restored between checks
+remain outside the profile.
+
+A busy retirement leaves the original proof intact; successful retirement
+closes admission before clearing it. Admission precedes inner acquisition,
+inner release precedes permit release, and no registry/state mutex spans
+file effects or the inner guard. This read-only seam is not an adoption
+grant: legacy paths still use the existing ordinary tolerant recovery,
+retention, writes, deletion and completion semantics. No production caller,
+new history read, receipt, expiry, SQL activation or Windows qualification.
+
+Synthetic macOS arm64 RED failed compilation for absent starting types
+(E0425/E0433). Ten initial controls passed. Independent review then found a
+decode-to-publication manifest lifetime gap; a new same-counter segment
+change control failed against the original implementation. The corrected
+manifest remains live through decoding and verifies before candidate return.
+The reviewer rechecked the revised code and found no remaining required
+changes. No native review gate is claimed by this independent review.
+
+Final focused command, exit 0: 188 passed, zero failed (all twelve new
+starting-proof controls). The fixture matrix covers an actual ordinary
+writer cache, legitimate counter gaps, exclusive old-writer/SQL refusal,
+single concurrent publication, invalid startup and later counters,
+SQL-marker appearance, root/child/lease replacement with restoration,
+retirement Busy/idle, deadline, and counter/segment/namespace change
+between decoding and publication. All changes are synthetic temporary
+stores and original bytes are never repaired by the starting seam.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested starting module SHA-256:
+`b2e029548f34c17f79930c6265f32f25be9d02fb3e3be92cc7b04c69ba01114e`;
+test module SHA-256:
+`ab5162a014209b96c9041827cb8bcf2b7698a62b84d1375a423c3e9de65ef5cf`.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting, dependency
+graph and Rust build, 4,109 bulk Rust tests passed (zero failed, 30 ignored),
+plus separately run unit and integration controls; reporter, desktop
+type/native ABI, 2,079 desktop tests passed (five skipped), desktop build,
+2,798 docs checks passed, docs build and diff/currency checks. Doc drift
+warned about public claims, but no user-facing behavior or released
+installer changed; no public documentation adjustment is warranted.
+Worktree warnings concern other tasks, left intact.
+
+Disposition: the source-only existing-store starting proof is implemented.
+Linux fixture execution and the applicable current-diff review remain gates.
+Exclusive new-store initialization, anchored ordinary mutations and
+invalidation on uncertain persistence, application adoption/fallback and
+retirement, and coherent owner-bound window/capture/publication remain
+unqualified. The pilot stays inactive and #2763 remains open.

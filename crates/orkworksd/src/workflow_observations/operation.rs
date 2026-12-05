@@ -560,3 +560,7 @@ mod domain_tests {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod physical_registry_tests;
+
+// Existing-store starting proof; not a runtime admission or adoption path.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod starting;
