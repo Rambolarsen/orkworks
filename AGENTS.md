@@ -125,10 +125,13 @@ Use `working-on-recommendation` when starting from one; never edit
 ## Branch and PR workflow
 
 Every change, including docs, uses a branch and PR. Invoke
-[starting-work](skills/starting-work/SKILL.md) before editing. Default to an owned
-sibling worktree; the primary-checkout exception requires the skill's residue
-check and explicit confirmation that it stays unshared. Do not commit on
-another owner's branch without authorization. Only the primary checkout may
+[starting-work](skills/starting-work/SKILL.md) before editing. Check for
+overlapping task ownership, then publish and recheck a scoped advisory issue
+claim; checkout isolation alone does not establish logical task ownership.
+Default to an owned sibling worktree; the primary-checkout exception requires
+the skill's residue check and explicit confirmation that it stays unshared. Do
+not commit on another owner's branch without authorization. Only the primary
+checkout may
 hold `main`; never detach or force another worktree to recover it.
 
 One session owns at most one active logical task through its PR's terminal
