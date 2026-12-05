@@ -101,26 +101,7 @@ impl OrdinaryIo {
     pub(super) fn read(&self, entry: Entry<'_>, limit: usize) -> io::Result<Vec<u8>> {
         let name = entry.name()?;
         let dir = self.directory()?;
-        let mut file = open_at(&dir, &name, libc::O_RDONLY)?;
-        let original = stamp(&file)?;
-        let cap = u64::try_from(limit).map_err(io::Error::other)?;
-        if original.len > cap {
-            return Err(invalid("observation file exceeds read limit"));
-        }
-        let mut bytes = Vec::new();
-        (&mut file)
-            .take(
-                cap.checked_add(1)
-                    .ok_or_else(|| invalid("read limit overflow"))?,
-            )
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > limit
-            || stamp(&file)? != original
-            || u64::try_from(bytes.len()).ok() != Some(original.len)
-        {
-            return Err(invalid("observation changed or exceeded read limit"));
-        }
-        verify(&dir, &name, Some(original))?;
+        let bytes = read_checked(&dir, &name, limit, None, None)?;
         self.validate()?;
         Ok(bytes)
     }
@@ -317,6 +298,86 @@ fn open_at_mode(dir: &File, name: &CStr, flags: libc::c_int, mode: u32) -> io::R
     }
     Ok(file)
 }
+// Optionally require the stamp from a previously enumerated inventory.
+// A regular non-followed leaf is rechecked before and after copying bytes.
+fn read_checked(
+    dir: &File,
+    name: &CStr,
+    limit: usize,
+    expected: Option<Stamp>,
+    deadline_check: Option<&dyn Fn() -> io::Result<()>>,
+) -> io::Result<Vec<u8>> {
+    if let Some(check) = deadline_check {
+        check()?;
+    }
+    let mut file = open_at(dir, name, libc::O_RDONLY)?;
+    let original = stamp(&file)?;
+    if expected.is_some_and(|expected| expected != original) {
+        return Err(invalid("observation changed since inventory"));
+    }
+    let cap = u64::try_from(limit).map_err(io::Error::other)?;
+    if original.len > cap {
+        return Err(invalid("observation file exceeds read limit"));
+    }
+    let reserved = usize::try_from(original.len)
+        .map_err(io::Error::other)?
+        .checked_add(1)
+        .ok_or_else(|| invalid("observation read allocation overflow"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(reserved)
+        .map_err(io::Error::other)?;
+    let mut limited = (&mut file).take(
+        cap.checked_add(1)
+            .ok_or_else(|| invalid("read limit overflow"))?,
+    );
+    if let Some(check) = deadline_check {
+        CheckedRead {
+            inner: limited,
+            check,
+        }
+        .read_to_end(&mut bytes)?;
+    } else {
+        limited.read_to_end(&mut bytes)?;
+    }
+    if let Some(check) = deadline_check {
+        check()?;
+    }
+    if bytes.len() > limit
+        || stamp(&file)? != original
+        || u64::try_from(bytes.len()).ok() != Some(original.len)
+    {
+        return Err(invalid("observation changed or exceeded read limit"));
+    }
+    verify(dir, name, Some(original))?;
+    if let Some(check) = deadline_check {
+        check()?;
+    }
+    Ok(bytes)
+}
+
+// Cooperative work/deadline checks on every inventory read, including a
+// retry after Interrupted. A synchronous filesystem syscall itself may stall;
+// this does not claim a hard real-time bound. Ordinary single-entry reads
+// keep their existing unguarded read-to-end behavior.
+struct CheckedRead<'a, R> {
+    inner: R,
+    check: &'a dyn Fn() -> io::Result<()>,
+}
+
+impl<R: Read> Read for CheckedRead<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (self.check)()?;
+        let count = buf.len().min(8192);
+        if count == 0 {
+            return Ok(0);
+        }
+        let result = self.inner.read(&mut buf[..count]);
+        (self.check)()?;
+        result
+    }
+}
+
 fn inspect(dir: &File, name: &CStr) -> io::Result<Option<Stamp>> {
     match open_at(dir, name, libc::O_RDONLY) {
         Ok(file) => stamp(&file).map(Some),
@@ -548,3 +609,7 @@ mod tests {
         );
     }
 }
+
+mod inventory;
+#[cfg(test)]
+mod inventory_tests;

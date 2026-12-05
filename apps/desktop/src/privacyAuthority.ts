@@ -22,3 +22,32 @@ export type PrivacyAuthorityMutation =
   | { action: "revokeAll"; expectedRevision: PrivacyRevision | null }
   | { action: "recoverPending"; pendingId: string }
   | { action: "recoverCorrupt"; recoveryToken: number[] };
+
+export interface PeonDisclosureContextLimits {
+  outputPrefixMaxScalars: number;
+  titleInstructionPrefixMaxScalars: number;
+  titleRecentOutputSuffixMaxScalars: number;
+  derivedPrReferenceMaxCount: number;
+  derivedPrReferenceMaxDigits: number;
+  derivedPrReferenceSource: {
+    outputAndFinalScan: "full-available-terminal-output";
+    title: "full-user-instruction";
+  };
+  titleIncludesContextualRefinementFlag: true;
+}
+
+export interface PeonDisclosurePreview {
+  state: "preview-only";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  purpose: "peon";
+  provider: "ollama";
+  model: string;
+  endpoint: string;
+  execution: "local" | "external" | "unknown";
+  automatic: true;
+  context: "peon_terminal";
+  disclosureVersion: number;
+  terminalMayContainPrivateContent: true;
+  contextLimits: PeonDisclosureContextLimits;
+}

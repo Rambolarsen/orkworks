@@ -243,6 +243,7 @@ pub enum ProviderOperationErrorCode {
     UnsupportedCapability,
     StaleGeneration,
     VerificationRequired,
+    PrivacyRevocationRequired,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -298,7 +299,7 @@ pub struct PeonTestAndApplyRequest {
     pub skip_test: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct PeonAppliedState {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -310,6 +311,16 @@ pub struct PeonAppliedState {
     pub applied_at: Option<String>,
     #[serde(rename = "connectionRevision")]
     pub connection_revision: u64,
+}
+
+/// Exact model/route snapshot, not a persisted grant or admission token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Source-only privacy qualification; no dispatch caller yet.
+pub(crate) struct PeonPrivacySelection {
+    pub(crate) model: String,
+    pub(crate) origin: String,
+    pub(crate) connection_revision: u64,
+    pub(crate) settings_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2326,6 +2337,9 @@ impl HttpRunner {
 
 // --- ProviderManager ---
 
+const PEON_PRIVACY_REVOCATION_FAILED: &str =
+    "Peon authority could not be durably revoked. Inspect provider authority and retry.";
+
 #[derive(Clone)]
 pub struct ProviderManager {
     registry: Vec<ProviderDefinition>,
@@ -2393,6 +2407,116 @@ impl ProviderManager {
         store: Arc<crate::privacy_authority::Store>,
     ) {
         self.privacy_authority = Some(store);
+    }
+
+    /// Call only at a revalidated preference mutation boundary, with the
+    /// corresponding settings/operation owner held. Authority is innermost.
+    fn revoke_peon_before_preference_change(&self) -> Result<(), crate::privacy_authority::Error> {
+        use crate::privacy_authority::Purpose;
+        let Some(store) = &self.privacy_authority else {
+            #[cfg(test)]
+            return Ok(()); // Ordinary provider fixtures have no real profile store.
+            #[cfg(not(test))]
+            return Err(crate::privacy_authority::Error::Unavailable);
+        };
+        // Even a failed inspection must enter the revoke owner so an
+        // unsuccessful denial retains the local fence. An unobserved existing
+        // document cannot match the missing-document revision.
+        let expected = store
+            .inspect()
+            .map(|snapshot| snapshot.revision)
+            .unwrap_or(None);
+        store.revoke_purpose(expected, Purpose::Peon).map(|_| ())
+    }
+
+    /// Capture the current applied Ollama model and explicit origin, only
+    /// when the saved selection agrees. This is a conservative snapshot: a
+    /// later consent or admission operation must use the live mutation fences,
+    /// not simply trust these renderer-supplied settings revision numbers.
+    #[allow(dead_code)] // Source-only privacy qualification.
+    pub(crate) fn privacy_peon_selection(
+        &self,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        let applied = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            .clone();
+        let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
+        let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
+        if applied.connection_revision == 0
+            || applied.provider.as_deref() != Some("ollama")
+            || configured.provider != "ollama"
+        {
+            return Err(Error::Unavailable);
+        }
+        if applied.model.as_deref() != Some(configured.model.as_str())
+            || applied.ollama_base_url != configured.ollama_base_url
+        {
+            return Err(Error::Conflict);
+        }
+        if applied.reasoning_effort.is_some()
+            || configured.reasoning_effort.is_some()
+            || configured.model.is_empty()
+        {
+            return Err(Error::Unavailable);
+        }
+        let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
+        let mut entries = settings
+            .providers
+            .iter()
+            .filter(|entry| entry.id == "ollama");
+        let entry = entries.next().ok_or(Error::Unavailable)?;
+        if entries.next().is_some()
+            || matches!(
+                entry.effective_state(),
+                ProviderEffectiveState::Disabled | ProviderEffectiveState::Capped
+            )
+        {
+            return Err(Error::Unavailable);
+        }
+        let selection = PeonPrivacySelection {
+            model: configured.model.clone(),
+            origin,
+            connection_revision: applied.connection_revision,
+            settings_revision: settings.revision,
+        };
+        drop(settings);
+        // No nested workspace/provider/catalog locks. The code-owned HTTP
+        // route must be unambiguous, not an overlapping custom definition.
+        let definitions = self.definitions();
+        let mut matches = definitions
+            .iter()
+            .filter(|definition| definition.id == "ollama");
+        let definition = matches.next().ok_or(Error::Unavailable)?;
+        if matches.next().is_some()
+            || !definition.command.is_empty()
+            || !definition.default_args.is_empty()
+            || definition.supports_model
+            || definition.model_arg_template.is_some()
+            || definition.prompt_transport != PromptTransport::Stdin
+            || !definition.reasoning_effort_args.is_empty()
+            || !matches!(definition.model_discovery, Some(ModelCapability::Http))
+        {
+            return Err(Error::Unavailable);
+        }
+        if self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            != applied
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(selection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_peon_applied_for_privacy_tests(&self, applied: PeonAppliedState) {
+        self.operation_state.lock().unwrap().applied = applied;
     }
 
     fn definitions(&self) -> Vec<ProviderDefinition> {
@@ -2473,11 +2597,36 @@ impl ProviderManager {
         let revision = settings.revision;
         {
             let mut guard = self.settings.write().unwrap();
+            let mut applied_revision = self.applied_revision.write().unwrap();
+            let available = |settings: &ProviderSettingsPayload| {
+                settings.peon_selection.as_ref().is_some_and(|selection| {
+                    settings
+                        .providers
+                        .iter()
+                        .find(|entry| entry.id == selection.provider)
+                        .is_none_or(|entry| {
+                            !matches!(
+                                entry.effective_state(),
+                                ProviderEffectiveState::Disabled | ProviderEffectiveState::Capped
+                            )
+                        })
+                })
+            };
+            // First ordinary restoration has no previous sidecar preference
+            // to replace. Backup/ambiguous restoration is a separate gate.
+            if applied_revision.is_some()
+                && (guard.peon_selection != settings.peon_selection
+                    || available(&guard) != available(&settings))
+                && self.revoke_peon_before_preference_change().is_err()
+            {
+                return ProviderApplyStatus {
+                    applied_revision: *applied_revision,
+                    applied_at: None,
+                    last_apply_error: Some(PEON_PRIVACY_REVOCATION_FAILED.into()),
+                };
+            }
             *guard = settings;
-        }
-        {
-            let mut guard = self.applied_revision.write().unwrap();
-            *guard = Some(revision);
+            *applied_revision = Some(revision);
         }
         self.reconcile_harness_provider_settings();
         ProviderApplyStatus {
@@ -3563,6 +3712,22 @@ impl ProviderManager {
                         .into(),
                 });
             }
+        }
+        // A first application during restoration has no previously applied
+        // route. On subsequent route changes, publish denial before replacing
+        // it, with the live operation-state owner still held.
+        if state.applied.connection_revision != 0
+            && (state.applied.provider.as_deref() != Some(selection.provider.as_str())
+                || state.applied.model.as_deref()
+                    != (!selection.model.is_empty()).then_some(selection.model.as_str())
+                || state.applied.reasoning_effort != selection.reasoning_effort
+                || state.applied.ollama_base_url != selection.ollama_base_url)
+            && self.revoke_peon_before_preference_change().is_err()
+        {
+            return Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::PrivacyRevocationRequired,
+                message: PEON_PRIVACY_REVOCATION_FAILED.into(),
+            });
         }
         state.applied.connection_revision = state.applied.connection_revision.saturating_add(1);
         state.applied.provider = Some(selection.provider);
@@ -7163,6 +7328,55 @@ done
             models.lock().unwrap().as_slice(),
             &[None, Some("manual-model".into())]
         );
+    }
+
+    #[test]
+    fn changed_applied_peon_selection_requires_durable_revocation() {
+        use crate::privacy_authority::Store;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(temp.path().to_path_buf()));
+        let mut manager = ProviderManager::for_tests_with_registry(
+            vec![custom_provider_definition()],
+            ProviderSettingsPayload::default(),
+            vec![fake_provider("custom-ai")
+                .stdout(r#"{"observedStatus":"working","confidence":0.9}"#)],
+        );
+        manager.set_privacy_authority_for_tests(store.clone());
+        let apply = |generation, model| {
+            manager
+                .verify_provider(PeonProviderVerifyRequest {
+                    provider: "custom-ai".into(),
+                    ollama_base_url: None,
+                    generation,
+                })
+                .unwrap();
+            manager.test_and_apply(PeonTestAndApplyRequest {
+                selection: staged_selection("custom-ai", model),
+                generation,
+                skip_test: true,
+            })
+        };
+        apply(1, "first").unwrap();
+        apply(2, "first").unwrap();
+        assert_eq!(store.inspect().unwrap().revision, None);
+
+        let changed = apply(3, "second").unwrap();
+        assert_eq!(changed.model.as_deref(), Some("second"));
+        assert!(store.inspect().unwrap().revision.is_some());
+
+        std::fs::write(temp.path().join("privacy/authority.json"), b"malformed").unwrap();
+        let error = apply(4, "third").unwrap_err();
+        assert_eq!(
+            error.code,
+            ProviderOperationErrorCode::PrivacyRevocationRequired
+        );
+        assert_eq!(manager.get_applied(), changed);
+        assert!(store.locally_denied());
+        let corrupt = store.inspect_corruption().unwrap();
+        store.recover_corrupt(corrupt).unwrap();
+        let retried = apply(5, "third").unwrap();
+        assert_eq!(retried.model.as_deref(), Some("third"));
+        assert!(!store.locally_denied());
     }
 
     #[test]

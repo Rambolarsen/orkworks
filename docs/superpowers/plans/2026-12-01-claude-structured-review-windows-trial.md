@@ -350,8 +350,11 @@ adopt the refreshed baseline and prepare a bounded packet. The
 [three-profile paused diagnostic](2026-12-04-claude-three-profile-paused-inventory.md)
 records exact pins, source delta and the separately approved one-job
 observation. All three paused configurations matched their comparison shapes
-on the refreshed binary; the independent review is pending owner adoption.
-No guest boot or provisioning is authorized.
+on the refreshed binary. The owner accepted the three observed shapes for
+offline preparation on 2026-12-05. The [offline provisioning design](2026-12-05-claude-offline-provisioning-controller.md)
+proposes the installer derivative, phase evidence and private base custody;
+its concrete new design and execution gates remain pending. No guest boot
+or provisioning is authorized.
 
 #### Proposed machine and firmware profile
 

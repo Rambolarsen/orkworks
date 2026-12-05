@@ -357,6 +357,16 @@ export function readinessFailureMessage(code:string|null|undefined):string {
   invalid_prose:'the model response failed assessment text validation. No score was saved.',
   invalid_rating:'the model returned inconsistent ratings or coverage. No score was saved.',
   inputs_changed:'the workspace or assessment inputs changed. Assess again once they are stable.',
+  guard_inputs_changed:'the assessment currentness check could not confirm unchanged workspace, settings or initial evidence. No new score was saved.',
+  guard_repository_inputs_changed:'the repository evidence could not be revalidated. No new score was saved.',
+  guard_observations_inputs_changed:'recent session observations changed or could not be revalidated. No new score was saved.',
+  guard_git_inputs_changed:'the Git identity changed. No new score was saved.',
+  guard_evaluation_inputs_changed:'the provider or assessment configuration could not be confirmed current. No new score was saved.',
+  guard_workspace_inputs_changed:'the workspace identity could not be confirmed current. No new score was saved.',
+  guard_identity_inputs_changed:'the assessment identity could not be revalidated. No new score was saved.',
+  preference_inputs_changed:'the selected evidence changed during collection. No new score was saved.',
+  git_inputs_changed:'the Git identity changed during evidence collection. No new score was saved.',
+  identity_inputs_changed:'the system could not refresh the assessment identity after reading evidence. No new score was saved.',
   evidence_unavailable:'the permitted repository evidence could not be read. Check access and exclusions.',
   instruction_coverage_incomplete:'the governing instruction directory could not be completely inspected within the evidence collection limits.',
   instruction_unavailable:'governing instructions could not be safely included in the selected evidence.',
@@ -382,6 +392,16 @@ export function readinessFailureRecovery(code: string | null | undefined): strin
   case 'provider_model': case 'provider_request': case 'provider_unsupported': return 'Review the model and coding tool configuration in Taskmaster settings before retrying.';
   case 'provider_timeout': case 'provider_unavailable': return 'Try again when the model provider is available and analysis is idle.';
   case 'inputs_changed': return 'Assess again once the workspace and settings are stable.';
+  case 'guard_inputs_changed': return 'Assess again once the workspace, settings and initial evidence are stable.';
+  case 'guard_repository_inputs_changed': return 'Check repository evidence access and wait for file changes to settle before retrying.';
+  case 'guard_observations_inputs_changed': return 'Retry when recent session activity has settled.';
+  case 'guard_git_inputs_changed': return 'Wait for Git and working-tree changes to settle before retrying.';
+  case 'guard_evaluation_inputs_changed': return 'Check Taskmaster provider, model and assessment settings before retrying.';
+  case 'guard_workspace_inputs_changed': return 'Retry once the intended workspace is connected and stable.';
+  case 'guard_identity_inputs_changed': return 'Retry when assessment inputs are stable.';
+  case 'preference_inputs_changed': return 'Wait for repository file changes to settle before retrying.';
+  case 'git_inputs_changed': return 'Wait for Git and working-tree changes to settle before retrying.';
+  case 'identity_inputs_changed': return 'Check repository access and retry when assessment inputs are stable.';
   case 'evidence_unavailable': return 'Check repository access and excluded paths before retrying.';
   case 'instruction_coverage_incomplete': return 'Review instruction coverage and repository context scope before retrying.';
   case 'instruction_unavailable': return 'Check that governing instructions are accessible and not excluded before retrying.';

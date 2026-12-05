@@ -92,6 +92,15 @@ jobs:
       - name: Test synthetic host isolation checks
         if: runner.os == 'Linux'
         run: python3 -B scripts/qualification/claude_guest_isolation.test.py
+      - name: Test offline synthetic media and provisioning evidence
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/claude-media-venv"
+          python="$RUNNER_TEMP/claude-media-venv/bin/python"
+          "$python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
+          "$python" -B scripts/qualification/claude_installer_derivative.test.py
+          python3 -B scripts/qualification/claude_provisioning.test.py
+          python3 -B scripts/qualification/claude_stopped_evidence.test.py
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
@@ -473,6 +482,7 @@ jobs:
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
+            "harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route",
             "harness::detect::tests::registered_windows_fallback_dirs_reads_current_registry_paths",
             "harness::detect::tests::probe_installed_tool_resolves_windows_style_executable_name",
             "taskmaster::inference_trust::identity::tests::defaulted_identity_is_stable_but_execution_changes_invalidate_it",
@@ -483,6 +493,10 @@ jobs:
             "privacy_authority::ollama_route::tests::fixed_route_rejects_noncanonical_origins_and_unknown_execution_is_explicit",
             "privacy_authority::ollama_route::tests::configured_proxy_is_not_qualified_as_direct",
             "privacy_authority::ollama_route::tests::actual_environment_policy_does_not_ignore_configured_proxy",
+            "privacy_authority::tests::adopted_peon_route_revalidates_workspace_and_applied_selection",
+            "privacy_authority::tests::changed_saved_peon_selection_revokes_before_publication",
+            "providers::tests::changed_applied_peon_selection_requires_durable_revocation",
+            "peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
             "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
             "repository_identity::platform::windows_tests::retained_handle_distinguishes_relocation_from_same_path_replacement",
@@ -566,6 +580,10 @@ jobs:
         run: bash scripts/check-ollama-route-policy.sh
       - name: Test private provider authorization on Windows
         run: 'cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::'
+      - name: Test Peon applied preference revocation on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact providers::tests::changed_applied_peon_selection_requires_durable_revocation
+      - name: Test bounded Peon prompt context on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata
       - name: Test Windows context exclusions and workspace settings
         run: |
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::context
@@ -594,6 +612,8 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources -- --exact --test-threads=1
       - name: Test PowerShell native scalar transport and fallback
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion -- --exact --test-threads=1
+      - name: Test PowerShell plan-path reporter
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route -- --exact --test-threads=1
       - name: Test Windows recommendation persistence and handoff
         shell: pwsh
         run: |

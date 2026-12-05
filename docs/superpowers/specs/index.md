@@ -20,6 +20,8 @@ Dated design records; these do not establish current product behavior.
 
 - [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
 
+- [Protect the Codex executable used for review qualification](2026-11-30-review-codex-protected-executable-design.md) — Proposed administrator provisioned macOS arm64 executable custody and native qualification under #2353.
+
 - [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
 
 - [Opt-in worktree launch for new agent sessions](2026-11-28-new-session-worktree-design.md) — Owner-approved opt-in worktree provisioning, hook reconciliation, agent handoff, and safe archive-time cleanup design; runtime implementation pending.

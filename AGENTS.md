@@ -110,6 +110,12 @@ Before GitHub work, use
 to confirm an authorized path to the exact target. A sandbox block is not an
 authentication failure; read access does not establish write permission.
 
+A Git warning that the user-level ignore file is unreadable does not by itself
+establish command failure. Check the command's exit status and actual output;
+qualify findings that depend on ignore rules (such as untracked/ignored file
+classification). Leave user-level Git configuration and access permissions
+unchanged without owner authorization.
+
 If the verified diff implements an active Taskmaster recommendation, complete
 it through the authenticated sidecar API **before the PR reaches a terminal
 state**, following [recommendation tie-off](docs/agents/development-workflow.md#taskmaster-recommendation-tie-off).
@@ -119,10 +125,13 @@ Use `working-on-recommendation` when starting from one; never edit
 ## Branch and PR workflow
 
 Every change, including docs, uses a branch and PR. Invoke
-[starting-work](skills/starting-work/SKILL.md) before editing. Default to an owned
-sibling worktree; the primary-checkout exception requires the skill's residue
-check and explicit confirmation that it stays unshared. Do not commit on
-another owner's branch without authorization. Only the primary checkout may
+[starting-work](skills/starting-work/SKILL.md) before editing. Check for
+overlapping task ownership, then publish and recheck a scoped advisory issue
+claim; checkout isolation alone does not establish logical task ownership.
+Default to an owned sibling worktree; the primary-checkout exception requires
+the skill's residue check and explicit confirmation that it stays unshared. Do
+not commit on another owner's branch without authorization. Only the primary
+checkout may
 hold `main`; never detach or force another worktree to recover it.
 
 One session owns at most one active logical task through its PR's terminal

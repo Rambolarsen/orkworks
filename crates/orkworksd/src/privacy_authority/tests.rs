@@ -571,6 +571,35 @@ async fn management_route_requires_desktop_and_removes_exact_grant() {
         StatusCode::OK
     );
     assert_eq!(store.capture(&b), Ok(None));
+    let empty = store.inspect().unwrap();
+    let one = store.approve(empty.revision, a.clone()).unwrap();
+    let both = store.approve(one.revision, b.clone()).unwrap();
+    let request = json!({"action":"revokePeon","expectedRevision":both.revision});
+    assert_eq!(
+        send("POST", renderer, request.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send("POST", desktop, json!({"action":"revokePeon"}))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(send("POST", desktop, json!({"action":"revokePeon","expectedRevision":both.revision,"purpose":"taskmaster_manual"})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"revokePeon","expectedRevision":one.revision})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(store.locally_denied());
+    assert_eq!(send("POST", desktop, request).await.0, StatusCode::OK);
+    assert_eq!(independent.capture(&a), Ok(None));
+    assert!(independent.capture(&b).unwrap().is_some());
     let pending = Uuid::new_v4();
     store.simulate_pending(pending).unwrap();
     let (status, view) = send("GET", desktop, Value::Null).await;
@@ -645,4 +674,452 @@ async fn management_route_requires_desktop_and_removes_exact_grant() {
     let (status, view) = send("GET", desktop, Value::Null).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(view.get("recoveryToken").is_none());
+}
+
+#[test]
+#[ignore = "child only: synthetic home and proxy-free no-send route construction"]
+fn adopted_peon_route_child() {
+    assert_eq!(
+        std::env::var("ORKWORKS_PEON_ROUTE_TEST").as_deref(),
+        Ok("1")
+    );
+    use crate::providers::{
+        PeonAppliedState, PeonSelection, ProviderCapacityState, ProviderSettingsEntry,
+        ProviderSettingsPayload,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    crate::test_support::with_fake_home(&home, || {
+        let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+        let store = std::sync::Arc::new(Store::new(home.clone()));
+        std::sync::Arc::get_mut(&mut state)
+            .unwrap()
+            .providers
+            .set_privacy_authority_for_tests(store.clone());
+        let selection = PeonSelection {
+            provider: "ollama".into(),
+            model: "synthetic-model".into(),
+            reasoning_effort: None,
+            ollama_base_url: Some("http://127.0.0.1:11434".into()),
+        };
+        let mut settings = ProviderSettingsPayload {
+            revision: 7,
+            peon_selection: Some(selection.clone()),
+            ..Default::default()
+        };
+        state.providers.apply_settings(settings.clone());
+        let applied = PeonAppliedState {
+            provider: Some(selection.provider.clone()),
+            model: Some(selection.model.clone()),
+            ollama_base_url: selection.ollama_base_url.clone(),
+            connection_revision: 3,
+            ..Default::default()
+        };
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+        assert!(matches!(
+            peon_route::PreparedPeonRoute::capture(&state),
+            Err(Error::Unavailable)
+        ));
+        let adopt = |path: &Path| {
+            #[cfg(unix)]
+            crate::session_application::SessionApplication::new(state.clone())
+                .open_workspace(path.to_path_buf())
+                .unwrap();
+            #[cfg(windows)]
+            {
+                // Windows dirs::home_dir uses a known-folder API, not HOME.
+                // Retain the exact native object with a separate fixture-only
+                // metadata root, never the actual profile or a root inside
+                // the directory that we intentionally replace below.
+                let identity = std::sync::Arc::new(WorkspaceIdentity::resolve(path).unwrap());
+                let canonical = identity.canonical_path().to_path_buf();
+                let metadata_root = home.join(Uuid::new_v4().to_string());
+                std::fs::create_dir(&metadata_root).unwrap();
+                crate::workspace_runtime::write_origin_file_if_absent(&metadata_root, &canonical);
+                *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+                    adopted_identity: Some(identity),
+                    evaluation_revocation: None,
+                    path: canonical,
+                    metadata: crate::metadata::MetadataStore::new(&metadata_root),
+                    workflow_observations:
+                        crate::workflow_observations::WorkflowObservationStore::open(
+                            metadata_root.clone(),
+                        )
+                        .unwrap(),
+                    recommendation_store: crate::taskmaster::store::RecommendationStore::open(
+                        metadata_root,
+                    )
+                    .unwrap(),
+                    lease: None,
+                });
+            }
+        };
+        adopt(&workspace);
+        let route = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+        assert_eq!(
+            route.workspace_scope().canonical_path(),
+            std::fs::canonicalize(&workspace).unwrap().to_str().unwrap()
+        );
+        assert_eq!(route.model(), "synthetic-model");
+        assert_eq!(route.endpoint(), "http://127.0.0.1:11434");
+        assert_eq!(route.execution(), Execution::Unknown);
+        assert_eq!(route.transport_fingerprint().len(), 64);
+        assert_eq!(route.revalidate(&state), Ok(()));
+        // The preview is a read-only, fixed desktop-main API. The in-process
+        // router exercises the actual authorization layer without any socket
+        // or provider call.
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+            use tower::ServiceExt;
+            let _token = crate::test_support::open_plan_token::set("peon-disclosure-test-token").await;
+            let router = crate::build_router_with_access(state.clone(), crate::http::api_auth::ApiAccess::enforced("renderer-token".into()));
+            let session = "peon-disclosure-test-session";
+            crate::runtime::terminal_runtime::set_workflow_report_token(session, "peon-disclosure-report-token".into());
+            for credential in [None, Some(("x-orkworks-renderer-token", "renderer-token")), Some(("authorization", "Bearer peon-disclosure-report-token"))] {
+                let mut request = Request::builder().uri("/settings/privacy/peon-disclosure");
+                if let Some((name,value)) = credential { request = request.header(name,value); }
+                assert_eq!(router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+            }
+            crate::runtime::terminal_runtime::clear_workflow_report_token(session);
+            let request = |origin: Option<&str>| {
+                let mut request = Request::builder().uri("/settings/privacy/peon-disclosure").header("x-orkworks-open-plan-token", "peon-disclosure-test-token");
+                if let Some(origin) = origin { request = request.header("origin", origin); }
+                request.body(Body::empty()).unwrap()
+            };
+            assert_eq!(router.clone().oneshot(request(Some("https://foreign.example"))).await.unwrap().status(), StatusCode::FORBIDDEN);
+            let rejected = router.clone().oneshot(Request::builder().method("POST").uri("/settings/privacy/peon-disclosure").header("x-orkworks-open-plan-token", "peon-disclosure-test-token").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let response = router.clone().oneshot(request(None)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+            let preview: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(preview["state"], "preview-only");
+            assert_eq!(preview["dispatchIntegration"], "not-integrated");
+            assert_eq!(preview["workspace"], route.workspace_scope().canonical_path());
+            assert_eq!(preview["model"], "synthetic-model");
+            assert_eq!(preview["endpoint"], "http://127.0.0.1:11434");
+            assert_eq!(preview["execution"], "unknown");
+            assert_eq!(preview["purpose"], "peon");
+            assert_eq!(preview["context"], "peon_terminal");
+            assert_eq!(preview["automatic"], true);
+            assert_eq!(preview["disclosureVersion"], 1);
+            assert_eq!(preview["contextLimits"], serde_json::json!({"outputPrefixMaxScalars":4096,"titleInstructionPrefixMaxScalars":4096,"titleRecentOutputSuffixMaxScalars":4096,"derivedPrReferenceMaxCount":32,"derivedPrReferenceMaxDigits":20,"derivedPrReferenceSource":{"outputAndFinalScan":"full-available-terminal-output","title":"full-user-instruction"},"titleIncludesContextualRefinementFlag":true}));
+            assert_eq!(preview["terminalMayContainPrivateContent"], true);
+            assert!(preview.get("grantRevision").is_none() && preview.get("approvalToken").is_none());
+            assert!(!preview.to_string().contains("fingerprint"));
+            let fields = preview.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(fields, std::collections::BTreeSet::from(["state", "dispatchIntegration", "workspace", "purpose", "provider", "model", "endpoint", "execution", "automatic", "context", "disclosureVersion", "terminalMayContainPrivateContent", "contextLimits"]));
+            state.providers.set_peon_applied_for_privacy_tests(PeonAppliedState::default());
+            let unavailable = router.oneshot(request(None)).await.unwrap();
+            assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+            state.providers.set_peon_applied_for_privacy_tests(applied.clone());
+        });
+        assert!(store.inspect().unwrap().grants.is_empty());
+        let mut changed = applied.clone();
+        changed.model = Some("another-model".into());
+        changed.connection_revision += 1;
+        state.providers.set_peon_applied_for_privacy_tests(changed);
+        assert!(route.revalidate(&state).is_err());
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+        let mut absent = applied.clone();
+        absent.ollama_base_url = None;
+        state.providers.set_peon_applied_for_privacy_tests(absent);
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+        let mut changed_origin = applied.clone();
+        changed_origin.ollama_base_url = Some("http://127.0.0.1:11435".into());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(changed_origin);
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        let mut zero_revision = applied.clone();
+        zero_revision.connection_revision = 0;
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(zero_revision);
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        let mut effort = applied.clone();
+        effort.reasoning_effort = Some("unsupported".into());
+        let mut effort_settings = settings.clone();
+        effort_settings
+            .peon_selection
+            .as_mut()
+            .unwrap()
+            .reasoning_effort = effort.reasoning_effort.clone();
+        state.providers.apply_settings(effort_settings);
+        state.providers.set_peon_applied_for_privacy_tests(effort);
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+        for (enabled, capacity) in [
+            (false, ProviderCapacityState::Healthy),
+            (true, ProviderCapacityState::Capped),
+        ] {
+            let mut disabled = settings.clone();
+            disabled.providers = vec![ProviderSettingsEntry {
+                id: "ollama".into(),
+                enabled,
+                fallback_order: 0,
+                model: None,
+                default_state: capacity,
+                override_state: None,
+            }];
+            state.providers.apply_settings(disabled);
+            assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        }
+        let mut cleared = settings.clone();
+        cleared.peon_selection = None;
+        state.providers.apply_settings(cleared);
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        settings.revision += 1;
+        state.providers.apply_settings(settings.clone());
+        assert_eq!(route.revalidate(&state), Err(Error::Conflict));
+        let route = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+        adopt(&workspace);
+        assert_eq!(route.revalidate(&state), Err(Error::Conflict));
+        let route = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+        let other = temp.path().join("other-workspace");
+        std::fs::create_dir(&other).unwrap();
+        adopt(&other);
+        assert_eq!(route.revalidate(&state), Err(Error::Conflict));
+        adopt(&workspace);
+        let route = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+        let moved = temp.path().join("retired-workspace");
+        std::fs::rename(&workspace, &moved).unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        assert!(route.revalidate(&state).is_err());
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        adopt(&workspace);
+        let replacement = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+        assert_ne!(route.workspace_scope(), replacement.workspace_scope());
+        let origin = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path()
+            .join("origin.json");
+        std::fs::write(
+            &origin,
+            serde_json::to_vec(&crate::workspace_runtime::WorkspaceOrigin {
+                canonical_path: moved,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(replacement.revalidate(&state).is_err());
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+        std::fs::remove_file(origin).unwrap();
+        assert!(replacement.revalidate(&state).is_err());
+        assert!(peon_route::PreparedPeonRoute::capture(&state).is_err());
+    });
+}
+
+#[test]
+fn adopted_peon_route_revalidates_workspace_and_applied_selection() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "privacy_authority::tests::adopted_peon_route_child",
+        "--ignored",
+    ]);
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        child.env_remove(key);
+    }
+    let result = child.env("ORKWORKS_PEON_ROUTE_TEST", "1").output().unwrap();
+    assert!(
+        result.status.success(),
+        "synthetic adopted-route child failed: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+#[test]
+fn purpose_wide_revocation_preserves_other_purposes_and_cannot_revive_old_attempts() {
+    let (temp, store, a, b) = fixture();
+    let second_peon = binding("b", Purpose::Peon);
+    let background = binding("a", Purpose::TaskmasterBackground);
+    let one = store.approve(None, a.clone()).unwrap();
+    let two = store.approve(one.revision, second_peon.clone()).unwrap();
+    let three = store.approve(two.revision, b.clone()).unwrap();
+    let four = store.approve(three.revision, background.clone()).unwrap();
+    let old = store.capture(&a).unwrap().unwrap();
+    let manual = store.capture(&b).unwrap().unwrap();
+    let auto = store.capture(&background).unwrap().unwrap();
+    let revised = store.revoke_purpose(four.revision, Purpose::Peon).unwrap();
+    assert_ne!(revised.revision, four.revision);
+    assert_eq!(revised.grants.len(), 2);
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(other.capture(&a), Ok(None));
+    assert_eq!(other.capture(&second_peon), Ok(None));
+    assert_eq!(other.capture(&b), Ok(Some(manual)));
+    assert_eq!(other.capture(&background), Ok(Some(auto)));
+    store.approve(revised.revision, a.clone()).unwrap();
+    assert_ne!(other.capture(&a).unwrap().unwrap(), old);
+    assert_eq!(
+        other.with_admission(&a, old, || panic!("stale Peon attempt")),
+        Ok(None::<()>)
+    );
+}
+
+#[test]
+fn failed_purpose_revocation_requires_matching_retry_or_global_denial() {
+    let (temp, store, a, b) = fixture();
+    let one = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let both = other.approve(one.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke_purpose(one.revision, Purpose::Peon),
+        Err(Error::Conflict)
+    );
+    assert!(store.locally_denied());
+    assert_eq!(store.capture(&a), Err(Error::Unavailable));
+    assert_eq!(
+        store.approve(both.revision, b.clone()),
+        Err(Error::Unavailable)
+    );
+    let revised = store.revoke_purpose(both.revision, Purpose::Peon).unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+    assert!(store.capture(&b).unwrap().is_some());
+    let restored = store.approve(revised.revision, a.clone()).unwrap();
+    assert_eq!(
+        store.revoke_purpose(revised.revision, Purpose::Peon),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        store.revoke_purpose(restored.revision, Purpose::TaskmasterManual),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        store.revoke_purpose(restored.revision, Purpose::Peon),
+        Err(Error::Unavailable)
+    );
+    store.revoke_all(restored.revision).unwrap();
+    assert_eq!(other.capture(&a), Ok(None));
+    assert_eq!(other.capture(&b), Ok(None));
+}
+
+#[test]
+fn purpose_revocation_on_missing_store_publishes_empty_revision() {
+    let (_temp, store, a, _) = fixture();
+    let empty = store.revoke_purpose(None, Purpose::Peon).unwrap();
+    assert!(empty.revision.is_some());
+    assert!(empty.grants.is_empty());
+    assert_eq!(store.capture(&a), Ok(None));
+    assert_eq!(store.approve(None, a), Err(Error::Conflict));
+}
+
+#[test]
+fn changed_saved_peon_selection_revokes_before_publication() {
+    use crate::providers::{
+        PeonSelection, ProviderCapacityState, ProviderManager, ProviderSettingsEntry,
+        ProviderSettingsPayload,
+    };
+    let (temp, store, peon, manual) = fixture();
+    let first = store.approve(None, peon.clone()).unwrap();
+    let both = store.approve(first.revision, manual.clone()).unwrap();
+    let store = std::sync::Arc::new(store);
+    let mut manager = ProviderManager::new();
+    manager.set_privacy_authority_for_tests(store.clone());
+    let mut settings = ProviderSettingsPayload {
+        revision: 1,
+        peon_selection: Some(PeonSelection {
+            provider: "ollama".into(),
+            model: "synthetic-model".into(),
+            reasoning_effort: None,
+            ollama_base_url: peon.endpoint.clone(),
+        }),
+        ..Default::default()
+    };
+    // Initial restore and unchanged preference must not revoke existing grants.
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    settings.revision = 2;
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(store.inspect().unwrap(), both);
+
+    settings.revision = 3;
+    settings.peon_selection.as_mut().unwrap().model = "other-synthetic-model".into();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(other.capture(&peon), Ok(None));
+    assert!(other.capture(&manual).unwrap().is_some());
+    let committed = other.inspect().unwrap();
+    assert_ne!(committed.revision, both.revision);
+
+    settings.revision = 4;
+    settings.peon_selection.as_mut().unwrap().model = peon.model.clone();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(other.capture(&peon), Ok(None));
+
+    // A change in availability alone also invalidates Peon authority.
+    let current = store.inspect().unwrap();
+    store.approve(current.revision, peon.clone()).unwrap();
+    settings.providers = vec![ProviderSettingsEntry {
+        id: "ollama".into(),
+        enabled: false,
+        fallback_order: 0,
+        model: None,
+        default_state: ProviderCapacityState::Healthy,
+        override_state: None,
+    }];
+    settings.revision = 5;
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(other.capture(&peon), Ok(None));
+    assert!(other.capture(&manual).unwrap().is_some());
+
+    // A failed durable revoke cannot publish the requested setting revision.
+    std::fs::write(store.document_path(), b"malformed").unwrap();
+    settings.revision = 6;
+    settings.peon_selection = None;
+    let status = manager.apply_settings(settings.clone());
+    assert!(status.last_apply_error.is_some());
+    assert_eq!(status.applied_revision, Some(5));
+    assert!(store.locally_denied());
+    // Explicit reviewed deny-all recovery, then matching preference retry.
+    let corrupt = store.inspect_corruption().unwrap();
+    store.recover_corrupt(corrupt).unwrap();
+    let retry = manager.apply_settings(settings);
+    assert!(retry.last_apply_error.is_none());
+    assert_eq!(retry.applied_revision, Some(6));
+    assert!(!store.locally_denied());
+    assert_eq!(other.capture(&peon), Ok(None));
 }

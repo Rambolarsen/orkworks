@@ -234,9 +234,19 @@ inference admission. The source-only `privacy_authority/ollama_route.rs` owner
 qualifies a fixed canonical direct Ollama origin, rejects configured proxies
 under a verified ambient-env-only dependency graph, and pins a client without
 redirects or reqwest request-policy retries. Execution classification remains
-unknown. Current live transports are unchanged; exact workspace/model binding,
-explicit approval, transport-start/retry qualification and native platform
-verification remain gates. This does not replace custom adapter trust.
+unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
+`WorkspaceState`; the source-only `privacy_authority/peon_route.rs` candidate
+joins that retained workspace/instance with the matching saved and applied
+Ollama model/origin and qualified transport. It detects changed scope or route
+on revalidation without holding the workspace lock over filesystem work. This
+candidate is not an atomic grant/dispatch lease. Desktop-main-only
+`GET /settings/privacy/peon-disclosure` returns the read-only current route and
+versioned content limits from the same Peon prompt builders (including bounded
+PR-reference metadata beyond the raw excerpts). It returns neither raw prompt
+material nor an approval token or grant. No live dispatch route is activated;
+preference-revoke ordering, explicit approval and transport-start/retry
+qualification remain gates. This
+does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
@@ -669,8 +679,17 @@ only the fixed desktop-private sidecar route. Narrow preload methods inspect or
 submit revision-bound removal/recovery actions through the ready-runtime and
 settings-write owners. Main validates bounded requests and responses, omits
 unknown response fields, rejects redirects and stale generations, and does not
-expose credentials, grant issuance, or a generic privileged fetch. No settings
-UI or provider admission consumes this bridge yet.
+expose credentials, grant issuance, or a generic privileged fetch. The
+Recommendations settings section consumes this bridge for profile-wide stored
+grant inspection, exact revocation and explicit empty recovery only; it states
+that live dispatch enforcement is not integrated. The internal Peon Save
+transaction also uses the fixed bridge to revoke Peon grants at the observed
+authority revision before persisting a changed selection, under the existing
+ready-generation and settings-write owners. The Rust provider manager orders
+revocation before changing established saved or applied Peon selections.
+The renderer cannot invoke the internal purpose-wide action. First-restore
+and backup provenance, other preference writers, grant issuance and live
+admission remain separate activation gates.
 
 ### Startup failure responses
 

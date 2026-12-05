@@ -33,6 +33,11 @@ def qemu_arguments(executable, scratch, boot_disk, input_image):
             or input_image.suffix != ".iso" or len(set(paths)) != len(paths)):
         raise ValueError("unexpected staged QEMU inputs")
 
+    return _profile_arguments(executable, scratch, (("boot", boot_disk, 1), ("probe", input_image, None)))
+
+
+def _profile_arguments(executable, scratch, media):
+    """Shared fixed QEMU machine and deterministic block-device construction."""
     args = [
         str(executable), "-machine", "pc-q35-8.2,smm=on",
         "-global", "driver=cfi.pflash01,property=secure,value=on",
@@ -46,15 +51,15 @@ def qemu_arguments(executable, scratch, boot_disk, input_image):
         "-drive", f"if=pflash,format=raw,unit=1,file={scratch / 'uefi.raw'}",
     ]
 
-    for role, path, cdrom in (("boot", boot_disk, False), ("probe", input_image, True)):
+    for index, (role, path, priority) in enumerate(media):
+        cdrom = role != "boot"
         backend = {"driver": "file", "filename": str(path), "node-name": role + "-file"}
         image = {"driver": "raw", "file": role + "-file", "node-name": role}
         if cdrom:
             backend["read-only"] = image["read-only"] = True
-        device = "ide-cd,bus=ide.1" if cdrom else "ide-hd,bus=ide.0"
-        device += f",drive={role},id={role}-device"
-        if not cdrom:
-            device += ",bootindex=1"
+        device = f"{'ide-cd' if cdrom else 'ide-hd'},bus=ide.{index},drive={role},id={role}-device"
+        if priority is not None:
+            device += f",bootindex={priority}"
         args.extend(("-blockdev", json.dumps(backend), "-blockdev", json.dumps(image),
                      "-device", device))
     return args
@@ -92,7 +97,7 @@ def monitor_inventory(observed_argv, qmp, *, challenge, phase):
             "nodes": qmp("query-named-block-nodes"), "chardev": qmp("query-chardev")}
 
 
-def verify_inventory(observation, expected_argv, allowed_devices):
+def _verify_inventory_shape(observation, expected_argv, allowed_devices):
     """Compare effective arguments and the full device count with approved inputs."""
     if isinstance(allowed_devices, (str, bytes)):
         raise ValueError("malformed approved QEMU device inventory")
@@ -114,6 +119,11 @@ def verify_inventory(observation, expected_argv, allowed_devices):
         raise ValueError("invalid QEMU device list")
     if sorted(devices) != sorted(allowed):
         raise ValueError("unexpected QEMU device inventory")
+
+
+def verify_inventory(observation, expected_argv, allowed_devices):
+    """Verify only the adopted qualification profile, not provisioning."""
+    _verify_inventory_shape(observation, expected_argv, allowed_devices)
     try:
         _verify_backends(observation, expected_argv)
     except (KeyError, IndexError, StopIteration, TypeError, AttributeError) as error:
@@ -137,6 +147,11 @@ def _verify_backends(observation, argv):
         "probe": (probe, "raw", True),
     }
 
+    _verify_storage_topology(observation, socket_path, expected, ("boot", "probe"))
+
+
+def _verify_storage_topology(observation, socket_path, expected, named_roles, *, qdevs=None):
+    """Check exact named/raw/file roles and the two private character backends."""
     def storage(row):
         if (type(row["ro"]) is not bool or not _zero(row["backing_file_depth"])
                 or row.get("backing_file") is not None):
@@ -156,16 +171,18 @@ def _verify_backends(observation, argv):
         device = block["device"]
         if device in ("pflash0", "pflash1"):
             name = device
-        elif device == "" and inserted["node-name"] in ("boot", "probe"):
+        elif device == "" and inserted["node-name"] in named_roles:
             name = inserted["node-name"]
         else:
             raise ValueError("unexpected attached QEMU block identity")
+        if name in attached or (qdevs is not None and block["qdev"] != qdevs[name]):
+            raise ValueError("unexpected attached QEMU device identity")
         attached[name] = storage(inserted)
         raw_names[name] = inserted["node-name"]
     if attached != expected or any(not isinstance(name, str) or not name
                                    for name in raw_names.values()):
         raise ValueError("unexpected attached QEMU media")
-    if raw_names["boot"] != "boot" or raw_names["probe"] != "probe":
+    if any(raw_names[role] != role for role in named_roles):
         raise ValueError("unexpected named fixture media")
 
     nodes = observation["nodes"]
@@ -183,7 +200,7 @@ def _verify_backends(observation, argv):
     for role, raw_name in raw_names.items():
         if observed_nodes.get(raw_name) != expected[role]:
             raise ValueError("attached QEMU block and named node disagree")
-    for role in ("boot", "probe"):
+    for role in named_roles:
         filename, _, read_only = expected[role]
         if observed_nodes.get(role + "-file") != (filename, "file", read_only):
             raise ValueError("unexpected named fixture file node")

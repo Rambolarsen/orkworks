@@ -179,6 +179,23 @@ revision or all grants under the observed document revision; explicit empty
 recovery uses the observed pending or corruption token. This global management
 of stored entries does not derive a new workspace binding and does not approve
 a grant. The management view explicitly reports that dispatch is not integrated.
+A purpose-wide revoke uses the same observed revision and publication
+owner to remove all grants for a globally configured purpose across workspaces
+while preserving unrelated purpose records. Its failure retains the existing
+local denial fence until matching retry or explicit global denial.
+The Peon-only ordering slice invokes it before changing an established
+sidecar saved selection/selected-provider availability or established applied
+route, under the corresponding existing mutation owner. Desktop main
+serializes the changed selection Save with its settings-write owner, obtains
+the observed current authority revision, and requests fixed Peon-only
+revocation with that revision before writing the preference. That internal
+operation is desktop-private and unavailable to the renderer mutation IPC.
+Failed revocation or a stale workspace generation prevents the preference
+publication; unchanged selections do not discard grants. The first ordinary
+sidecar restoration has no established selection to replace. Distinguishing
+first-restore provenance and settings backup recovery, other preference writers,
+atomic grant approval and admission remain separate gates; this is not
+dispatch qualification.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
@@ -196,6 +213,31 @@ at each guarded start/poll and use this same transport owner. The policy is
 source-only until those gates are wired; existing live calls and setup probes
 remain unchanged. More nuanced proxy support requires explicit qualification
 and disclosure, not a silent direct fallback.
+
+The source-only Peon route candidate retains the actual adopted workspace's
+native directory identity and live instance. It derives an exact explicit
+Ollama model/origin only when the current applied and saved normalized
+selections agree and the supported provider is enabled; it captures the
+connection/settings revisions and qualified route. Reopen, replacement,
+missing origin or changed route invalidates the candidate on revalidation.
+This candidate is not a complete disclosure, grant, or atomic admission lease:
+context bounds, preference-revoke ordering, explicit approval and all existing
+live fences remain required before activation.
+
+The read-only desktop-main Peon disclosure preview derives the current
+retained workspace and exact applied/saved qualified Ollama route. Version 1
+reflects the actual prompt builders: output/status/final scan includes a
+prefix of at most 4,096 Unicode scalar values; title inference includes an
+instruction prefix and recent terminal suffix of at most 4,096 scalars each,
+plus the contextual-refinement presence flag. Both include at most 32 distinct
+positive `u64` PR numbers, each at most 20 source digits, derived from the full
+available terminal output (output/final scan) or user instruction (title) even
+beyond the excerpt.
+These are content limits, not encoded HTTP byte counts; terminal data may
+contain private material. The preview does not expose prompt excerpts,
+fingerprints, a reusable approval token or grant issuance, and reports no
+dispatch integration. Actual consent and revocation/admission remain gated.
+
 
 ## Dispatch admission
 

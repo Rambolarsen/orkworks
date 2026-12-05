@@ -126,14 +126,25 @@ test failed in that run. Failures included unrelated HTTP hook assertions,
 managed-worktree creation errors, and cascaded poisoned test locks. An
 isolated rerun reproduced the HTTP permission-hook status mismatch
 (400 vs 200) and the managed-worktree creation error; an isolated
-assessment-context test passed. These are unresolved local-suite failures;
-no claim of a complete passing verifier or independently established
-base-commit comparison is made.
+assessment-context test passed. The same two persistent failures were then
+reproduced against the exact original base image-code files (base `80fc5c63`) with isolated test processes:
+HTTP hook 400 vs 200 and Git worktree creation failed with the same errors.
+The candidate code was restored byte-for-byte. This establishes representative
+baseline failures, not a complete passing local verifier or proof of every
+one of the 126 failures.
 
 The rendered desktop image composer fixture passed under Node 22, and the
 updated documentation build and repository doc/worktree checks ran. The
 README currency warning does not require an edit: no architectural boundary,
 milestone, or README claim changed. The draft PR's code head previously
 passed its GitHub Rust, Windows custom-inference, documentation and CodeQL
-checks. Remaining: disposition of local verifier failures, current-head CI and completed
+checks. Remaining: current-head CI and completed
 `/code-review low` (the separate review-only session needs owner authorization).
+
+After refreshing against main `7d1e1bf4`, the only conflict was the
+documentation-plan index. The three image-code files and their complete
+diff against main were byte-identical to the qualified code diff
+(SHA-256 `790f531a1b7a67d7b166328fff2e6dccea08a66e077327be313e6db07129cd7f`).
+The focused Rust image suite (38 passing, six ignored), four installed
+pre-launch checks, rendered composer and documentation build all passed
+again under the refreshed branch.

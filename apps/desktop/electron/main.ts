@@ -1,4 +1,4 @@
-import { installPrivacyAuthorityIpc } from "./privacyAuthority";
+import { installPrivacyAuthorityIpc, revokePeonBeforePreferenceChange } from "./privacyAuthority";
 import { installTaskmasterIpc } from "./taskmasterIpc";
 import { homedir, release as osRelease } from "node:os";
 import { collectDesktopBuildMetadata, prepareStartupBugReportDiagnostics, readSidecarStartupDiagnostics } from "./startupBugReportContext";
@@ -1011,16 +1011,23 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("save-peon-selection", async (_event, value: unknown): Promise<PeonSelectionSaveResult> => {
     const selection = normalizePeonSelectionInput(value, persistedOllamaBaseUrl());
-    const result = await peonTransaction.save(selection, async () => {
-      await enqueueSettingsWrite(() => {
-        const baseSettings = currentSettings ?? readSettings(app.getPath("userData"));
-        const nextSettings = settingsWithPeonSelection(baseSettings, selection);
-        writeSettings(app.getPath("userData"), nextSettings);
-        currentSettings = nextSettings;
+    return runtime.runReady(async context => {
+      const result = await peonTransaction.save(selection, async () => {
+        await enqueueSettingsWrite(async () => {
+          context.assertCurrent();
+          const baseSettings = currentSettings ?? readSettings(app.getPath("userData"));
+          const nextSettings = settingsWithPeonSelection(baseSettings, selection);
+          if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
+            await revokePeonBeforePreferenceChange(context);
+          }
+          context.assertCurrent();
+          writeSettings(app.getPath("userData"), nextSettings);
+          currentSettings = nextSettings;
+        });
       });
+      if (!result.ok) return result;
+      return { ok: true, settings: rendererSettings(currentSettings ?? readSettings(app.getPath("userData"))) };
     });
-    if (!result.ok) return result;
-    return { ok: true, settings: rendererSettings(currentSettings ?? readSettings(app.getPath("userData"))) };
   });
 
   // Compatibility IPC for existing renderer consumers. Discovery is

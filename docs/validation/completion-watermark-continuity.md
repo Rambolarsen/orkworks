@@ -616,3 +616,152 @@ first-success completion ordering, expiry, privacy/access and publication
 remain gates. No receipt, new API/read grant, feedback projection, storage
 format or retention change, Windows qualification, SQL activation or
 effectiveness claims. Keep #2763 open.
+
+## Source-only bounded ordinary inventory — 2026-12-04
+
+Independent native inventory prerequisite following the merged #2926 adapter.
+Source base `63b896bb`; #2936 physical registry remains a separate unmerged
+review-gated PR. This slice neither contains that registry diff nor selects
+the adapter in production. Synthetic temporary Linux/macOS profile only;
+actual local evidence here is macOS arm64 27.2.1 (26B131), Rust 1.96.0.
+
+The source-only adapter now copies a bounded raw ordinary inventory from
+the retained observation-directory descriptor. A fresh descriptor-relative
+directory stream enumerates names, validates supported sequence/session
+entries and singly linked regular leaves, captures metadata stamps, and
+checks the original directory before and after enumeration. File reads
+require the captured leaf stamp, copy no more than its exact bounded size,
+then recheck it; the full manifest is rechecked after copying, and the
+original root/child/lease binding is validated again before any result is
+returned. No partial result, repair, file mutation or pathname fallback.
+A missing counter remains absent, an empty counter remains present/empty:
+neither establishes zero. Unknown names (including leftover temporary
+entries), unsupported operands, duplicate names, detected changes and
+errors refuse the inventory rather than silently omit an entry.
+
+The conservative default caps are 4,097 directory entries, 4,096 segments,
+64 MiB total copied payload (including sequence bytes), the existing 2 MiB
+ordinary segment cap, and a 64-byte raw counter cap. These match the checked
+reader's entry/aggregate envelope with a small explicit raw counter bound;
+larger/unsupported historical stores remain ordinary-compatible but cannot
+establish this proof. A supplied deadline is capped at two seconds.
+Inventory byte copying checks before and after each at-most 8 KiB read,
+including interrupted reads. Synchronous filesystem calls can stall;
+this is cooperative work/deadline enforcement and a successful-result
+cutoff, not a hard real-time bound. Requested byte allocations and manifest
+counts are bounded; this is not an exact native heap or latency certificate.
+Existing single-entry source reads retain their original read-to-end
+behavior.
+
+### Synthetic evidence
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Final local focused result: **151 passed, 0 failed**, including eight
+new inventory controls. RED E0432/E0599 for the missing inventory interface;
+first six inventory tests passed. Expanded default-budget/operand
+controls found that the actual APFS host refused creating a non-UTF-8 byte
+name (EILSEQ); the fixture now only exercises native invalid-name
+refusal when creation is supported, and a separate parser test rejects
+the invalid byte name on every supported host. Independent read-only
+source review identified the per-copy deadline gap. The new deterministic
+mid-copy/interrupted-read regression failed E0422 before the checked
+reader existed, then passed with cooperative per-chunk checks. The exact
+source re-review found the required item resolved and no new Critical or
+Required issues; it did not independently execute tests or satisfy the
+native PR review gate.
+
+Controls cover:
+- explicit missing and present-empty counter; raw bytes and deterministic
+  segment order without a write, repeated scans on fresh streams;
+- independent exact/over entry, segment, aggregate and per-file caps,
+  actual oversized ordinary segment and counter refusal;
+- unknown/invalid names, symlinks, hardlinks, directory and FIFO operands;
+- leaf change between enumeration and copy and after copy, legitimate
+  atomic counter replacement invalidating the old inventory without losing
+  the physical directory binding, and namespace/binding replacement;
+- expired capture/read/verification and deterministic expiration during
+  successful or interrupted byte reads.
+
+Disposition: native bounded copying is a prerequisite only. It is not an
+atomic snapshot against arbitrary external editors; the future exclusive
+managed generation and inner synchronization must surround the operation.
+Strict ordinary JSON record/line decoding, exact identity/sequence
+uniqueness including tombstones, trustworthy starting counter and sticky
+invalidation, application adoption/retirement, coherent bounded window
+snapshot and the full Linux/macOS continuity matrix remain gates. No new
+data-access route, raw evidence exposed to renderer, receipt, inference,
+SQL activation, Windows qualification, format/retention or completion
+behavior. Keep #2763 open.
+
+## Source-only strict ordinary reconstruction - 2026-12-04
+
+Independent prerequisite from merged base
+`6610d1458aea3fb58fb03b7fea78b1feafdaae62` under ADR 0130:
+`workflow_observations/ordinary_reconstruction.rs` reconstructs a candidate
+counter, sorted per-session ordinary cache and live retry map from borrowed
+complete inventory bytes. It has no file effects, admission, cache publication
+or production caller. It does not qualify inventory completeness, exclusive
+creation, physical identity, counter currentness or the lifetime itself.
+
+Strict decoding refuses a missing, empty, zero, noncanonical, overflowed or
+exhausted counter, a retained slot above the counter, duplicate segment/slot/ID
+(including tombstone identity), conflicting live retry keys, unsupported
+record tags or fields, duplicate JSON fields, invalid record identities,
+times, sources, fingerprints and payload hashes, and incomplete or malformed
+lines. A gap or a counter above the retained maximum is not itself an error.
+The existing 15-minute retry test is reused, including legitimate expired
+key reuse. Legacy missing `problemArea` remains supported; exact capped
+trailing-space areas produced by normalize-then-truncate are accepted by
+proving a writer preimage, without changing the retained value or its
+identity. Other representations whose canonical origin cannot be established
+conservatively refuse qualification; this does not change ordinary recovery.
+The decoder cannot establish zero: separate exclusive empty-store
+initialization proof remains required.
+
+The candidate is all-or-nothing under a 4,096-segment, 64 MiB total byte
+(including counter), 65,536-line, 64 KiB line (excluding terminator), 64-byte
+counter and existing 2 MiB/1,000-observation/1,024-tombstone per-segment
+envelope. A monotonic caller deadline, capped at two seconds, is checked
+between segments, before and after bounded record decode and after sorting.
+This is a cooperative work cap, not a hard real-time guarantee. No partial
+state is returned on failure; ordinary tolerant parse/recovery remains
+unchanged.
+
+Local macOS arm64, Rust 1.96.0, isolated synthetic fixtures only. Initial RED
+failed compilation for the absent reconstruction API (E0422/E0425); GREEN
+passed all seven initial contract tests. Independent source review identified
+the normalize-then-truncate boundary, and a real temporary-store ordinary
+writer fixture failed with InvalidData before the correction. The reviewer
+rechecked the revised source and found no remaining required changes.
+
+Final focused command, exit 0: 151 passed, zero failed (including all eight
+reconstruction controls and unchanged observation, retention and SQL controls).
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested module SHA-256:
+`d055260a87c6726820f224e723593badf2f074fef2910508e43166f0ad576685`;
+test module SHA-256:
+`133070accc8a875db77bbbf97e280eecc5056a679f3e0f14f4ee871f6815e523`.
+Linux execution of this new fixture matrix, native admission/inventory
+integration, uncertainty invalidation, retirement/adoption, and coherent
+snapshot/publication checks remain qualification gates. No Windows
+qualification, new history or wire format, SQL activation, completion
+change, receipt or expiry implementation, or effectiveness inference.
+The pilot remains inactive; keep #2763 open.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting and Rust build;
+4,064 bulk Rust tests passed, zero failed, 27 ignored, plus one separately
+run unit test and all integration arms; reporter, desktop type/native ABI,
+2,073 desktop tests passed (five skipped), desktop build, 2,798 docs checks
+passed, docs build, diff, documentation and worktree checks. Documentation
+currency warned about public claims; no user-facing behavior or installer
+changed, so no public page adjustment is warranted. Worktree warnings
+concerned other tasks, which were not modified.
