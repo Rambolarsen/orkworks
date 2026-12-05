@@ -615,11 +615,28 @@ fn verify_managed_containment_existing(
     Ok(canonical_root)
 }
 
-async fn run_git(
+fn map_probe_error(err: ProbeError) -> ManagedWorktreeError {
+    match err {
+        ProbeError::Timeout => {
+            ManagedWorktreeError::Git("Git command timed out while managing worktree.".into())
+        }
+        ProbeError::Overflow => {
+            ManagedWorktreeError::Git("Git output exceeded safety limit.".into())
+        }
+        ProbeError::Closed => {
+            ManagedWorktreeError::Git("Sidecar is shutting down; Git command aborted.".into())
+        }
+        other => {
+            ManagedWorktreeError::Git(format!("Git command could not be executed ({other:?})."))
+        }
+    }
+}
+
+async fn run_git_raw(
     cwd: &Path,
     args: &[&str],
     timeout: Duration,
-) -> Result<(Vec<u8>, Vec<u8>, bool), ManagedWorktreeError> {
+) -> Result<(Vec<u8>, Vec<u8>, bool), ProbeError> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -635,22 +652,18 @@ async fn run_git(
         },
         timeout,
     )
-    .await
-    .map_err(|err| match err {
-        ProbeError::Timeout => {
-            ManagedWorktreeError::Git("Git command timed out while managing worktree.".into())
-        }
-        ProbeError::Overflow => {
-            ManagedWorktreeError::Git("Git output exceeded safety limit.".into())
-        }
-        ProbeError::Closed => {
-            ManagedWorktreeError::Git("Sidecar is shutting down; Git command aborted.".into())
-        }
-        other => {
-            ManagedWorktreeError::Git(format!("Git command could not be executed ({other:?})."))
-        }
-    })?;
+    .await?;
     Ok((output.stdout, output.stderr, ok))
+}
+
+async fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>, bool), ManagedWorktreeError> {
+    run_git_raw(cwd, args, timeout)
+        .await
+        .map_err(map_probe_error)
 }
 
 fn concise_stderr(stderr: &[u8], fallback: &str) -> String {
@@ -1527,12 +1540,140 @@ pub(crate) async fn inspect_and_remove_managed_worktree(
     inspect_and_remove_managed_worktree_in(&base_root, workspace_path, record).await
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CleanupSubstage {
+    #[default]
+    NotStarted,
+    PreStatusCheck,
+    GitWorktreePrune,
+    GitStatus,
+    ParseStatus,
+    DirtyClassification,
+    DeleteManagedHooks,
+    GitWorktreeRemove,
+    ParentDirCleanup,
+    Completed,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitCommandOutcome {
+    ExitedZero,
+    ExitedNonZero,
+    Probe(ProbeError),
+}
+
+#[cfg(test)]
+fn git_command_outcome_from_raw(
+    result: &Result<(Vec<u8>, Vec<u8>, bool), ProbeError>,
+) -> GitCommandOutcome {
+    match result {
+        Ok((_, _, true)) => GitCommandOutcome::ExitedZero,
+        Ok((_, _, false)) => GitCommandOutcome::ExitedNonZero,
+        Err(err) => GitCommandOutcome::Probe(*err),
+    }
+}
+
+#[cfg(test)]
+fn elapsed_ms(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CleanupDiagnosticTrace {
+    stage: CleanupSubstage,
+    pre_status_ms: Option<u64>,
+    git_prune_ms: Option<u64>,
+    git_prune_outcome: Option<GitCommandOutcome>,
+    git_status_ms: Option<u64>,
+    git_status_outcome: Option<GitCommandOutcome>,
+    status_entries_count: Option<usize>,
+    dirty_classification_ms: Option<u64>,
+    dirty_count: Option<usize>,
+    delete_hooks_ms: Option<u64>,
+    git_remove_ms: Option<u64>,
+    git_remove_outcome: Option<GitCommandOutcome>,
+    restore_hooks_ms: Option<u64>,
+    restore_hooks_ok: Option<bool>,
+    total_ms: u64,
+}
+
+#[cfg(test)]
+impl CleanupDiagnosticTrace {
+    fn set_stage(trace: &mut Option<&mut Self>, stage: CleanupSubstage) {
+        if let Some(t) = trace.as_deref_mut() {
+            t.stage = stage;
+        }
+    }
+
+    fn enter_stage(trace: &mut Option<&mut Self>, stage: CleanupSubstage) -> std::time::Instant {
+        Self::set_stage(trace, stage);
+        std::time::Instant::now()
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanupGitRemoveBehavior {
+    Real,
+    InjectProbeError(ProbeError),
+}
+
 pub(crate) async fn inspect_and_remove_managed_worktree_in(
     worktrees_base_root: &Path,
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
 ) -> CleanupOutcome {
+    inspect_and_remove_managed_worktree_in_impl(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        #[cfg(test)]
+        None,
+        #[cfg(test)]
+        CleanupGitRemoveBehavior::Real,
+    )
+    .await
+}
+
+async fn inspect_and_remove_managed_worktree_in_impl(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
+    #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
+) -> CleanupOutcome {
+    #[cfg(test)]
+    let total_started = std::time::Instant::now();
+    let outcome = inspect_and_remove_managed_worktree_in_body(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        #[cfg(test)]
+        trace.as_deref_mut(),
+        #[cfg(test)]
+        git_remove_behavior,
+    )
+    .await;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.total_ms = elapsed_ms(total_started);
+    }
+    outcome
+}
+
+async fn inspect_and_remove_managed_worktree_in_body(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
+    #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
+) -> CleanupOutcome {
     if record.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
+        #[cfg(test)]
+        CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
         return CleanupOutcome::Removed;
     }
 
@@ -1546,6 +1687,9 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
         EarlyOutcome(CleanupOutcome),
     }
 
+    #[cfg(test)]
+    let pre_status_started =
+        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::PreStatusCheck);
     let check_base = worktrees_base_root.to_path_buf();
     let check_workspace = workspace_path.to_path_buf();
     let check_record = record.clone();
@@ -1770,23 +1914,43 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     {
         Ok(res) => res,
         Err(err) => {
+            #[cfg(test)]
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.pre_status_ms = Some(elapsed_ms(pre_status_started));
+            }
             return CleanupOutcome::RemovalFailed {
                 note: format!("Managed worktree inspection task failed: {err}"),
             };
         }
     };
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.pre_status_ms = Some(elapsed_ms(pre_status_started));
+    }
 
     let (canonical_root, verified_hooks, hooks_to_delete) = match pre_check {
         PreStatusCheck::EarlyOutcome(outcome) => return outcome,
         PreStatusCheck::NeedPrune => {
-            return match run_git(
+            #[cfg(test)]
+            let prune_started =
+                CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitWorktreePrune);
+            let prune_raw = run_git_raw(
                 workspace_path,
                 &["worktree", "prune"],
                 GIT_WORKTREE_CLEANUP_TIMEOUT,
             )
-            .await
-            {
-                Ok((_, _, true)) => CleanupOutcome::Removed,
+            .await;
+            #[cfg(test)]
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.git_prune_ms = Some(elapsed_ms(prune_started));
+                trace.git_prune_outcome = Some(git_command_outcome_from_raw(&prune_raw));
+            }
+            return match prune_raw.map_err(map_probe_error) {
+                Ok((_, _, true)) => {
+                    #[cfg(test)]
+                    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
+                    CleanupOutcome::Removed
+                }
                 Ok((_, stderr, false)) => CleanupOutcome::RemovalFailed {
                     note: format!(
                         "Managed worktree directory is gone, but git worktree prune failed: {}",
@@ -1812,7 +1976,10 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     // disposable cache directories (e.g. `node_modules/` with 14,000+ files)
     // collapse to a single `!! <dir>/` entry instead of exhausting the 1 MiB
     // subprocess output cap before allowlist classification runs.
-    let (stdout, stderr, ok) = match run_git(
+    #[cfg(test)]
+    let status_started =
+        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitStatus);
+    let status_raw = run_git_raw(
         &canonical_root,
         &[
             "status",
@@ -1823,8 +1990,13 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
         ],
         GIT_STATUS_TIMEOUT,
     )
-    .await
-    {
+    .await;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.git_status_ms = Some(elapsed_ms(status_started));
+        trace.git_status_outcome = Some(git_command_outcome_from_raw(&status_raw));
+    }
+    let (stdout, stderr, ok) = match status_raw.map_err(map_probe_error) {
         Ok(res) => res,
         Err(err) => {
             return CleanupOutcome::RemovalFailed {
@@ -1840,6 +2012,8 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
             ),
         };
     }
+    #[cfg(test)]
+    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::ParseStatus);
     let entries = match parse_porcelain_z(&stdout) {
         Ok(entries) => entries,
         Err(err) => {
@@ -1848,10 +2022,17 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
             };
         }
     };
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.status_entries_count = Some(entries.len());
+    }
 
+    #[cfg(test)]
+    let classify_started =
+        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::DirtyClassification);
     let classify_root = canonical_root.clone();
     let classify_hooks = verified_hooks;
-    let dirty_count = match tokio::task::spawn_blocking(move || -> Result<usize, String> {
+    let dirty_count_result = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let repo = git2::Repository::open(&classify_root)
             .map_err(|err| format!("Could not open managed worktree repository: {err}"))?;
         let index = repo
@@ -1914,8 +2095,12 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
         }
         Ok(dirty_count)
     })
-    .await
-    {
+    .await;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.dirty_classification_ms = Some(elapsed_ms(classify_started));
+    }
+    let dirty_count = match dirty_count_result {
         Ok(Ok(count)) => count,
         Ok(Err(note)) => return CleanupOutcome::RemovalFailed { note },
         Err(err) => {
@@ -1924,6 +2109,10 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
             };
         }
     };
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.dirty_count = Some(dirty_count);
+    }
 
     if dirty_count > 0 {
         let noun = if dirty_count == 1 { "item" } else { "items" };
@@ -1937,6 +2126,9 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     // Clean: delete exact-matching managedHookFiles after final SHA-256 check,
     // retaining their verified bytes so they are restored intact if
     // `git worktree remove` fails (e.g., on a locked worktree).
+    #[cfg(test)]
+    let delete_hooks_started =
+        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::DeleteManagedHooks);
     let delete_root = canonical_root.clone();
     let delete_outcome = tokio::task::spawn_blocking(
         move || -> Result<Vec<(PathBuf, Vec<u8>, fs::Permissions)>, CleanupOutcome> {
@@ -1984,6 +2176,10 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
         },
     )
     .await;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.delete_hooks_ms = Some(elapsed_ms(delete_hooks_started));
+    }
     let removed_hooks = match delete_outcome {
         Ok(Ok(removed)) => removed,
         Ok(Err(early)) => return early,
@@ -1994,14 +2190,41 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
         }
     };
 
+    #[cfg(test)]
+    let git_remove_started =
+        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitWorktreeRemove);
     let root_str = canonical_root.to_string_lossy().into_owned();
-    let git_remove_result = run_git(
-        workspace_path,
-        &["worktree", "remove", "--", &root_str],
-        GIT_WORKTREE_CLEANUP_TIMEOUT,
-    )
-    .await;
-    let failure_note = match git_remove_result {
+    let git_remove_raw = {
+        #[cfg(test)]
+        {
+            match git_remove_behavior {
+                CleanupGitRemoveBehavior::Real => {
+                    run_git_raw(
+                        workspace_path,
+                        &["worktree", "remove", "--", &root_str],
+                        GIT_WORKTREE_CLEANUP_TIMEOUT,
+                    )
+                    .await
+                }
+                CleanupGitRemoveBehavior::InjectProbeError(err) => Err(err),
+            }
+        }
+        #[cfg(not(test))]
+        {
+            run_git_raw(
+                workspace_path,
+                &["worktree", "remove", "--", &root_str],
+                GIT_WORKTREE_CLEANUP_TIMEOUT,
+            )
+            .await
+        }
+    };
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.git_remove_ms = Some(elapsed_ms(git_remove_started));
+        trace.git_remove_outcome = Some(git_command_outcome_from_raw(&git_remove_raw));
+    }
+    let failure_note = match git_remove_raw.map_err(map_probe_error) {
         Ok((_, _, true)) => None,
         Ok((_, stderr, false)) => Some(format!(
             "Failed to remove managed worktree: {}",
@@ -2011,12 +2234,19 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     };
     if let Some(mut note) = failure_note {
         if !removed_hooks.is_empty() {
+            #[cfg(test)]
+            let restore_hooks_started = std::time::Instant::now();
             let restore_root = canonical_root.clone();
-            match tokio::task::spawn_blocking(move || {
+            let restore_result = tokio::task::spawn_blocking(move || {
                 restore_removed_managed_hooks(&restore_root, &removed_hooks)
             })
-            .await
-            {
+            .await;
+            #[cfg(test)]
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.restore_hooks_ms = Some(elapsed_ms(restore_hooks_started));
+                trace.restore_hooks_ok = Some(matches!(restore_result, Ok(Ok(()))));
+            }
+            match restore_result {
                 Ok(Ok(())) => {}
                 Ok(Err(restore_err)) => {
                     note.push_str(&format!(
@@ -2034,10 +2264,14 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     }
 
     // Best-effort cleanup of empty <workspace-hash> parent directory.
+    #[cfg(test)]
+    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::ParentDirCleanup);
     if let Some(parent) = canonical_root.parent() {
         let _ = fs::remove_dir(parent);
     }
 
+    #[cfg(test)]
+    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
     CleanupOutcome::Removed
 }
 
@@ -3320,15 +3554,22 @@ mod tests {
         let secret_in_cache = wt.join("node_modules/private-package/.env.local");
         fs::create_dir_all(secret_in_cache.parent().unwrap()).unwrap();
         fs::write(&secret_in_cache, "API_KEY=secret\n").unwrap();
-        assert!(matches!(
-            inspect_and_remove_managed_worktree_in(
-                &worktrees_root,
-                &workspace,
-                &provisioned.record,
-            )
-            .await,
-            CleanupOutcome::RetainedDirty { .. }
-        ));
+        let mut protected_trace = CleanupDiagnosticTrace::default();
+        let protected_outcome = inspect_and_remove_managed_worktree_in_traced(
+            &worktrees_root,
+            &workspace,
+            &provisioned.record,
+            Some(&mut protected_trace),
+            CleanupGitRemoveBehavior::Real,
+        )
+        .await;
+        confirm_large_cache_cleanup_retained_dirty(
+            "protected_env_retained",
+            &workspace,
+            &wt,
+            &protected_outcome,
+            &protected_trace,
+        );
         assert!(secret_in_cache.is_file());
         fs::remove_file(&secret_in_cache).unwrap();
 
@@ -3338,26 +3579,34 @@ mod tests {
         fs::create_dir_all(wt.join(".vitepress/cache")).unwrap();
         fs::write(wt.join(".vitepress/cache/chunk.js"), "x").unwrap();
         fs::write(wt.join(".vitepress/notes.txt"), "keep me").unwrap();
-        assert!(matches!(
-            inspect_and_remove_managed_worktree_in(
-                &worktrees_root,
-                &workspace,
-                &provisioned.record,
-            )
-            .await,
-            CleanupOutcome::RetainedDirty { .. }
-        ));
+        let mut non_cache_trace = CleanupDiagnosticTrace::default();
+        let non_cache_outcome = inspect_and_remove_managed_worktree_in_traced(
+            &worktrees_root,
+            &workspace,
+            &provisioned.record,
+            Some(&mut non_cache_trace),
+            CleanupGitRemoveBehavior::Real,
+        )
+        .await;
+        confirm_large_cache_cleanup_retained_dirty(
+            "non_cache_file_retained",
+            &workspace,
+            &wt,
+            &non_cache_outcome,
+            &non_cache_trace,
+        );
         fs::remove_file(wt.join(".vitepress/notes.txt")).unwrap();
 
-        assert_eq!(
-            inspect_and_remove_managed_worktree_in(
-                &worktrees_root,
-                &workspace,
-                &provisioned.record,
-            )
-            .await,
-            CleanupOutcome::Removed
-        );
+        let mut remove_trace = CleanupDiagnosticTrace::default();
+        let remove_outcome = inspect_and_remove_managed_worktree_in_traced(
+            &worktrees_root,
+            &workspace,
+            &provisioned.record,
+            Some(&mut remove_trace),
+            CleanupGitRemoveBehavior::Real,
+        )
+        .await;
+        confirm_large_cache_cleanup_removed(&workspace, &wt, &remove_outcome, &remove_trace);
         assert!(!wt.exists());
     }
 
@@ -3404,5 +3653,381 @@ mod tests {
             CleanupOutcome::Removed
         );
         assert!(!wt.exists());
+    }
+
+    const MAX_CLEANUP_PROGRESS_SCAN_ENTRIES: usize = 20_000;
+    const MAX_ADMIN_WORKTREE_SCAN_ENTRIES: usize = 256;
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct WorktreeCleanupProgress {
+        worktree_exists: bool,
+        admin_worktree_entries: Option<usize>,
+        node_modules_exists: bool,
+        remaining_node_modules_groups: usize,
+        remaining_node_modules_files: usize,
+        scan_capped: bool,
+    }
+
+    async fn inspect_and_remove_managed_worktree_in_traced(
+        worktrees_base_root: &Path,
+        workspace_path: &Path,
+        record: &ManagedWorktreeRecord,
+        trace: Option<&mut CleanupDiagnosticTrace>,
+        git_remove_behavior: CleanupGitRemoveBehavior,
+    ) -> CleanupOutcome {
+        inspect_and_remove_managed_worktree_in_impl(
+            worktrees_base_root,
+            workspace_path,
+            record,
+            trace,
+            git_remove_behavior,
+        )
+        .await
+    }
+
+    fn snapshot_worktree_cleanup_progress(
+        workspace: &Path,
+        worktree: &Path,
+        max_entries: usize,
+    ) -> WorktreeCleanupProgress {
+        let worktree_exists = fs::symlink_metadata(worktree).is_ok();
+        let admin_worktree_entries = fs::read_dir(workspace.join(".git").join("worktrees"))
+            .ok()
+            .map(|entries| {
+                entries
+                    .take(MAX_ADMIN_WORKTREE_SCAN_ENTRIES)
+                    .filter_map(Result::ok)
+                    .count()
+            });
+        let node_modules = worktree.join("node_modules");
+        let node_modules_meta = fs::symlink_metadata(&node_modules).ok();
+        let node_modules_exists = node_modules_meta.is_some();
+        let mut remaining_node_modules_groups = 0usize;
+        let mut remaining_node_modules_files = 0usize;
+        let mut scan_capped = false;
+
+        if node_modules_meta
+            .as_ref()
+            .is_some_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+        {
+            let mut visited_entries = 0usize;
+            let mut pending_dirs = vec![(node_modules, true)];
+            while !scan_capped {
+                let Some((dir, is_root)) = pending_dirs.pop() else {
+                    break;
+                };
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if visited_entries >= max_entries {
+                        scan_capped = true;
+                        break;
+                    }
+                    visited_entries += 1;
+                    let Ok(file_type) = entry.file_type() else {
+                        continue;
+                    };
+                    if file_type.is_symlink() {
+                        continue;
+                    }
+                    if file_type.is_dir() {
+                        if is_root {
+                            remaining_node_modules_groups += 1;
+                        }
+                        pending_dirs.push((entry.path(), false));
+                    } else if file_type.is_file() {
+                        remaining_node_modules_files += 1;
+                    }
+                }
+            }
+        }
+
+        WorktreeCleanupProgress {
+            worktree_exists,
+            admin_worktree_entries,
+            node_modules_exists,
+            remaining_node_modules_groups,
+            remaining_node_modules_files,
+            scan_capped,
+        }
+    }
+
+    fn format_cleanup_failure_diagnostic(
+        phase: &'static str,
+        outcome: &CleanupOutcome,
+        trace: &CleanupDiagnosticTrace,
+        progress: &WorktreeCleanupProgress,
+    ) -> String {
+        // Fixed stage/outcome enums, elapsed ms, and bounded filesystem counts only;
+        // never emit worktree file contents, paths, raw stderr, or credentials.
+        let outcome_label = match outcome {
+            CleanupOutcome::Removed => "Removed",
+            CleanupOutcome::RetainedDirty { .. } => "RetainedDirty",
+            CleanupOutcome::RemovalFailed { .. } => "RemovalFailed",
+        };
+        format!("phase={phase} outcome={outcome_label} trace={trace:?} progress={progress:?}")
+    }
+
+    fn confirm_large_cache_cleanup_retained_dirty(
+        phase: &'static str,
+        workspace: &Path,
+        worktree: &Path,
+        outcome: &CleanupOutcome,
+        trace: &CleanupDiagnosticTrace,
+    ) {
+        if !matches!(outcome, CleanupOutcome::RetainedDirty { .. }) {
+            let progress = snapshot_worktree_cleanup_progress(
+                workspace,
+                worktree,
+                MAX_CLEANUP_PROGRESS_SCAN_ENTRIES,
+            );
+            panic!(
+                "managed worktree cleanup did not retain dirty worktree: {}",
+                format_cleanup_failure_diagnostic(phase, outcome, trace, &progress)
+            );
+        }
+    }
+
+    fn confirm_large_cache_cleanup_removed(
+        workspace: &Path,
+        worktree: &Path,
+        outcome: &CleanupOutcome,
+        trace: &CleanupDiagnosticTrace,
+    ) {
+        if *outcome != CleanupOutcome::Removed {
+            let progress = snapshot_worktree_cleanup_progress(
+                workspace,
+                worktree,
+                MAX_CLEANUP_PROGRESS_SCAN_ENTRIES,
+            );
+            panic!(
+                "managed worktree clean removal did not succeed: {}",
+                format_cleanup_failure_diagnostic("clean_removal", outcome, trace, &progress)
+            );
+        }
+    }
+
+    fn create_plain_managed_worktree_for_diagnostic_test(
+        worktrees_root: &Path,
+        workspace: &Path,
+        branch: &str,
+    ) -> (PathBuf, ManagedWorktreeRecord) {
+        let parent_dir = worktrees_root.join(workspace_hash(workspace));
+        fs::create_dir_all(&parent_dir).unwrap();
+        let wt_path = parent_dir.join(generate_worktree_id().unwrap());
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(["worktree", "add", "-b", branch, "--"])
+            .arg(&wt_path)
+            .arg("HEAD")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git worktree add failed: {status}");
+        let canonical_root = fs::canonicalize(&wt_path).unwrap();
+        let repo = git2::Repository::open(&canonical_root).unwrap();
+        let common_dir = crate::session_location::canonical_git_path(repo.commondir()).unwrap();
+        let record = ManagedWorktreeRecord {
+            root: canonical_root.to_string_lossy().into_owned(),
+            common_dir: common_dir.to_string_lossy().into_owned(),
+            branch: branch.to_owned(),
+            base_ref: "main".to_owned(),
+            cleanup_status: ManagedWorktreeCleanupStatus::Active,
+            cleanup_note: None,
+            hook_note: None,
+            managed_hook_files: Vec::new(),
+        };
+        (wt_path, record)
+    }
+
+    #[tokio::test]
+    async fn cleanup_timeout_diagnostic_records_substage_outcome_and_bounded_progress_without_leaking_contents(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        init_git_repo_with_commit(&workspace, "main");
+        {
+            let repo = git2::Repository::open(&workspace).unwrap();
+            fs::write(workspace.join(".gitignore"), "node_modules/\n").unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new(".gitignore")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let sig = git2::Signature::now("OrkWorks Test", "test@example.invalid").unwrap();
+            repo.commit(
+                Some("refs/heads/main"),
+                &sig,
+                &sig,
+                "ignore node_modules",
+                &tree,
+                &[&head],
+            )
+            .unwrap();
+        }
+
+        let (wt, mut record) = create_plain_managed_worktree_for_diagnostic_test(
+            &worktrees_root,
+            &workspace,
+            "orkworks/diag-timeout-test",
+        );
+
+        for group in 0..2usize {
+            let dir = wt.join(format!(
+                "node_modules/dependency-group-{group:02}/module-segment-{group:02}"
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            for idx in 0..2usize {
+                fs::write(
+                    dir.join(format!("generated-module-entry-file-{idx:04}.js")),
+                    "CANARY_SECRET_CREDENTIAL_VALUE\n",
+                )
+                .unwrap();
+            }
+        }
+
+        fs::create_dir_all(wt.join(".claude")).unwrap();
+        let hook_bytes = br#"{"hooks":{"managed":true}}"#;
+        let hook_path = wt.join(".claude/settings.local.json");
+        fs::write(&hook_path, hook_bytes).unwrap();
+        record.managed_hook_files = vec![ManagedHookFileRecord {
+            relative_path: ".claude/settings.local.json".into(),
+            sha256: hex::encode(Sha256::digest(hook_bytes)),
+        }];
+
+        let mut trace = CleanupDiagnosticTrace::default();
+        let outcome = inspect_and_remove_managed_worktree_in_traced(
+            &worktrees_root,
+            &workspace,
+            &record,
+            Some(&mut trace),
+            CleanupGitRemoveBehavior::InjectProbeError(ProbeError::Timeout),
+        )
+        .await;
+
+        assert_eq!(
+            outcome,
+            CleanupOutcome::RemovalFailed {
+                note: "Failed to remove managed worktree: Git command timed out while managing worktree."
+                    .into(),
+            }
+        );
+        assert_eq!(fs::read(&hook_path).unwrap(), hook_bytes);
+        assert_eq!(trace.stage, CleanupSubstage::GitWorktreeRemove);
+        assert_eq!(
+            trace.git_status_outcome,
+            Some(GitCommandOutcome::ExitedZero)
+        );
+        assert_eq!(
+            trace.git_remove_outcome,
+            Some(GitCommandOutcome::Probe(ProbeError::Timeout))
+        );
+        assert!(trace.pre_status_ms.is_some());
+        assert!(trace.git_status_ms.is_some());
+        assert!(trace.dirty_classification_ms.is_some());
+        assert_eq!(trace.dirty_count, Some(0));
+        assert!(trace.delete_hooks_ms.is_some());
+        assert!(trace.git_remove_ms.is_some());
+        assert!(trace.restore_hooks_ms.is_some());
+        assert_eq!(trace.restore_hooks_ok, Some(true));
+
+        let progress =
+            snapshot_worktree_cleanup_progress(&workspace, &wt, MAX_CLEANUP_PROGRESS_SCAN_ENTRIES);
+        assert_eq!(
+            progress,
+            WorktreeCleanupProgress {
+                worktree_exists: true,
+                admin_worktree_entries: Some(1),
+                node_modules_exists: true,
+                remaining_node_modules_groups: 2,
+                remaining_node_modules_files: 4,
+                scan_capped: false,
+            }
+        );
+
+        let formatted =
+            format_cleanup_failure_diagnostic("clean_removal", &outcome, &trace, &progress);
+        for expected in [
+            "phase=clean_removal",
+            "outcome=RemovalFailed",
+            "stage: GitWorktreeRemove",
+            "git_status_outcome: Some(ExitedZero)",
+            "git_remove_outcome: Some(Probe(Timeout))",
+            "restore_hooks_ok: Some(true)",
+            "worktree_exists: true",
+            "admin_worktree_entries: Some(1)",
+            "node_modules_exists: true",
+            "remaining_node_modules_groups: 2",
+            "remaining_node_modules_files: 4",
+            "scan_capped: false",
+        ] {
+            assert!(
+                formatted.contains(expected),
+                "expected `{expected}` in `{formatted}`"
+            );
+        }
+        for forbidden in [
+            "CANARY_SECRET_CREDENTIAL_VALUE",
+            "dependency-group-00",
+            "generated-module-entry-file",
+            &wt.to_string_lossy().into_owned(),
+        ] {
+            assert!(
+                !formatted.contains(forbidden),
+                "diagnostic leaked `{forbidden}` in `{formatted}`"
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_progress_snapshot_enforces_entry_cap_and_handles_absent_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let missing = tmp.path().join("missing-worktree");
+        assert_eq!(
+            snapshot_worktree_cleanup_progress(&workspace, &missing, 10),
+            WorktreeCleanupProgress::default()
+        );
+
+        let wt = tmp.path().join("wt");
+        for group in 0..2usize {
+            let dir = wt.join(format!("node_modules/group-{group:02}"));
+            fs::create_dir_all(&dir).unwrap();
+            for idx in 0..3usize {
+                fs::write(dir.join(format!("file-{idx}.js")), "x").unwrap();
+            }
+        }
+        let capped = snapshot_worktree_cleanup_progress(&workspace, &wt, 3);
+        assert!(capped.worktree_exists);
+        assert!(capped.node_modules_exists);
+        assert!(capped.scan_capped);
+        assert!(capped.remaining_node_modules_files <= 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "stage: GitWorktreeRemove")]
+    fn confirm_large_cache_cleanup_removed_panics_with_sanitized_diagnostic_on_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        let trace = CleanupDiagnosticTrace {
+            stage: CleanupSubstage::GitWorktreeRemove,
+            git_status_outcome: Some(GitCommandOutcome::ExitedZero),
+            git_remove_outcome: Some(GitCommandOutcome::Probe(ProbeError::Timeout)),
+            git_remove_ms: Some(20_000),
+            total_ms: 20_100,
+            ..CleanupDiagnosticTrace::default()
+        };
+        let outcome = CleanupOutcome::RemovalFailed {
+            note:
+                "Failed to remove managed worktree: Git command timed out while managing worktree."
+                    .into(),
+        };
+        confirm_large_cache_cleanup_removed(&workspace, &wt, &outcome, &trace);
     }
 }
