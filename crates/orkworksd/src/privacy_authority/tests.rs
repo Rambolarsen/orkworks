@@ -928,3 +928,78 @@ fn adopted_peon_route_revalidates_workspace_and_applied_selection() {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
 }
+
+#[test]
+fn purpose_wide_revocation_preserves_other_purposes_and_cannot_revive_old_attempts() {
+    let (temp, store, a, b) = fixture();
+    let second_peon = binding("b", Purpose::Peon);
+    let background = binding("a", Purpose::TaskmasterBackground);
+    let one = store.approve(None, a.clone()).unwrap();
+    let two = store.approve(one.revision, second_peon.clone()).unwrap();
+    let three = store.approve(two.revision, b.clone()).unwrap();
+    let four = store.approve(three.revision, background.clone()).unwrap();
+    let old = store.capture(&a).unwrap().unwrap();
+    let manual = store.capture(&b).unwrap().unwrap();
+    let auto = store.capture(&background).unwrap().unwrap();
+    let revised = store.revoke_purpose(four.revision, Purpose::Peon).unwrap();
+    assert_ne!(revised.revision, four.revision);
+    assert_eq!(revised.grants.len(), 2);
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(other.capture(&a), Ok(None));
+    assert_eq!(other.capture(&second_peon), Ok(None));
+    assert_eq!(other.capture(&b), Ok(Some(manual)));
+    assert_eq!(other.capture(&background), Ok(Some(auto)));
+    store.approve(revised.revision, a.clone()).unwrap();
+    assert_ne!(other.capture(&a).unwrap().unwrap(), old);
+    assert_eq!(
+        other.with_admission(&a, old, || panic!("stale Peon attempt")),
+        Ok(None::<()>)
+    );
+}
+
+#[test]
+fn failed_purpose_revocation_requires_matching_retry_or_global_denial() {
+    let (temp, store, a, b) = fixture();
+    let one = store.approve(None, a.clone()).unwrap();
+    let other = Store::new(temp.path().to_path_buf());
+    let both = other.approve(one.revision, b.clone()).unwrap();
+    assert_eq!(
+        store.revoke_purpose(one.revision, Purpose::Peon),
+        Err(Error::Conflict)
+    );
+    assert!(store.locally_denied());
+    assert_eq!(store.capture(&a), Err(Error::Unavailable));
+    assert_eq!(
+        store.approve(both.revision, b.clone()),
+        Err(Error::Unavailable)
+    );
+    let revised = store.revoke_purpose(both.revision, Purpose::Peon).unwrap();
+    assert_eq!(store.capture(&a), Ok(None));
+    assert!(store.capture(&b).unwrap().is_some());
+    let restored = store.approve(revised.revision, a.clone()).unwrap();
+    assert_eq!(
+        store.revoke_purpose(revised.revision, Purpose::Peon),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        store.revoke_purpose(restored.revision, Purpose::TaskmasterManual),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        store.revoke_purpose(restored.revision, Purpose::Peon),
+        Err(Error::Unavailable)
+    );
+    store.revoke_all(restored.revision).unwrap();
+    assert_eq!(other.capture(&a), Ok(None));
+    assert_eq!(other.capture(&b), Ok(None));
+}
+
+#[test]
+fn purpose_revocation_on_missing_store_publishes_empty_revision() {
+    let (_temp, store, a, _) = fixture();
+    let empty = store.revoke_purpose(None, Purpose::Peon).unwrap();
+    assert!(empty.revision.is_some());
+    assert!(empty.grants.is_empty());
+    assert_eq!(store.capture(&a), Ok(None));
+    assert_eq!(store.approve(None, a), Err(Error::Conflict));
+}
