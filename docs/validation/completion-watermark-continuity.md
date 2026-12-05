@@ -765,3 +765,82 @@ passed, docs build, diff, documentation and worktree checks. Documentation
 currency warned about public claims; no user-facing behavior or installer
 changed, so no public page adjustment is warranted. Worktree warnings
 concerned other tasks, which were not modified.
+
+## Source-only checked existing counter reservation - 2026-12-05
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7439300572),
+merged base `ef19af9321ba69251ab0f64b722277784075567d`. Independent of pending
+#3004. The native `ordinary_io/counter.rs` primitive reserves exactly one
+additional issued slot using the original directory descriptor. It refuses
+a missing, malformed, noncanonical, regressed or unexpected counter and uses
+checked arithmetic; zero and advancing into the exhausted u64 maximum remain
+outside this existing-store qualification effect. The prior bounded exact
+counter bytes and stamp govern replacement. Scratch creation retains the
+existing basic mode/owner/group checks, with final physical/deadline checking
+after staging and sync and before rename. After rename it always attempts
+directory sync and verifies the published stamp. The final checked read uses
+that exact stamp (not a new baseline), compares the canonical next value and
+the prior basic POSIX mode/owner/group, and rechecks current physical binding.
+The two-second deadline is cooperative, including a pre-rename check; fixed
+native operations may complete after it, in which case success is refused.
+
+An error may follow durable publication on the original directory. It is
+uncertainty, not a promise of rollback, and a future integrated owner must
+invalidate continuity under its existing inner guard rather than retry stale
+state. No detached path can receive a replacement effect. POSIX stamp checks
+are not atomic compare-and-swap against arbitrary external editors; the
+approved single managed owner and non-restored detected-change boundary
+remain required. This primitive does not grant or retain authority, initialize
+zero, mutate a cache or call runtime producers; the existing recovery, ordinary
+retention and completion paths are unchanged.
+
+Local macOS arm64 synthetic TDD RED failed for absent reservation method and
+test hooks (E0599/E0425); eight initial controls passed. Independent review
+found same-inode metadata change after publication, confirmed RED by chmod
+regression. The first correction retained the definitive published stamp and
+checked currentness immediately before rename; the focused group passed 185.
+Review identified a remaining metadata change during settlement before
+capturing that stamp, confirmed RED by the staged-permission control. The
+final correction compares mode/UID/GID with the exact prior counter as well
+as the checked publication stamp and bytes. The independent reviewer
+rechecked the final source with no required findings. No native review gate
+claimed.
+
+Final focused command, exit 0: 186 passed, zero failed (ten new controls).
+The synthetic fixtures verify exact ordinary prior/next bytes, unchanged
+other segment bytes, basic POSIX mode and owner/group, missing/noncanonical/
+out-of-range and linked-operand refusal, changed target after staging,
+physical replacement before and after publication, same-byte replacement
+inode, permission changes during and after settlement, and deadline refusal.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested counter module SHA-256:
+`716e658ef7b0073ab99519366f647e9d095ec66a414c407082a8a2d8a753096f`;
+test module SHA-256:
+`9abb492b8de0bb1ccbcc7568ed37448145cf0644f66682fec36bb4b446690c74`.
+
+Local `bash scripts/verify-repo.sh` passed prerequisites, Rust formatting,
+Ollama policy graph, Rust build and tests (4,124 bulk passed, zero failed,
+31 ignored, plus isolated/integration arms), OpenCode reporter, desktop
+type/native ABI, then exited 1 in the unchanged broad desktop suite:
+2,087 passed, five skipped, two Electron subprocess timeouts (coding-tools
+keyboard and image composer). Both passed a serial isolated retry with
+unchanged assertions/timeouts. One broad desktop-stage retry passed 2,086,
+five skipped, three different subprocess timeouts (inert improvement,
+shared controls palette, WebGL normal/bold/italic glyphs); all three passed
+their serial isolated retries. Several timed-out subprocesses logged
+completed assertions and app exit. No desktop diff or timeout adjustment;
+do not claim a single full-green local verifier. Remaining independent
+desktop build and docs checks (2,798 passed)/site build exited 0.
+
+Disposition: native source-only checked existing-counter effect implemented,
+not an integrated owner mutation or production continuity grant. Linux
+fixture execution, applicable exact-diff review, new-store zero proof,
+owner-bound persistence and cache publication/invalidation, application
+adoption/retirement and snapshot/capture/publication remain gates. No
+receipt, expiry, Windows qualification, SQL activation, or new access.
+Keep #2763 open.

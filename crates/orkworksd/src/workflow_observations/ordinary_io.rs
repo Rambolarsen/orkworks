@@ -453,7 +453,16 @@ impl<'a> Scratch<'a> {
         Ok(scratch)
     }
 
-    fn publish(mut self, name: &CStr, previous: Option<Stamp>) -> io::Result<()> {
+    fn publish(self, name: &CStr, previous: Option<Stamp>) -> io::Result<()> {
+        self.publish_checked(name, previous, || Ok(())).map(|_| ())
+    }
+
+    fn publish_checked(
+        mut self,
+        name: &CStr,
+        previous: Option<Stamp>,
+        before_rename: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Stamp> {
         if let Some(old) = previous {
             self.file
                 .set_permissions(fs::Permissions::from_mode(old.mode))?;
@@ -467,6 +476,9 @@ impl<'a> Scratch<'a> {
         self.file.sync_all()?;
         verify(self.dir, &self.name, Some(stamp(&self.file)?))?;
         verify(self.dir, name, previous)?;
+        // The checked caller may refuse after staging/sync but before the
+        // irreversible effect. After rename, always attempt durable settlement.
+        before_rename()?;
         // SAFETY: both names are validated components relative to the same
         // retained original directory; never route effects via a replaced root.
         if unsafe {
@@ -484,7 +496,9 @@ impl<'a> Scratch<'a> {
         // An error after rename is uncertain; callers must invalidate, not
         // retry from stale state or assume the original file was restored.
         self.dir.sync_all()?;
-        verify(self.dir, name, Some(stamp(&self.file)?))
+        let published = stamp(&self.file)?;
+        verify(self.dir, name, Some(published))?;
+        Ok(published)
     }
 }
 impl Drop for Scratch<'_> {
@@ -613,3 +627,5 @@ mod tests {
 mod inventory;
 #[cfg(test)]
 mod inventory_tests;
+
+mod counter;
