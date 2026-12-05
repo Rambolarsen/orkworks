@@ -78,11 +78,10 @@ routing would broaden execution to an unintended target, and Claude Mem 14.0.1
 was blocked by APM's critical hidden-character scan. APM rolled back installation.
 The inert lifecycle fixture passed. The Superpowers blocker was resolved by
 [#2866](https://github.com/Rambolarsen/orkworks/issues/2866) with standalone
-skills. The rejected Claude Mem integration is deferred under
-[#2869](https://github.com/Rambolarsen/orkworks/issues/2869); its latest candidate
-also failed qualification (see [Claude Mem](#claude-mem)). Do not disable
-security checks or force installation. The full qualification remains an
-explicit manual gate. No successful local CLI upgrade is claimed by CI evidence.
+skills. The rejected Claude Mem integration was removed under
+[#2869](https://github.com/Rambolarsen/orkworks/issues/2869) and is now retired
+(see [Claude Mem](#claude-mem)). Do not disable security checks or force
+installation. The full qualification remains an explicit manual gate. No successful local CLI upgrade is claimed by CI evidence.
 
 Both fixtures check files and OpenCode's configured search paths; neither
 launches harnesses or establishes native invocation, adherence or plugin
@@ -109,9 +108,9 @@ project hooks were suppressed for those probes; automatic startup behavior,
 external inference and model adherence were not qualified. The committed Claude
 settings retain the repository Stop hooks and unrelated plugin setting, not the
 obsolete Addy or Superpowers SessionStart registrations. Root `AGENTS.md` still
-routes explicitly to `using-superpowers`. Pending Claude Mem requalification is
-tracked in [#2914](https://github.com/Rambolarsen/orkworks/issues/2914). The local
-developer CLI and its disposable-checkout installation have been qualified separately (see
+routes explicitly to `using-superpowers`. Claude Mem is no longer a planned
+workspace dependency. The local developer CLI and its disposable-checkout
+installation have been qualified separately (see
 [upgrade and rollback](#development-cli-upgrade-and-rollback)).
 
 ## Product skill management
@@ -325,7 +324,7 @@ APM integrity audit and repository-owned sync.
 ## Claude Mem
 
 [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) is a persistent
-memory integration, **deferred from the default APM workspace manifest**. APM
+memory integration, **retired from the default APM workspace manifest**. APM
 0.39.4 rejected the old v14.0.1 package and independently rejected
 [v17.2.2](https://github.com/thedotmack/claude-mem/releases/tag/v17.2.2)
 at immutable commit `0f31e4d29772958e7886bfaaf5546d0f0720fa3a` on both macOS and
@@ -340,15 +339,20 @@ store and associated data need a separate compatibility, retention and rollback
 review before activation. No hooks, memory worker, cloud connection, screenshot
 capture, migration or live data access were exercised during qualification.
 
-The manifest removal changes future default workspace installs, not the user's
-existing memory store or separately managed installation. Do not uninstall,
-delete, migrate or alter user-owned memory data or configuration as part of this
-repository change. On an existing checkout, inspect APM-owned stale declarations
-and reconcile them only within the owned workspace. Reintroduction is tracked
-in [#2914](https://github.com/Rambolarsen/orkworks/issues/2914): require a clean
-immutable candidate, unchanged security gates, documented capture/data policy,
-explicit approval of material new capture behavior, and disposable-data upgrade
-and rollback qualification. Do not use force to override the scanner.
+A source-only [v17.2.4 reassessment](https://github.com/Rambolarsen/orkworks/issues/2914#issuecomment-7435819227)
+returned the same eight critical findings and 32 warnings as v17.2.2 with the
+unmodified APM content scanner; no candidate installation was attempted.
+The owner then chose to retire the dependency rather than continue release
+requalification ([#2914](https://github.com/Rambolarsen/orkworks/issues/2914)).
+Keep it out of the workspace manifest; reintroduction would require a new
+owner decision and independent integrity, capture/data-policy and rollback
+qualification. Do not use force to override the scanner.
+
+Manifest removal affects future default workspace installs, not separately
+managed plugins or memory stores. Do not automatically uninstall, delete,
+migrate or alter user-owned memory data or configuration as part of repository
+setup. On an existing checkout, inspect APM-owned stale declarations and
+reconcile them only within the owned workspace.
 
 ## rust-skills
 
