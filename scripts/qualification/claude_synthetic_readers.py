@@ -150,6 +150,14 @@ def _empty(path, size):
         file.truncate(size)
 
 
+def invocation_path(path):
+    # Preserve the multicall symlink name (for example mmd -> mtools) in argv[0].
+    path = Path(path).absolute()
+    if not path.is_file():
+        raise ValueError(f"candidate executable unavailable: {path}")
+    return path
+
+
 def _measure_tools():
     # Package and .deb identities are recorded by the CI install step.
     files = set()
@@ -160,13 +168,11 @@ def _measure_tools():
             owner = _run("/usr/bin/dpkg-query", "-S", str(nominal)).stdout.decode("ascii").strip()
             if owner != f"{_READER_PACKAGES[name]}: {nominal}":
                 raise ValueError(f"candidate executable is not owned by pinned package: {name}")
-            path = nominal.resolve(strict=True)
+            path = invocation_path(nominal)
         else:
-            path = Path(sys.executable if name == "python3" else (shutil.which(name) or "")).resolve(strict=True)
-        if not path.is_file():
-            raise ValueError(f"candidate tool unavailable: {name}")
+            path = invocation_path(sys.executable if name == "python3" else (shutil.which(name) or ""))
         _tools[name] = path
-        print(f"tool {name} {path} {_digest(path)}", flush=True)
+        print(f"tool {name} {path} -> {path.resolve(strict=True)} {_digest(path)}", flush=True)
         if name in ("mmls", "fls", "ifind", "istat", "icat"):
             libs = _run("/usr/bin/ldd", str(path)).stdout.decode("ascii")
             for line in libs.splitlines():

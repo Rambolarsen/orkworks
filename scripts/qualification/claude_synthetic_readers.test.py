@@ -1,12 +1,14 @@
 """Unit checks for synthetic observation helpers; no installed tools required."""
 import json
 import unittest
+import tempfile
+from pathlib import Path
 from struct import unpack_from
 from uuid import UUID
 
 try:
     from claude_synthetic_readers import (firmware_fixture, partition_rows, synthetic_records,
-                                          read_export, select_file, match_lookup)
+                                          read_export, select_file, match_lookup, invocation_path)
 except ModuleNotFoundError:
     firmware_fixture = None
 
@@ -55,6 +57,15 @@ class SyntheticReaderTests(unittest.TestCase):
         self.assertEqual(partition_rows(text), ((2048,133119),(133120,165887),(165888,296959)))
         with self.assertRaises(ValueError):
             partition_rows(text.replace("0000131072", "0000131071", 1))
+
+    def test_multicall_invocation_preserves_measured_alias(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "multicall"
+            target.write_bytes(b"fake tool")
+            alias = Path(scratch) / "mmd"
+            alias.symlink_to(target)
+            self.assertEqual(invocation_path(alias), alias)
+            self.assertEqual(invocation_path(alias).resolve(), target.resolve())
 
     def test_lookup_address_grammar(self):
         self.assertEqual(match_lookup("64\n", "64-128-2"), "64")
