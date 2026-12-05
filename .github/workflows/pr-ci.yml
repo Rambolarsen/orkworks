@@ -532,6 +532,8 @@ jobs:
             "privacy_authority::tests::adopted_peon_route_revalidates_workspace_and_applied_selection",
             "privacy_authority::taskmaster_route_tests::taskmaster_ollama_route_keeps_purpose_workspace_and_effective_context",
             "privacy_authority::taskmaster_route_tests::taskmaster_disclosure_preview_requires_desktop_and_reports_exact_bounds",
+            "privacy_authority::taskmaster_route_tests::taskmaster_store_revoke_taskmaster_removes_both_purposes_preserves_peon_and_fences_failures",
+            "privacy_authority::taskmaster_route_tests::taskmaster_settings_change_revokes_authority_before_durable_publication",
             "privacy_authority::tests::peon_review_queue_enforces_single_use_ttl_and_capacity",
             "privacy_authority::tests::peon_reviewed_disclosure_approval_enforces_auth_revalidation_and_atomicity",
             "privacy_authority::tests::peon_locked_approval_and_preference_change_serialize_without_stale_grant",

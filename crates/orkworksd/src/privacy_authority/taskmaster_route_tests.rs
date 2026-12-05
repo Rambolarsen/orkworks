@@ -624,3 +624,327 @@ fn taskmaster_disclosure_preview_requires_desktop_and_reports_exact_bounds() {
     );
     assert!(String::from_utf8_lossy(&proxy_result.stdout).contains("1 passed"));
 }
+
+#[test]
+fn taskmaster_store_revoke_taskmaster_removes_both_purposes_preserves_peon_and_fences_failures() {
+    use super::{Binding, Context, Error, Execution, Store, WorkspaceScope};
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path().to_path_buf());
+    // Missing store publishes an empty revision cleanly.
+    let empty = store.revoke_taskmaster(None).unwrap();
+    assert!(empty.grants.is_empty());
+    assert!(empty.revision.is_some());
+
+    let scope = |name: &str| {
+        let dir = temp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let identity = WorkspaceIdentity::resolve(&dir).unwrap();
+        let meta = temp.path().join(format!("{name}-meta"));
+        std::fs::create_dir(&meta).unwrap();
+        crate::workspace_runtime::write_origin_file_if_absent(&meta, identity.canonical_path());
+        WorkspaceScope::capture(&identity, &meta).unwrap()
+    };
+    let ws_a = scope("ws-a");
+    let ws_b = scope("ws-b");
+    let make_binding = |ws: &WorkspaceScope, purpose: Purpose, context: Context| Binding {
+        workspace: ws.clone(),
+        purpose,
+        provider: "ollama".into(),
+        transport_fingerprint: "a".repeat(64),
+        model: "qwen".into(),
+        endpoint: Some("http://127.0.0.1:11434".into()),
+        execution: Execution::Unknown,
+        context,
+        exclusions: Vec::new(),
+        disclosure_version: 1,
+    };
+
+    let s = store
+        .approve(
+            empty.revision,
+            make_binding(&ws_a, Purpose::Peon, Context::PeonTerminal),
+        )
+        .unwrap();
+    let s = store
+        .approve(
+            s.revision,
+            make_binding(&ws_a, Purpose::TaskmasterManual, Context::Workflow),
+        )
+        .unwrap();
+    let s = store
+        .approve(
+            s.revision,
+            make_binding(&ws_a, Purpose::TaskmasterBackground, Context::Workflow),
+        )
+        .unwrap();
+    let s = store
+        .approve(
+            s.revision,
+            make_binding(&ws_b, Purpose::TaskmasterManual, Context::SourceCode),
+        )
+        .unwrap();
+    assert_eq!(s.grants.len(), 4);
+
+    // Single atomic revision removes both Taskmaster purposes across workspaces, preserving Peon.
+    let revoked = store.revoke_taskmaster(s.revision).unwrap();
+    assert_ne!(revoked.revision, s.revision);
+    assert_eq!(revoked.grants.len(), 1);
+    assert_eq!(revoked.grants[0].binding.purpose, Purpose::Peon);
+
+    // Corrupt store: failed revoke_taskmaster retains local denial fence until matching recovery/retry.
+    let seeded = store
+        .approve(
+            revoked.revision,
+            make_binding(&ws_a, Purpose::TaskmasterManual, Context::Workflow),
+        )
+        .unwrap();
+    std::fs::write(temp.path().join("privacy/authority.json"), b"corrupt").unwrap();
+    assert!(matches!(
+        store.revoke_taskmaster(seeded.revision),
+        Err(Error::Invalid)
+    ));
+    assert!(store.locally_denied());
+    // Unrelated approval cannot clear the failed Taskmaster revocation fence.
+    assert!(matches!(
+        store.approve(
+            seeded.revision,
+            make_binding(&ws_b, Purpose::Peon, Context::PeonTerminal),
+        ),
+        Err(Error::Unavailable)
+    ));
+    let token = store.inspect_corruption().unwrap();
+    let recovered = store.recover_corrupt(token).unwrap();
+    assert!(!store.locally_denied());
+    assert!(recovered.grants.is_empty());
+}
+
+#[test]
+fn taskmaster_settings_change_revokes_authority_before_durable_publication() {
+    use super::{Binding, Context, Execution, Store, WorkspaceScope};
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let store = Arc::new(Store::new(home.clone()));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    let workspace_key = canonical.to_str().unwrap().to_owned();
+    let (meta_root, runtime_root) = {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity.clone());
+        let root = current.metadata.root_path();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &canonical);
+        (root.clone(), root.join("taskmaster"))
+    };
+    let ws_scope = WorkspaceScope::capture(&identity, &meta_root).unwrap();
+    let make_binding = |purpose: Purpose, context: Context| Binding {
+        workspace: ws_scope.clone(),
+        purpose,
+        provider: "ollama".into(),
+        transport_fingerprint: "b".repeat(64),
+        model: "qwen".into(),
+        endpoint: Some("http://127.0.0.1:11434".into()),
+        execution: Execution::Unknown,
+        context,
+        exclusions: Vec::new(),
+        disclosure_version: 1,
+    };
+    let seed_purposes = |purposes: &[Purpose]| {
+        for &purpose in purposes {
+            let rev = store.inspect().unwrap().revision;
+            let ctx = if purpose == Purpose::Peon {
+                Context::PeonTerminal
+            } else {
+                Context::Workflow
+            };
+            store.approve(rev, make_binding(purpose, ctx)).unwrap();
+        }
+    };
+    let stored_purposes = || -> Vec<Purpose> {
+        store
+            .inspect()
+            .unwrap()
+            .grants
+            .into_iter()
+            .map(|g| g.binding.purpose)
+            .collect()
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _token = crate::test_support::open_plan_token::set("tm-pref-revoke-token").await;
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+        );
+        let post_settings = |settings: &TaskmasterSettings| {
+            let router = router.clone();
+            let body = serde_json::to_vec(settings).unwrap();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/settings/taskmaster")
+                    .header("content-type", "application/json")
+                    .header("x-orkworks-open-plan-token", "tm-pref-revoke-token")
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = router.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+                let json = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+                (status, json)
+            }
+        };
+
+        let base_selection = TaskmasterSelection {
+            provider: "ollama".into(),
+            model: "qwen".into(),
+            reasoning_effort: None,
+            ollama_base_url: Some("http://127.0.0.1:11434".into()),
+        };
+        let mut settings = TaskmasterSettings {
+            enabled: true,
+            selection: Some(base_selection.clone()),
+            context_level: ContextLevel::WorkflowContext,
+            ..Default::default()
+        };
+
+        // 1. Missing settings.json: revokes both Taskmaster purposes, preserves Peon.
+        seed_purposes(&[
+            Purpose::Peon,
+            Purpose::TaskmasterManual,
+            Purpose::TaskmasterBackground,
+        ]);
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(stored_purposes(), vec![Purpose::Peon]);
+
+        // 2. Unchanged save and automaticKnowledgeUpdates-only save preserve all grants.
+        seed_purposes(&[Purpose::TaskmasterManual, Purpose::TaskmasterBackground]);
+        let rev_before = store.inspect().unwrap().revision;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(store.inspect().unwrap().revision, rev_before);
+        settings.automatic_knowledge_updates = false;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(store.inspect().unwrap().revision, rev_before);
+        assert_eq!(stored_purposes().len(), 3);
+
+        // 3. Global background off revokes ONLY TaskmasterBackground; TaskmasterManual & Peon survive.
+        settings.enabled = false;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(
+            stored_purposes(),
+            vec![Purpose::Peon, Purpose::TaskmasterManual]
+        );
+
+        // 4. Re-enable & re-seed; workspace-level enabled=false + cadence change revokes ONLY TaskmasterBackground.
+        settings.enabled = true;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        seed_purposes(&[Purpose::TaskmasterBackground]);
+        settings.workspace_overrides.insert(
+            workspace_key.clone(),
+            WorkspaceOverride {
+                enabled: Some(false),
+                min_interval_minutes: Some(120),
+                ..Default::default()
+            },
+        );
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(
+            stored_purposes(),
+            vec![Purpose::Peon, Purpose::TaskmasterManual]
+        );
+
+        // 5. Context level / exclusion / selection change revokes BOTH TaskmasterManual & TaskmasterBackground, preserves Peon.
+        seed_purposes(&[Purpose::TaskmasterBackground]);
+        settings.context_level = ContextLevel::SourceCode;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(stored_purposes(), vec![Purpose::Peon]);
+
+        seed_purposes(&[Purpose::TaskmasterManual, Purpose::TaskmasterBackground]);
+        settings
+            .workspace_overrides
+            .get_mut(&workspace_key)
+            .unwrap()
+            .excluded_paths = Some(vec!["secrets.md".into()]);
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(stored_purposes(), vec![Purpose::Peon]);
+
+        // 6. Invalid settings (422) does NOT revoke valid grants.
+        seed_purposes(&[Purpose::TaskmasterManual, Purpose::TaskmasterBackground]);
+        let rev_before_invalid = store.inspect().unwrap().revision;
+        let mut invalid = settings.clone();
+        invalid.daily_evaluation_limit = 0;
+        assert_eq!(
+            post_settings(&invalid).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(store.inspect().unwrap().revision, rev_before_invalid);
+
+        // 7. Corrupt authority store fails closed with 503, retains local denial fence,
+        // and leaves settings.json untouched until repaired and retried.
+        let before_disk = std::fs::read(runtime_root.join("settings.json")).unwrap();
+        std::fs::write(home.join("privacy/authority.json"), b"malformed").unwrap();
+        let mut next_model = settings.clone();
+        next_model.selection = Some(TaskmasterSelection {
+            model: "llama3".into(),
+            ..base_selection.clone()
+        });
+        let (status, err_body) = post_settings(&next_model).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(err_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("durably revoked"));
+        assert!(store.locally_denied());
+        assert_eq!(
+            std::fs::read(runtime_root.join("settings.json")).unwrap(),
+            before_disk
+        );
+
+        // Recover corruption and retry: succeeds and persists new model.
+        let token = store.inspect_corruption().unwrap();
+        store.recover_corrupt(token).unwrap();
+        assert!(!store.locally_denied());
+        assert_eq!(post_settings(&next_model).await.0, StatusCode::OK);
+        let runtime = TaskmasterRuntime::open(runtime_root.clone());
+        assert_eq!(
+            runtime
+                .status(Some(&canonical))
+                .settings
+                .selection
+                .as_ref()
+                .map(|s| s.model.as_str()),
+            Some("llama3")
+        );
+
+        // 8. Unreadable/corrupt existing settings.json fails safe by revoking both Taskmaster purposes.
+        seed_purposes(&[
+            Purpose::Peon,
+            Purpose::TaskmasterManual,
+            Purpose::TaskmasterBackground,
+        ]);
+        std::fs::write(runtime_root.join("settings.json"), b"{not-valid-json").unwrap();
+        assert_eq!(post_settings(&next_model).await.0, StatusCode::OK);
+        assert_eq!(stored_purposes(), vec![Purpose::Peon]);
+    });
+}
