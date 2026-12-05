@@ -4,11 +4,13 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Offline installer derivative and provisioning controller](2026-12-05-claude-offline-provisioning-controller.md) — Approved offline-substitute implementation and proposed live Setup/custody gates for #2570.
+
 - [Qualify a longer Windows uncommitted Changes capture budget](2026-12-05-windows-uncommitted-capture-budget.md) — Proposed #2989 Windows-only shared deadline, read authority and native qualification gate.
 
 - [Capture the exact adopted Peon Ollama route identity](2026-12-05-peon-route-binding.md) — Source-only #2174 workspace/model/route binding prerequisite.
 
-- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt; adoption pending for #2570.
+- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt, adopted for offline preparation for #2570.
 
 - [Qualify the fixed direct Ollama authorization route](2026-12-04-privacy-ollama-route-qualification.md) — Bounded non-activating route-policy prerequisite for #2174.
 

@@ -92,6 +92,14 @@ jobs:
       - name: Test synthetic host isolation checks
         if: runner.os == 'Linux'
         run: python3 -B scripts/qualification/claude_guest_isolation.test.py
+      - name: Test offline synthetic media and provisioning evidence
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/claude-media-venv"
+          python="$RUNNER_TEMP/claude-media-venv/bin/python"
+          "$python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
+          "$python" -B scripts/qualification/claude_installer_derivative.test.py
+          python3 -B scripts/qualification/claude_provisioning.test.py
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
