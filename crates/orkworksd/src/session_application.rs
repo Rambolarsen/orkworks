@@ -4598,52 +4598,54 @@ impl SessionApplication {
             return false;
         }
         let fields = crate::runtime::observed_status::process_transition_fields(transition);
-        let committed = if let Some(workspace) = workspace_guard.as_ref() {
-            match workspace.metadata.mutate_session_optional(
-                session_id,
-                WriteScope::ATTENTION,
-                |metadata| {
-                    if !metadata::source_priority::can_overwrite(
-                        "process",
-                        metadata.attention_source(),
-                        metadata.attention_age_secs(),
-                    ) {
-                        return Ok(false);
-                    }
-                    crate::runtime::observed_status::apply_process_transition_to_meta(
-                        metadata, &fields,
-                    );
-                    Ok(true)
-                },
-            ) {
-                Ok(Some(record)) => Some(record.metadata),
-                _ => return false,
+        let committed = match workspace_guard.as_ref() {
+            Some(workspace) => {
+                let Ok(Some(record)) = workspace.metadata.mutate_session_optional(
+                    session_id,
+                    WriteScope::ATTENTION,
+                    |metadata| {
+                        if !metadata::source_priority::can_overwrite(
+                            "process",
+                            metadata.attention_source(),
+                            metadata.attention_age_secs(),
+                        ) {
+                            return Ok(false);
+                        }
+                        crate::runtime::observed_status::apply_process_transition_to_meta(
+                            metadata, &fields,
+                        );
+                        Ok(true)
+                    },
+                ) else {
+                    return false;
+                };
+                Some(record.metadata)
             }
-        } else if expected_generation.is_some() {
-            None
-        } else {
-            return false;
+            None if expected_generation.is_some() => None,
+            None => return false,
         };
-        if let Some(handle) = sessions.get_mut(session_id) {
-            crate::runtime::observed_status::apply_process_transition_to_handle(
-                &mut handle.info,
-                &mut handle.runtime.attention_owner,
-                &fields,
-            );
-            if let Some(metadata) = committed {
-                handle.info.provenance = metadata.provenance;
-                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity) {
-                    let at = parsed.with_timezone(&chrono::Utc);
-                    if at > handle.runtime.last_interactive_at {
-                        handle.runtime.record_interactive_activity(at);
-                    }
-                }
+        let Some(handle) = sessions.get_mut(session_id) else {
+            return true;
+        };
+        crate::runtime::observed_status::apply_process_transition_to_handle(
+            &mut handle.info,
+            &mut handle.runtime.attention_owner,
+            &fields,
+        );
+        if let Some(metadata) = committed {
+            handle.info.provenance = metadata.provenance;
+            if let Some(at) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity)
+                .ok()
+                .map(|parsed| parsed.with_timezone(&chrono::Utc))
+                .filter(|at| *at > handle.runtime.last_interactive_at)
+            {
+                handle.runtime.record_interactive_activity(at);
             }
-            if fields.observed_status == "working" {
-                handle.runtime.clear_auto_archive_warning();
-            }
-            handle.pending_work_signal = None;
         }
+        if fields.observed_status == "working" {
+            handle.runtime.clear_auto_archive_warning();
+        }
+        handle.pending_work_signal = None;
         true
     }
 
@@ -12767,6 +12769,105 @@ mod tests {
         assert!(!application.persist_process_transition("missing", None, transition));
         *state.workspace.lock().unwrap() = None;
         assert!(!application.persist_process_transition("missing", None, transition));
+    }
+
+    #[test]
+    fn persist_process_transition_live_only_requires_matching_generation() {
+        use crate::runtime::observed_status::ProcessTransition;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "live-only-process-transition";
+        let mut handle = attention_test_handle(id, root.path());
+        handle.info.lifecycle = "alive".into();
+        let generation = handle.runtime.run_generation();
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+        *state.workspace.lock().unwrap() = None;
+        let app = SessionApplication::new(state.clone());
+
+        assert!(!app.persist_process_transition(id, None, ProcessTransition::CommittedWorking));
+        assert!(!app.persist_process_transition(
+            id,
+            Some(generation.wrapping_add(1)),
+            ProcessTransition::CommittedWorking
+        ));
+        assert!(app.persist_process_transition(
+            id,
+            Some(generation),
+            ProcessTransition::CommittedWorking
+        ));
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention.as_deref(),
+            Some("working")
+        );
+    }
+
+    #[test]
+    fn persist_process_transition_idle_only_clears_warning_for_newer_activity() {
+        use crate::runtime::observed_status::ProcessTransition;
+
+        let current = "2026-12-05T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        for (activity, warning_cleared) in [
+            ("invalid", false),
+            ("2026-12-04T00:00:00Z", false),
+            ("2026-12-05T00:00:00Z", false),
+            ("2026-12-06T00:00:00Z", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(root.path());
+            let id = "process-transition-activity";
+            let mut meta = crate::test_support::test_session_metadata(
+                id,
+                "Topic",
+                root.path().display().to_string(),
+                "running",
+                "now",
+                activity,
+            );
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+            meta.terminal_outcome = None;
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+            let mut handle = attention_test_handle(id, root.path());
+            handle.runtime.last_interactive_at = current;
+            handle.runtime.set_auto_archive_warning(current, current);
+            state.sessions.lock().unwrap().insert(id.into(), handle);
+
+            assert!(
+                SessionApplication::new(state.clone()).persist_process_transition(
+                    id,
+                    None,
+                    ProcessTransition::IdleTimeout
+                )
+            );
+            let sessions = state.sessions.lock().unwrap();
+            let runtime = &sessions[id].runtime;
+            assert_eq!(
+                runtime.auto_archive_warned_at.is_none(),
+                warning_cleared,
+                "{activity}"
+            );
+            assert_eq!(
+                runtime.auto_archive_scheduled_at.is_none(),
+                warning_cleared,
+                "{activity}"
+            );
+            let expected = if warning_cleared {
+                activity.parse().unwrap()
+            } else {
+                current
+            };
+            assert_eq!(runtime.last_interactive_at, expected, "{activity}");
+        }
     }
 
     #[test]
