@@ -60,6 +60,57 @@ When review is required, use the repository's explicit
 `/code-review <effort>` gate in this session or verify the user-started
 remote Codex review as described above.
 
+## Preflight: establish task ownership
+
+Checkout isolation prevents two writers on one branch, not two sessions doing
+the same issue. Before editing (including in a pre-provisioned worktree),
+resolve the tracked issue and the exact deliverable or acceptance-criteria
+slice. For a new task:
+
+1. Read the issue and its comment history, look for open PRs referencing the
+   issue (including drafts and branch names), and inspect local
+   `git worktree list --porcelain`. Verify candidate references against the
+   issue and their stated scope; a matching number is not proof of ownership.
+   A local worktree inventory cannot establish what is happening on other hosts.
+   Treat a credible overlapping local branch without a claim or PR as unresolved.
+2. If an open PR or unreleased claim covers the same slice, do not start a
+   competing implementation. Report the issue, claim/PR and overlap; obtain
+   explicit scope separation or handoff from the owner before proceeding.
+   A separate subtask on the same issue is fine when the scopes are explicitly
+   disjoint and coordinated. An old claim without a terminal PR or release is
+   ambiguous, not automatically abandoned. Never infer authorization to resume
+   another session or modify its branch.
+3. Confirm the proposed slice is still needed on the refreshed base and in
+   the current issue; a released claim is not proof of unfinished work. If a
+   terminal PR addressed or superseded it, verify that disposition first.
+   When the slice is available, publish a brief issue comment before editing:
+   `Task claim: <owned or intended branch> — <exact deliverable/slice>; owned
+   through linked PR terminal state or explicit handoff.` Use the comment URL
+   as the claim reference. In a managed worktree, use its actual owned branch;
+   note any later rename. Do not include session tokens, private paths or
+   sensitive context. A GitHub assignee shared by several sessions is not a
+   per-task claim.
+4. Re-read the issue comments and relevant open PRs after publishing, before
+   editing. Verify the claim was published and no earlier active claim or
+   overlapping open PR exists. If two claims were published concurrently,
+   defer to the earlier unambiguous claim (the later claimant releases its
+   claim); if order, scope, or ownership is uncertain, stop for coordination.
+   Recheck before expensive verification and before opening/updating the PR.
+   If overlap appears, stop the duplicate work rather than trying to merge first.
+
+Use the claim link and issue reference in the PR description so the release
+can be verified. A linked merged/closed PR ends that claim; if abandoning or
+handing off before terminal state, record an explicit release or handoff on
+the issue, identifying the claim and remaining work (and the new owner for
+a handoff). Do not release or edit someone else's claim. Review-only work
+should not claim another owner's implementation slice.
+
+This is an advisory discovery and coordination procedure, not an atomic lock,
+product ownership protocol, or permission grant. Missing or incomplete evidence
+(e.g. inaccessible issue comments or PR inventory) means ownership is unresolved;
+report the limitation and obtain explicit coordination before editing. Follow
+existing approved orchestration ownership and worktree admission rules.
+
 ## Preflight: establish checkout ownership
 
 ### OrkWorks-managed worktree check

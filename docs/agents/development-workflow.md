@@ -164,8 +164,12 @@ Conversation/context management belongs to the coding tool. A fresh session
 remains a user choice for sequential work; independent parallel work still
 requires separate sessions and isolated worktrees, and review gates still apply.
 Do not launch another coding harness or bypass orchestrated task ownership,
-plan approval or worktree admission. The detailed procedure lives in
-`skills/starting-work/`.
+plan approval or worktree admission. Before editing, follow the task ownership
+preflight in `skills/starting-work/SKILL.md`: check overlapping issue claims
+and PRs, publish a scope-specific advisory claim, and recheck ownership. A
+different checkout or an empty local worktree list does not establish that
+the logical task is available across hosts. The skill also defines checkout
+ownership and isolation.
 
 **Don't stack commits on branches you don't own.** This rule exists to prevent two writers on one branch: an agent silently adding commits to a branch another agent or person is actively working on causes lost work, confusing history, and clobbered checkouts. It is not a ban on landing legitimate changes — if the branch owner explicitly asks you to push to their branch (e.g. applying review fixes to their PR), do so. Absent that permission: if the primary checkout is on a branch someone else created, do not add commits to it — open a worktree on your own branch instead. If you find yourself on a foreign branch in a worktree, stop and create a new one.
 
