@@ -179,11 +179,23 @@ revision or all grants under the observed document revision; explicit empty
 recovery uses the observed pending or corruption token. This global management
 of stored entries does not derive a new workspace binding and does not approve
 a grant. The management view explicitly reports that dispatch is not integrated.
-A source-only purpose-wide revoke uses the same observed revision and publication
+A purpose-wide revoke uses the same observed revision and publication
 owner to remove all grants for a globally configured purpose across workspaces
 while preserving unrelated purpose records. Its failure retains the existing
-local denial fence until matching retry or explicit global denial. It does not
-yet wire preference mutation ordering.
+local denial fence until matching retry or explicit global denial.
+The Peon-only ordering slice invokes it before changing an established
+sidecar saved selection/selected-provider availability or established applied
+route, under the corresponding existing mutation owner. Desktop main
+serializes the changed selection Save with its settings-write owner, obtains
+the observed current authority revision, and requests fixed Peon-only
+revocation with that revision before writing the preference. That internal
+operation is desktop-private and unavailable to the renderer mutation IPC.
+Failed revocation or a stale workspace generation prevents the preference
+publication; unchanged selections do not discard grants. The first ordinary
+sidecar restoration has no established selection to replace. Distinguishing
+first-restore provenance and settings backup recovery, other preference writers,
+atomic grant approval and admission remain separate gates; this is not
+dispatch qualification.
 Native Windows qualification and the dependent admission/UI tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed

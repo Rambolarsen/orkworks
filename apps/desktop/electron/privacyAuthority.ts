@@ -222,7 +222,9 @@ async function readJsonBody(response: Response, context: PrivacyContext, failure
     reader.releaseLock();
   }
 }
-async function request(context: PrivacyContext, payload: PrivacyAuthorityMutation | undefined, fetcher: SidecarFetchImpl): Promise<PrivacyAuthorityView> {
+type PreferenceRevocation = { action: "revokePeon"; expectedRevision: PrivacyRevision | null };
+
+async function request(context: PrivacyContext, payload: PrivacyAuthorityMutation | PreferenceRevocation | undefined, fetcher: SidecarFetchImpl): Promise<PrivacyAuthorityView> {
   current(context);
   if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Privacy authority unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/authority"), {
@@ -247,6 +249,16 @@ async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFe
   const result = peonDisclosure(await readJsonBody(response, context, "Peon disclosure request failed", "Invalid Peon disclosure response"));
   current(context);
   return result;
+}
+
+// Internal desktop preference transaction only, never accepted by renderer IPC.
+export async function revokePeonBeforePreferenceChange(context: PrivacyContext, fetcher: SidecarFetchImpl = fetch): Promise<void> {
+  const observed = await request(context, undefined, fetcher);
+  if (observed.state !== "stored") throw Error("Peon authority requires recovery before changing provider preferences");
+  const revoked = await request(context, { action: "revokePeon", expectedRevision: observed.revision }, fetcher);
+  if (revoked.state !== "stored" || revoked.locallyDenied || revoked.grants.some(grant => grant.purpose === "peon")) {
+    throw Error("Peon authority could not be durably revoked");
+  }
 }
 
 export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies): void {

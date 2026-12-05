@@ -494,6 +494,8 @@ jobs:
             "privacy_authority::ollama_route::tests::configured_proxy_is_not_qualified_as_direct",
             "privacy_authority::ollama_route::tests::actual_environment_policy_does_not_ignore_configured_proxy",
             "privacy_authority::tests::adopted_peon_route_revalidates_workspace_and_applied_selection",
+            "privacy_authority::tests::changed_saved_peon_selection_revokes_before_publication",
+            "providers::tests::changed_applied_peon_selection_requires_durable_revocation",
             "peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
             "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
@@ -578,6 +580,8 @@ jobs:
         run: bash scripts/check-ollama-route-policy.sh
       - name: Test private provider authorization on Windows
         run: 'cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::'
+      - name: Test Peon applied preference revocation on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact providers::tests::changed_applied_peon_selection_requires_durable_revocation
       - name: Test bounded Peon prompt context on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata
       - name: Test Windows context exclusions and workspace settings

@@ -18,7 +18,7 @@ function snippet(startMarker: string, endMarker: string): string {
 
 // Execute the registered production handler, projection and settings queue.
 // Only Electron registration and the sidecar transport are replaced.
-function saveHarness(directory: string, persist = writeSettings) {
+function saveHarness(directory: string, persist = writeSettings, revoke = async () => {}, assertCurrent = () => {}) {
   const selection = { provider: "copilot", model: "gpt-5", reasoningEffort: "high" };
   const applied = { ...selection, ollamaBaseUrl: null, appliedAt: "now", connectionRevision: 1 };
   const transaction = createPeonSelectionTransaction({
@@ -36,6 +36,11 @@ function saveHarness(directory: string, persist = writeSettings) {
     app: { getPath: () => directory },
     DEFAULT_HOTKEYS, normalizePeonSelectionInput, readSettings, settingsWithPeonSelection,
     writeSettings: persist, peonTransaction: transaction,
+    revokePeonBeforePreferenceChange: revoke,
+    runtime: {
+      runReady: (operation: (context: { assertCurrent(): void }) => Promise<unknown>) =>
+        operation({ assertCurrent }),
+    },
     persistedOllamaBaseUrl: () => "http://127.0.0.1:11434",
   };
   const compiled = transpileModule(`
@@ -87,6 +92,49 @@ test("Peon save IPC preserves validation and persistence exceptions", async () =
     await transaction.verify(selection.provider);
     await transaction.apply(selection);
     await assert.rejects(save(), /disk full/);
+    assert.equal(readSettings(directory).providers.peonSelection, null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Peon Save durably revokes before writing a changed preference and blocks on failure", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    const trace: string[] = [];
+    let fail = true;
+    const { transaction, selection, save } = saveHarness(directory, (path, settings) => {
+      trace.push("persist");
+      writeSettings(path, settings);
+    }, async () => {
+      trace.push("revoke");
+      if (fail) throw Error("Peon authority could not be durably revoked");
+    });
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    await assert.rejects(save(), /durably revoked/);
+    assert.deepEqual(trace, ["revoke"]);
+    assert.equal(readSettings(directory).providers.peonSelection, null);
+    fail = false;
+    assert.equal((await save()).ok, true);
+    assert.deepEqual(trace, ["revoke", "revoke", "persist"]);
+    assert.equal((await save()).ok, true);
+    assert.deepEqual(trace, ["revoke", "revoke", "persist", "persist"]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Peon Save does not persist when the ready generation changes during revocation", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    let stale = false;
+    const { transaction, selection, save } = saveHarness(directory, writeSettings, async () => {
+      stale = true;
+    }, () => { if (stale) throw Error("Sidecar changed"); });
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    await assert.rejects(save(), /Sidecar changed/);
     assert.equal(readSettings(directory).providers.peonSelection, null);
   } finally {
     rmSync(directory, { recursive: true, force: true });

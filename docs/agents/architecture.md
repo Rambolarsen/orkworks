@@ -682,8 +682,14 @@ unknown response fields, rejects redirects and stale generations, and does not
 expose credentials, grant issuance, or a generic privileged fetch. The
 Recommendations settings section consumes this bridge for profile-wide stored
 grant inspection, exact revocation and explicit empty recovery only; it states
-that live dispatch enforcement is not integrated. No grant issuance or provider
-admission consumes this bridge yet.
+that live dispatch enforcement is not integrated. The internal Peon Save
+transaction also uses the fixed bridge to revoke Peon grants at the observed
+authority revision before persisting a changed selection, under the existing
+ready-generation and settings-write owners. The Rust provider manager orders
+revocation before changing established saved or applied Peon selections.
+The renderer cannot invoke the internal purpose-wide action. First-restore
+and backup provenance, other preference writers, grant issuance and live
+admission remain separate activation gates.
 
 ### Startup failure responses
 

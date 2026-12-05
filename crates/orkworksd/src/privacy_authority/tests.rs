@@ -571,6 +571,35 @@ async fn management_route_requires_desktop_and_removes_exact_grant() {
         StatusCode::OK
     );
     assert_eq!(store.capture(&b), Ok(None));
+    let empty = store.inspect().unwrap();
+    let one = store.approve(empty.revision, a.clone()).unwrap();
+    let both = store.approve(one.revision, b.clone()).unwrap();
+    let request = json!({"action":"revokePeon","expectedRevision":both.revision});
+    assert_eq!(
+        send("POST", renderer, request.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send("POST", desktop, json!({"action":"revokePeon"}))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(send("POST", desktop, json!({"action":"revokePeon","expectedRevision":both.revision,"purpose":"taskmaster_manual"})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        send(
+            "POST",
+            desktop,
+            json!({"action":"revokePeon","expectedRevision":one.revision})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(store.locally_denied());
+    assert_eq!(send("POST", desktop, request).await.0, StatusCode::OK);
+    assert_eq!(independent.capture(&a), Ok(None));
+    assert!(independent.capture(&b).unwrap().is_some());
     let pending = Uuid::new_v4();
     store.simulate_pending(pending).unwrap();
     let (status, view) = send("GET", desktop, Value::Null).await;
@@ -1002,4 +1031,95 @@ fn purpose_revocation_on_missing_store_publishes_empty_revision() {
     assert!(empty.grants.is_empty());
     assert_eq!(store.capture(&a), Ok(None));
     assert_eq!(store.approve(None, a), Err(Error::Conflict));
+}
+
+#[test]
+fn changed_saved_peon_selection_revokes_before_publication() {
+    use crate::providers::{
+        PeonSelection, ProviderCapacityState, ProviderManager, ProviderSettingsEntry,
+        ProviderSettingsPayload,
+    };
+    let (temp, store, peon, manual) = fixture();
+    let first = store.approve(None, peon.clone()).unwrap();
+    let both = store.approve(first.revision, manual.clone()).unwrap();
+    let store = std::sync::Arc::new(store);
+    let mut manager = ProviderManager::new();
+    manager.set_privacy_authority_for_tests(store.clone());
+    let mut settings = ProviderSettingsPayload {
+        revision: 1,
+        peon_selection: Some(PeonSelection {
+            provider: "ollama".into(),
+            model: "synthetic-model".into(),
+            reasoning_effort: None,
+            ollama_base_url: peon.endpoint.clone(),
+        }),
+        ..Default::default()
+    };
+    // Initial restore and unchanged preference must not revoke existing grants.
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    settings.revision = 2;
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(store.inspect().unwrap(), both);
+
+    settings.revision = 3;
+    settings.peon_selection.as_mut().unwrap().model = "other-synthetic-model".into();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    let other = Store::new(temp.path().to_path_buf());
+    assert_eq!(other.capture(&peon), Ok(None));
+    assert!(other.capture(&manual).unwrap().is_some());
+    let committed = other.inspect().unwrap();
+    assert_ne!(committed.revision, both.revision);
+
+    settings.revision = 4;
+    settings.peon_selection.as_mut().unwrap().model = peon.model.clone();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(other.capture(&peon), Ok(None));
+
+    // A change in availability alone also invalidates Peon authority.
+    let current = store.inspect().unwrap();
+    store.approve(current.revision, peon.clone()).unwrap();
+    settings.providers = vec![ProviderSettingsEntry {
+        id: "ollama".into(),
+        enabled: false,
+        fallback_order: 0,
+        model: None,
+        default_state: ProviderCapacityState::Healthy,
+        override_state: None,
+    }];
+    settings.revision = 5;
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(other.capture(&peon), Ok(None));
+    assert!(other.capture(&manual).unwrap().is_some());
+
+    // A failed durable revoke cannot publish the requested setting revision.
+    std::fs::write(store.document_path(), b"malformed").unwrap();
+    settings.revision = 6;
+    settings.peon_selection = None;
+    let status = manager.apply_settings(settings.clone());
+    assert!(status.last_apply_error.is_some());
+    assert_eq!(status.applied_revision, Some(5));
+    assert!(store.locally_denied());
+    // Explicit reviewed deny-all recovery, then matching preference retry.
+    let corrupt = store.inspect_corruption().unwrap();
+    store.recover_corrupt(corrupt).unwrap();
+    let retry = manager.apply_settings(settings);
+    assert!(retry.last_apply_error.is_none());
+    assert_eq!(retry.applied_revision, Some(6));
+    assert!(!store.locally_denied());
+    assert_eq!(other.capture(&peon), Ok(None));
 }
