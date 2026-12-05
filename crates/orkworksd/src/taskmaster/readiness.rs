@@ -223,35 +223,51 @@ fn with_current_workspace<T>(
     state: &Arc<crate::AppState>,
     capture: &Capture,
     apply: impl FnOnce() -> T,
-) -> Option<T> {
-    let lock = state.workspace.lock().ok()?;
-    let w = lock.as_ref().filter(|w| {
-        w.path == capture.path && w.workflow_observations.instance_id() == capture.instance
-    })?;
-    let result = (|| {
-        let restored = RepositoryContext::collect_for_readiness(
-            &capture.path,
-            capture.evaluation.settings.context_level,
-            &capture.evaluation.settings.excluded_paths,
-            &now(),
-        )?
-        .restore(&capture.repository.manifest())?;
-        let observations = observations(w)?;
-        identity(
-            &capture.path,
-            capture.instance,
-            &capture.evaluation,
-            &capture.rubric,
-            &restored,
-            &observations,
-        )
-    })();
-    if result.is_ok_and(|identity| identity.input_fingerprint == capture.identity.input_fingerprint)
-    {
-        Some(apply())
-    } else {
-        None
+) -> Result<T, &'static str> {
+    let lock = state
+        .workspace
+        .lock()
+        .map_err(|_| "guard_workspace_inputs_changed")?;
+    let w = lock
+        .as_ref()
+        .filter(|w| {
+            w.path == capture.path && w.workflow_observations.instance_id() == capture.instance
+        })
+        .ok_or("guard_workspace_inputs_changed")?;
+    let restored = RepositoryContext::collect_for_readiness(
+        &capture.path,
+        capture.evaluation.settings.context_level,
+        &capture.evaluation.settings.excluded_paths,
+        &now(),
+    )
+    .and_then(|repository| repository.restore(&capture.repository.manifest()))
+    .map_err(|_| "guard_repository_inputs_changed")?;
+    let observations = observations(w).map_err(|_| "guard_observations_inputs_changed")?;
+    let current = identity(
+        &capture.path,
+        capture.instance,
+        &capture.evaluation,
+        &capture.rubric,
+        &restored,
+        &observations,
+    )
+    .map_err(|_| "guard_identity_inputs_changed")?;
+    if current.input_fingerprint == capture.identity.input_fingerprint {
+        return Ok(apply());
     }
+    // Diagnose only after the original predicate has rejected; no raw inputs escape.
+    let reason = if current.git != capture.identity.git {
+        "guard_git_inputs_changed"
+    } else if current.input_manifest.collector != capture.identity.input_manifest.collector {
+        "guard_repository_inputs_changed"
+    } else if current.input_manifest.observations_digest
+        != capture.identity.input_manifest.observations_digest
+    {
+        "guard_observations_inputs_changed"
+    } else {
+        "guard_identity_inputs_changed"
+    };
+    Err(reason)
 }
 fn guarded<T>(
     state: &Arc<crate::AppState>,
@@ -262,12 +278,12 @@ fn guarded<T>(
     let mut result = None;
     let valid =
         runtime.with_current_evaluation(&state.harness_store, &c.path, &c.evaluation, || {
-            result = with_current_workspace(state, c, apply)
+            result = Some(with_current_workspace(state, c, apply))
         })?;
     if !valid {
-        return Err("Readiness inputs changed".into());
+        return Err("guard_evaluation_inputs_changed".into());
     }
-    result.ok_or("Readiness inputs changed")?
+    result.ok_or("guard_identity_inputs_changed")??
 }
 fn prompt(c: &Capture, discovery: bool) -> Result<String, String> {
     let facts=c.repository.facts.iter().enumerate().map(|(id,fact)|json!({"id":id,"path":fact.path,"sha256":fact.sha256,"excerpt":fact.excerpt})).collect::<Vec<_>>();
@@ -318,8 +334,16 @@ fn invoke(
     prompt: String,
     shape: NativeResponseShape,
 ) -> Result<String, String> {
-    let mut gate =
-        |start: &mut dyn FnMut() -> std::io::Result<()>| with_current_workspace(state, c, start);
+    let mut rejection = None;
+    let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| match with_current_workspace(
+        state, c, start,
+    ) {
+        Ok(result) => Some(result),
+        Err(reason) => {
+            rejection = Some(reason);
+            None
+        }
+    };
     let result = runtime
         .invoke_authorized_inference(
             &state.providers,
@@ -337,7 +361,9 @@ fn invoke(
             super::runtime::AuthorizedInferenceError::MissingTransport => {
                 "provider_unavailable".to_owned()
             }
-            super::runtime::AuthorizedInferenceError::Rejected(_) => "inputs_changed".to_owned(),
+            super::runtime::AuthorizedInferenceError::Rejected(_) => rejection
+                .unwrap_or("guard_evaluation_inputs_changed")
+                .to_owned(),
             super::runtime::AuthorizedInferenceError::Provider(error) => {
                 super::assessment_failure::provider_code(&error).to_owned()
             }
@@ -657,6 +683,15 @@ fn evidence_follow_up_failure(error: &str) -> &'static str {
 fn execution_failure(stage: &str, error: &str) -> String {
     // Keep the existing `_inputs_changed` suffix used by both terminal owners.
     let cause = match (stage, error) {
+        (
+            _,
+            "guard_workspace_inputs_changed"
+            | "guard_repository_inputs_changed"
+            | "guard_observations_inputs_changed"
+            | "guard_git_inputs_changed"
+            | "guard_evaluation_inputs_changed"
+            | "guard_identity_inputs_changed",
+        ) => error,
         ("evidence", "Readiness inputs changed") => "guard_inputs_changed",
         (_, "Readiness inputs changed") => "inputs_changed",
         _ => "metadata_unavailable",
@@ -2571,7 +2606,7 @@ mod integration_tests {
         assert_eq!(run.state, RunState::Interrupted);
         assert_eq!(
             run.error_code.as_deref(),
-            Some("evidence_guard_inputs_changed")
+            Some("evidence_guard_repository_inputs_changed")
         );
         assert_eq!(store.run().unwrap().unwrap().error_code, run.error_code);
         assert!(store.history().unwrap().snapshots.is_empty());
@@ -2628,7 +2663,7 @@ mod integration_tests {
         assert_eq!(run.state, RunState::Interrupted);
         assert_eq!(
             run.error_code.as_deref(),
-            Some("evidence_guard_inputs_changed")
+            Some("evidence_guard_repository_inputs_changed")
         );
         assert_eq!(store.history().unwrap().snapshots, prior);
     }
@@ -2821,8 +2856,155 @@ mod integration_tests {
             prompt(&captured, true).unwrap(),
             NativeResponseShape::ReadinessDiscoveryV2,
         );
-        assert_eq!(result.unwrap_err(), "inputs_changed");
+        assert_eq!(result.unwrap_err(), "guard_repository_inputs_changed");
         assert!(!f.dir.path().join("provider-dispatched").exists());
+    }
+
+    #[test]
+    fn readiness_guard_reports_the_rejected_input_dimension() {
+        use crate::workflow_observations::{
+            Impact, ObservationCandidate, ObservationKind, ObservationOrigin,
+        };
+        for (scenario, expected) in [
+            ("repository", "guard_repository_inputs_changed"),
+            ("observations", "guard_observations_inputs_changed"),
+            ("git", "guard_git_inputs_changed"),
+            ("workspace", "guard_workspace_inputs_changed"),
+            ("evaluation", "guard_evaluation_inputs_changed"),
+            ("unclassified", "guard_identity_inputs_changed"),
+        ] {
+            let (f, runtime) = setup();
+            let mut captured = capture(&f.state, &runtime).unwrap();
+            match scenario {
+                "repository" => {
+                    std::fs::write(captured.path.join("README.md"), "Changed fixture evidence")
+                        .unwrap()
+                }
+                "observations" => {
+                    let workspace = f.state.workspace.lock().unwrap();
+                    workspace
+                        .as_ref()
+                        .unwrap()
+                        .workflow_observations
+                        .record_observation(
+                            "source",
+                            ObservationOrigin::Agent,
+                            "fixture-new",
+                            ObservationCandidate {
+                                kind: ObservationKind::Obstacle,
+                                description: "Fixture observation".into(),
+                                evidence: "Synthetic evidence".into(),
+                                problem_area: None,
+                                reported_impact: Impact::Low,
+                                confidence: None,
+                            },
+                        )
+                        .unwrap();
+                }
+                "git" => {
+                    git2::Repository::init(&captured.path).unwrap();
+                }
+                "workspace" => {
+                    crate::test_support::swap_workspace(&f.state, &captured.path);
+                }
+                "evaluation" => {
+                    runtime
+                        .replace_settings(captured.evaluation.settings.clone())
+                        .unwrap();
+                }
+                _ => captured.identity.input_fingerprint = "different fixture fingerprint".into(),
+            }
+            let err = guarded::<()>(&f.state, &runtime, &captured, || {
+                panic!("rejected guard must not publish: {scenario}")
+            })
+            .unwrap_err();
+            assert_eq!(err, expected, "{scenario}");
+            assert_eq!(
+                execution_failure("publication", &err),
+                format!("publication_{expected}")
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publication_observation_drift_keeps_prior_snapshot_and_interrupts_combined_run() {
+        use crate::workflow_observations::{
+            Impact, ObservationCandidate, ObservationKind, ObservationOrigin,
+        };
+        let (f, runtime) = setup();
+        let root = f.workspace_root();
+        let store = ReadinessStore::new(&root);
+        assert_eq!(
+            schedule_with_runtime(f.state.clone(), runtime.clone()).outcome,
+            "scheduled"
+        );
+        assert_eq!(terminal_run(&store).await.state, RunState::Succeeded);
+        for _ in 0..3000 {
+            if runtime.try_analysis_lease().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let prior = store.history().unwrap().snapshots;
+        assert_eq!(prior.len(), 1);
+        std::fs::write(
+            f.dir.path().join("provider-response.block-readiness-final"),
+            "wait",
+        )
+        .unwrap();
+        assert_eq!(
+            schedule_mode(f.state.clone(), runtime, true).outcome,
+            "scheduled"
+        );
+        let started = f
+            .dir
+            .path()
+            .join("provider-response.readiness-final-started");
+        for _ in 0..3000 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(started.exists(), "scoring fixture did not start");
+        {
+            let workspace = f.state.workspace.lock().unwrap();
+            workspace
+                .as_ref()
+                .unwrap()
+                .workflow_observations
+                .record_observation(
+                    "source",
+                    ObservationOrigin::Agent,
+                    "fixture-during-scoring",
+                    ObservationCandidate {
+                        kind: ObservationKind::Obstacle,
+                        description: "Fixture observation during scoring".into(),
+                        evidence: "Synthetic evidence".into(),
+                        problem_area: None,
+                        reported_impact: Impact::Low,
+                        confidence: None,
+                    },
+                )
+                .unwrap();
+        }
+        std::fs::write(
+            f.dir
+                .path()
+                .join("provider-response.readiness-final-release"),
+            "go",
+        )
+        .unwrap();
+        let parent = combined_terminal(&root).await;
+        assert_eq!(parent.state, RunState::Interrupted);
+        assert_eq!(parent.reason_code.as_deref(), Some("inputs_changed"));
+        let run = terminal_run(&store).await;
+        assert_eq!(run.state, RunState::Interrupted);
+        assert_eq!(
+            run.error_code.as_deref(),
+            Some("publication_guard_observations_inputs_changed")
+        );
+        assert_eq!(store.history().unwrap().snapshots, prior);
     }
 
     #[test]
