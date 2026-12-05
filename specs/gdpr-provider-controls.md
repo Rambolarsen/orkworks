@@ -207,6 +207,20 @@ This candidate is not a complete disclosure, grant, or atomic admission lease:
 context bounds, preference-revoke ordering, explicit approval and all existing
 live fences remain required before activation.
 
+The read-only desktop-main Peon disclosure preview derives the current
+retained workspace and exact applied/saved qualified Ollama route. Version 1
+reflects the actual prompt builders: output/status/final scan includes a
+prefix of at most 4,096 Unicode scalar values; title inference includes an
+instruction prefix and recent terminal suffix of at most 4,096 scalars each,
+plus the contextual-refinement presence flag. Both include at most 32 distinct
+positive `u64` PR numbers, each at most 20 source digits, derived from the full
+available terminal output (output/final scan) or user instruction (title) even
+beyond the excerpt.
+These are content limits, not encoded HTTP byte counts; terminal data may
+contain private material. The preview does not expose prompt excerpts,
+fingerprints, a reusable approval token or grant issuance, and reports no
+dispatch integration. Actual consent and revocation/admission remain gated.
+
 
 ## Dispatch admission
 

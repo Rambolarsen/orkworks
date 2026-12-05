@@ -64,6 +64,35 @@ pub(crate) async fn get_authority(
     }
 }
 
+/// Fixed-purpose inspection only. The desktop main process cannot supply a
+/// workspace, route, model, prompt or disclosure limits to this endpoint.
+pub(crate) async fn get_peon_disclosure(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_peon(&state)).await
+    {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(Error::Conflict)) => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "Peon route changed. Refresh the disclosure.".into(),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: "Peon disclosure is unavailable for the current route.".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 pub(crate) async fn post_authority(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

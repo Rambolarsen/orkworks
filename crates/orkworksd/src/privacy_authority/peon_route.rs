@@ -133,3 +133,44 @@ fn route_error(error: RouteError) -> Error {
         RouteError::ProxyUnqualified | RouteError::Unavailable => Error::Unavailable,
     }
 }
+
+/// Version 1 fixes the code-owned outgoing text and derived-reference limits.
+/// Broader content semantics require a new version and acknowledgement.
+const PEON_DISCLOSURE_VERSION: u32 = 1;
+
+/// Read-only desktop preview. No stored grant or reusable approval token is
+/// constructed: the complete consent/admission owner is still outstanding.
+pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error> {
+    let route = PreparedPeonRoute::capture(state)?;
+    if !safe_text(route.endpoint(), 2048) {
+        return Err(Error::Invalid);
+    }
+    let preview = serde_json::json!({
+        "state": "preview-only",
+        "dispatchIntegration": "not-integrated",
+        "workspace": route.workspace_scope().canonical_path(),
+        "purpose": super::Purpose::Peon,
+        "provider": "ollama",
+        "model": route.model(),
+        "endpoint": route.endpoint(),
+        "execution": route.execution(),
+        "automatic": true,
+        "context": super::Context::PeonTerminal,
+        "disclosureVersion": PEON_DISCLOSURE_VERSION,
+        "terminalMayContainPrivateContent": true,
+        "contextLimits": {
+            "outputPrefixMaxScalars": crate::peon::TEXT_EXCERPT_MAX_SCALARS,
+            "titleInstructionPrefixMaxScalars": crate::peon::TEXT_EXCERPT_MAX_SCALARS,
+            "titleRecentOutputSuffixMaxScalars": crate::peon::TEXT_EXCERPT_MAX_SCALARS,
+            "derivedPrReferenceMaxCount": crate::peon::PR_REFERENCE_MAX_COUNT,
+            "derivedPrReferenceMaxDigits": crate::peon::PR_REFERENCE_MAX_DIGITS,
+            "derivedPrReferenceSource": {
+                "outputAndFinalScan": "full-available-terminal-output",
+                "title": "full-user-instruction",
+            },
+            "titleIncludesContextualRefinementFlag": true,
+        },
+    });
+    route.revalidate(state)?;
+    Ok(preview)
+}

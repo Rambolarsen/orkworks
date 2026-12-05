@@ -664,7 +664,12 @@ fn adopted_peon_route_child() {
     std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&workspace).unwrap();
     crate::test_support::with_fake_home(&home, || {
-        let state = crate::test_support::test_app_state_with_workspace(&workspace);
+        let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+        let store = std::sync::Arc::new(Store::new(home.clone()));
+        std::sync::Arc::get_mut(&mut state)
+            .unwrap()
+            .providers
+            .set_privacy_authority_for_tests(store.clone());
         let selection = PeonSelection {
             provider: "ollama".into(),
             model: "synthetic-model".into(),
@@ -736,6 +741,57 @@ fn adopted_peon_route_child() {
         assert_eq!(route.execution(), Execution::Unknown);
         assert_eq!(route.transport_fingerprint().len(), 64);
         assert_eq!(route.revalidate(&state), Ok(()));
+        // The preview is a read-only, fixed desktop-main API. The in-process
+        // router exercises the actual authorization layer without any socket
+        // or provider call.
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+            use tower::ServiceExt;
+            let _token = crate::test_support::open_plan_token::set("peon-disclosure-test-token").await;
+            let router = crate::build_router_with_access(state.clone(), crate::http::api_auth::ApiAccess::enforced("renderer-token".into()));
+            let session = "peon-disclosure-test-session";
+            crate::runtime::terminal_runtime::set_workflow_report_token(session, "peon-disclosure-report-token".into());
+            for credential in [None, Some(("x-orkworks-renderer-token", "renderer-token")), Some(("authorization", "Bearer peon-disclosure-report-token"))] {
+                let mut request = Request::builder().uri("/settings/privacy/peon-disclosure");
+                if let Some((name,value)) = credential { request = request.header(name,value); }
+                assert_eq!(router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+            }
+            crate::runtime::terminal_runtime::clear_workflow_report_token(session);
+            let request = |origin: Option<&str>| {
+                let mut request = Request::builder().uri("/settings/privacy/peon-disclosure").header("x-orkworks-open-plan-token", "peon-disclosure-test-token");
+                if let Some(origin) = origin { request = request.header("origin", origin); }
+                request.body(Body::empty()).unwrap()
+            };
+            assert_eq!(router.clone().oneshot(request(Some("https://foreign.example"))).await.unwrap().status(), StatusCode::FORBIDDEN);
+            let rejected = router.clone().oneshot(Request::builder().method("POST").uri("/settings/privacy/peon-disclosure").header("x-orkworks-open-plan-token", "peon-disclosure-test-token").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let response = router.clone().oneshot(request(None)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+            let preview: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(preview["state"], "preview-only");
+            assert_eq!(preview["dispatchIntegration"], "not-integrated");
+            assert_eq!(preview["workspace"], route.workspace_scope().canonical_path());
+            assert_eq!(preview["model"], "synthetic-model");
+            assert_eq!(preview["endpoint"], "http://127.0.0.1:11434");
+            assert_eq!(preview["execution"], "unknown");
+            assert_eq!(preview["purpose"], "peon");
+            assert_eq!(preview["context"], "peon_terminal");
+            assert_eq!(preview["automatic"], true);
+            assert_eq!(preview["disclosureVersion"], 1);
+            assert_eq!(preview["contextLimits"], serde_json::json!({"outputPrefixMaxScalars":4096,"titleInstructionPrefixMaxScalars":4096,"titleRecentOutputSuffixMaxScalars":4096,"derivedPrReferenceMaxCount":32,"derivedPrReferenceMaxDigits":20,"derivedPrReferenceSource":{"outputAndFinalScan":"full-available-terminal-output","title":"full-user-instruction"},"titleIncludesContextualRefinementFlag":true}));
+            assert_eq!(preview["terminalMayContainPrivateContent"], true);
+            assert!(preview.get("grantRevision").is_none() && preview.get("approvalToken").is_none());
+            assert!(!preview.to_string().contains("fingerprint"));
+            let fields = preview.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(fields, std::collections::BTreeSet::from(["state", "dispatchIntegration", "workspace", "purpose", "provider", "model", "endpoint", "execution", "automatic", "context", "disclosureVersion", "terminalMayContainPrivateContent", "contextLimits"]));
+            state.providers.set_peon_applied_for_privacy_tests(PeonAppliedState::default());
+            let unavailable = router.oneshot(request(None)).await.unwrap();
+            assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+            state.providers.set_peon_applied_for_privacy_tests(applied.clone());
+        });
+        assert!(store.inspect().unwrap().grants.is_empty());
         let mut changed = applied.clone();
         changed.model = Some("another-model".into());
         changed.connection_revision += 1;

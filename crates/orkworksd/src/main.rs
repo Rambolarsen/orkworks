@@ -525,6 +525,10 @@ pub(crate) fn build_router_with_access(
                 .post(http::privacy_authority_handlers::post_authority)
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
         )
+        .route(
+            "/settings/privacy/peon-disclosure",
+            get(http::privacy_authority_handlers::get_peon_disclosure),
+        )
         .route("/workspace", post(set_workspace))
         .route("/workspace/git/branches", get(get_workspace_git_branches))
         .route("/workspace/active-session", post(set_active_session))
