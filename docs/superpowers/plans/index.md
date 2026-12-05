@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Qualify a longer Windows uncommitted Changes capture budget](2026-12-05-windows-uncommitted-capture-budget.md) — Proposed #2989 Windows-only shared deadline, read authority and native qualification gate.
+
 - [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt; adoption pending for #2570.
 
 - [Qualify the fixed direct Ollama authorization route](2026-12-04-privacy-ollama-route-qualification.md) — Bounded non-activating route-policy prerequisite for #2174.
