@@ -4887,6 +4887,30 @@ if (process.versions.electron) {
           assert.deepEqual(await evaluate('fixture.errors'),[]);
         } else if (scenario === 'sidebar-controls') {
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=sessions] [data-shell-command=recommendations]")'),true,'workspace navigation belongs to the sidebar');
+          const moreTarget = async () => evaluate(`(()=>{
+            const button=document.querySelector('[data-session-id=coding] .session-row-more');
+            const r=button.getBoundingClientRect();const row=button.closest('.session-row').getBoundingClientRect();
+            return {width:r.width,height:r.height,rowHeight:row.height,x:Math.round(r.left+r.width/2),y:Math.ceil(r.top+1),inside:r.top>=row.top&&r.bottom<=row.bottom};
+          })()`);
+          const more=await moreTarget();
+          assert.equal(more.rowHeight,45,'normal row height is unchanged');
+          assert.deepEqual([more.width,more.height,more.inside],[24,24,true],'ellipsis has a larger hit area within the same row');
+          await evaluate('fixture.setPreferences(old=>({...old,density:"high"}))');
+          await waitFor('document.querySelector(".shell-layout").dataset.density==="high"');
+          const denseMore=await moreTarget();
+          assert.deepEqual([denseMore.width,denseMore.height,denseMore.rowHeight,denseMore.inside],[24,24,40,true],'dense rows also retain their height and hit area');
+          await evaluate('fixture.setPreferences(old=>({...old,density:"low"}))');
+          await waitFor('document.querySelector(".shell-layout").dataset.density==="low"');
+          win.webContents.sendInputEvent({type:'mouseMove',x:more.x,y:more.y});
+          await waitFor('getComputedStyle(document.querySelector("[data-session-id=coding] .session-row-more")).backgroundColor!=="rgba(0, 0, 0, 0)"');
+          win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x:more.x,y:more.y});
+          win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:more.x,y:more.y});
+          await waitFor('document.querySelector("[role=menu]")');
+          assert.equal(await evaluate('fixture.selections'),0,'edge click opens the menu without selecting the row');
+          win.webContents.sendInputEvent({type:'mouseMove',x:500,y:100});
+          await waitFor('(()=>{const b=document.querySelector("[data-session-id=coding] .session-row-more");return b.getAttribute("aria-expanded")==="true" && !b.matches(":hover") && getComputedStyle(b).backgroundColor!=="rgba(0, 0, 0, 0)"})()');
+          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+          await waitFor('!document.querySelector("[role=menu]")');
           const scrollbar = await evaluate(`(()=>{
             const list=document.getElementById('sessions-list');
             list.scrollTop=0;

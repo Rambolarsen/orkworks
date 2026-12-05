@@ -1705,10 +1705,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   justify-content: flex-end;
   gap: 0;
   flex-shrink: 0;
-  /* Fixed so the kill (×) vs forget (trash) glyph — whichever the
-     lifecycle renders, or neither for creating/stopping — never shifts
-     the tool icon/timestamp column that sits to its left. */
-  width: 20px;
+  /* Keep metadata aligned and row height stable; the 24px button extends
+     into the row's existing vertical padding. */
+  width: 24px;
+  height: 20px;
 }
 
 .session-row-label {
@@ -3568,8 +3568,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 /* Selection and More are sibling buttons in a native list. */
 .session-row-select { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.session-row-more { display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 2px; background: transparent; color: var(--text-secondary); cursor: pointer; }
-.session-row-more:hover { color: var(--text-primary); }
+.session-row-more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm); padding: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.session-row-more:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--surface-active); color: var(--text-primary); }
+.session-row-more:disabled { opacity: 0.5; cursor: default; }
 .session-state-filter { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); font-size: var(--text-xs); }
 .session-state-filter select { min-width: 0; flex: 1; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px; }
 .session-context-menu { z-index: 1000; display: flex; flex-direction: column; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-toast); }
