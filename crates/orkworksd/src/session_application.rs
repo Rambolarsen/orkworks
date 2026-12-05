@@ -16,6 +16,7 @@ mod branch_documents_application;
 #[path = "session_actions.rs"]
 pub(crate) mod session_actions;
 
+use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
 use crate::plan_handoff::{
     normalize_reported_plan_path, resolve_openable_plan_reference, resolve_printed_plan_path,
@@ -2384,7 +2385,10 @@ impl SessionApplication {
         expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
         status: &str,
     ) -> bool {
-        let captured = if matches!(status, "killed" | "ended" | "error") {
+        let Some(status) = TransitionStatus::parse(status) else {
+            return false;
+        };
+        let captured = if status.is_terminal() {
             crate::runtime::session_runtime::close_runtime_generation(
                 &self.state,
                 id,
@@ -2397,9 +2401,8 @@ impl SessionApplication {
             expected_generation.or(captured.map(|identity| identity.run_generation));
         let state = self.state.clone();
         let task_id = id.to_string();
-        let task_status = status.to_string();
         tokio::task::spawn_blocking(move || {
-            transition_status_blocking(state, task_id, task_status, expected_generation, None)
+            transition_status_blocking(state, task_id, status, expected_generation, None)
         })
         .await
         .unwrap_or_else(|error| {
@@ -5677,7 +5680,7 @@ async fn publish_startup_failure(
         transition_status_blocking(
             publish_state,
             publish_id,
-            "error".into(),
+            TransitionStatus::Terminal(TerminalStatus::Error),
             Some(generation),
             Some(saved),
         )
@@ -5702,12 +5705,12 @@ async fn publish_startup_failure(
 fn transition_status_blocking(
     state: Arc<AppState>,
     id: String,
-    status: String,
+    status: TransitionStatus,
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
     startup_failure: Option<crate::startup_failure::StartupFailure>,
 ) -> bool {
     let _prompt_transition = state.prompt_transition_lock.lock().unwrap();
-    let is_terminal = matches!(status.as_str(), "killed" | "ended" | "error");
+    let is_terminal = status.is_terminal();
     let (handle_decision, session_resume, entered_running, entered_terminal, already_ending) = {
         let mut sessions = state.sessions.lock().unwrap();
         if startup_failure.is_some()
@@ -5719,7 +5722,8 @@ fn transition_status_blocking(
         {
             return false;
         }
-        let decision = transition_handle_session(&mut sessions, &id, &status, expected_generation);
+        let decision =
+            transition_handle_session(&mut sessions, &id, status.as_str(), expected_generation);
         match decision {
             HandleTransition::Aborted => return false,
             HandleTransition::Missing => (None, (None, None), false, false, false),
@@ -5782,7 +5786,7 @@ fn transition_status_blocking(
             LifecyclePersist {
                 id: &id,
                 is_terminal,
-                status: &status,
+                status,
                 already_ending,
                 live_phase: live_handle_phase,
                 resume: session_resume,
@@ -5807,7 +5811,7 @@ fn transition_status_blocking(
             &metadata::Event {
                 event_type: "session.status".into(),
                 timestamp: now,
-                status,
+                status: status.as_str().into(),
                 observed_status: None,
                 confidence: None,
                 summary: None,
@@ -5917,7 +5921,7 @@ fn live_handle_phase(
 struct LifecyclePersist<'a> {
     id: &'a str,
     is_terminal: bool,
-    status: &'a str,
+    status: TransitionStatus,
     already_ending: bool,
     live_phase: Option<String>,
     resume: (Option<harness::ResumeMemory>, Option<String>),
@@ -5944,7 +5948,7 @@ fn persist_lifecycle_transition(
         .metadata
         .mutate_session_optional(request.id, scope, |meta| {
             let applied = metadata::lifecycle_mutations::LifecycleMutation::Transition {
-                status: request.status.to_string(),
+                status: request.status.as_str().into(),
                 had_live_handle: request.had_live_handle,
                 already_ending: request.already_ending,
                 live_phase: request.live_phase.clone(),
@@ -16415,6 +16419,44 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert_eq!(live.status, "running");
         assert_eq!(live.lifecycle_phase, "ending");
         assert_eq!(live.lifecycle, "stopping");
+    }
+
+    #[tokio::test]
+    async fn invalid_lifecycle_intent_leaves_live_and_persisted_state_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "invalid-lifecycle-intent";
+        let metadata = crate::test_support::test_session_metadata(
+            id,
+            "Status transition",
+            &root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        let record = {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            store.try_write_session(&metadata).unwrap();
+            store.sessions_dir().join(format!("{id}.json"))
+        };
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(id.into(), attention_test_handle(id, root.path()));
+        let before = std::fs::read(&record).unwrap();
+        let live = state.sessions.lock().unwrap()[id].info.clone();
+        assert!(
+            !SessionApplication::new(state.clone())
+                .transition_session_status(id, None, "unrecognized")
+                .await
+        );
+        assert_eq!(std::fs::read(&record).unwrap(), before);
+        let after = &state.sessions.lock().unwrap()[id].info;
+        assert_eq!(after.status, live.status);
+        assert_eq!(after.lifecycle_phase, live.lifecycle_phase);
+        assert_eq!(after.lifecycle, live.lifecycle);
     }
 
     #[tokio::test]

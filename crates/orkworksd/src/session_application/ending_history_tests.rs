@@ -56,6 +56,22 @@ fn snapshot() -> metadata::ObservedStatusSnapshotMetadata {
     }
 }
 #[test]
+fn invalid_lifecycle_intent_cannot_finalize_or_write_history() {
+    let f = fixture();
+    let record = f.sessions.join(format!("{ID}.json"));
+    let before = std::fs::read(&record).unwrap();
+    let app = SessionApplication::new(f.state.clone());
+    assert!(!app.complete_session_ending(ID, f.generation, snapshot(), "running"));
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert_eq!(
+        f.state.sessions.lock().unwrap()[ID].info.lifecycle_phase,
+        "ending"
+    );
+    assert!(!f.events.join(format!("{ID}.terminal-size")).exists());
+    assert!(!f.events.join(format!("{ID}.ndjson")).exists());
+}
+
+#[test]
 fn ending_history_failed_grid_does_not_publish_ended_and_can_recover() {
     let f = fixture();
     let grid = f.events.join(format!("{ID}.terminal-size"));
