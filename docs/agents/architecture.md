@@ -255,11 +255,21 @@ current adopted workspace using `PreparedTaskmasterRoute` and the code-owned
 Taskmaster observation, recommendation, rollup, catalog, and repository-context
 bounds (`taskmaster/context.rs`, `taskmaster/assessment_context.rs`,
 `taskmaster/assessment_context/improvement.rs`, and `taskmaster/rollup.rs`),
-with neither raw prompts/files nor fingerprints, approval tokens, or grants. No live dispatch route is
-activated; Taskmaster preference-revocation ordering and consent,
-first-restore/backup provenance, other preference writers, and
-transport-start/retry admission qualification remain gates. This
-does not replace custom adapter trust.
+with neither raw prompts/files nor fingerprints, approval tokens, or grants.
+`POST /settings/taskmaster` runs Taskmaster preference-revocation ordering
+inside `replace_settings_with_durable_reconcile` (under `PERSISTENCE_LOCK`,
+`.evaluation.lock`, and runtime data lock, with `privacy_authority::Store`
+innermost) before assessment-access redaction or writing `evaluations.json` and
+`settings.json`: unchanged effective settings preserve grants, background-only
+trigger/cadence changes revoke only `TaskmasterBackground` (preserving
+`TaskmasterManual` and `Peon`), effective route/context/exclusion changes or
+missing/unreadable `settings.json` atomically revoke both `TaskmasterManual`
+and `TaskmasterBackground` (`Store::revoke_taskmaster`, preserving `Peon`), and
+failed revocation returns `503` while retaining the local denial fence without
+mutating durable Taskmaster state. No live dispatch route is activated;
+Taskmaster consent, desktop Taskmaster disclosure UI, first-restore/backup
+provenance, other preference writers, and transport-start/retry admission
+qualification remain gates. This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited

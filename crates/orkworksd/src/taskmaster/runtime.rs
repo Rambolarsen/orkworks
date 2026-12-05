@@ -330,6 +330,7 @@ struct EvaluationLedger {
 
 struct RuntimeData {
     settings: TaskmasterSettings,
+    settings_durable: bool,
     knowledge: Option<KnowledgeBundle>,
     verified_knowledge: Option<VerifiedKnowledge>,
     trusted_key_sha256: Option<String>,
@@ -414,7 +415,9 @@ impl TaskmasterRuntime {
             .lock()
             .expect("taskmaster persistence lock poisoned");
         let file_lock = persistence_file_lock(&root);
-        let settings = read_json(root.join("settings.json")).unwrap_or_default();
+        let settings_file = read_json(root.join("settings.json"));
+        let settings_durable = file_lock.is_ok() && settings_file.is_some();
+        let settings = settings_file.unwrap_or_default();
         let trusted_key_sha256 = knowledge::trusted_key_sha256().ok();
         #[cfg(test)]
         let trusted_key_sha256 = test_key.as_deref().map_or(trusted_key_sha256, |key| {
@@ -425,6 +428,7 @@ impl TaskmasterRuntime {
             file_lock.is_ok() && (ledger.is_some() || !root.join("evaluations.json").exists());
         let mut data = RuntimeData {
             settings,
+            settings_durable,
             knowledge: None,
             verified_knowledge: None,
             trusted_key_sha256,
@@ -797,27 +801,40 @@ impl TaskmasterRuntime {
         self.replace_settings_with_reconcile(settings, |_, _| Ok(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_settings_with_reconcile(
         &self,
         settings: TaskmasterSettings,
         reconcile: impl FnOnce(&TaskmasterSettings, &TaskmasterSettings) -> Result<(), String>,
     ) -> Result<(), String> {
-        let _persistence = PERSISTENCE_LOCK
+        self.replace_settings_with_durable_reconcile(settings, |previous, next| {
+            let fallback = TaskmasterSettings::default();
+            reconcile(previous.unwrap_or(&fallback), next)
+        })
+    }
+
+    pub(crate) fn replace_settings_with_durable_reconcile<E: From<String>>(
+        &self,
+        settings: TaskmasterSettings,
+        reconcile: impl FnOnce(Option<&TaskmasterSettings>, &TaskmasterSettings) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let _guard = PersistenceGuard::acquire(&self.root).map_err(E::from)?;
+        validate_settings(&settings).map_err(E::from)?;
+        let mut data = self
+            .data
             .lock()
-            .expect("taskmaster persistence lock poisoned");
-        let _file_lock = persistence_file_lock(&self.root)?;
-        validate_settings(&settings)?;
-        let mut data = self.data.lock().expect("taskmaster runtime lock poisoned");
+            .map_err(|_| E::from("taskmaster runtime lock unavailable".into()))?;
         reload_durable(&self.root, &mut data);
         if !data.ledger_readable {
-            return Err("Taskmaster evaluation ledger is unreadable".into());
+            return Err(E::from("Taskmaster evaluation ledger is unreadable".into()));
         }
-        reconcile(&data.settings, &settings)?;
+        reconcile(data.settings_durable.then_some(&data.settings), &settings)?;
         data.ledger.generation = data.ledger.generation.saturating_add(1);
         data.ledger.workspace_cache_keys.clear();
-        write_json(&self.root.join("evaluations.json"), &data.ledger)?;
-        write_json(&self.root.join("settings.json"), &settings)?;
+        write_json(&self.root.join("evaluations.json"), &data.ledger).map_err(E::from)?;
+        write_json(&self.root.join("settings.json"), &settings).map_err(E::from)?;
         data.settings = settings;
+        data.settings_durable = true;
         Ok(())
     }
 
@@ -1302,7 +1319,7 @@ mod selection_tests {
     }
 }
 
-pub(super) fn effective_settings(base: &TaskmasterSettings, workspace: &str) -> TaskmasterSettings {
+pub(crate) fn effective_settings(base: &TaskmasterSettings, workspace: &str) -> TaskmasterSettings {
     let mut effective = base.clone();
     if let Some(override_) = base.workspace_overrides.get(workspace) {
         if let Some(enabled) = override_.enabled {
@@ -1384,7 +1401,9 @@ fn read_json<T: for<'a> Deserialize<'a>>(path: PathBuf) -> Option<T> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 fn reload_durable(root: &Path, data: &mut RuntimeData) {
-    if let Some(settings) = read_json(root.join("settings.json")) {
+    let settings = read_json(root.join("settings.json"));
+    data.settings_durable = settings.is_some();
+    if let Some(settings) = settings {
         data.settings = settings;
     }
     let ledger = read_json(root.join("evaluations.json"));

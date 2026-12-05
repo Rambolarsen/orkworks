@@ -11,7 +11,7 @@ pub(crate) use peon_route::{
 };
 mod storage;
 mod taskmaster_route;
-pub(crate) use taskmaster_route::preview_taskmaster;
+pub(crate) use taskmaster_route::{preview_taskmaster, revoke_taskmaster_for_settings_change};
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]
@@ -237,6 +237,7 @@ enum Mutation {
     Revoke(WorkspaceScope, Purpose),
     RevokeGrant(Revision),
     RevokePurpose(Purpose),
+    RevokeTaskmaster,
     RevokeAll,
 }
 
@@ -509,6 +510,23 @@ impl Store {
     ) -> Result<Snapshot, Error> {
         self.mutate(expected, Mutation::RevokePurpose(purpose), |grants| {
             grants.retain(|grant| grant.binding.purpose != purpose);
+            Ok(())
+        })
+    }
+
+    /// Atomically invalidate both Taskmaster purposes (`TaskmasterManual` and
+    /// `TaskmasterBackground`) across all workspace entries before a shared
+    /// Taskmaster preference (selection, context level, or exclusions) can
+    /// change, preserving unrelated `Peon` grants. The caller must hold the
+    /// Taskmaster settings persistence owner and must not publish on any error.
+    pub(crate) fn revoke_taskmaster(&self, expected: Option<Revision>) -> Result<Snapshot, Error> {
+        self.mutate(expected, Mutation::RevokeTaskmaster, |grants| {
+            grants.retain(|grant| {
+                !matches!(
+                    grant.binding.purpose,
+                    Purpose::TaskmasterManual | Purpose::TaskmasterBackground
+                )
+            });
             Ok(())
         })
     }
