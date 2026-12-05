@@ -69,6 +69,8 @@ run_prerequisites() {
 run_step 'Verification prerequisites' run_prerequisites
 run_step 'Rust formatting' \
   cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
+run_step 'Ollama route policy dependency graph' \
+  bash "$repo_root/scripts/check-ollama-route-policy.sh"
 run_step 'Rust build' \
   cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
 run_step 'Rust tests' \

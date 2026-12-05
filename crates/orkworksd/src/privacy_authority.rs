@@ -3,6 +3,7 @@
 //! has been independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
 
+mod ollama_route;
 mod storage;
 #[cfg(test)]
 mod tests;

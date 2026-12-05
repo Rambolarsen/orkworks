@@ -10,6 +10,7 @@ on:
       - 'apps/desktop/electron/skillInstall.ts'
       - 'apps/desktop/tests/skillApm*'
       - 'apm.yml'
+      - '.claude/settings.json'
       - '.apm/agents/**'
       - 'opencode.json'
       - 'skills/**'

@@ -524,6 +524,179 @@ No Windows qualification, SQL activation, completion behavior, new wire
 or storage format, API, receipt, access, retention or inference changed.
 Keep #2763 open.
 
+## Weak physical registry and checked generation reservation — 2026-12-04
+
+Following #2921 (generation token) and #2926 (native ordinary I/O adapter),
+this slice binds the source-only generation reservation to the **same** weak
+owner registry used by existing legacy and checked SQL admission. Initial
+source base `b667d7c9`; macOS arm64 27.2.1 (26B131), Rust 1.96.0.
+Only synthetic temporary directories and leases were used.
+
+The registry now indexes canonical path plus independent physical root and
+observation-child identities on Linux/macOS. Both physical keys are backed
+by retained directory descriptors; registry entries are weak. Native
+probes occur before the registry mutex, opening the child relative to the
+retained no-follow root. Distinct live path/root/child owner claims refuse
+rather than merge. Ordinary open registers before preflight and refreshes
+after mkdir, before parsing or repair, with the original legacy permit
+still held. The final cleanup anchor or canonical alias recheck must agree
+with the enrolled pair. This does not redirect the existing tolerant
+ordinary file effects to the new adapter or certify a legacy cache.
+
+A traversable but unreadable root retains ordinary compatibility without
+physical proof. Permission-only probe failure, missing final pin, or
+failed final anchor recheck produces a lifetime-retained unresolved
+registration; any live unresolved registration and checked authority
+exclude each other, symmetrically and atomically under the registry
+mutex. Existing checked SQL candidate and settled owner retain their
+original claims and checked fence; no SQL selection or admission grant
+was added. A canonical alias that fails the original no-follow cleanup
+anchor may still prove the same physical pair through the canonical root;
+that does not grant the original cleanup operation.
+
+The source-only bound reservation validates the original adapter root,
+directory and exact lease before and after checked registration and an
+exclusive generation reservation. Each admitted operation retains the
+original registration and adapter/lease through settlement. Idle retirement
+and same-binding replacement use the existing generation token; busy
+retirement does not revoke the current token or wait. A changed binding does
+not silently replace the generation. All ordinary data-path effects and
+completion behavior remain unchanged; Windows retains path-only admission.
+
+### Synthetic evidence
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Final focused macOS exit 0: **152 passed, zero failed** (nine new registry
+controls, including the existing-source permission subprocess and weak
+uncertainty fence unit control). Red/green sequence:
+
+- Missing bound registry seam: compile failure E0433; first five native
+  registry tests then passed; full group 148 passed.
+- Real traversal-only root: new ordinary open initially refused with
+  PermissionDenied; after retaining unresolved registration it succeeded
+  without qualifying checked authority. The added renamed-root checked SQL
+  uncertainty arm initially failed, then passed with the retained checked
+  fence. Full group 150 passed. The local Mac actually exercised the mode
+  restriction; a superuser host cannot establish that specific permission
+  refusal, while the isolated weak-fence control remains deterministic.
+- Missing final physical pair and failed final anchor recheck: E0599 for
+  missing lifecycle seams; controls passed after enrollment persisted
+  uncertainty and allowed checked admission only after the last registration
+  dropped. Final group 152 passed, including existing native adapter,
+  retention, recovery, clone/independent store and source-only SQL controls.
+
+The native registry controls also cover a legacy operation held across a
+root rename, checked reservation against the active legacy owner, observed
+root-only alias (no mkdir on refusal), a moved child under a different
+root/lease, conflicting existing physical owners, competing reservations,
+original permits retained after the domain handle drops, idle retirement
+and stale-generation rejection, and settled checked SQL ownership across a
+rename. The installation-wide unresolved/checked controls run in isolated
+test-binary subprocesses so unrelated parallel SQL fixtures do not alter their
+outcomes. No live observation records or provider state were read.
+
+An earlier iteration with the first five registry controls passed the full
+repository verifier: bulk Rust 4,039 passed plus one isolated control,
+27 ignored; integration suites, OpenCode reporters, 2,073 Desktop tests
+(5 skipped), native ABI/type/build and docs checks/build passed. Subsequent
+permission/missing-pin and anchor-recheck changes require the final exact
+code verification; this earlier run is not claimed as that proof.
+
+Disposition: the physical registry and bound admission seam are implemented,
+but the ordinary exclusive sequence/cache lifetime is **not qualified**.
+Still required: bounded ordinary inventory and strict counter/cache starting
+and permanent invalidation proof, integration of all ordinary file effects
+with that same admitted cache, application adoption/retirement (including
+changed physical binding), and coherent bounded snapshot. Linux execution,
+first-success completion ordering, expiry, privacy/access and publication
+remain gates. No receipt, new API/read grant, feedback projection, storage
+format or retention change, Windows qualification, SQL activation or
+effectiveness claims. Keep #2763 open.
+
+## Source-only bounded ordinary inventory — 2026-12-04
+
+Independent native inventory prerequisite following the merged #2926 adapter.
+Source base `63b896bb`; #2936 physical registry remains a separate unmerged
+review-gated PR. This slice neither contains that registry diff nor selects
+the adapter in production. Synthetic temporary Linux/macOS profile only;
+actual local evidence here is macOS arm64 27.2.1 (26B131), Rust 1.96.0.
+
+The source-only adapter now copies a bounded raw ordinary inventory from
+the retained observation-directory descriptor. A fresh descriptor-relative
+directory stream enumerates names, validates supported sequence/session
+entries and singly linked regular leaves, captures metadata stamps, and
+checks the original directory before and after enumeration. File reads
+require the captured leaf stamp, copy no more than its exact bounded size,
+then recheck it; the full manifest is rechecked after copying, and the
+original root/child/lease binding is validated again before any result is
+returned. No partial result, repair, file mutation or pathname fallback.
+A missing counter remains absent, an empty counter remains present/empty:
+neither establishes zero. Unknown names (including leftover temporary
+entries), unsupported operands, duplicate names, detected changes and
+errors refuse the inventory rather than silently omit an entry.
+
+The conservative default caps are 4,097 directory entries, 4,096 segments,
+64 MiB total copied payload (including sequence bytes), the existing 2 MiB
+ordinary segment cap, and a 64-byte raw counter cap. These match the checked
+reader's entry/aggregate envelope with a small explicit raw counter bound;
+larger/unsupported historical stores remain ordinary-compatible but cannot
+establish this proof. A supplied deadline is capped at two seconds.
+Inventory byte copying checks before and after each at-most 8 KiB read,
+including interrupted reads. Synchronous filesystem calls can stall;
+this is cooperative work/deadline enforcement and a successful-result
+cutoff, not a hard real-time bound. Requested byte allocations and manifest
+counts are bounded; this is not an exact native heap or latency certificate.
+Existing single-entry source reads retain their original read-to-end
+behavior.
+
+### Synthetic evidence
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Final local focused result: **151 passed, 0 failed**, including eight
+new inventory controls. RED E0432/E0599 for the missing inventory interface;
+first six inventory tests passed. Expanded default-budget/operand
+controls found that the actual APFS host refused creating a non-UTF-8 byte
+name (EILSEQ); the fixture now only exercises native invalid-name
+refusal when creation is supported, and a separate parser test rejects
+the invalid byte name on every supported host. Independent read-only
+source review identified the per-copy deadline gap. The new deterministic
+mid-copy/interrupted-read regression failed E0422 before the checked
+reader existed, then passed with cooperative per-chunk checks. The exact
+source re-review found the required item resolved and no new Critical or
+Required issues; it did not independently execute tests or satisfy the
+native PR review gate.
+
+Controls cover:
+- explicit missing and present-empty counter; raw bytes and deterministic
+  segment order without a write, repeated scans on fresh streams;
+- independent exact/over entry, segment, aggregate and per-file caps,
+  actual oversized ordinary segment and counter refusal;
+- unknown/invalid names, symlinks, hardlinks, directory and FIFO operands;
+- leaf change between enumeration and copy and after copy, legitimate
+  atomic counter replacement invalidating the old inventory without losing
+  the physical directory binding, and namespace/binding replacement;
+- expired capture/read/verification and deterministic expiration during
+  successful or interrupted byte reads.
+
+Disposition: native bounded copying is a prerequisite only. It is not an
+atomic snapshot against arbitrary external editors; the future exclusive
+managed generation and inner synchronization must surround the operation.
+Strict ordinary JSON record/line decoding, exact identity/sequence
+uniqueness including tombstones, trustworthy starting counter and sticky
+invalidation, application adoption/retirement, coherent bounded window
+snapshot and the full Linux/macOS continuity matrix remain gates. No new
+data-access route, raw evidence exposed to renderer, receipt, inference,
+SQL activation, Windows qualification, format/retention or completion
+behavior. Keep #2763 open.
+
 ## Source-only strict ordinary reconstruction - 2026-12-04
 
 Independent prerequisite from merged base
