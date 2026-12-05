@@ -15,6 +15,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,45 @@ impl OrdinaryIo {
 
     pub(super) fn validate(&self) -> io::Result<()> {
         self.directory().map(|_| ())
+    }
+
+    /// Ordinary qualification cannot select a SQL metadata root. Probe the
+    /// two existing legacy preflight markers on the retained root, not a
+    /// path followed after admission. Any observed entry/type or uncertain
+    /// absence refuses; marker contents are never opened.
+    pub(super) fn reject_sql_markers(&self, deadline: Instant) -> io::Result<()> {
+        check_starting_deadline(deadline)?;
+        let root = self.anchor.checked_current_root(&self.root, &self.lease)?;
+        check_starting_deadline(deadline)?;
+        for name in [c"format.json", c"session-store"] {
+            let result = classify_existing(&root, name);
+            check_starting_deadline(deadline)?;
+            match result {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SQL observation evidence requires checked opening",
+                    ))
+                }
+            }
+        }
+        self.validate()?;
+        check_starting_deadline(deadline)
+    }
+
+    /// Recheck the exact issued value and physical/SQL-root currentness,
+    /// without requiring the first counter inode to remain immutable.
+    pub(super) fn verify_counter(&self, expected: u64, deadline: Instant) -> io::Result<()> {
+        self.reject_sql_markers(deadline)?;
+        let dir = self.directory()?;
+        let check = || check_starting_deadline(deadline);
+        let bytes = read_checked(&dir, c"sequence", 64, None, Some(&check))?;
+        self.reject_sql_markers(deadline)?;
+        if bytes != expected.to_string().as_bytes() {
+            return Err(invalid("ordinary observation counter changed"));
+        }
+        check()
     }
 
     pub(super) fn read(&self, entry: Entry<'_>, limit: usize) -> io::Result<Vec<u8>> {
@@ -256,6 +296,16 @@ fn validate_component_length(dir: &File, name: &CStr) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "observation filename exceeds directory limit",
+        ));
+    }
+    Ok(())
+}
+
+fn check_starting_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "ordinary observation starting proof expired",
         ));
     }
     Ok(())

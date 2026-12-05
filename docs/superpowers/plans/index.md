@@ -12,6 +12,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 - [Bound and preview Peon consent disclosure](2026-12-05-peon-disclosure-preview.md) — Bounded context and read-only #2174 disclosure prerequisite.
 
+- [Revoke Peon authority before changed preferences](2026-12-05-peon-preference-revocation.md) — #2174 purpose revocation ordering for established Peon preferences.
+
 - [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt, adopted for offline preparation for #2570.
 
 - [Qualify the fixed direct Ollama authorization route](2026-12-04-privacy-ollama-route-qualification.md) — Bounded non-activating route-policy prerequisite for #2174.
@@ -35,6 +37,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Prepare the Windows Copilot plan-review trial](2026-11-30-copilot-native-trial-preflight.md) — Proposed #2443 launch packet, harmless-substitute checks, and approval boundary.
 
 - [Consolidate current session summaries while preserving Activity](2026-11-30-current-summary-activity-implementation.md) — Proposed #313 runtime delivery and compatibility checks under ADR 0126.
+
+- [Qualify dormant Codex executable custody and isolation evidence](2026-11-29-review-codex-native-isolation-custody.md) — Stage 4A executable identity, bounded probes, and live evidence qualification under #2353.
 
 - [Qualify dormant Codex typed join and capture publication](2026-11-29-review-codex-typed-join-publication.md) — Stage 3 bounded dormant producer plan joining canonical leaves, five-resource custody, strict workspace/readiness reads, prequalified evidence, and race-fenced publication under #2327.
 

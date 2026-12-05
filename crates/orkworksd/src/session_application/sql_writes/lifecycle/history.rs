@@ -112,9 +112,11 @@ impl CapturedEnding {
             root,
             workflow: _workflow,
         } = self;
+        let fallback_status = TerminalStatus::parse(&fallback_status)
+            .ok_or_else(|| StoreError::Invalid("invalid lifecycle intent".into()))?;
         let intent = LifecycleMutation::Finalize {
             snapshot: final_snapshot,
-            fallback_status,
+            fallback_status: fallback_status.as_str().into(),
             timestamp: iso_now(),
         };
         if !intent.valid() {

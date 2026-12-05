@@ -166,12 +166,14 @@ Current source builds include **Stored provider authorizations** under
 **Settings → Recommendations** for Peon and Taskmaster across workspaces.
 Inspect the recorded destination, model, execution classification and content
 scope, remove an individual grant or all stored grants, or explicitly recover
-an interrupted or corrupt authority document as empty. These actions apply
-immediately and independently of **Save recommendation settings**. Refresh before retrying
-an unconfirmed update. This is stored-authority management only: live provider
-dispatch enforcement and grant issuance are not integrated yet. Removing a
-stored grant does not stop current provider requests or change preferences.
-Older installers may not have this section.
+an interrupted or corrupt authority document as empty. The same section also
+includes a read-only Peon disclosure preview and an explicit two-step Peon
+disclosure review and approval flow for the current workspace. These actions
+apply immediately and independently of **Save recommendation settings**. Refresh
+before retrying an unconfirmed update. Taskmaster grant issuance and live
+provider dispatch enforcement are not integrated yet; creating or removing a
+stored grant does not start or stop current provider requests or change
+preferences. Older installers may not have this section.
 
 ## Model choices and analysis status
 

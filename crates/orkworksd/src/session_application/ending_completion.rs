@@ -165,11 +165,14 @@ impl SessionApplication {
         final_snapshot: metadata::ObservedStatusSnapshotMetadata,
         fallback_terminal_status: &str,
     ) -> Completion {
+        let Some(fallback_status) = TerminalStatus::parse(fallback_terminal_status) else {
+            return Completion::default();
+        };
         let mut outcome = Completion::default();
         #[cfg(test)]
         testing::checkpoint(&self.state, testing::Stage::BeforeHistory);
         let now = iso_now();
-        let mut final_status = fallback_terminal_status.to_owned();
+        let mut final_status = fallback_status.as_str().to_owned();
         {
             // Preserve the existing grid writer's gate across the compound
             // sequence. No deferred resize can land between grid and ended record.
@@ -230,7 +233,7 @@ impl SessionApplication {
                                 }
                                 Ok(metadata::lifecycle_mutations::LifecycleMutation::Finalize {
                                     snapshot: final_snapshot.clone(),
-                                    fallback_status: fallback_terminal_status.into(),
+                                    fallback_status: fallback_status.as_str().into(),
                                     timestamp: now.clone(),
                                 }
                                 .apply(meta)

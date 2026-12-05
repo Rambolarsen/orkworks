@@ -20,6 +20,8 @@ Dated design records; these do not establish current product behavior.
 
 - [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
 
+- [Protect the Codex executable used for review qualification](2026-11-30-review-codex-protected-executable-design.md) — Proposed administrator provisioned macOS arm64 executable custody and native qualification under #2353.
+
 - [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
 
 - [Opt-in worktree launch for new agent sessions](2026-11-28-new-session-worktree-design.md) — Owner-approved opt-in worktree provisioning, hook reconciliation, agent handoff, and safe archive-time cleanup design; runtime implementation pending.
@@ -429,6 +431,8 @@ Dated design records; these do not establish current product behavior.
 - [Windows repository identity on local NTFS](2026-11-30-windows-repository-identity-design.md) — Accepted narrow Windows x64 identity, alias, lock and durability profile for #2376; native qualification remains required.
 
 - [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
+
+- [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) — Proposed opt-in raw replay expiry for ended sessions, with protected evidence, crash recovery, and a read-only impact preview.
 
 - [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
 

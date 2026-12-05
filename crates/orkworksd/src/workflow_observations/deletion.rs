@@ -72,6 +72,18 @@ impl Anchor {
         self.checked_directory(lease)
     }
 
+    /// Return the original root only after checking the current physical
+    /// root/child and exact lease. Callers still recheck after their effect.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn checked_current_root(
+        &self,
+        canonical_root: &std::path::Path,
+        lease: &crate::workspace_runtime::WorkspaceLease,
+    ) -> std::io::Result<std::fs::File> {
+        self.checked_current_directory(canonical_root, lease)?;
+        self.root.try_clone()
+    }
+
     // Retain original directories for the shared store lifetime, even if their
     // paths are renamed/replaced. An error disables only this new durable path.
     pub(super) fn open(root: &std::path::Path) -> std::io::Result<Self> {

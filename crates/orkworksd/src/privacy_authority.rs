@@ -1,12 +1,18 @@
 //! Provider authorization store (GDPR provider controls, #2174).
-//! No production route creates grants or relies on them until admission wiring
-//! has been independently qualified. The document is not provider preferences.
+//! Desktop-main reviewed Peon approval can persist Peon grants, but no live
+//! dispatch route relies on stored grants until admission wiring has been
+//! independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
 
 mod ollama_route;
 mod peon_route;
-pub(crate) use peon_route::preview_peon;
+pub(crate) use peon_route::{
+    approve_peon_review, prepare_peon_review, preview_peon, PeonReviewToken,
+};
 mod storage;
+mod taskmaster_route;
+#[cfg(test)]
+mod taskmaster_route_tests;
 #[cfg(test)]
 mod tests;
 
@@ -264,6 +270,10 @@ pub(crate) struct Store {
     failure: Mutex<Option<Mutation>>,
     failed_publication: AtomicBool,
     denial_intents: AtomicUsize,
+    // Leaf in-memory queue for single-use Peon reviewed-disclosure challenges.
+    // Never acquired while holding `failure` or `storage::Owner`, and never
+    // holds locks across I/O or drops.
+    peon_reviews: Mutex<peon_route::PendingReviews>,
 }
 
 impl Store {
@@ -273,7 +283,43 @@ impl Store {
             failure: Mutex::new(None),
             failed_publication: AtomicBool::new(false),
             denial_intents: AtomicUsize::new(0),
+            peon_reviews: Mutex::new(peon_route::PendingReviews::default()),
         }
+    }
+
+    fn insert_pending_peon_review(
+        &self,
+        token: PeonReviewToken,
+        now: std::time::Instant,
+        review: peon_route::PendingPeonReview,
+    ) -> Result<(), Error> {
+        let evicted = {
+            let mut guard = self.peon_reviews.lock().map_err(|_| Error::Unavailable)?;
+            guard.insert(token, now, review)
+        };
+        drop(evicted);
+        Ok(())
+    }
+
+    fn take_pending_peon_review(
+        &self,
+        token: PeonReviewToken,
+        now: std::time::Instant,
+    ) -> Result<Option<peon_route::PendingPeonReview>, Error> {
+        let (matched, evicted) = {
+            let mut guard = self.peon_reviews.lock().map_err(|_| Error::Unavailable)?;
+            guard.take(token, now)
+        };
+        drop(evicted);
+        Ok(matched)
+    }
+
+    fn clear_pending_peon_reviews(&self) {
+        let evicted = match self.peon_reviews.lock() {
+            Ok(mut guard) => guard.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        };
+        drop(evicted);
     }
 
     #[cfg(test)]
@@ -536,6 +582,10 @@ impl Store {
             }
             _ => {}
         }
+        drop(failure);
+        if result.is_ok() || revoke {
+            self.clear_pending_peon_reviews();
+        }
         result
     }
 
@@ -644,6 +694,8 @@ impl Store {
             }
             _ => {}
         }
+        drop(failure);
+        self.clear_pending_peon_reviews();
         result
     }
 

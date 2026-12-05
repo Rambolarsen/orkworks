@@ -417,6 +417,118 @@ mod tests {
         assert_eq!(db.live(&["escaped".into()]).unwrap().len(), 1);
     }
     #[test]
+    fn recorded_git_facts_survive_checkout_changes_removal_and_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        let repo = git2::Repository::init(&checkout).unwrap();
+        repo.set_head("refs/heads/recorded-history").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        let signature = git2::Signature::now("Test", "test@example.com").unwrap();
+        let commit = repo
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
+        repo.branch("current-history", &repo.find_commit(commit).unwrap(), false)
+            .unwrap();
+        let root = checkout.to_str().unwrap();
+        let repository_preview: String = root.chars().take(128).collect();
+        let binding = serde_json::json!({"root": root, "commonDir": repo.path()});
+        let path = dir.path().join("v1.sqlite");
+        let mut db = Database::create(&path, "/workspace").unwrap();
+
+        let mut recorded = closed_document("recorded");
+        recorded["cwd"] = serde_json::json!(root);
+        recorded["repoRoot"] = serde_json::json!(root);
+        recorded["branch"] = serde_json::json!("recorded-history");
+        recorded["worktreeBinding"] = binding.clone();
+        db.insert(recorded).unwrap();
+        let mut unknown = closed_document("unknown");
+        unknown["cwd"] = serde_json::json!(root);
+        unknown["repoRoot"] = serde_json::Value::Null;
+        unknown["branch"] = serde_json::Value::Null;
+        db.insert(unknown).unwrap();
+
+        let original = db.get("recorded").unwrap().unwrap();
+        let original_unknown = db.get("unknown").unwrap().unwrap();
+        assert_eq!(original["repoRoot"], root);
+        assert_eq!(original["branch"], "recorded-history");
+        assert_eq!(original["worktreeBinding"], binding);
+        assert_eq!(original["createdAt"], "2026-01-01T00:00:00Z");
+        assert_eq!(original_unknown["branch"], serde_json::Value::Null);
+        assert_eq!(original_unknown["repoRoot"], serde_json::Value::Null);
+        let initial_page = db.history(HistoryQuery::default()).unwrap();
+        assert_eq!(initial_page.rows.len(), 2);
+        let unknown_row = initial_page
+            .rows
+            .iter()
+            .find(|row| row.id == "unknown")
+            .unwrap();
+        assert!(unknown_row.repository.is_none());
+        assert!(unknown_row.branch.is_none());
+        let original_rows = serde_json::to_value(&initial_page.rows).unwrap();
+
+        let assert_recorded_history = |db: &Database| {
+            assert_eq!(db.get("recorded").unwrap().unwrap(), original);
+            assert_eq!(db.get("unknown").unwrap().unwrap(), original_unknown);
+            let page = db.history(HistoryQuery::default()).unwrap();
+            assert_eq!(page.generation, initial_page.generation);
+            assert_eq!(serde_json::to_value(&page.rows).unwrap(), original_rows);
+            for query in [
+                HistoryQuery {
+                    repository: Some(root.into()),
+                    ..Default::default()
+                },
+                HistoryQuery {
+                    branch: Some("recorded-history".into()),
+                    ..Default::default()
+                },
+                HistoryQuery {
+                    text: "recorded-history".into(),
+                    ..Default::default()
+                },
+            ] {
+                let recorded_page = db.history(query).unwrap();
+                assert_eq!(recorded_page.rows.len(), 1);
+                assert_eq!(recorded_page.rows[0].id, "recorded");
+                assert_eq!(
+                    recorded_page.rows[0].repository.as_deref(),
+                    Some(repository_preview.as_str())
+                );
+                assert_eq!(
+                    recorded_page.rows[0].branch.as_deref(),
+                    Some("recorded-history")
+                );
+            }
+            for query in [
+                HistoryQuery {
+                    branch: Some("current-history".into()),
+                    ..Default::default()
+                },
+                HistoryQuery {
+                    text: "current-history".into(),
+                    ..Default::default()
+                },
+            ] {
+                assert!(db.history(query).unwrap().rows.is_empty());
+            }
+        };
+
+        assert_eq!(repo.head().unwrap().shorthand(), Some("recorded-history"));
+        assert_recorded_history(&db);
+        repo.set_head("refs/heads/current-history").unwrap();
+        assert_eq!(repo.head().unwrap().shorthand(), Some("current-history"));
+        assert_recorded_history(&db);
+        drop(tree);
+        drop(repo);
+        std::fs::remove_dir_all(&checkout).unwrap();
+        assert!(!checkout.exists());
+        assert_recorded_history(&db);
+        drop(db);
+        let db = Database::open(&path, "/workspace").unwrap();
+        assert_recorded_history(&db);
+    }
+    #[test]
     fn literal_search_uses_unicode61_for_native_ids_paths_and_token_limits() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();

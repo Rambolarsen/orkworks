@@ -420,6 +420,39 @@ impl BoundDomain {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(dead_code)]
 impl BoundAdmission {
+    /// No raw inventory escapes the original admitted lifetime. The caller
+    /// holds its unique inner guard and verifies the counter again before
+    /// publishing the reconstructed candidate.
+    pub(super) fn reconstruct_starting(
+        &self,
+        now: DateTime<Utc>,
+        deadline: std::time::Instant,
+    ) -> io::Result<ordinary_reconstruction::Reconstructed> {
+        self.io.reject_sql_markers(deadline)?;
+        self.io.with_verified_inventory(deadline, |inventory| {
+            let candidate = ordinary_reconstruction::reconstruct(
+                inventory.counter.as_deref(),
+                inventory
+                    .segments
+                    .iter()
+                    .map(|(session, raw)| (session.as_str(), raw.as_slice())),
+                now,
+                deadline,
+            )?;
+            #[cfg(test)]
+            super::starting::after_reconstruction();
+            Ok(candidate)
+        })
+    }
+
+    pub(super) fn verify_counter(
+        &self,
+        counter: u64,
+        deadline: std::time::Instant,
+    ) -> io::Result<()> {
+        self.io.verify_counter(counter, deadline)
+    }
+
     pub(super) fn validate(&self) -> io::Result<()> {
         self.io.validate()
     }

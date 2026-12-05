@@ -202,6 +202,8 @@ declare global {
       acceptAdviceRecommendation: (workspacePath: string, id: string, options: AcceptRecommendationOptions) => Promise<Record<string, unknown>>;
       applyDebugAttention: (id: string, attention: SessionAttention, message?: string) => Promise<void>;
       getPrivacyAuthority: () => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
+      getPeonDisclosure: () => Promise<import("./privacyAuthority").PeonDisclosurePreview>;
+      preparePeonDisclosureReview: () => Promise<import("./privacyAuthority").PeonDisclosureReview>;
       mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation) => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getInferenceTrust: () => Promise<import("./inferenceTrust").InferenceAdapterView[]>;
       approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest) => Promise<boolean>;

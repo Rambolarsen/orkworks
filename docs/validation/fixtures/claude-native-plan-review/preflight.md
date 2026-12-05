@@ -112,12 +112,23 @@ python3 -m venv "$scratch/venv"
 "$scratch/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
 "$scratch/venv/bin/python" -B scripts/qualification/claude_installer_derivative.test.py
 python3 -B scripts/qualification/claude_provisioning.test.py
+python3 -B scripts/qualification/claude_stopped_evidence.test.py
+python3 -B scripts/qualification/claude_synthetic_readers.test.py
 ```
 
 These fixtures do not establish actual ISO layout, a bootable derivative,
 Windows Setup state, live process/QMP provenance or a provisioning run.
-The actual source and independent disk/variable inspector and guest
-witness remain separate prerequisites.
+The synthetic stopped-image normalizer checks extracted record shapes and
+exact byte fingerprints; the draft answer and serial witness artifacts are
+intentionally non-runnable and exercised with fake records only. See the
+[read-only collection and witness proposal](../../../superpowers/plans/2026-12-05-claude-offline-provisioning-controller.md#stopped-inspection-and-witness-artifact-preparation--2026-12-05).
+The [hosted synthetic-reader observations](../../../superpowers/plans/2026-12-05-claude-offline-provisioning-controller.md#hosted-synthetic-reader-observations--2026-12-05)
+measure candidate Noble reader packages on generated toy disk and data-only
+firmware records. Successful byte reads do not qualify the actual reader:
+missing-name success status and a non-preserved synthetic variable identity
+set require independent validation. The actual source, complete dependency
+and reader custody, real extracted evidence, Windows answer-file validation
+and executable witness scripts remain separate prerequisites.
 
 The checks prepare the isolation and launcher boundaries. The reviewed
 guest media, actual no-NIC boot, SDK adapter binding, native child-input

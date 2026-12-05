@@ -321,3 +321,301 @@ The full local `bash scripts/verify-repo.sh` under Node 22 completed with
 all repository checks passing (Rust bulk 4,089 tests, desktop 2,079
 passed/5 skipped, documentation 2,799 across its two suites). This does
 not qualify any guest run.
+
+## Stopped inspection and witness artifact preparation — 2026-12-05
+
+The next owner-authorized slice is offline substitute preparation only.
+The claim is [#2570 comment](https://github.com/Rambolarsen/orkworks/issues/2570#issuecomment-7439281875).
+No real media acquisition, firmware or guest-image reading, guest execution,
+license acceptance or provisioning authority is included.
+
+### Proposed read-only collection contract
+
+The [Ubuntu Noble Sleuth Kit package](https://packages.ubuntu.com/en/noble/sleuthkit)
+currently lists `4.12.1+dfsg-1.1ubuntu2`; the
+[Noble virt-firmware package](https://packages.ubuntu.com/noble/s390x/python/python3-virt-firmware)
+lists `24.1.1-2` (architecture-independent package). These are **candidate
+versions**, not measured executable, library or package digest pins. Neither
+tool nor Windows PowerShell is installed on this preparation host. No tool
+was run on real media. Before admitting a collector, qualify its exact
+amd64 runner environment, package provenance, executable and loaded library
+or interpreter/module hashes, invocation, output grammar and bounded exit
+behavior with artificial GPT/FAT/NTFS and variable-store images. Reject drift;
+do not install another unreviewed version as a fallback.
+
+On a settled original process's retained private disk identity, the future
+collector must validate protective MBR and matching primary/backup GPT headers,
+entry-array checksums, usable bounds, unique partition identities and the
+512-byte logical sector geometry. Require only EFI, MSR, Windows basic data
+in that order, uniquely within bounds. The candidate answer sizes are 300 MiB
+EFI, 16 MiB MSR and the remaining Windows partition (at least 32 GiB); the
+normalizer checks these sizes but not residual alignment or full coverage.
+Confirm actual geometry rather than infer from a label. Sleuth Kit's [mmls](https://www.sleuthkit.org/sleuthkit/man/mmls.html)
+is a candidate layout read; prove exact type GUIDs and GPT integrity separately
+if its output does not establish them. Do not use a partition label as type
+authority. Use userspace read-only raw image and explicit filesystem/sector
+selection. [ifind](https://www.sleuthkit.org/sleuthkit/man/ifind.html) may
+resolve exact names, but can also find unallocated records; require an
+allocated regular file, unique exact parent/name, unnamed data stream,
+no reparse point or alias, in the expected filesystem and within its partition.
+[icat](https://www.sleuthkit.org/sleuthkit/man/icat.html) may extract the validated
+inode without deleted-file recovery, slack or sparse-hole elision. Enforce a
+fixed maximum length before and during each read; verify extracted length equals
+metadata length. No privileged mount, write tool, auto filesystem discovery,
+recursive dump, arbitrary path or raw output publication. Fail on ambiguous
+identity, file size, parser or I/O errors. Recheck retained media identity and
+digest after extraction, and bind to the same generation and settled exit as
+the gate; this normalizer alone cannot establish any of those facts.
+
+| Expected partition and logical path | Byte cap |
+| --- | ---: |
+| ESP `EFI/Microsoft/Boot/bootmgfw.efi` | 16 MiB |
+| ESP `EFI/Microsoft/Boot/BCD` | 16 MiB |
+| Windows `Windows/System32/ntoskrnl.exe` | 32 MiB |
+| Windows `Windows/Setup/State/State.ini` | 4 KiB |
+| Windows `Windows/System32/Tasks/OrkWorksQualification` (completion only) | 64 KiB |
+| Windows `ProgramData/OrkWorksQualification/claude-guest-isolation.ps1` (completion only) | 1 MiB |
+
+These paths/caps are a candidate contract; presence is not a signature check,
+proof of BCD correctness, or proof the image booted. Extract the first four
+paths at each phase; if the inspected state is complete, extract the final
+pair as well. For intermediate state the selected extraction output must omit
+the final pair even if already staged: this is not an absence assertion. The installed task's bytes may differ from submitted registration XML;
+measure the exact serialized installed bytes independently on harmless Windows
+substitutes and pin them before admission. The actual source State.ini grammar
+and initial WIM state remain unavailable. The synthetic grammar accepts only
+one `[State]` section with one recognized `ImageState` value, ASCII or UTF-16LE
+BOM; any additional/unknown value is unavailable pending source-compatible
+review. Completion observer must independently join the actual registry value
+with the file state, as described by [Setup States](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-states).
+
+For the variable store, investigate `virt-fw-vars` read-only extraction (or
+its underlying pinned parser) on generated substitute records before selecting
+a live collector. The [UEFI authenticated-variable rules](https://uefi.org/specs/UEFI/2.11/08_Services_Runtime_Services.html)
+identify global PK/KEK and the image security database db/dbx namespaces.
+Require one unambiguous active record each, expected namespace and attributes
+(candidate `0x27`: nonvolatile, boot-service, runtime, time-authenticated),
+nonempty bounded raw data (aggregate payload cannot exceed store size);
+compare exact SHA-256 of the value bytes in that
+order to pins independently obtained from the approved stock variables copy.
+Reject parser ambiguity, changed data/attribute/namespace, missing keys, or
+any change that weakens Secure Boot; byte hashes of a pretty-printed key
+summary are not equivalent. Do not set/delete variables, replace the template,
+or infer policy from guest Secure Boot alone. Exact active-record selection,
+stock attributes and hashes, effective Secure Boot mode and allowed changed
+boot variables must be independently qualified; this is not a parser for
+OVMF binaries.
+
+`claude_stopped_evidence.py` checks only synthetic normalized partition, file
+and variable tuples, computes the key and final file fingerprints, and returns
+the existing `StoppedEvidence` shape. All bytes in its fixtures are fake.
+It does not launch readers, open images, verify GPT checksums, resolve NTFS/FAT
+metadata or establish that extraction came from the stopped retained process.
+Do not wire it to a live owner before those prerequisites and source semantics
+are settled. No real reader pins, WIM read or raw collector are delivered here.
+
+### Draft answer and witness artifacts
+
+`claude_provisioning_answer.xml.in` is an intentionally unusable review
+candidate: not named `Autounattend.xml`, unresolved owner license decision,
+private disposable password and reviewed `windowsPE`/`specialize` command
+placeholders. It selects only image index 1 on blank virtual disk 0, no wipe,
+explicit partition IDs, no network/dynamic update and no autologon. These
+settings do not replace the host's independently verified no-NIC profile or
+blank-disk pin. Source-image WSIM/unattend schema validation and a separate
+owner license decision are required before generating the actual private file.
+Do not resolve placeholders from environment credentials, store real passwords,
+or auto-accept a license in a fixture. OOBE completion on Server Core is
+unmeasured; no claim of unattended installation is made.
+
+`claude_provisioning_witnesses.json.in` is the fixed draft wire contract,
+with an unusable challenge placeholder. The harmless gate tests substitute a
+fixed fake challenge and feed the records through the existing serial
+validation. It contains expected field names and values, **not** observations
+or commands. A production witness must construct these only from measured
+values, not replay a completion template. Proposed concrete code boundaries:
+
+- WinPE: fixed synchronous command locates exactly one read-only answer
+  volume by an independently staged marker and fresh challenge; no PowerShell
+  assumption, no environment/script-path search from untrusted strings. Verify
+  exact 32 lowercase hex bytes and one unique media match before emitting only
+  the bounded ASCII `winpe-start` frame and returning. Missing, duplicate,
+  malformed media or serial write errors produce no admissible frame.
+- Specialize: fixed system-context command repeats media/challenge binding,
+  copies only reviewed fixed observer/probe artifacts to private fixed guest
+  paths, registers one fixed startup task and verifies the resulting task
+  action, principal, trigger and script hash before the `specialize-ready`
+  frame. No arbitrary script selection or external account. The startup
+  task's default path is no-op unless one separately approved read-only
+  qualification input contains the fresh per-boot qualification challenge and
+  reviewed probe parameters. This is a new challenge, not the persisted
+  provisioning nonce; the answer medium is not that input. No boot-time probe in Setup.
+- Setup completion: dedicated bounded observer launched from `SetupComplete.cmd`; the hook
+  returns without shutting down while the observer waits for actual completion.
+  Independently bind the observer to the unique read-only answer medium and
+  original provisioning challenge; verify exact build 20348, UBR 587, edition
+  `ServerStandardEval`, complete state in both registry and file, Secure Boot
+  true, fixed task and probe identity. Only then emit one ASCII line, bounded
+  by 4096 bytes including line termination; no extra keys or guest data. Allow
+  the already proposed grace interval for a fresh host inventory before
+  requesting normal shutdown. Missing, duplicate, conflicting, stale or partial
+  evidence remains unavailable and the owner settles the original process.
+
+The actual WinPE command, specialize script, completion observer, startup
+task and qualification-input binding are still **unimplemented**; avoid
+staging an executable template without an independent artifact review. The
+synthetic record tests do not qualify Setup hook timing, task serialization,
+COM1 access or guest-media discovery. Actual reader/guest code and exact
+artifact digests belong to the next separately scoped offline implementation,
+followed by a complete owner-reviewed execution packet. No new runtime
+approval has been inferred.
+
+**Review disposition:** ready for synthetic normalization/template checks;
+**investigate before actual collectors or runnable witness artifacts**. Reuse
+existing architecture and approval gates. Dependencies 4 (reader version,
+source WIM, Windows behavior), blast radius 1 (no callers outside fixtures),
+state change 1 (draft artifact and pure records only), reversibility 1 (local
+revert), uncertainty 4 (actual tool grammar and guest semantics unmeasured).
+
+Independent read-only review found insufficient partition sizes, ambiguous
+intermediate selected-file contract, observer timing/challenge wording and
+aggregate key bounds, plus gaps in adversarial coverage. The normalizer now
+checks minimum Windows and exact ESP/MSR sizes, total key payload capacity,
+LF/CRLF state grammar and same-cardinality identity collisions. Synthetic
+regressions cover invalid generations, specialized UTF-16LE state, and
+refusal of unexpected completion records; the draft distinguishes the
+fresh qualification challenge from the provisioning nonce.
+
+Local focused verification passed all 56 tests (12 media derivative, 22
+provisioning gate and draft frames, 14 guest-profile, 8 stopped extraction and
+static answer). The local full repository verifier built Rust and ran its
+bulk suite: 4,108 passed, 2 failed, 31 ignored; unchanged lock/deadline-sensitive
+image cleanup and queued-read tests failed with `WouldBlock` and `Expired`
+respectively. Both passed individual reruns. All remaining verifier steps
+passed independently: reporter and native ABI tests, desktop type-check,
+2,089 desktop tests (5 skipped), desktop build, 2,799 documentation tests
+and documentation build/currency. This is not a clean full local run; hosted
+required CI remains the merge gate. No guest, live image reader or native
+Claude was invoked by these checks.
+
+## Synthetic reader qualification proposal
+
+The owner authorized this next offline-only slice after #3017. [Task claim](https://github.com/Rambolarsen/orkworks/issues/2570#issuecomment-7442386796).
+Measure the Noble candidate reader packages on a fresh Ubuntu 24.04 x86-64
+**non-root test process**; no real Windows ISO, writable guest disk, OVMF
+variables image, key material, guest process, firmware code or model. Do not
+run anything under QEMU or use a privileged mount. The local host lacks these
+readers and the direct upstream PyPI download was denied; use the repository's
+normal harmless hosted CI route, not an alternate media acquisition route.
+
+`claude_synthetic_readers.py` accepts no paths. It creates all fixture files in
+one private temporary directory and deletes them at exit. GPT/EFI/MSR/basic-data
+geometry is deliberately toy-sized (64 MiB FAT and NTFS rather than actual
+Windows target sizes). The image has no bootable payload. Fixture generation
+uses `sgdisk`, `mkfs.fat`, `mtools`, `mkntfs`, `ntfscp` on those private regular
+files only; no block devices, kernel mounts or real installed files. For
+positive observations, the candidate Sleuth Kit `mmls` reports the expected
+three numeric rows, `fls` and `ifind` resolve the known harmless names, and
+`istat` records candidate metadata output for review and checks the measured
+toy allocation/stream/size fields; `icat` reproduces exact independent
+payload bytes.
+Record missing-name observations as well. FAT contains a nested file, NTFS a
+root file; neither represents the actual Windows paths. The recursive `fls`
+listing is **only** on this tiny generated fixture, not a proposed live read.
+Before and after the complete reader batch compare retained synthetic file identity,
+size, mode and digest. The test has fixed commands and a 30 s per-command
+budget; its captured output bound is checked after process exit, not a live
+streaming limit. Never reuse this test as a collector for real media.
+
+The artificial 64 KiB data-only firmware volume follows the public [PI volume
+header](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Pi/PiFirmwareVolume.h)
+and [EDK II variable record](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Include/Guid/VariableFormat.h)
+shapes. It has no firmware code, uses two fixed artificial variable names and
+GUIDs, and contains only opaque fake bytes, never enrolled keys or Security
+Boot variables. Probe the read-only `virt-fw-vars --input … --output-json <private-output-file>`
+export: compare exact name, namespace, attributes and raw data bytes to the
+known generated record list; compare input identity and digest before and
+after. Record an additional artificial same-name/different-GUID case to
+identify whether the reader preserves distinct identities. Any loss of
+identity or ambiguous export is a limitation, not permission to accept a
+normalized variable list as proof. Exact active-record validation and stock
+PK/KEK/db/dbx pins remain separate prerequisites.
+
+The path-routed `Claude synthetic readers (Ubuntu)` job downloads only the
+exact candidate Noble packages from signed APT repositories, records their
+digests, installs them on the disposable runner, checks installed versions and
+package integrity (including command status), verifies ownership of the fixed
+reader executable paths, and records those same executable, linked Sleuth Kit library and
+virt-firmware Python package file hashes. Generation tools are recorded but
+are not live reader pins. Python interpreter and package file hashes are
+observations, not a complete loaded dependency closure; exact package/dependency
+pins and compatibility must be reviewed before any live collector use. The
+receipt is log-only and contains synthetic metadata and tool hashes, not raw
+media or secrets. Missing candidate packages, drift, failed byte comparison or
+unsettled execution make the relevant synthetic result unavailable; no
+unreviewed version fallback. Local pure helper tests check candidate output
+grammar, exact fixture record bytes and mismatch handling without tools.
+
+**Disposition:** test-only measurement, not approval of actual collectors. No
+new runtime capability, guest boot or installed image inspection. The actual
+source WIM state, authoritative GPT/FS identity, allocation/stream/reparse
+checks, effective variable policy, exact dependency closure, real artifact
+pins and executable WinPE/specialize/witness scripts remain open. The hosted
+receipt must be reviewed before deciding whether these proposed tools are
+suitable and what independent checks are required.
+
+Independent read-only review caught package/PATH identity mismatch, private
+output/CWD ambiguity, masked package-verification status and incomplete
+negative-result receipts. The fixture now binds the actual package-owned
+reader paths to the measured commands, uses only private output files and
+working directory, preserves dpkg status, records stderr and the collision
+classification, and tightens exact lookup and JSON/record grammar tests.
+
+### Hosted synthetic reader observations — 2026-12-05
+
+The [first attempt](https://github.com/Rambolarsen/orkworks/actions/runs/47549895558/job/145767009502)
+installed both candidate packages and measured their executables but stopped
+at fixture generation: resolving `mmd` to its multicall binary changed its
+invocation name. Preserve the measured alias in argv[0] and hash the resolved
+binary; the regression now covers this distinction. The candidate read tools
+were not run on that failed fixture.
+
+The [next job](https://github.com/Rambolarsen/orkworks/actions/runs/47550214257/job/145768087479)
+completed the non-root synthetic-fixture observations on `ubuntu-24.04`.
+The PR merge checkout `3c9364df286a6a49d3c1e56633f09cd1c6034565` contained
+head `4f5b34e1f34b728555091f8e60735b00d716f158`. Exact downloaded package
+SHA-256 values (now checked before installation in the fixture job):
+
+| Package | Observed SHA-256 |
+| --- | --- |
+| sleuthkit `4.12.1+dfsg-1.1ubuntu2` amd64 | `c29bd74d30081d72c18b7300611c1aee8c4f19c3b23a8d92f536cf505ce85d5e` |
+| python3-virt-firmware `24.1.1-2` all | `27f1b7e0f7370fb05b97e0e61681c3a8df0f6811c160637c4c5306a5027bae62` |
+
+The log records all six package-owned executable SHA-256 values, `/usr/bin/python3.12`,
+resolved generation tool identities, the linked Sleuth Kit libraries and
+virt-firmware package files. These are runner observations and package pins
+for this **synthetic test only**, not an approved complete dependency closure.
+For example `libtsk.so.19.2.1` measured
+`b6c250b1b95bfb3f0322f7905991bec969c8562db7258a07a172266e4e4cee7a`;
+`virt-fw-vars` measured
+`fb75d70bd2e41f0ab136e3b8f4780e6d8c5d0b1f306e2458348364ccda370534`.
+
+| Observation | Consequence for a future stopped-media reader |
+| --- | --- |
+| `mmls` returned three expected numeric rows, 512-byte sectors, and synthetic partition **labels**, not type GUIDs or primary/backup GPT CRC proof. | Independent GPT integrity and exact role verification remain mandatory. |
+| FAT lookup returned `21` from both `fls` and `ifind`; `istat` showed allocated regular file and 25-byte size. NTFS returned exact unnamed data address `64-128-2` from `fls`, but only `64` from `ifind`. `istat` showed one link and resident `$DATA (128-2)` size 25; the `$FILE_NAME` attribute's actual size was 0. | Exact stream metadata and allocated-name checks are essential; neither the bare inode nor the file-name size alone identifies the data. The fixture pins the observed toy grammar, not arbitrary real NTFS semantics. |
+| Both `icat` reads returned the exact 25 independent bytes, SHA-256 `a9893ab50816a611c5f59e6931e89363ef04b6d44acb6b11c4d1605b2b4d95ac`. Both missing-name `ifind` calls returned **exit 0**, stdout `File not found` plus LF and empty stderr. | A successful process exit alone cannot establish lookup success. Require exact typed results and matching metadata; an unavailable path is unavailable. |
+| The two different artificial variable names exported JSON version 2, exact names/GUIDs, attributes 39 and 7, hex-encoded raw data, and time field. No synthetic input identity or byte change was observed. | The positive export is useful for opaque record-byte comparison, but does not yet qualify stock key policy or raw active-record validation. |
+| The same-name/different-fake-GUID artificial input exited 0 and its normalized export **did not preserve the exact expected record set**. | The candidate JSON export is **not sufficient for authoritative independent active-variable inventory**. Require a reviewed independent raw identity/cardinality check before using any normalized export, or reject the reader. A zero exit and apparent key presence cannot establish uniqueness. |
+
+Recheck these observed outcomes with the fixture-only assertions and exact
+package digest checks. Actual media/tool custody, raw active records,
+stock PK/KEK/db/dbx values, Windows source WIM state, additional filesystem
+and stream variants and guest witness code remain unqualified. No real
+firmware, key material, guest boot or native execution was involved.
+
+An independent reviewer re-read the exact hosted job, matched the package
+and tool identities, output observations and limitations to the log, and
+confirmed that the follow-up assertions match the observed synthetic
+grammar. The new package hash checks and assertions require their own fresh
+hosted result.

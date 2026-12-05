@@ -16,6 +16,7 @@ mod branch_documents_application;
 #[path = "session_actions.rs"]
 pub(crate) mod session_actions;
 
+use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
 use crate::plan_handoff::{
     normalize_reported_plan_path, resolve_openable_plan_reference, resolve_printed_plan_path,
@@ -2384,7 +2385,10 @@ impl SessionApplication {
         expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
         status: &str,
     ) -> bool {
-        let captured = if matches!(status, "killed" | "ended" | "error") {
+        let Some(status) = TransitionStatus::parse(status) else {
+            return false;
+        };
+        let captured = if status.is_terminal() {
             crate::runtime::session_runtime::close_runtime_generation(
                 &self.state,
                 id,
@@ -2397,9 +2401,8 @@ impl SessionApplication {
             expected_generation.or(captured.map(|identity| identity.run_generation));
         let state = self.state.clone();
         let task_id = id.to_string();
-        let task_status = status.to_string();
         tokio::task::spawn_blocking(move || {
-            transition_status_blocking(state, task_id, task_status, expected_generation, None)
+            transition_status_blocking(state, task_id, status, expected_generation, None)
         })
         .await
         .unwrap_or_else(|error| {
@@ -4598,52 +4601,54 @@ impl SessionApplication {
             return false;
         }
         let fields = crate::runtime::observed_status::process_transition_fields(transition);
-        let committed = if let Some(workspace) = workspace_guard.as_ref() {
-            match workspace.metadata.mutate_session_optional(
-                session_id,
-                WriteScope::ATTENTION,
-                |metadata| {
-                    if !metadata::source_priority::can_overwrite(
-                        "process",
-                        metadata.attention_source(),
-                        metadata.attention_age_secs(),
-                    ) {
-                        return Ok(false);
-                    }
-                    crate::runtime::observed_status::apply_process_transition_to_meta(
-                        metadata, &fields,
-                    );
-                    Ok(true)
-                },
-            ) {
-                Ok(Some(record)) => Some(record.metadata),
-                _ => return false,
+        let committed = match workspace_guard.as_ref() {
+            Some(workspace) => {
+                let Ok(Some(record)) = workspace.metadata.mutate_session_optional(
+                    session_id,
+                    WriteScope::ATTENTION,
+                    |metadata| {
+                        if !metadata::source_priority::can_overwrite(
+                            "process",
+                            metadata.attention_source(),
+                            metadata.attention_age_secs(),
+                        ) {
+                            return Ok(false);
+                        }
+                        crate::runtime::observed_status::apply_process_transition_to_meta(
+                            metadata, &fields,
+                        );
+                        Ok(true)
+                    },
+                ) else {
+                    return false;
+                };
+                Some(record.metadata)
             }
-        } else if expected_generation.is_some() {
-            None
-        } else {
-            return false;
+            None if expected_generation.is_some() => None,
+            None => return false,
         };
-        if let Some(handle) = sessions.get_mut(session_id) {
-            crate::runtime::observed_status::apply_process_transition_to_handle(
-                &mut handle.info,
-                &mut handle.runtime.attention_owner,
-                &fields,
-            );
-            if let Some(metadata) = committed {
-                handle.info.provenance = metadata.provenance;
-                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity) {
-                    let at = parsed.with_timezone(&chrono::Utc);
-                    if at > handle.runtime.last_interactive_at {
-                        handle.runtime.record_interactive_activity(at);
-                    }
-                }
+        let Some(handle) = sessions.get_mut(session_id) else {
+            return true;
+        };
+        crate::runtime::observed_status::apply_process_transition_to_handle(
+            &mut handle.info,
+            &mut handle.runtime.attention_owner,
+            &fields,
+        );
+        if let Some(metadata) = committed {
+            handle.info.provenance = metadata.provenance;
+            if let Some(at) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity)
+                .ok()
+                .map(|parsed| parsed.with_timezone(&chrono::Utc))
+                .filter(|at| *at > handle.runtime.last_interactive_at)
+            {
+                handle.runtime.record_interactive_activity(at);
             }
-            if fields.observed_status == "working" {
-                handle.runtime.clear_auto_archive_warning();
-            }
-            handle.pending_work_signal = None;
         }
+        if fields.observed_status == "working" {
+            handle.runtime.clear_auto_archive_warning();
+        }
+        handle.pending_work_signal = None;
         true
     }
 
@@ -5677,7 +5682,7 @@ async fn publish_startup_failure(
         transition_status_blocking(
             publish_state,
             publish_id,
-            "error".into(),
+            TransitionStatus::Terminal(TerminalStatus::Error),
             Some(generation),
             Some(saved),
         )
@@ -5702,12 +5707,12 @@ async fn publish_startup_failure(
 fn transition_status_blocking(
     state: Arc<AppState>,
     id: String,
-    status: String,
+    status: TransitionStatus,
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
     startup_failure: Option<crate::startup_failure::StartupFailure>,
 ) -> bool {
     let _prompt_transition = state.prompt_transition_lock.lock().unwrap();
-    let is_terminal = matches!(status.as_str(), "killed" | "ended" | "error");
+    let is_terminal = status.is_terminal();
     let (handle_decision, session_resume, entered_running, entered_terminal, already_ending) = {
         let mut sessions = state.sessions.lock().unwrap();
         if startup_failure.is_some()
@@ -5719,7 +5724,8 @@ fn transition_status_blocking(
         {
             return false;
         }
-        let decision = transition_handle_session(&mut sessions, &id, &status, expected_generation);
+        let decision =
+            transition_handle_session(&mut sessions, &id, status.as_str(), expected_generation);
         match decision {
             HandleTransition::Aborted => return false,
             HandleTransition::Missing => (None, (None, None), false, false, false),
@@ -5782,7 +5788,7 @@ fn transition_status_blocking(
             LifecyclePersist {
                 id: &id,
                 is_terminal,
-                status: &status,
+                status,
                 already_ending,
                 live_phase: live_handle_phase,
                 resume: session_resume,
@@ -5807,7 +5813,7 @@ fn transition_status_blocking(
             &metadata::Event {
                 event_type: "session.status".into(),
                 timestamp: now,
-                status,
+                status: status.as_str().into(),
                 observed_status: None,
                 confidence: None,
                 summary: None,
@@ -5917,7 +5923,7 @@ fn live_handle_phase(
 struct LifecyclePersist<'a> {
     id: &'a str,
     is_terminal: bool,
-    status: &'a str,
+    status: TransitionStatus,
     already_ending: bool,
     live_phase: Option<String>,
     resume: (Option<harness::ResumeMemory>, Option<String>),
@@ -5944,7 +5950,7 @@ fn persist_lifecycle_transition(
         .metadata
         .mutate_session_optional(request.id, scope, |meta| {
             let applied = metadata::lifecycle_mutations::LifecycleMutation::Transition {
-                status: request.status.to_string(),
+                status: request.status.as_str().into(),
                 had_live_handle: request.had_live_handle,
                 already_ending: request.already_ending,
                 live_phase: request.live_phase.clone(),
@@ -12770,6 +12776,105 @@ mod tests {
     }
 
     #[test]
+    fn persist_process_transition_live_only_requires_matching_generation() {
+        use crate::runtime::observed_status::ProcessTransition;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "live-only-process-transition";
+        let mut handle = attention_test_handle(id, root.path());
+        handle.info.lifecycle = "alive".into();
+        let generation = handle.runtime.run_generation();
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+        *state.workspace.lock().unwrap() = None;
+        let app = SessionApplication::new(state.clone());
+
+        assert!(!app.persist_process_transition(id, None, ProcessTransition::CommittedWorking));
+        assert!(!app.persist_process_transition(
+            id,
+            Some(generation.wrapping_add(1)),
+            ProcessTransition::CommittedWorking
+        ));
+        assert!(app.persist_process_transition(
+            id,
+            Some(generation),
+            ProcessTransition::CommittedWorking
+        ));
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention.as_deref(),
+            Some("working")
+        );
+    }
+
+    #[test]
+    fn persist_process_transition_idle_only_clears_warning_for_newer_activity() {
+        use crate::runtime::observed_status::ProcessTransition;
+
+        let current = "2026-12-05T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        for (activity, warning_cleared) in [
+            ("invalid", false),
+            ("2026-12-04T00:00:00Z", false),
+            ("2026-12-05T00:00:00Z", false),
+            ("2026-12-06T00:00:00Z", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(root.path());
+            let id = "process-transition-activity";
+            let mut meta = crate::test_support::test_session_metadata(
+                id,
+                "Topic",
+                root.path().display().to_string(),
+                "running",
+                "now",
+                activity,
+            );
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+            meta.terminal_outcome = None;
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&meta);
+            let mut handle = attention_test_handle(id, root.path());
+            handle.runtime.last_interactive_at = current;
+            handle.runtime.set_auto_archive_warning(current, current);
+            state.sessions.lock().unwrap().insert(id.into(), handle);
+
+            assert!(
+                SessionApplication::new(state.clone()).persist_process_transition(
+                    id,
+                    None,
+                    ProcessTransition::IdleTimeout
+                )
+            );
+            let sessions = state.sessions.lock().unwrap();
+            let runtime = &sessions[id].runtime;
+            assert_eq!(
+                runtime.auto_archive_warned_at.is_none(),
+                warning_cleared,
+                "{activity}"
+            );
+            assert_eq!(
+                runtime.auto_archive_scheduled_at.is_none(),
+                warning_cleared,
+                "{activity}"
+            );
+            let expected = if warning_cleared {
+                activity.parse().unwrap()
+            } else {
+                current
+            };
+            assert_eq!(runtime.last_interactive_at, expected, "{activity}");
+        }
+    }
+
+    #[test]
     fn read_plan_content_application_returns_persisted_markdown() {
         let root = tempfile::tempdir().unwrap();
         let plan_dir = root.path().join("docs/superpowers/plans");
@@ -16415,6 +16520,44 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert_eq!(live.status, "running");
         assert_eq!(live.lifecycle_phase, "ending");
         assert_eq!(live.lifecycle, "stopping");
+    }
+
+    #[tokio::test]
+    async fn invalid_lifecycle_intent_leaves_live_and_persisted_state_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "invalid-lifecycle-intent";
+        let metadata = crate::test_support::test_session_metadata(
+            id,
+            "Status transition",
+            &root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        let record = {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            store.try_write_session(&metadata).unwrap();
+            store.sessions_dir().join(format!("{id}.json"))
+        };
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(id.into(), attention_test_handle(id, root.path()));
+        let before = std::fs::read(&record).unwrap();
+        let live = state.sessions.lock().unwrap()[id].info.clone();
+        assert!(
+            !SessionApplication::new(state.clone())
+                .transition_session_status(id, None, "unrecognized")
+                .await
+        );
+        assert_eq!(std::fs::read(&record).unwrap(), before);
+        let after = &state.sessions.lock().unwrap()[id].info;
+        assert_eq!(after.status, live.status);
+        assert_eq!(after.lifecycle_phase, live.lifecycle_phase);
+        assert_eq!(after.lifecycle, live.lifecycle);
     }
 
     #[tokio::test]
