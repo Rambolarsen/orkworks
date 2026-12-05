@@ -246,9 +246,10 @@ raw prompt material nor an approval token or grant. Desktop-main-only
 `POST /settings/privacy/peon-disclosure/review` prepares the same disclosure
 with a single-use, TTL-bounded, memory-only review token and observed authority
 revision; `POST /settings/privacy/authority` (`action: "approvePeon"`) consumes
-that token once and atomically writes the Peon grant under the provider
-mutation owners (`operation_state` then `settings`) with the authority store as
-the innermost lock. No live dispatch route is activated; desktop confirmation
+that token once and atomically writes the Peon grant under the
+workspace-adoption fence (`projection_lock`) and provider mutation owners
+(`operation_state` then `settings`) with the authority store as the innermost
+lock. No live dispatch route is activated; desktop confirmation
 UI and transport-start/retry admission qualification remain gates. This
 does not replace custom adapter trust.
 

@@ -440,8 +440,9 @@ pub(crate) fn prepare_peon_review(state: &AppState) -> Result<serde_json::Value,
 }
 
 /// Consume a single-use Peon reviewed-disclosure challenge and atomically write
-/// the Peon grant under the live provider mutation owners and innermost store
-/// owner. Live Peon dispatch remains unintegrated.
+/// the Peon grant under the workspace-adoption fence (`projection_lock`), live
+/// provider mutation owners (`operation_state` then `settings`), and innermost
+/// store owner. Live Peon dispatch remains unintegrated.
 pub(crate) fn approve_peon_review(
     state: &AppState,
     expected_revision: Option<Revision>,
@@ -461,6 +462,13 @@ pub(crate) fn approve_peon_review(
     if pending.expected_revision != expected_revision {
         return Err(Error::Conflict);
     }
+    // Hold the workspace-adoption fence across owner revalidation and the
+    // authority commit so a concurrent workspace switch/reopen cannot retire
+    // the reviewed workspace instance before `store.approve` publishes.
+    let _projection = state
+        .projection_lock
+        .lock()
+        .map_err(|_| Error::Unavailable)?;
     pending.route.revalidate(state)?;
     let binding = pending.binding;
     state

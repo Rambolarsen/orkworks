@@ -1822,6 +1822,48 @@ fn peon_consent_approval_child() {
             );
 
             adopt(&workspace);
+            // 10b. Workspace-adoption fence (`projection_lock`) serializes
+            // approval through the authority commit so a concurrent workspace
+            // replacement cannot let approval publish for a retired instance.
+            let (fenced_status, _, r_fenced_ws) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(fenced_status, StatusCode::OK);
+            let fenced_rev: Option<Revision> =
+                serde_json::from_value(r_fenced_ws["expectedRevision"].clone()).unwrap();
+            let fenced_tok: peon_route::PeonReviewToken =
+                serde_json::from_value(r_fenced_ws["reviewToken"].clone()).unwrap();
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let fence = state.projection_lock.lock().unwrap();
+            let approve_state = state.clone();
+            let approve_handle = std::thread::spawn(move || {
+                entered_tx.send(()).unwrap();
+                let res = peon_route::approve_peon_review(&approve_state, fenced_rev, fenced_tok);
+                done_tx.send(res).unwrap();
+            });
+            entered_rx.recv().unwrap();
+            // Approval must wait on `projection_lock` while workspace adoption
+            // is in progress.
+            assert!(done_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err());
+            // Retire the adopted workspace under the adoption fence, as
+            // `SessionApplication::open_workspace_inner` does.
+            let retired_ws = state.workspace.lock().unwrap().take();
+            drop(fence);
+            let fenced_result = done_rx.recv().unwrap();
+            approve_handle.join().unwrap();
+            assert_eq!(fenced_result, Err(Error::Conflict));
+            assert_eq!(independent.capture(&expected_binding), Ok(None));
+            *state.workspace.lock().unwrap() = retired_ws;
+            adopt(&workspace);
+
             let (_, _, r_replace) = call(
                 "POST",
                 "/settings/privacy/peon-disclosure/review",
