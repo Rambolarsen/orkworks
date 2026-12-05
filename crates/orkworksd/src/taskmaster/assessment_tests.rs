@@ -51,6 +51,10 @@ if not is_discovery and response.with_suffix('.block-final').exists():
     import time
     response.with_suffix('.final-started').write_text('started')
     while not response.with_suffix('.final-release').exists(): time.sleep(0.01)
+if prompt.get('protocol') in ['taskmaster-readiness-v2', 'taskmaster-readiness-v3', 'taskmaster-readiness-v4', 'taskmaster-readiness-v5', 'taskmaster-readiness-v6'] and response.with_suffix('.block-readiness-final').exists():
+    import time
+    response.with_suffix('.readiness-final-started').write_text('started')
+    while not response.with_suffix('.readiness-final-release').exists(): time.sleep(0.01)
 override = response.with_suffix('.readiness-discovery' if prompt.get('protocol') in ['taskmaster-readiness-discovery-v1', 'taskmaster-readiness-discovery-v2'] else '.readiness-final')
 if prompt.get('protocol') in ['taskmaster-readiness-discovery-v1', 'taskmaster-readiness-discovery-v2', 'taskmaster-readiness-v2', 'taskmaster-readiness-v3', 'taskmaster-readiness-v4', 'taskmaster-readiness-v5', 'taskmaster-readiness-v6'] and override.exists():
     output = override.read_text()
