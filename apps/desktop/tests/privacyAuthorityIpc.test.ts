@@ -119,3 +119,125 @@ test("a mutation cannot acknowledge recovery-state output or a stale response bo
   await assert.rejects(f.invoke("mutate-privacy-authority", action), /Sidecar changed/);
   assert.equal(cancelled, true);
 });
+
+const peonPreview = {
+  state: "preview-only",
+  dispatchIntegration: "not-integrated",
+  workspace: "/synthetic/workspace",
+  purpose: "peon",
+  provider: "ollama",
+  model: "mock-model",
+  endpoint: "http://127.0.0.1:11434",
+  execution: "unknown",
+  automatic: true,
+  context: "peon_terminal",
+  disclosureVersion: 1,
+  terminalMayContainPrivateContent: true,
+  contextLimits: {
+    outputPrefixMaxScalars: 4096,
+    titleInstructionPrefixMaxScalars: 4096,
+    titleRecentOutputSuffixMaxScalars: 4096,
+    derivedPrReferenceMaxCount: 32,
+    derivedPrReferenceMaxDigits: 20,
+    derivedPrReferenceSource: {
+      outputAndFinalScan: "full-available-terminal-output",
+      title: "full-user-instruction",
+    },
+    titleIncludesContextualRefinementFlag: true,
+  },
+};
+
+test("peon disclosure preview uses fixed desktop-private GET transport and strips extra fields", async () => {
+  const f = fixture({
+    ...peonPreview,
+    transportFingerprint: "opaque-digest-must-not-leak",
+    rawPrompt: "private-prompt",
+    approvalToken: "forged-token",
+    contextLimits: {
+      ...peonPreview.contextLimits,
+      extra: "ignored",
+      derivedPrReferenceSource: { ...peonPreview.contextLimits.derivedPrReferenceSource, leaked: "ignored" },
+    },
+  });
+  // Renderer cannot inject workspace, model, or endpoint parameters.
+  const result = await f.invoke("get-peon-disclosure", {
+    workspace: "/evil",
+    model: "evil-model",
+    endpoint: "https://evil.invalid",
+  });
+  assert.deepEqual(result, peonPreview);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, "http://127.0.0.1:1234/settings/privacy/peon-disclosure");
+  assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-open-plan-token"), "synthetic-desktop-token");
+  assert.equal(f.calls[0].init?.method, "GET");
+  assert.equal(f.calls[0].init?.body, undefined);
+  assert.equal(f.calls[0].init?.redirect, "error");
+  assert.equal(f.calls[0].init?.cache, "no-store");
+  assert.equal(f.queued(), 0);
+});
+
+test("peon disclosure preview rejects malformed shapes, non-canonical endpoints, and HTTP/size/generation failures", async () => {
+  for (const invalid of [
+    { ...peonPreview, state: "stored" },
+    { ...peonPreview, dispatchIntegration: "active" },
+    { ...peonPreview, purpose: "taskmaster_manual" },
+    { ...peonPreview, provider: "codex" },
+    { ...peonPreview, endpoint: null },
+    { ...peonPreview, endpoint: "http://127.0.0.1:11434/" },
+    { ...peonPreview, endpoint: "http://127.0.0.1:11434?" },
+    { ...peonPreview, endpoint: "https://user:secret@example.invalid" },
+    { ...peonPreview, workspace: "/bad\u0007workspace" },
+    { ...peonPreview, model: "bad\nmodel" },
+    { ...peonPreview, execution: "invalid" },
+    { ...peonPreview, automatic: false },
+    { ...peonPreview, context: "workflow" },
+    { ...peonPreview, disclosureVersion: 0 },
+    { ...peonPreview, terminalMayContainPrivateContent: false },
+    { ...peonPreview, contextLimits: { ...peonPreview.contextLimits, outputPrefixMaxScalars: 0 } },
+    { ...peonPreview, contextLimits: { ...peonPreview.contextLimits, titleIncludesContextualRefinementFlag: false } },
+    {
+      ...peonPreview,
+      contextLimits: {
+        ...peonPreview.contextLimits,
+        derivedPrReferenceSource: { outputAndFinalScan: "other", title: "full-user-instruction" },
+      },
+    },
+    {
+      ...peonPreview,
+      contextLimits: {
+        ...peonPreview.contextLimits,
+        derivedPrReferenceSource: { outputAndFinalScan: "full-available-terminal-output", title: "other" },
+      },
+    },
+  ]) {
+    await assert.rejects(fixture(invalid).invoke("get-peon-disclosure"), /Invalid Peon disclosure response/);
+  }
+
+  for (const status of [409, 503]) {
+    await assert.rejects(
+      fixture(new Response("raw-sidecar-secret-body", { status })).invoke("get-peon-disclosure"),
+      (err: unknown) => err instanceof Error && err.message.includes(String(status)) && !err.message.includes("raw-sidecar-secret-body"),
+    );
+  }
+  await assert.rejects(fixture(new Response("x".repeat(2 * 1024 * 1024 + 1))).invoke("get-peon-disclosure"), /too large/);
+
+  const inFlight = fixture(peonPreview, "fetch");
+  await assert.rejects(inFlight.invoke("get-peon-disclosure"), /Sidecar changed/);
+  const aborted = fixture(peonPreview);
+  aborted.abort.abort();
+  await assert.rejects(aborted.invoke("get-peon-disclosure"), /Sidecar changed/);
+  assert.equal(aborted.calls.length, 0);
+
+  let streamingFixture: ReturnType<typeof fixture>;
+  let streamCancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      streamingFixture.stale();
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(peonPreview)));
+    },
+    cancel() { streamCancelled = true; },
+  }, { highWaterMark: 0 });
+  streamingFixture = fixture(new Response(body));
+  await assert.rejects(streamingFixture.invoke("get-peon-disclosure"), /Sidecar changed/);
+  assert.equal(streamCancelled, true);
+});

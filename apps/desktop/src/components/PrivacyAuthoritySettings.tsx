@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PrivacyAuthorityMutation, PrivacyAuthorityView, PrivacyGrantView } from "../privacyAuthority";
+import type { PeonDisclosurePreview, PrivacyAuthorityMutation, PrivacyAuthorityView, PrivacyGrantView } from "../privacyAuthority";
 
 const purposes: Record<PrivacyGrantView["purpose"], string> = {
   peon: "Peon automatic observation",
@@ -16,13 +16,29 @@ const execution: Record<PrivacyGrantView["execution"], string> = {
   local: "Local execution recorded", external: "External execution recorded", unknown: "Unknown execution location",
 };
 
+function peonPreviewFailureMessage(err: unknown): string {
+  const detail = err instanceof Error ? err.message : "";
+  if (detail.includes("(409)")) {
+    return "Peon route changed while reading the preview. Refresh Peon preview to inspect the current disclosure.";
+  }
+  if (detail.includes("(503)")) {
+    return "No qualified Peon Ollama route preview is available for the current workspace. Configure and apply a direct Ollama Peon route without a proxy to preview what automatic observation would send.";
+  }
+  return "Peon disclosure preview is currently unavailable. Refresh Peon preview to retry.";
+}
+
 export default function PrivacyAuthoritySettings() {
   const [view, setView] = useState<PrivacyAuthorityView | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PeonDisclosurePreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const generation = useRef(0);
   const inFlight = useRef(false);
+  const previewGeneration = useRef(0);
+  const previewInFlight = useRef(false);
 
   async function update(request?: PrivacyAuthorityMutation) {
     if (inFlight.current) return;
@@ -42,9 +58,30 @@ export default function PrivacyAuthoritySettings() {
       if (generation.current === current) { inFlight.current = false; setBusy(false); }
     }
   }
+  async function refreshPreview() {
+    if (previewInFlight.current) return;
+    previewInFlight.current = true;
+    const current = ++previewGeneration.current;
+    setPreviewBusy(true); setPreviewError(null);
+    try {
+      const next = await window.orkworks.getPeonDisclosure();
+      if (previewGeneration.current !== current) return;
+      setPreview(next);
+    } catch (err) {
+      if (previewGeneration.current !== current) return;
+      setPreview(null);
+      setPreviewError(peonPreviewFailureMessage(err));
+    } finally {
+      if (previewGeneration.current === current) { previewInFlight.current = false; setPreviewBusy(false); }
+    }
+  }
   useEffect(() => {
     void update();
-    return () => { generation.current += 1; inFlight.current = false; };
+    void refreshPreview();
+    return () => {
+      generation.current += 1; inFlight.current = false;
+      previewGeneration.current += 1; previewInFlight.current = false;
+    };
   }, []);
 
   return <section aria-labelledby="privacy-authority-heading" className="settings-section">
@@ -75,5 +112,23 @@ export default function PrivacyAuthoritySettings() {
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     <button type="button" disabled={busy} onClick={() => void update()}>{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</button>
+
+    <fieldset aria-labelledby="peon-disclosure-preview-heading">
+      <legend id="peon-disclosure-preview-heading">Current Peon disclosure preview</legend>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Peon route and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet and no authorization can be granted here.</p>
+      {preview && <dl className="recommendation-facts" style={{overflowWrap:"anywhere"}}>
+        <div><dt>Workspace</dt><dd>{preview.workspace}</dd></div>
+        <div><dt>Purpose</dt><dd>{purposes[preview.purpose]}</dd></div>
+        <div><dt>Provider / model</dt><dd>{preview.provider} / {preview.model}</dd></div>
+        <div><dt>Configured endpoint</dt><dd>{preview.endpoint}</dd></div>
+        <div><dt>Execution</dt><dd>{execution[preview.execution]}</dd></div>
+        <div><dt>Content scope</dt><dd>{contexts[preview.context]}. Terminal text and typed/pasted input may contain private content; OrkWorks does not promise secret detection.</dd></div>
+        <div><dt>Outgoing text limits</dt><dd>Output/final-scan prefix: up to {preview.contextLimits.outputPrefixMaxScalars} Unicode scalars; title instruction prefix: up to {preview.contextLimits.titleInstructionPrefixMaxScalars} Unicode scalars; title recent-output suffix: up to {preview.contextLimits.titleRecentOutputSuffixMaxScalars} Unicode scalars (includes contextual refinement flag).</dd></div>
+        <div><dt>Derived PR references</dt><dd>Up to {preview.contextLimits.derivedPrReferenceMaxCount} distinct positive IDs (up to {preview.contextLimits.derivedPrReferenceMaxDigits} digits each), scanned from full available terminal output (output/final scan) and full user instruction (title).</dd></div>
+        <div><dt>Disclosure version</dt><dd>{preview.disclosureVersion}</dd></div>
+      </dl>}
+      {previewError && <p role="status">{previewError}</p>}
+      <button type="button" disabled={previewBusy} onClick={() => void refreshPreview()}>{previewBusy ? "Loading Peon preview…" : "Refresh Peon preview"}</button>
+    </fieldset>
   </section>;
 }
