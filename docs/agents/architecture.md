@@ -234,9 +234,15 @@ inference admission. The source-only `privacy_authority/ollama_route.rs` owner
 qualifies a fixed canonical direct Ollama origin, rejects configured proxies
 under a verified ambient-env-only dependency graph, and pins a client without
 redirects or reqwest request-policy retries. Execution classification remains
-unknown. Current live transports are unchanged; exact workspace/model binding,
-explicit approval, transport-start/retry qualification and native platform
-verification remain gates. This does not replace custom adapter trust.
+unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
+`WorkspaceState`; the source-only `privacy_authority/peon_route.rs` candidate
+joins that retained workspace/instance with the matching saved and applied
+Ollama model/origin and qualified transport. It detects changed scope or route
+on revalidation without holding the workspace lock over filesystem work. This
+candidate is not a complete disclosure or atomic grant/dispatch lease; current
+live transports are unchanged. Context bounds, preference-revoke ordering,
+explicit approval and transport-start/retry qualification remain gates. This
+does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited

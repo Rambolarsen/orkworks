@@ -123,6 +123,9 @@ struct SessionHandle {
 }
 
 struct WorkspaceState {
+    // The actual adoption identity is retained for privacy qualification;
+    // directly constructed legacy fixtures do not have that authority.
+    adopted_identity: Option<Arc<workspace_runtime::WorkspaceIdentity>>,
     evaluation_revocation: Option<taskmaster::publication_lifecycle::WorkspaceRevocation>,
     path: PathBuf,
     metadata: metadata::MetadataStore,
@@ -936,6 +939,7 @@ pub(crate) mod test_support {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: path.to_path_buf(),
                 metadata: metadata::MetadataStore::new(&metadata_root),
@@ -982,6 +986,7 @@ pub(crate) mod test_support {
     pub(crate) fn swap_workspace(state: &AppState, path: &std::path::Path) {
         let metadata_root = path.join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: path.to_path_buf(),
             metadata: metadata::MetadataStore::new(&metadata_root),

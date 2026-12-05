@@ -3895,6 +3895,7 @@ impl SessionApplication {
                         SessionError::Internal("failed to open workflow observation store")
                     })?;
             retired = workspace.replace(WorkspaceState {
+                adopted_identity: Some(Arc::new(identity)),
                 evaluation_revocation: None,
                 path: path.clone(),
                 metadata: store,

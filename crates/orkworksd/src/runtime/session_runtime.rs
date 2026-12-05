@@ -5712,6 +5712,7 @@ mod tests {
         let state = test_state_with_runtime_session(&id);
         let metadata_root = dir.path().join("metadata");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().into(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -7103,6 +7104,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -7275,6 +7277,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     fn ingestion_test_workspace(state: &Arc<crate::AppState>, dir: &tempfile::TempDir) {
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -8251,6 +8254,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -8336,6 +8340,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -8509,6 +8514,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -10062,6 +10068,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),

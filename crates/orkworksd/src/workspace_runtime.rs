@@ -24,7 +24,8 @@ enum DirectoryIdentity {
 
 /// Canonical path plus native directory identity captured for one open
 /// attempt. Keeping the handle open lets the caller revalidate the same
-/// directory object after an Electron-side path check.
+/// directory object after an Electron-side path check and retain that actual
+/// adopted object for later privacy qualification.
 #[derive(Debug)]
 pub(crate) struct WorkspaceIdentity {
     requested_path: PathBuf,

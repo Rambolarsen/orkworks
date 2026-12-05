@@ -304,6 +304,7 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
     let adopted_root = opened.store.location().0.to_path_buf();
     assert_eq!(adopted_root, std::fs::canonicalize(&path).unwrap());
     *state.workspace.lock().unwrap() = Some(WorkspaceState {
+        adopted_identity: None,
         path: workspace_path,
         metadata: metadata::MetadataStore::new(&adopted_root),
         // This recommendation-only adoption fixture has no Workflow stage.
