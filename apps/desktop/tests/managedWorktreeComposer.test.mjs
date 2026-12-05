@@ -89,6 +89,8 @@ if (process.versions.electron) {
       });
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.equal(await evaluate('document.querySelector("#nsd-base-ref").disabled'), false);
+      assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref + svg")'), true);
       assert.deepEqual(await locationDisplay(), {
         fits: true, wholePhrase: true, overflow: "ellipsis", endsWithPeriod: false, option: "a new worktree",
       });
@@ -234,6 +236,27 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.activeElement.matches(".new-session-cancel")'), true);
       await evaluate('fixture.finishStart()');
       await wait('fixture.submitted.length === 3');
+
+      // 8) With only one available base ref, keep its exact value visible without a false menu affordance.
+      await evaluate(`fixture.deferBranchResponse = false; fixture.deferStart = false;
+        fixture.setBranchResponse({ eligible: true, reason: null, defaultRef: "main", defaultFullRef: "refs/heads/main",
+          refs: [{ name: "main", fullRef: "refs/heads/main", kind: "local" }] }); fixture.reopen()`);
+      await wait(location);
+      await evaluate('fixture.choose("#nsd-location", "new")');
+      await wait('document.querySelector("#nsd-base-ref")?.value === "refs/heads/main"');
+      assert.deepEqual(await evaluate(`(() => {
+        const branch = document.querySelector("#nsd-base-ref");
+        return { value: branch.value, title: branch.title, label: branch.getAttribute("aria-label"),
+          disabled: branch.disabled, chevron: !!branch.parentElement.querySelector("svg"),
+          padding: getComputedStyle(branch).paddingInlineEnd };
+      })()`), {value: "refs/heads/main", title: "main", label: "Base branch", disabled: true, chevron: false, padding: "10px"});
+      assert.equal(await evaluate('document.querySelector("#nsd-base-ref").getBoundingClientRect().height'),
+        await evaluate(location + '.getBoundingClientRect().height'));
+      assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
+      await evaluate(startButton + '.click()');
+      await wait('fixture.submitted.length === 4');
+      assert.equal(await evaluate('fixture.submitted[3].worktreeMode'), "new");
+      assert.equal(await evaluate('fixture.submitted[3].baseRef'), "refs/heads/main");
 
       assert.deepEqual(await evaluate("fixture.errors"), []);
     } catch (error) {
