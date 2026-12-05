@@ -372,6 +372,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 20px 24px;
 }
 
+.settings-content-fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+}
+
 .settings-section {
   padding: 0;
 }

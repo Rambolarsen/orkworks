@@ -18,7 +18,7 @@ function snippet(startMarker: string, endMarker: string): string {
 
 // Execute the registered production handler, projection and settings queue.
 // Only Electron registration and the sidecar transport are replaced.
-function saveHarness(directory: string, persist = writeSettings, revoke = async () => {}, assertCurrent = () => {}) {
+function saveHarness(directory: string, persist = writeSettings, revoke = async () => {}, assertCurrent = () => {}, assertWritable = () => {}) {
   const selection = { provider: "copilot", model: "gpt-5", reasoningEffort: "high" };
   const applied = { ...selection, ollamaBaseUrl: null, appliedAt: "now", connectionRevision: 1 };
   const transaction = createPeonSelectionTransaction({
@@ -36,6 +36,8 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     app: { getPath: () => directory },
     DEFAULT_HOTKEYS, normalizePeonSelectionInput, readSettings, settingsWithPeonSelection,
     writeSettings: persist, peonTransaction: transaction,
+    assertPeonSettingsRestored: assertWritable,
+    settingsOwner: { read: () => readSettings(directory), write: (settings: Parameters<typeof writeSettings>[1]) => persist(directory, settings), assertWritable },
     revokePeonBeforePreferenceChange: revoke,
     runtime: {
       runReady: (operation: (context: { assertCurrent(): void }) => Promise<unknown>) =>
@@ -47,6 +49,7 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     let currentSettings = readSettings(app.getPath("userData"));
     let settingsWriteQueue = Promise.resolve();
     ${snippet("function rendererSettings(", "function providerModelCacheKey(")}
+    const projectSettings = settings => rendererSettings(settings);
     ${snippet('  ipcMain.handle("save-peon-selection"', "  // Compatibility IPC")}
   `, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
   new Function(...Object.keys(injected), compiled)(...Object.values(injected));
@@ -136,6 +139,20 @@ test("Peon Save does not persist when the ready generation changes during revoca
     await transaction.apply(selection);
     await assert.rejects(save(), /Sidecar changed/);
     assert.equal(readSettings(directory).providers.peonSelection, null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("pending settings recovery rejects Peon Save without a revocation or preference write", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    let effects = 0;
+    const { transaction, selection, save } = saveHarness(directory, () => { effects++; }, async () => { effects++; }, () => {}, () => { throw Error("Settings recovery required"); });
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    await assert.rejects(save(), /Settings recovery required/);
+    assert.equal(effects, 0);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

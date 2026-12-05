@@ -114,6 +114,22 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
 
 export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: SettingsModalProps) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  async function retrySettingsRecovery() {
+    if (recoveryBusy) return;
+    setRecoveryBusy(true);
+    setRecoveryError(null);
+    try {
+      const restored = await window.orkworks.retrySettingsRecovery();
+      updateSavedSettings(restored);
+      if (!restored.settingsRecoveryRequired && !restored.providerSettingsRestorePending) discardDraftsAndClose();
+    } catch {
+      setRecoveryError("Recovery could not complete. Inspect provider authority and retry.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
   const defaultHotkeys = initialSettings.defaultHotkeys;
   const toolHarnesses = selectableHarnesses(harnesses)
     .filter((h) => h.id !== "generic-shell")
@@ -126,6 +142,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     .filter((key, index, all) => all.indexOf(key) === index)
     .join("\0");
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
+  const recoveryRequired = initialSettings.settingsRecoveryRequired === true;
+  const peonSettingsBlocked = recoveryRequired || initialSettings.providerSettingsRestorePending === true;
+  const desktopPreferenceSection = ["appearance", "notifications", "debug", "hotkeys", "retention", "providers"].includes(activeSection);
+  const preferenceControlsBlocked = (recoveryRequired && desktopPreferenceSection)
+    || (peonSettingsBlocked && activeSection === "providers");
   useEffect(() => {
     setActiveSection(initialSection);
   }, [initialSection]);
@@ -724,6 +745,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       verificationTimer.current = null;
     }
     const requestGeneration = ++peonVerificationGeneration.current;
+    if (peonSettingsBlocked) {
+      setPeonBusy(false);
+      return;
+    }
     setPeonBusy(true);
     setPeonError(null);
     setPeonVerification(null);
@@ -919,6 +944,17 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
           </button>
         </header>
 
+        {peonSettingsBlocked && (
+          <div className="settings-section" role="status">
+            <p>{recoveryRequired
+              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Recommendations → Privacy & Authority if recovery fails."
+              : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}</p>
+            <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={() => void retrySettingsRecovery()}>
+              {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
+            </Button>
+            {recoveryError && <p role="alert">{recoveryError}</p>}
+          </div>
+        )}
         <div className="settings-body">
           <nav className="settings-nav">
             {NAV_ITEMS.map((item) => (
@@ -940,7 +976,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             ))}
           </nav>
 
-          <div className="settings-content">
+          <fieldset className="settings-content settings-content-fieldset" disabled={preferenceControlsBlocked}>
             {activeSection === "tools" && (
               <div className="settings-section">
                 {harnessEditor ? (
@@ -1099,7 +1135,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
             {activeSection === "recommendations" && <>
               <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />
-              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} />
+              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
             </>}
 
             {activeSection === "appearance" && (
@@ -1388,7 +1424,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                 )}
               </div>
             )}
-          </div>
+          </fieldset>
         </div>
       </section>
     </ModalBackdrop>

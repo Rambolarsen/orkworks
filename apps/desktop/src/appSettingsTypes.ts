@@ -54,6 +54,8 @@ export interface AppSettings {
   appearance: AppearanceSettings;
   hotkeys: HotkeySettings;
   defaultHotkeys: HotkeySettings;
+  settingsRecoveryRequired?: true;
+  providerSettingsRestorePending?: true;
   retention: RetentionSettings;
   debug: DebugSettings;
   providers: ProviderSettings;

@@ -37,7 +37,7 @@ import { createShellLayoutMemory } from "./shellLayoutMemory";
 import { confirmShellMemoryRebuild } from "./shellMemoryRebuild";
 import { createWorkspaceNavigationMemory, forgetRememberedWorkspaceWithNavigation, type LastCentralSurface } from "./workspaceNavigationMemory";
 import type { AppSettings, RendererSettings } from "./settingsMemory";
-import { DEFAULT_HOTKEYS, loadSettingsForStartup, normalizeDebugSettings, normalizeRetention, readSettings, settingsWithHotkeys, settingsWithPeonSelection, validateHotkeys, writeSettings } from "./settingsMemory";
+import { DEFAULT_HOTKEYS, createSettingsRecovery, normalizeDebugSettings, normalizeRetention, settingsWithHotkeys, settingsWithPeonSelection, validateHotkeys } from "./settingsMemory";
 import type { PeonAppliedState, PeonProviderVerificationResponse, PeonSelectionSaveResult, ProviderApplyStatus, ProviderId, ProviderModelOption } from "./providerTypes";
 import { createPeonSelectionTransaction, normalizePeonSelectionInput, type PeonSelectionTransaction } from "./peonSelectionTransaction";
 import { buildMenuTemplate } from "./menuTemplate";
@@ -129,10 +129,12 @@ async function listSessions(port: number, signal?: AbortSignal): Promise<Array<{
   return sessions as Array<{ lifecycle?: string }>;
 }
 
-function rendererSettings(settings: AppSettings): RendererSettings {
+function rendererSettings(settings: AppSettings, recoveryRequired = false, providerRestorePending = false): RendererSettings {
   return {
     ...settings,
     defaultHotkeys: { ...DEFAULT_HOTKEYS },
+    ...(recoveryRequired ? { settingsRecoveryRequired: true as const } : {}),
+    ...(providerRestorePending ? { providerSettingsRestorePending: true as const } : {}),
   };
 }
 
@@ -342,7 +344,8 @@ app.whenReady().then(async () => {
     console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
   }
   const initialHistoryDiagnostic = toWorkspaceHistoryDiagnostic(appMemory.diagnostic);
-  currentSettings = loadSettingsForStartup(app.getPath("userData"));
+  const settingsOwner = createSettingsRecovery(app.getPath("userData"));
+  currentSettings = settingsOwner.read();
   nativeTheme.themeSource = currentSettings.appearance.mode;
   updateDockIcon();
   nativeTheme.on("updated", () => {
@@ -417,12 +420,22 @@ app.whenReady().then(async () => {
         navigationDiagnostic: result.navigation && !result.navigation.ok ? result.navigation.diagnostic : null,
       };
     },
-    getSettings: () => currentSettings ?? readSettings(app.getPath("userData")),
+    getSettings: () => currentSettings ?? settingsOwner.read(),
     writeSettings: (nextSettings) => {
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
     },
     enqueueSettingsWrite,
+    assertProviderSettingsRestored: settingsOwner.assertWritable,
+    prepareProviderSettings: async context => {
+      currentSettings = await settingsOwner.recover(
+        () => revokePeonBeforePreferenceChange(context),
+        context.assertCurrent,
+      );
+    },
+    onProviderSettingsRestored: ({ port, signal, isCurrent }) => {
+      restorePersistedPeonSelection(port, signal, isCurrent);
+    },
     clearProviderModelsCache: () => {
       providerModels.clear();
     },
@@ -431,12 +444,22 @@ app.whenReady().then(async () => {
       clearSessionNotifications();
       mainWindow?.webContents.send("orkworks:backend-lifecycle", event);
     },
-    onReadySideEffects: ({ port, signal, isCurrent }) => {
-      restorePersistedPeonSelection(port, signal, isCurrent);
+    onReadySideEffects: () => {
       void refreshKnowledge();
     },
   });
   workspaceRuntime = runtime;
+
+  function assertPeonSettingsRestored(): void {
+    settingsOwner.assertWritable();
+    if (runtime.getProviderSettingsRestorePending()) {
+      throw Error("Peon provider settings have not finished restoring. Retry settings recovery.");
+    }
+  }
+
+  function projectSettings(settings: AppSettings): RendererSettings {
+    return rendererSettings(settings, settingsOwner.pending(), runtime.getProviderSettingsRestorePending());
+  }
 
   let knowledgeSync: Promise<void> | null = null;
   function refreshKnowledge(): Promise<void> {
@@ -558,6 +581,7 @@ app.whenReady().then(async () => {
   }
 
   function restorePersistedPeonSelection(port: number, signal: AbortSignal, isCurrent: () => boolean): void {
+    if (!isCurrent() || settingsOwner.pending()) return;
     const selection = currentSettings?.providers.peonSelection;
     if (!selection) return;
     void peonTransaction.syncPersistedSelection(selection, signal, port)
@@ -591,6 +615,7 @@ app.whenReady().then(async () => {
       (await discoverProviderModels(port, provider, ollamaBaseUrl, signal)).models),
     verify: ({ provider, ollamaBaseUrl, generation, readyPort, signal }) =>
       runPeonOperation(readyPort, signal, async (port, requestSignal) => {
+        assertPeonSettingsRestored();
         const body: { provider: string; generation: number; ollamaBaseUrl?: string } = { provider, generation };
         if (provider === "ollama") body.ollamaBaseUrl = ollamaBaseUrl ?? persistedOllamaBaseUrl();
         const response = await sidecarSend(port, "settings/peon/provider/verify", {
@@ -612,6 +637,7 @@ app.whenReady().then(async () => {
       }),
     apply: ({ selection, generation, readyPort, signal, skipTest }) =>
       runPeonOperation(readyPort, signal, async (port, requestSignal) => {
+        assertPeonSettingsRestored();
         const response = await sidecarSend(port, "settings/peon/test-and-apply", {
           method: "POST",
           jsonBody: skipTest ? { selection, generation, skipTest } : { selection, generation },
@@ -721,7 +747,7 @@ app.whenReady().then(async () => {
   let inventoryGeneration = "";
   const selectedSkillSources = new Set<string>();
   let apmSettingsRevision = 0;
-  const apmOverride = () => readSettings(app.getPath("userData")).apmExecutablePath ?? null;
+  const apmOverride = () => settingsOwner.read().apmExecutablePath ?? null;
   const skillInstaller = new SkillInstaller({
     home: homedir(), env: process.env, workspace: () => runtime.getWorkspacePath(),
     workspaceRevision: () => runtime.getWorkspaceRevision(),
@@ -748,9 +774,9 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("save-apm-executable", (_event, value: unknown) => enqueueSettingsWrite(() => {
     const override = apmExecutablePath(value);
-    const base = readSettings(app.getPath("userData"));
+    const base = settingsOwner.read();
     const next = { ...base, apmExecutablePath: override };
-    writeSettings(app.getPath("userData"), next);
+    settingsOwner.write(next);
     currentSettings = next;
     apmSettingsRevision++;
   }));
@@ -848,16 +874,21 @@ app.whenReady().then(async () => {
       throw new Error("Invalid desktop notifications setting.");
     }
     await enqueueSettingsWrite(() => {
-      const base = readSettings(app.getPath("userData"));
+      const base = settingsOwner.read();
       const nextSettings = { ...base, desktopSessionNotifications: enabled };
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
       if (!enabled) clearSessionNotifications();
     });
   });
   ipcMain.handle("get-settings", async () => {
-    currentSettings = readSettings(app.getPath("userData"));
-    return rendererSettings(currentSettings);
+    currentSettings = settingsOwner.read();
+    return projectSettings(currentSettings);
+  });
+  ipcMain.handle("retry-settings-recovery", async () => {
+    await runtime.retryProviderSettings();
+    currentSettings = settingsOwner.read();
+    return projectSettings(currentSettings);
   });
   installTaskmasterIpc({
     handle: (name, handler) => ipcMain.handle(name, handler),
@@ -887,39 +918,40 @@ app.whenReady().then(async () => {
     handle: (name, handler) => ipcMain.handle(name, handler),
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
+    assertPeonSettingsRestored,
   });
 
   ipcMain.handle("save-hotkeys", async (_event, hotkeys: unknown) => {
     const { nextSettings, nextMenu } = await enqueueSettingsWrite(() => {
-      const baseSettings = readSettings(app.getPath("userData"));
+      const baseSettings = settingsOwner.read();
       const nextSettings = settingsWithHotkeys(baseSettings, hotkeys);
       const validation = validateHotkeys(nextSettings.hotkeys);
       if (!validation.ok) return { nextSettings: null, nextMenu: null, errors: validation.errors };
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
       return { nextSettings, nextMenu: createMenu(nextSettings), errors: null };
     });
     if (!nextSettings || !nextMenu) {
       const validation = await enqueueSettingsWrite(() => {
-        const candidate = settingsWithHotkeys(readSettings(app.getPath("userData")), hotkeys);
+        const candidate = settingsWithHotkeys(settingsOwner.read(), hotkeys);
         return validateHotkeys(candidate.hotkeys);
       });
       return { ok: false, errors: validation.errors };
     }
     applyMenu(nextMenu);
 
-    return { ok: true, settings: rendererSettings(nextSettings) };
+    return { ok: true, settings: projectSettings(nextSettings) };
   });
 
   ipcMain.handle("save-retention", async (_event, retention: unknown) => {
     const nextSettings = await enqueueSettingsWrite(() => {
-      const baseSettings = readSettings(app.getPath("userData"));
+      const baseSettings = settingsOwner.read();
       const nextSettings: AppSettings = {
         ...baseSettings,
         version: 1,
         retention: normalizeRetention(retention),
       };
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
       return nextSettings;
     });
@@ -954,13 +986,13 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("save-appearance", async (_event, appearance: unknown) => {
     const { nextSettings, resolved } = await enqueueSettingsWrite(() => {
-      const baseSettings = readSettings(app.getPath("userData"));
+      const baseSettings = settingsOwner.read();
       const nextSettings: AppSettings = {
         ...baseSettings,
         version: 1,
         appearance: normalizeAppearanceSettings(appearance),
       };
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
       if (nativeTheme.themeSource !== nextSettings.appearance.mode) {
         nativeTheme.themeSource = nextSettings.appearance.mode;
@@ -968,26 +1000,27 @@ app.whenReady().then(async () => {
       const resolved = syncWindowAppearance();
       return { nextSettings, resolved };
     });
-    return { ok: true, settings: rendererSettings(nextSettings), resolved };
+    return { ok: true, settings: projectSettings(nextSettings), resolved };
   });
 
   ipcMain.handle("save-debug-settings", async (_event, debug: unknown) => {
     const nextSettings = await enqueueSettingsWrite(() => {
-      const baseSettings = readSettings(app.getPath("userData"));
+      const baseSettings = settingsOwner.read();
       const nextSettings: AppSettings = {
         ...baseSettings,
         version: 1,
         debug: normalizeDebugSettings(debug),
       };
-      writeSettings(app.getPath("userData"), nextSettings);
+      settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
       return nextSettings;
     });
-    return { ok: true, settings: rendererSettings(nextSettings) };
+    return { ok: true, settings: projectSettings(nextSettings) };
   });
 
   // peonSelectionMatchesAppliedState is enforced by peonSelectionTransaction.
   ipcMain.handle("verify-peon-provider", async (_event, provider: unknown, ollamaBaseUrl: unknown) => {
+    assertPeonSettingsRestored();
     if (typeof provider !== "string" || !provider.trim()) throw new Error("Invalid Peon provider.");
     if (ollamaBaseUrl !== undefined && typeof ollamaBaseUrl !== "string") {
       throw new Error("Invalid Ollama base URL.");
@@ -999,6 +1032,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle("test-and-apply-peon-provider", async (_event, value: unknown) => {
+    assertPeonSettingsRestored();
     const selection = normalizePeonSelectionInput(value, persistedOllamaBaseUrl());
     appliedPeonState = await peonTransaction.apply(selection);
     return appliedPeonState;
@@ -1010,23 +1044,25 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle("save-peon-selection", async (_event, value: unknown): Promise<PeonSelectionSaveResult> => {
+    assertPeonSettingsRestored();
     const selection = normalizePeonSelectionInput(value, persistedOllamaBaseUrl());
     return runtime.runReady(async context => {
       const result = await peonTransaction.save(selection, async () => {
         await enqueueSettingsWrite(async () => {
           context.assertCurrent();
-          const baseSettings = currentSettings ?? readSettings(app.getPath("userData"));
+          assertPeonSettingsRestored();
+          const baseSettings = currentSettings ?? settingsOwner.read();
           const nextSettings = settingsWithPeonSelection(baseSettings, selection);
           if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
             await revokePeonBeforePreferenceChange(context);
           }
           context.assertCurrent();
-          writeSettings(app.getPath("userData"), nextSettings);
+          settingsOwner.write(nextSettings);
           currentSettings = nextSettings;
         });
       });
       if (!result.ok) return result;
-      return { ok: true, settings: rendererSettings(currentSettings ?? readSettings(app.getPath("userData"))) };
+      return { ok: true, settings: projectSettings(currentSettings ?? settingsOwner.read()) };
     });
   });
 
@@ -1472,7 +1508,7 @@ app.whenReady().then(async () => {
     if (hotkeyCaptureActive === nextActive) return;
 
     hotkeyCaptureActive = nextActive;
-    currentSettings = currentSettings ?? readSettings(app.getPath("userData"));
+    currentSettings = currentSettings ?? settingsOwner.read();
     applyMenu(createMenu(currentSettings));
   });
 

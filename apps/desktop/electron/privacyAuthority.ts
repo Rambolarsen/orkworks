@@ -83,6 +83,7 @@ interface PrivacyAuthorityIpcDependencies {
   handle(name: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>): void;
   withReady<T>(operation: (context: PrivacyContext) => Promise<T>): Promise<T>;
   enqueueSettingsWrite<T>(operation: () => Promise<T>): Promise<T>;
+  assertPeonSettingsRestored(): void;
   fetcher?: SidecarFetchImpl;
 }
 const MAX_RESPONSE = 2 * 1024 * 1024;
@@ -320,10 +321,16 @@ export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies
   deps.handle("get-privacy-authority", async () => deps.withReady(context => request(context, undefined, fetcher)));
   deps.handle("get-peon-disclosure", async () => deps.withReady(context => requestPeonDisclosure(context, fetcher)));
   deps.handle("prepare-peon-disclosure-review", async () =>
-    deps.withReady(context => deps.enqueueSettingsWrite(() => requestPeonDisclosureReview(context, fetcher))));
+    deps.withReady(context => deps.enqueueSettingsWrite(async () => {
+      deps.assertPeonSettingsRestored();
+      return requestPeonDisclosureReview(context, fetcher);
+    })));
   deps.handle("mutate-privacy-authority", async (_event, raw) => {
     const payload = mutation(raw);
     // Capture the ready generation before waiting on the settings queue.
-    return deps.withReady(context => deps.enqueueSettingsWrite(() => request(context, payload, fetcher)));
+    return deps.withReady(context => deps.enqueueSettingsWrite(async () => {
+      if (payload.action === "approvePeon") deps.assertPeonSettingsRestored();
+      return request(context, payload, fetcher);
+    }));
   });
 }
