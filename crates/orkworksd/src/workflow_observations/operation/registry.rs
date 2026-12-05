@@ -453,6 +453,44 @@ impl BoundAdmission {
         self.io.verify_counter(counter, deadline)
     }
 
+    pub(super) fn supports_segment(&self, session: &str) -> io::Result<bool> {
+        self.io.supports_segment(session)
+    }
+
+    pub(super) fn prepare_segment(
+        &self,
+        session: &str,
+        deadline: std::time::Instant,
+    ) -> io::Result<ordinary_io::PreparedSegment> {
+        self.io.prepare_segment(session, deadline)
+    }
+
+    pub(super) fn reserve_record_counter(
+        &self,
+        expected: u64,
+        deadline: std::time::Instant,
+    ) -> io::Result<u64> {
+        self.io.reject_sql_markers(deadline)?;
+        self.io.reserve_counter(expected, deadline)
+    }
+
+    pub(super) fn persist_prepared(
+        &self,
+        witness: &mut ordinary_io::PreparedSegment,
+        effect: SegmentWrite<'_>,
+        deadline: std::time::Instant,
+    ) -> io::Result<()> {
+        self.io.persist_prepared(witness, effect, deadline)
+    }
+
+    pub(super) fn verify_prepared(
+        &self,
+        witness: &ordinary_io::PreparedSegment,
+        deadline: std::time::Instant,
+    ) -> io::Result<()> {
+        self.io.verify_prepared(witness, deadline)
+    }
+
     pub(super) fn validate(&self) -> io::Result<()> {
         self.io.validate()
     }

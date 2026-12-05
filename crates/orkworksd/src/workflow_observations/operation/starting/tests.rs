@@ -369,3 +369,352 @@ fn concurrent_start_attempts_publish_only_one_cache() {
     );
     assert_eq!(domain.current_counter(deadline()).unwrap(), 9);
 }
+
+fn record(domain: &StartingDomain, session: &str, key: &str) -> Result<RecordOutcome, RecordError> {
+    domain.record(
+        session,
+        ObservationOrigin::Agent,
+        key,
+        candidate(),
+        deadline(),
+    )
+}
+
+#[test]
+fn bound_records_share_counter_retry_and_validation_without_legacy_admission() {
+    let fixture = Fixture::new(Some(b"9"));
+    let legacy = WorkflowObservationStore::open(fixture.root.clone()).unwrap();
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let RecordOutcome::Accepted(first) = record(&domain, "a", "retry").unwrap() else {
+        panic!("bound record was not accepted")
+    };
+    assert_eq!(first.sequence, 10);
+    let RecordOutcome::Duplicate {
+        observation_id,
+        sequence,
+        ..
+    } = record(&domain, "a", "retry").unwrap()
+    else {
+        panic!("retry did not return original acceptance")
+    };
+    assert_eq!(sequence, 10);
+    assert_eq!(observation_id, first.id);
+    let mut changed = candidate();
+    changed.evidence = "different evidence".into();
+    assert_eq!(
+        domain
+            .record("a", ObservationOrigin::Agent, "retry", changed, deadline())
+            .unwrap_err(),
+        RecordError::IdempotencyConflict
+    );
+    let mut invalid = candidate();
+    invalid.description.clear();
+    assert_eq!(
+        domain
+            .record("a", ObservationOrigin::Agent, "bad", invalid, deadline())
+            .unwrap_err(),
+        RecordError::EmptyDescription
+    );
+    assert!(record(&domain, "../invalid", "bad").is_err());
+    assert_eq!(domain.current_counter(deadline()).unwrap(), 10);
+    assert!(legacy
+        .record_observation("a", ObservationOrigin::Agent, "old", candidate())
+        .is_err());
+    let RecordOutcome::Accepted(second) = record(&domain, "b", "next").unwrap() else {
+        panic!("missing next acceptance")
+    };
+    assert_eq!(second.sequence, 11);
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"11");
+    let state = domain.state.lock().unwrap();
+    let StartingState::Qualified(inner) = &*state else {
+        panic!("domain invalidated")
+    };
+    assert_eq!(inner.session_cache["a"].observations[0].observation, first);
+    assert_eq!(inner.session_cache["b"].observations[0].observation, second);
+    let raw = fs::read(fixture.directory().join("a.ndjson")).unwrap();
+    assert_eq!(
+        raw,
+        (serialize_observation_line(&inner.session_cache["a"].observations[0]).unwrap() + "\n")
+            .as_bytes()
+    );
+}
+
+#[test]
+fn same_counter_target_change_refuses_duplicate_before_reservation() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    record(&domain, "a", "retry").unwrap();
+    let path = fixture.directory().join("a.ndjson");
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, b"").unwrap();
+    assert!(record(&domain, "a", "retry").is_err());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"10");
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    fs::write(path, original).unwrap();
+    assert!(record(&domain, "a", "retry").is_err());
+    assert!(domain.current_counter(deadline()).is_err());
+}
+
+#[test]
+fn bound_write_retains_retry_tombstone_and_rewrites_exact_ordinary_format() {
+    let fixture = Fixture::new(Some(b"1000"));
+    let now = Utc::now();
+    let mut raw = String::new();
+    let input = candidate();
+    let fingerprint = format!(
+        "v1:{}:{}",
+        input.kind.as_str(),
+        normalize_description(&input.description)
+    );
+    for sequence in 1..=MAX_SEGMENT_OBSERVATIONS as u64 {
+        let key = format!("old-{sequence}");
+        let accepted_at = if sequence == 1 {
+            now - chrono::Duration::minutes(5)
+        } else {
+            now - chrono::Duration::hours(1)
+        };
+        let stored = StoredObservation {
+            observation: WorkflowObservation {
+                id: uuid::Uuid::from_u128(sequence as u128).to_string(),
+                sequence,
+                session_id: "a".into(),
+                observed_at: accepted_at.to_rfc3339(),
+                kind: input.kind,
+                description: input.description.clone(),
+                evidence: input.evidence.clone(),
+                problem_area: None,
+                reported_impact: input.reported_impact,
+                source: ObservationSource::Agent,
+                confidence: AGENT_CONFIDENCE,
+                fingerprint: fingerprint.clone(),
+            },
+            idempotency_key_hash: hash_key("a", &key),
+            payload_hash: hash_payload(
+                input.kind,
+                &input.description,
+                &input.evidence,
+                input.reported_impact,
+                None,
+            ),
+        };
+        raw += &(serialize_observation_line(&stored).unwrap() + "\n");
+    }
+    let path = fixture.directory().join("a.ndjson");
+    fs::write(&path, raw.as_bytes()).unwrap();
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let RecordOutcome::Accepted(row) = record(&domain, "a", "new").unwrap() else {
+        panic!("missing acceptance")
+    };
+    assert_eq!(row.sequence, 1001);
+    let RecordOutcome::Duplicate { sequence, .. } = record(&domain, "a", "old-1").unwrap() else {
+        panic!("tombstone retry lost")
+    };
+    assert_eq!(sequence, 1);
+    assert_eq!(domain.current_counter(deadline()).unwrap(), 1001);
+    let state = domain.state.lock().unwrap();
+    let StartingState::Qualified(inner) = &*state else {
+        panic!("domain invalidated")
+    };
+    let cache = &inner.session_cache["a"];
+    assert_eq!(cache.observations.len(), MAX_SEGMENT_OBSERVATIONS);
+    assert_eq!(cache.observations[0].observation.sequence, 2);
+    assert_eq!(cache.tombstones.len(), 1);
+    assert_eq!(cache.tombstones[0].sequence, 1);
+    let expected: String = cache
+        .tombstones
+        .iter()
+        .map(|t| serialize_tombstone_line(t).unwrap() + "\n")
+        .chain(
+            cache
+                .observations
+                .iter()
+                .map(|o| serialize_observation_line(o).unwrap() + "\n"),
+        )
+        .collect();
+    assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+}
+
+#[test]
+fn failure_after_counter_reservation_preserves_gap_and_poisons_owner() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let dir = fixture.directory();
+    let original = dir.with_extension("held");
+    let held = original.clone();
+    let replacement = dir.clone();
+    AFTER_RECORD_COUNTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&replacement, &held).unwrap();
+            fs::create_dir(&replacement).unwrap();
+            fs::write(replacement.join("sequence"), b"77").unwrap();
+        }))
+    });
+    assert!(record(&domain, "a", "first").is_err());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"77");
+    assert_eq!(fs::read(original.join("sequence")).unwrap(), b"10");
+    assert!(!original.join("a.ndjson").exists());
+    assert!(!dir.join("a.ndjson").exists());
+    fs::remove_dir_all(&dir).unwrap();
+    fs::rename(original, dir).unwrap();
+    assert!(record(&domain, "a", "first").is_err());
+    assert!(domain.current_counter(deadline()).is_err());
+}
+
+#[test]
+fn failure_after_segment_effect_never_returns_acceptance_or_reuses_authority() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let counter = fixture.counter();
+    AFTER_RECORD_SEGMENT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::write(counter, b"11").unwrap();
+        }))
+    });
+    assert!(record(&domain, "a", "key").is_err());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"11");
+    let raw = fs::read(fixture.directory().join("a.ndjson")).unwrap();
+    assert!(!raw.is_empty());
+    fs::write(fixture.counter(), b"10").unwrap();
+    assert!(domain.current_counter(deadline()).is_err());
+    assert!(record(&domain, "a", "key").is_err());
+    assert_eq!(fs::read(fixture.directory().join("a.ndjson")).unwrap(), raw);
+}
+
+#[test]
+fn target_replaced_after_preparation_refuses_effect_without_overwriting() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    record(&domain, "a", "first").unwrap();
+    let target = fixture.directory().join("a.ndjson");
+    let held = target.with_extension("held");
+    let original = held.clone();
+    let replacement = target.clone();
+    AFTER_RECORD_COUNTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&replacement, &original).unwrap();
+            fs::write(replacement, b"replacement\n").unwrap();
+        }))
+    });
+    assert!(record(&domain, "a", "second").is_err());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"11");
+    assert_eq!(fs::read(target).unwrap(), b"replacement\n");
+    assert!(domain.current_counter(deadline()).is_err());
+}
+
+#[test]
+fn concurrent_bound_writes_issue_unique_slots_in_one_cache() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = Arc::new(fixture.reserve());
+    domain.establish(deadline()).unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let handles: Vec<_> = ["a", "b"]
+        .into_iter()
+        .map(|session| {
+            let domain = domain.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                let RecordOutcome::Accepted(row) = record(&domain, session, "unique").unwrap()
+                else {
+                    panic!("missing acceptance")
+                };
+                row.sequence
+            })
+        })
+        .collect();
+    barrier.wait();
+    let mut slots: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    slots.sort();
+    assert_eq!(slots, vec![10, 11]);
+    assert_eq!(domain.current_counter(deadline()).unwrap(), 11);
+}
+
+#[test]
+fn changed_counter_after_reservation_stops_before_segment_effect() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let counter = fixture.counter();
+    AFTER_RECORD_COUNTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || fs::write(counter, b"11").unwrap()));
+    });
+    assert!(record(&domain, "a", "key").is_err());
+    assert!(!fixture.directory().join("a.ndjson").exists());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"11");
+    fs::write(fixture.counter(), b"10").unwrap();
+    assert!(domain.current_counter(deadline()).is_err());
+}
+
+#[test]
+fn missing_previously_empty_segment_invalidates_without_reservation() {
+    let fixture = Fixture::new(Some(b"9"));
+    let target = fixture.directory().join("a.ndjson");
+    fs::write(&target, b"").unwrap();
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    fs::remove_file(&target).unwrap();
+    assert!(record(&domain, "a", "key").is_err());
+    assert_eq!(fs::read(fixture.counter()).unwrap(), b"9");
+    fs::write(&target, b"").unwrap();
+    assert!(domain.current_counter(deadline()).is_err());
+}
+
+#[test]
+fn rate_limit_and_same_key_retry_do_not_reserve_another_slot() {
+    let fixture = Fixture::new(None);
+    let legacy = WorkflowObservationStore::open(fixture.root.clone()).unwrap();
+    let now = Utc::now();
+    legacy.test_set_clock(now);
+    for i in 0..MAX_ACCEPTED_PER_SESSION_MINUTE {
+        assert!(matches!(
+            legacy.record_observation(
+                "a",
+                ObservationOrigin::Agent,
+                &format!("key-{i}"),
+                candidate()
+            ),
+            Ok(RecordOutcome::Accepted(_))
+        ));
+    }
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    {
+        let mut state = domain.state.lock().unwrap();
+        let StartingState::Qualified(inner) = &mut *state else {
+            panic!("domain not qualified")
+        };
+        inner.clock_override = Some(now);
+    }
+    assert_eq!(
+        record(&domain, "a", "extra").unwrap_err(),
+        RecordError::RateLimited
+    );
+    assert!(matches!(
+        record(&domain, "a", "key-0"),
+        Ok(RecordOutcome::Duplicate { sequence: 1, .. })
+    ));
+    assert_eq!(
+        domain.current_counter(deadline()).unwrap(),
+        MAX_ACCEPTED_PER_SESSION_MINUTE as u64
+    );
+}
+
+#[test]
+fn unsupported_filename_length_does_not_invalidate_qualified_domain() {
+    let fixture = Fixture::new(Some(b"9"));
+    let domain = fixture.reserve();
+    domain.establish(deadline()).unwrap();
+    let unsupported = "a".repeat(256);
+    assert!(record(&domain, &unsupported, "key").is_err());
+    assert_eq!(domain.current_counter(deadline()).unwrap(), 9);
+    assert!(matches!(
+        record(&domain, "a", "key"),
+        Ok(RecordOutcome::Accepted(_))
+    ));
+}

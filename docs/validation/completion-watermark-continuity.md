@@ -947,3 +947,83 @@ owner-bound persistence and cache publication/invalidation, application
 adoption/retirement and snapshot/capture/publication remain gates. No
 receipt, expiry, Windows qualification, SQL activation, or new access.
 Keep #2763 open.
+
+## Source-only owner-bound existing-store accepted writes - 2026-12-05
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7444488752),
+merged base `4582321f56a489c763994c5a37a35b80ab13964a`, after #3004/#3019.
+The source-only starting domain now exercises an accepted-record operation
+under its original admission and unique inner guard. Ordinary candidate
+validation, fingerprint and payload identity, retry/conflict, rate limits,
+sequence-before-row ordering and per-session append/rewrite retention logic
+are shared with the existing ordinary writer; only the persistence authority
+differs. The bound effect refuses unsupported session components without
+mutating or poisoning an otherwise coherent lifetime.
+
+Before cache-dependent retry/rate decisions or sequence reservation, the
+original pinned target must be absent if no cached segment exists, or be
+strictly decoded and equal to the retained cached observations and tombstones.
+The prepared witness retains the original directory, exact target stamp or
+absence, and bounded bytes. The time-dependent reconstructed retry map is not
+used to replace the authoritative live retry map. Before affecting the row,
+the original admitted counter must still equal the checked reserved slot.
+Append and replacement retain the prepared operand evidence; the append
+uses exclusive creation for an absent segment and verifies the resulting
+length, and rewrite uses the existing checked scratch publication. Both
+verify exact expected final bytes and definitive stamp, prior basic mode/UID/GID
+where present, physical binding, SQL marker absence and cooperative deadline.
+After the row effect or cache-dependent no-effect decision, the original
+admission rechecks the counter and target witness before releasing the guard.
+Any uncertain effect discards the qualified inner state permanently; an issued
+gap or already durable row is not a rollback guarantee, and restoring bytes
+does not rehabilitate the lifetime. No production writer selects this seam.
+The managed-owner assumption and limits on detecting arbitrary external
+edits remain as specified by ADR 0130.
+
+Local macOS arm64 synthetic TDD RED failed for absent record method and two
+test hooks (E0599/E0425); the initial 19 starting-domain controls passed.
+Independent source review required a nonpoisoning actual filesystem
+filename-length check and recommended additional pre-effect checks. The
+correction uses the pinned directory's component limit and verifies the
+reserved counter after retention planning before row persistence, with
+cooperative physical/deadline checks before append effects. Independent
+re-review found no outstanding required findings. No native review command
+claimed.
+
+Final focused command (exit 0), 209 passed, zero failed, including 11 new
+synthetic controls. These cover accepted sequence and exact ordinary bytes,
+ordinary retry/conflict/validation, legacy admission exclusion, changed
+same-counter target on retry, missing previously empty segment, count-bound
+rewrite with preserved tombstone retry, rate limit without sequence advance,
+unsupported filename without poisoning, original-directory replacement after
+reservation, target replacement after preparation, counter change before
+row effect, uncertainty after row effect, and concurrent unique issuance.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested owner-bound write module SHA-256:
+`685108b1d70c1bc8172c2a1572c344eeb5767a41b4d226f846ca1a4f2f977cb5`;
+prepared native segment module:
+`84f3c2a7b7369bc610a7b8890ccad188abf6bfaf587647519968c92d2495c3fb`;
+starting test module:
+`4fd9f8d4ee608f86cdec30bd24a381c53279dcdbd6032001041c1ee91cd01722`.
+
+Full local `bash scripts/verify-repo.sh` exited 0: Rust formatting, policy
+graph and build, 4,165 bulk Rust passed (zero failed, 34 ignored), plus
+isolated and integration controls; OpenCode reporter 59 passed; desktop
+type/native checks, 2,109 desktop tests passed (five skipped); desktop and
+docs site builds, docs checks 1 + 2,798 passed, and diff/currency checks.
+Doc currency warned about public claims, but the new seam has no production
+caller or released user-facing behavior; no user documentation changes
+are warranted. Other-worktree warnings were reviewed and left untouched.
+
+Disposition: this is existing-store accepted-write qualification evidence,
+not production adoption or all ordinary effects. Linux fixture execution
+and applicable current-diff review remain gates. Exclusive zero proof,
+anchored trim/deletion/recovery, application adoption/retirement and coherent
+owner-bound window/capture/publication remain unqualified. No receipt, expiry,
+SQL activation, Windows qualification, format or retention policy change, or
+new authority. Keep #2763 open and the pilot inactive.

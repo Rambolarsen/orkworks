@@ -150,32 +150,7 @@ impl OrdinaryIo {
         let name = entry.segment_name()?;
         let dir = self.directory()?;
         let previous = inspect(&dir, &name)?;
-        let flags = libc::O_WRONLY
-            | libc::O_APPEND
-            | if previous.is_none() {
-                libc::O_CREAT | libc::O_EXCL
-            } else {
-                0
-            };
-        let mut file = open_at(&dir, &name, flags)?;
-        let before = stamp(&file)?;
-        if previous.is_some_and(|old| old != before) || (previous.is_none() && before.len != 0) {
-            return Err(invalid("observation changed before append"));
-        }
-        let length = before
-            .len
-            .checked_add(u64::try_from(bytes.len()).map_err(io::Error::other)?)
-            .ok_or_else(|| invalid("observation length overflow"))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        let after = stamp(&file)?;
-        if after.len != length {
-            return Err(invalid("observation changed during append"));
-        }
-        if previous.is_none() {
-            dir.sync_all()?;
-        }
-        verify(&dir, &name, Some(after))?;
+        append_at(&dir, &name, previous, bytes, || Ok(()))?;
         self.validate()
     }
 
@@ -225,6 +200,43 @@ impl OrdinaryIo {
     }
 }
 
+fn append_at(
+    dir: &File,
+    name: &CStr,
+    previous: Option<Stamp>,
+    bytes: &[u8],
+    before_effect: impl Fn() -> io::Result<()>,
+) -> io::Result<Stamp> {
+    let flags = libc::O_WRONLY
+        | libc::O_APPEND
+        | if previous.is_none() {
+            libc::O_CREAT | libc::O_EXCL
+        } else {
+            0
+        };
+    before_effect()?;
+    let mut file = open_at(dir, name, flags)?;
+    let before = stamp(&file)?;
+    if previous.is_some_and(|old| old != before) || (previous.is_none() && before.len != 0) {
+        return Err(invalid("observation changed before append"));
+    }
+    let length = before
+        .len
+        .checked_add(u64::try_from(bytes.len()).map_err(io::Error::other)?)
+        .ok_or_else(|| invalid("observation length overflow"))?;
+    before_effect()?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let after = stamp(&file)?;
+    if after.len != length {
+        return Err(invalid("observation changed during append"));
+    }
+    if previous.is_none() {
+        dir.sync_all()?;
+    }
+    verify(dir, name, Some(after))?;
+    Ok(after)
+}
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -280,10 +292,10 @@ fn classify_existing(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
     }
     Ok((metadata.st_dev as u64, metadata.st_ino as u64))
 }
-fn validate_component_length(dir: &File, name: &CStr) -> io::Result<()> {
+fn component_limit(dir: &File) -> io::Result<usize> {
     // SAFETY: retained directory descriptor and fixed component-limit selector.
     let limit = unsafe { libc::fpathconf(dir.as_raw_fd(), libc::_PC_NAME_MAX) };
-    let limit = usize::try_from(limit)
+    usize::try_from(limit)
         .ok()
         .filter(|value| *value > 0)
         .ok_or_else(|| {
@@ -291,8 +303,11 @@ fn validate_component_length(dir: &File, name: &CStr) -> io::Result<()> {
                 io::ErrorKind::Unsupported,
                 "observation filename limit unavailable",
             )
-        })?;
-    if name.to_bytes().len() > limit {
+        })
+}
+
+fn validate_component_length(dir: &File, name: &CStr) -> io::Result<()> {
+    if name.to_bytes().len() > component_limit(dir)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "observation filename exceeds directory limit",
@@ -679,3 +694,6 @@ mod inventory;
 mod inventory_tests;
 
 mod counter;
+
+mod segment;
+pub(super) use segment::PreparedSegment;
