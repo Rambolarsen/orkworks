@@ -1123,3 +1123,1044 @@ fn changed_saved_peon_selection_revokes_before_publication() {
     assert!(!store.locally_denied());
     assert_eq!(other.capture(&peon), Ok(None));
 }
+
+#[test]
+fn peon_review_queue_enforces_single_use_ttl_and_capacity() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let mut queue = peon_route::PendingReviews::default();
+    let mut tokens = Vec::new();
+    for index in 0..(peon_route::MAX_PENDING_REVIEWS + 1) {
+        let token = peon_route::PeonReviewToken::generate().unwrap();
+        assert_eq!(format!("{token:?}"), "PeonReviewToken([redacted])");
+        queue.insert_for_tests(token, base + Duration::from_secs(index as u64), index);
+        tokens.push(token);
+    }
+
+    // Oldest entry was evicted when capacity was exceeded.
+    assert!(queue
+        .take_for_tests(tokens[0], base + Duration::from_secs(10))
+        .is_none());
+
+    // A non-matching token leaves valid unexpired entries intact.
+    let unknown = peon_route::PeonReviewToken::generate().unwrap();
+    assert!(queue
+        .take_for_tests(unknown, base + Duration::from_secs(10))
+        .is_none());
+
+    // Remaining entries are single-use.
+    let taken = queue.take_for_tests(tokens[1], base + Duration::from_secs(10));
+    assert_eq!(taken, Some(1));
+    assert!(queue
+        .take_for_tests(tokens[1], base + Duration::from_secs(10))
+        .is_none());
+
+    // Entries past TTL expire and cannot be taken.
+    assert!(queue
+        .take_for_tests(
+            tokens[2],
+            base + peon_route::PEON_REVIEW_TTL + Duration::from_secs(10)
+        )
+        .is_none());
+
+    // Clear removes all remaining pending tokens.
+    queue.clear();
+    assert!(queue
+        .take_for_tests(tokens[peon_route::MAX_PENDING_REVIEWS], base)
+        .is_none());
+}
+
+#[test]
+#[ignore = "child only: synthetic home and proxy-free Peon consent approval"]
+fn peon_consent_approval_child() {
+    assert_eq!(
+        std::env::var("ORKWORKS_PEON_CONSENT_TEST").as_deref(),
+        Ok("1")
+    );
+    use crate::providers::{
+        PeonAppliedState, PeonSelection, ProviderCapacityState, ProviderSettingsEntry,
+        ProviderSettingsPayload,
+    };
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    let other_workspace = temp.path().join("other-workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&other_workspace).unwrap();
+
+    crate::test_support::with_fake_home(&home, || {
+        let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+        let store = Arc::new(Store::new(home.clone()));
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .providers
+            .set_privacy_authority_for_tests(store.clone());
+
+        let selection = PeonSelection {
+            provider: "ollama".into(),
+            model: "synthetic-model".into(),
+            reasoning_effort: None,
+            ollama_base_url: Some("http://127.0.0.1:11434".into()),
+        };
+        let mut settings = ProviderSettingsPayload {
+            revision: 1,
+            peon_selection: Some(selection.clone()),
+            ..Default::default()
+        };
+        state.providers.apply_settings(settings.clone());
+        let applied = PeonAppliedState {
+            provider: Some(selection.provider.clone()),
+            model: Some(selection.model.clone()),
+            ollama_base_url: selection.ollama_base_url.clone(),
+            connection_revision: 1,
+            ..Default::default()
+        };
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+
+        let adopt = |path: &Path| {
+            #[cfg(unix)]
+            crate::session_application::SessionApplication::new(state.clone())
+                .open_workspace(path.to_path_buf())
+                .unwrap();
+            #[cfg(windows)]
+            {
+                let identity = Arc::new(WorkspaceIdentity::resolve(path).unwrap());
+                let canonical = identity.canonical_path().to_path_buf();
+                let metadata_root = home.join(Uuid::new_v4().to_string());
+                std::fs::create_dir(&metadata_root).unwrap();
+                crate::workspace_runtime::write_origin_file_if_absent(&metadata_root, &canonical);
+                *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+                    adopted_identity: Some(identity),
+                    evaluation_revocation: None,
+                    path: canonical,
+                    metadata: crate::metadata::MetadataStore::new(&metadata_root),
+                    workflow_observations:
+                        crate::workflow_observations::WorkflowObservationStore::open(
+                            metadata_root.clone(),
+                        )
+                        .unwrap(),
+                    recommendation_store: crate::taskmaster::store::RecommendationStore::open(
+                        metadata_root,
+                    )
+                    .unwrap(),
+                    lease: None,
+                });
+            }
+        };
+        adopt(&workspace);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let _token = crate::test_support::open_plan_token::set("peon-consent-test-token").await;
+            let router = crate::build_router_with_access(
+                state.clone(),
+                crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+            );
+            let desktop = Some(("x-orkworks-open-plan-token", "peon-consent-test-token"));
+            let renderer = Some(("x-orkworks-renderer-token", "renderer-token"));
+
+            let call = |method: &'static str,
+                        uri: &'static str,
+                        credential: Option<(&'static str, &'static str)>,
+                        origin: Option<&'static str>,
+                        body: Option<String>| {
+                let router = router.clone();
+                async move {
+                    let mut req = Request::builder().method(method).uri(uri);
+                    if let Some((k, v)) = credential {
+                        req = req.header(k, v);
+                    }
+                    if let Some(o) = origin {
+                        req = req.header("origin", o);
+                    }
+                    let response = router
+                        .oneshot(
+                            req.body(body.map(Body::from).unwrap_or_else(Body::empty))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let cache_control = response
+                        .headers()
+                        .get("cache-control")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let bytes = to_bytes(response.into_body(), MAX_BYTES * 2).await.unwrap();
+                    let json = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                    (status, cache_control, json)
+                }
+            };
+
+            // 1. Auth, origin, method, and strict-body enforcement.
+            let session = "peon-consent-report-session";
+            crate::runtime::terminal_runtime::set_workflow_report_token(
+                session,
+                "peon-consent-report-token".into(),
+            );
+            let report_auth = Some(("authorization", "Bearer peon-consent-report-token"));
+            for cred in [None, renderer, report_auth] {
+                assert_eq!(
+                    call(
+                        "POST",
+                        "/settings/privacy/peon-disclosure/review",
+                        cred,
+                        None,
+                        None
+                    )
+                    .await
+                    .0,
+                    StatusCode::UNAUTHORIZED
+                );
+                assert_eq!(
+                    call(
+                        "POST",
+                        "/settings/privacy/authority",
+                        cred,
+                        None,
+                        Some(
+                            json!({
+                                "action": "approvePeon",
+                                "expectedRevision": Value::Null,
+                                "reviewToken": vec![1u8; 32],
+                            })
+                            .to_string()
+                        )
+                    )
+                    .await
+                    .0,
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+            crate::runtime::terminal_runtime::clear_workflow_report_token(session);
+
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    Some("https://foreign.example"),
+                    None
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                call(
+                    "GET",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    None,
+                    None
+                )
+                .await
+                .0,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    None,
+                    Some(json!({"workspace": "/evil", "model": "other"}).to_string())
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+
+            // 2. Prepare review and verify disclosure matches preview, with no fingerprints or grants created.
+            let (preview_status, _, preview) = call(
+                "GET",
+                "/settings/privacy/peon-disclosure",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(preview_status, StatusCode::OK);
+            assert_eq!(preview["state"], "preview-only");
+            assert!(preview.get("reviewToken").is_none());
+
+            let (review_status, review_cc, review) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                Some("{}".into()),
+            )
+            .await;
+            assert_eq!(review_status, StatusCode::OK);
+            assert_eq!(review_cc.as_deref(), Some("no-store"));
+            assert_eq!(review["state"], "review-ready");
+            assert_eq!(review["dispatchIntegration"], "not-integrated");
+            assert_eq!(review["expectedRevision"], Value::Null);
+            assert_eq!(review["reviewToken"].as_array().unwrap().len(), 32);
+            for field in [
+                "workspace",
+                "purpose",
+                "provider",
+                "model",
+                "endpoint",
+                "execution",
+                "automatic",
+                "context",
+                "disclosureVersion",
+                "terminalMayContainPrivateContent",
+                "contextLimits",
+            ] {
+                assert_eq!(review[field], preview[field], "mismatch on {field}");
+            }
+            let route_now = peon_route::PreparedPeonRoute::capture(&state).unwrap();
+            assert!(!review.to_string().contains("fingerprint"));
+            assert!(!review
+                .to_string()
+                .contains(route_now.transport_fingerprint()));
+            assert!(store.inspect().unwrap().grants.is_empty());
+
+            // 3. Reject malformed approvePeon payloads without consuming the valid token.
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "reviewToken": review["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": Value::Null,
+                            "reviewToken": review["reviewToken"],
+                            "workspace": "/injected",
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+
+            // Unauthorized caller cannot consume the valid token either.
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    renderer,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": Value::Null,
+                            "reviewToken": review["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::UNAUTHORIZED
+            );
+
+            // 4. Approve reviewed disclosure atomically and verify independent persistence.
+            let (approve_status, approve_cc, approved) = call(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                Some(
+                    json!({
+                        "action": "approvePeon",
+                        "expectedRevision": review["expectedRevision"],
+                        "reviewToken": review["reviewToken"],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(approve_status, StatusCode::OK);
+            assert_eq!(approve_cc.as_deref(), Some("no-store"));
+            assert_eq!(approved["state"], "stored");
+            assert_eq!(approved["dispatchIntegration"], "not-integrated");
+            assert_eq!(approved["locallyDenied"], false);
+            assert!(approved["revision"].is_array());
+            let grants = approved["grants"].as_array().unwrap();
+            assert_eq!(grants.len(), 1);
+            assert_eq!(grants[0]["purpose"], "peon");
+            assert_eq!(grants[0]["provider"], "ollama");
+            assert_eq!(grants[0]["model"], "synthetic-model");
+            assert_eq!(grants[0]["endpoint"], "http://127.0.0.1:11434");
+            assert_eq!(grants[0]["execution"], "unknown");
+            assert_eq!(grants[0]["context"], "peon_terminal");
+            assert_eq!(grants[0]["exclusions"], json!([]));
+            assert_eq!(grants[0]["disclosureVersion"], 1);
+            let first_grant_rev = grants[0]["grantRevision"].clone();
+
+            let expected_binding = route_now.binding().unwrap();
+            let independent = Store::new(home.clone());
+            assert!(independent.capture(&expected_binding).unwrap().is_some());
+
+            // 5. Replaying the same reviewToken fails with 409 Conflict.
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": approved["revision"],
+                            "reviewToken": review["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+
+            // 6. Re-approval preserves unrelated Taskmaster and other-workspace grants and rotates grantRevision.
+            let manual_grant = Binding {
+                workspace: route_now.workspace_scope().clone(),
+                purpose: Purpose::TaskmasterManual,
+                provider: "ollama".into(),
+                transport_fingerprint: route_now.transport_fingerprint().into(),
+                model: "synthetic-model".into(),
+                endpoint: Some("http://127.0.0.1:11434".into()),
+                execution: Execution::Unknown,
+                context: Context::SessionObservations,
+                exclusions: vec!["secrets/**".into()],
+                disclosure_version: 1,
+            };
+            let other_peon = binding("other-ws", Purpose::Peon);
+            let s1 = store
+                .approve(store.inspect().unwrap().revision, manual_grant.clone())
+                .unwrap();
+            let s2 = store.approve(s1.revision, other_peon.clone()).unwrap();
+
+            let (r2_status, _, r2) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(r2_status, StatusCode::OK);
+            assert_eq!(r2["expectedRevision"], json!(s2.revision));
+
+            let (a2_status, _, a2) = call(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                Some(
+                    json!({
+                        "action": "approvePeon",
+                        "expectedRevision": r2["expectedRevision"],
+                        "reviewToken": r2["reviewToken"],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(a2_status, StatusCode::OK);
+            assert_eq!(a2["grants"].as_array().unwrap().len(), 3);
+            let current_peon_grant = a2["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| {
+                    g["purpose"] == "peon"
+                        && g["workspace"] == route_now.workspace_scope().canonical_path()
+                })
+                .unwrap();
+            assert_ne!(current_peon_grant["grantRevision"], first_grant_rev);
+            assert!(independent.capture(&manual_grant).unwrap().is_some());
+            assert!(independent.capture(&other_peon).unwrap().is_some());
+
+            // 7. Store revocation clears pending reviews and rejects stale revisions.
+            let (_, _, r_stale) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            let (rev_status, _, revoked) = call(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                Some(
+                    json!({
+                        "action": "revokePeon",
+                        "expectedRevision": r_stale["expectedRevision"],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(rev_status, StatusCode::OK);
+            for rev in [
+                r_stale["expectedRevision"].clone(),
+                revoked["revision"].clone(),
+            ] {
+                assert_eq!(
+                    call(
+                        "POST",
+                        "/settings/privacy/authority",
+                        desktop,
+                        None,
+                        Some(
+                            json!({
+                                "action": "approvePeon",
+                                "expectedRevision": rev,
+                                "reviewToken": r_stale["reviewToken"],
+                            })
+                            .to_string()
+                        )
+                    )
+                    .await
+                    .0,
+                    StatusCode::CONFLICT
+                );
+            }
+            assert_eq!(independent.capture(&expected_binding), Ok(None));
+
+            // 8. Applied model change rejects approval and consumes the token so reverting does not revive it.
+            let (_, _, r_drift) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            let mut drifted = applied.clone();
+            drifted.model = Some("drifted-model".into());
+            drifted.connection_revision += 1;
+            state.providers.set_peon_applied_for_privacy_tests(drifted);
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_drift["expectedRevision"],
+                            "reviewToken": r_drift["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            state
+                .providers
+                .set_peon_applied_for_privacy_tests(applied.clone());
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_drift["expectedRevision"],
+                            "reviewToken": r_drift["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+
+            // 9. Disabling Ollama rejects approval fail-closed.
+            let (_, _, r_disable) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            let mut disabled = settings.clone();
+            disabled.revision += 1;
+            disabled.providers = vec![ProviderSettingsEntry {
+                id: "ollama".into(),
+                enabled: false,
+                fallback_order: 0,
+                model: None,
+                default_state: ProviderCapacityState::Healthy,
+                override_state: None,
+            }];
+            state.providers.apply_settings(disabled);
+            assert!(matches!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_disable["expectedRevision"],
+                            "reviewToken": r_disable["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+            ));
+            settings.revision += 2;
+            state.providers.apply_settings(settings.clone());
+
+            // 10. Workspace reopen, switch, and directory replacement reject approval fail-closed.
+            let (_, _, r_reopen) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            adopt(&workspace);
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_reopen["expectedRevision"],
+                            "reviewToken": r_reopen["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+
+            let (_, _, r_switch) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            adopt(&other_workspace);
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_switch["expectedRevision"],
+                            "reviewToken": r_switch["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+
+            adopt(&workspace);
+            // 10b. Workspace-adoption fence (`projection_lock`) serializes
+            // approval through the authority commit so a concurrent workspace
+            // replacement cannot let approval publish for a retired instance.
+            let (fenced_status, _, r_fenced_ws) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(fenced_status, StatusCode::OK);
+            let fenced_rev: Option<Revision> =
+                serde_json::from_value(r_fenced_ws["expectedRevision"].clone()).unwrap();
+            let fenced_tok: peon_route::PeonReviewToken =
+                serde_json::from_value(r_fenced_ws["reviewToken"].clone()).unwrap();
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let fence = state.projection_lock.lock().unwrap();
+            let approve_state = state.clone();
+            let approve_handle = std::thread::spawn(move || {
+                entered_tx.send(()).unwrap();
+                let res = peon_route::approve_peon_review(&approve_state, fenced_rev, fenced_tok);
+                done_tx.send(res).unwrap();
+            });
+            entered_rx.recv().unwrap();
+            // Approval must wait on `projection_lock` while workspace adoption
+            // is in progress.
+            assert!(done_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err());
+            // Retire the adopted workspace under the adoption fence, as
+            // `SessionApplication::open_workspace_inner` does.
+            let retired_ws = state.workspace.lock().unwrap().take();
+            drop(fence);
+            let fenced_result = done_rx.recv().unwrap();
+            approve_handle.join().unwrap();
+            assert_eq!(fenced_result, Err(Error::Conflict));
+            assert_eq!(independent.capture(&expected_binding), Ok(None));
+            *state.workspace.lock().unwrap() = retired_ws;
+            adopt(&workspace);
+
+            let (_, _, r_replace) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            let retired = temp.path().join("retired-consent-workspace");
+            std::fs::rename(&workspace, &retired).unwrap();
+            std::fs::create_dir(&workspace).unwrap();
+            let replace_status = call(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                Some(
+                    json!({
+                        "action": "approvePeon",
+                        "expectedRevision": r_replace["expectedRevision"],
+                        "reviewToken": r_replace["reviewToken"],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await
+            .0;
+            assert!(matches!(
+                replace_status,
+                StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+            ));
+            assert_eq!(independent.capture(&expected_binding), Ok(None));
+            adopt(&workspace);
+
+            // 11. Corrupt store, pending marker, and local denial fence block review and approval.
+            let (_, _, r_corrupt) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            std::fs::write(store.document_path(), b"malformed").unwrap();
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    None,
+                    None
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_corrupt["expectedRevision"],
+                            "reviewToken": r_corrupt["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            assert!(!store.locally_denied());
+            let corrupt_token = store.inspect_corruption().unwrap();
+            store.recover_corrupt(corrupt_token).unwrap();
+
+            let (_, _, r_pending) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            let pending_id = Uuid::new_v4();
+            store.simulate_pending(pending_id).unwrap();
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    None,
+                    None
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_pending["expectedRevision"],
+                            "reviewToken": r_pending["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::CONFLICT
+            );
+            assert!(!store.locally_denied());
+            store.recover_empty(pending_id).unwrap();
+
+            // Local denial fence from failed revoke blocks review and approval until cleared.
+            let (_, _, r_fenced) = call(
+                "POST",
+                "/settings/privacy/peon-disclosure/review",
+                desktop,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(store.revoke_all(None), Err(Error::Conflict));
+            assert!(store.locally_denied());
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/peon-disclosure/review",
+                    desktop,
+                    None,
+                    None
+                )
+                .await
+                .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_eq!(
+                call(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    Some(
+                        json!({
+                            "action": "approvePeon",
+                            "expectedRevision": r_fenced["expectedRevision"],
+                            "reviewToken": r_fenced["reviewToken"],
+                        })
+                        .to_string()
+                    )
+                )
+                .await
+                .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        });
+    });
+}
+
+#[test]
+fn peon_reviewed_disclosure_approval_enforces_auth_revalidation_and_atomicity() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "privacy_authority::tests::peon_consent_approval_child",
+        "--ignored",
+    ]);
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        child.env_remove(key);
+    }
+    let result = child
+        .env("ORKWORKS_PEON_CONSENT_TEST", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "synthetic Peon consent approval child failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr),
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+#[test]
+fn peon_locked_approval_and_preference_change_serialize_without_stale_grant() {
+    use crate::providers::{
+        PeonAppliedState, PeonSelection, ProviderManager, ProviderSettingsPayload,
+    };
+    use std::sync::{Arc, Barrier};
+
+    let (temp, store, peon, manual) = fixture();
+    let store = Arc::new(store);
+    let initial = store.approve(None, manual.clone()).unwrap();
+    let mut manager = ProviderManager::new();
+    manager.set_privacy_authority_for_tests(store.clone());
+
+    let mut settings = ProviderSettingsPayload {
+        revision: 1,
+        peon_selection: Some(PeonSelection {
+            provider: "ollama".into(),
+            model: peon.model.clone(),
+            reasoning_effort: None,
+            ollama_base_url: peon.endpoint.clone(),
+        }),
+        ..Default::default()
+    };
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    manager.set_peon_applied_for_privacy_tests(PeonAppliedState {
+        provider: Some("ollama".into()),
+        model: Some(peon.model.clone()),
+        ollama_base_url: peon.endpoint.clone(),
+        connection_revision: 1,
+        ..Default::default()
+    });
+    let expected_selection = manager.privacy_peon_selection().unwrap();
+
+    // Deterministic ordering 1: approval commits first, then changed preference revokes it.
+    let approved = manager
+        .with_peon_privacy_selection_locked(&expected_selection, || {
+            store.approve(initial.revision, peon.clone())
+        })
+        .unwrap();
+    let independent = Store::new(temp.path().to_path_buf());
+    assert!(independent.capture(&peon).unwrap().is_some());
+    settings.revision = 2;
+    settings.peon_selection.as_mut().unwrap().model = "deterministic-changed-model".into();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    assert_eq!(independent.capture(&peon), Ok(None));
+    assert!(independent.capture(&manual).unwrap().is_some());
+
+    // Deterministic ordering 2: changed preference commits first, then stale locked approval fails with Conflict.
+    assert_eq!(
+        manager.with_peon_privacy_selection_locked(&expected_selection, || {
+            store.approve(approved.revision, peon.clone())
+        }),
+        Err(Error::Conflict)
+    );
+    assert_eq!(independent.capture(&peon), Ok(None));
+
+    // Reset to original model for concurrent barrier race test.
+    settings.revision = 3;
+    settings.peon_selection.as_mut().unwrap().model = peon.model.clone();
+    assert!(manager
+        .apply_settings(settings.clone())
+        .last_apply_error
+        .is_none());
+    let race_selection = manager.privacy_peon_selection().unwrap();
+    let race_rev = store.inspect().unwrap().revision;
+
+    // Race a locked Peon approval against a saved preference model change.
+    let barrier = Arc::new(Barrier::new(2));
+    let m1 = manager.clone();
+    let s1 = store.clone();
+    let p1 = peon.clone();
+    let b1 = barrier.clone();
+    let sel1 = race_selection.clone();
+    let approve_thread = std::thread::spawn(move || {
+        b1.wait();
+        m1.with_peon_privacy_selection_locked(&sel1, || s1.approve(race_rev, p1.clone()))
+    });
+
+    settings.revision = 4;
+    settings.peon_selection.as_mut().unwrap().model = "changed-model".into();
+    barrier.wait();
+    let apply_status = manager.apply_settings(settings);
+    let approve_result = approve_thread.join().unwrap();
+
+    assert!(apply_status.last_apply_error.is_none());
+    assert!(matches!(approve_result, Ok(_) | Err(Error::Conflict)));
+    // Regardless of which thread acquired the lock first, a committed
+    // preference change must never leave a stale Peon grant for the old
+    // model, and unrelated Taskmaster grants remain intact.
+    assert_eq!(independent.capture(&peon), Ok(None));
+    assert!(independent.capture(&manual).unwrap().is_some());
+}

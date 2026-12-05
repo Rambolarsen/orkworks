@@ -228,24 +228,29 @@ adds the separate `privacy_authority` store. It binds explicit purpose,
 workspace identity and effective route, with bounded durable publication,
 revision-checked revocation and fail-closed recovery. `ProviderManager` shares
 one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
-allow stored-grant inspection, exact revision-bound removal, and explicit empty
-recovery. The API does not issue grants, connect to renderer UI, or enforce
-inference admission. The source-only `privacy_authority/ollama_route.rs` owner
+allow stored-grant inspection, exact revision-bound removal, explicit empty
+recovery, and single-use reviewed Peon grant approval. The API does not enforce
+live inference admission. The source-only `privacy_authority/ollama_route.rs` owner
 qualifies a fixed canonical direct Ollama origin, rejects configured proxies
 under a verified ambient-env-only dependency graph, and pins a client without
 redirects or reqwest request-policy retries. Execution classification remains
 unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
-`WorkspaceState`; the source-only `privacy_authority/peon_route.rs` candidate
+`WorkspaceState`; `privacy_authority/peon_route.rs`
 joins that retained workspace/instance with the matching saved and applied
-Ollama model/origin and qualified transport. It detects changed scope or route
-on revalidation without holding the workspace lock over filesystem work. This
-candidate is not an atomic grant/dispatch lease. Desktop-main-only
-`GET /settings/privacy/peon-disclosure` returns the read-only current route and
-versioned content limits from the same Peon prompt builders (including bounded
-PR-reference metadata beyond the raw excerpts). It returns neither raw prompt
-material nor an approval token or grant. No live dispatch route is activated;
-preference-revoke ordering, explicit approval and transport-start/retry
-qualification remain gates. This
+Ollama model/origin and qualified transport, and detects changed scope or route
+on revalidation without holding the workspace lock over filesystem work.
+Desktop-main-only `GET /settings/privacy/peon-disclosure` returns the read-only
+current route and versioned content limits from the same Peon prompt builders
+(including bounded PR-reference metadata beyond the raw excerpts), with neither
+raw prompt material nor an approval token or grant. Desktop-main-only
+`POST /settings/privacy/peon-disclosure/review` prepares the same disclosure
+with a single-use, TTL-bounded, memory-only review token and observed authority
+revision; `POST /settings/privacy/authority` (`action: "approvePeon"`) consumes
+that token once and atomically writes the Peon grant under the
+workspace-adoption fence (`projection_lock`) and provider mutation owners
+(`operation_state` then `settings`) with the authority store as the innermost
+lock. No live dispatch route is activated; desktop confirmation
+UI and transport-start/retry admission qualification remain gates. This
 does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

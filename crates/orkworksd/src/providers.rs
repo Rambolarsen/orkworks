@@ -2429,22 +2429,11 @@ impl ProviderManager {
         store.revoke_purpose(expected, Purpose::Peon).map(|_| ())
     }
 
-    /// Capture the current applied Ollama model and explicit origin, only
-    /// when the saved selection agrees. This is a conservative snapshot: a
-    /// later consent or admission operation must use the live mutation fences,
-    /// not simply trust these renderer-supplied settings revision numbers.
-    #[allow(dead_code)] // Source-only privacy qualification.
-    pub(crate) fn privacy_peon_selection(
-        &self,
+    fn extract_peon_privacy_selection(
+        applied: &PeonAppliedState,
+        settings: &ProviderSettingsPayload,
     ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
-        let applied = self
-            .operation_state
-            .lock()
-            .map_err(|_| Error::Unavailable)?
-            .applied
-            .clone();
-        let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
         let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
         if applied.connection_revision == 0
             || applied.provider.as_deref() != Some("ollama")
@@ -2477,13 +2466,16 @@ impl ProviderManager {
         {
             return Err(Error::Unavailable);
         }
-        let selection = PeonPrivacySelection {
+        Ok(PeonPrivacySelection {
             model: configured.model.clone(),
             origin,
             connection_revision: applied.connection_revision,
             settings_revision: settings.revision,
-        };
-        drop(settings);
+        })
+    }
+
+    fn validate_peon_ollama_definition(&self) -> Result<(), crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
         // No nested workspace/provider/catalog locks. The code-owned HTTP
         // route must be unambiguous, not an overlapping custom definition.
         let definitions = self.definitions();
@@ -2502,6 +2494,27 @@ impl ProviderManager {
         {
             return Err(Error::Unavailable);
         }
+        Ok(())
+    }
+
+    /// Capture the current applied Ollama model and explicit origin, only
+    /// when the saved selection agrees. This is a conservative snapshot: a
+    /// later consent or admission operation must use the live mutation fences,
+    /// not simply trust these renderer-supplied settings revision numbers.
+    pub(crate) fn privacy_peon_selection(
+        &self,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        let applied = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            .clone();
+        let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
+        let selection = Self::extract_peon_privacy_selection(&applied, &settings)?;
+        drop(settings);
+        self.validate_peon_ollama_definition()?;
         if self
             .operation_state
             .lock()
@@ -2512,6 +2525,29 @@ impl ProviderManager {
             return Err(Error::Conflict);
         }
         Ok(selection)
+    }
+
+    /// Revalidate the exact Peon Ollama selection under the live provider
+    /// mutation owners (`operation_state` -> `settings`) before invoking an
+    /// innermost authority store operation.
+    pub(crate) fn with_peon_privacy_selection_locked<T>(
+        &self,
+        expected: &PeonPrivacySelection,
+        operation: impl FnOnce() -> Result<T, crate::privacy_authority::Error>,
+    ) -> Result<T, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        self.validate_peon_ollama_definition()?;
+        let applied_guard = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?;
+        let settings_guard = self.settings.read().map_err(|_| Error::Unavailable)?;
+        let current =
+            Self::extract_peon_privacy_selection(&applied_guard.applied, &settings_guard)?;
+        if current != *expected {
+            return Err(Error::Conflict);
+        }
+        operation()
     }
 
     #[cfg(test)]
