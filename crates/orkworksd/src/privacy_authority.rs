@@ -11,6 +11,7 @@ pub(crate) use peon_route::{
 };
 mod storage;
 mod taskmaster_route;
+pub(crate) use taskmaster_route::preview_taskmaster;
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]

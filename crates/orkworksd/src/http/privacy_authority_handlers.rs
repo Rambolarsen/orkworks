@@ -110,6 +110,36 @@ pub(crate) async fn get_peon_disclosure(
     }
 }
 
+/// Fixed-purpose read-only Taskmaster disclosure inspection. Callers cannot
+/// supply workspace, purpose, route, model, context level, or exclusions.
+pub(crate) async fn get_taskmaster_disclosure(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_taskmaster(&state))
+        .await
+    {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(Error::Conflict)) => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "Taskmaster route changed. Refresh the disclosure.".into(),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: "Taskmaster disclosure is unavailable for the current route.".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 /// Prepare a single-use Peon reviewed-disclosure challenge. Callers cannot
 /// supply workspace, route, model, prompt, or disclosure limits.
 pub(crate) async fn post_peon_disclosure_review(

@@ -469,17 +469,20 @@ fn build_assessment_prompt(
     facts: &[super::RepositoryEvidence],
     recommendations: &[super::Recommendation],
 ) -> String {
-    let observations = super::context::recent_observations(observations, 128)
-        .map(|item| {
-            serde_json::json!({
-                "id": item.id,
-                "kind": item.kind,
-                "observedAt": item.observed_at,
-                "description": item.description.chars().take(500).collect::<String>(),
-                "evidence": item.evidence.chars().take(1000).collect::<String>(),
-            })
+    let observations = super::context::recent_observations(
+        observations,
+        super::context::MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS,
+    )
+    .map(|item| {
+        serde_json::json!({
+            "id": item.id,
+            "kind": item.kind,
+            "observedAt": item.observed_at,
+            "description": item.description.chars().take(500).collect::<String>(),
+            "evidence": item.evidence.chars().take(1000).collect::<String>(),
         })
-        .collect::<Vec<_>>();
+    })
+    .collect::<Vec<_>>();
     let facts = facts
         .iter()
         .map(|fact| {
@@ -517,7 +520,7 @@ fn build_assessment_prompt(
         .filter(|item| {
             item.status == super::RecommendationStatus::Proposed && item.assessment.is_none()
         })
-        .take(16)
+        .take(super::context::MAX_PROPOSED_RECOMMENDATIONS)
         .map(|item| {
             serde_json::json!({
                 "id": item.id,
