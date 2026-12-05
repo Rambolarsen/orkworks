@@ -236,7 +236,24 @@ beyond the excerpt.
 These are content limits, not encoded HTTP byte counts; terminal data may
 contain private material. The preview does not expose prompt excerpts,
 fingerprints, a reusable approval token or grant issuance, and reports no
-dispatch integration. Actual consent and revocation/admission remain gated.
+dispatch integration.
+
+The desktop-main Peon reviewed-disclosure approval slice keeps the read-only
+preview endpoint unchanged and adds a two-step desktop-private approval flow:
+`POST /settings/privacy/peon-disclosure/review` captures the live adopted
+workspace, qualified Peon Ollama route, and observed authority revision, then
+returns the exact disclosure payload with a single-use, TTL-bounded,
+memory-only review token (never persisted or reused, never containing raw
+prompts or fingerprints). `POST /settings/privacy/authority` with
+`action: "approvePeon"` accepts only the observed `expectedRevision` and
+`reviewToken`, consumes the token immediately, revalidates the live workspace
+and route, then rechecks the selection and route policy under the provider
+mutation owners (`operation_state` then `settings`) with the authority store as
+the innermost lock, and durably writes
+the Peon grant while preserving unrelated purpose and workspace grants. Store
+revocations/recoveries and local denial fences invalidate pending reviews, and
+`dispatchIntegration` remains `"not-integrated"` until desktop confirmation UI
+and live Peon admission wiring are qualified.
 
 
 ## Dispatch admission
