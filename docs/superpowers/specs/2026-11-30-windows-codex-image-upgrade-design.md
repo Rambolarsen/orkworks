@@ -4,16 +4,16 @@ title: Windows Codex image attachment compatibility
 description: Proposed version admission and native delivery evidence for Windows x64 Codex upgrades.
 tags: [orkworks, windows, codex, image-context]
 status: draft
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # Windows Codex image attachment compatibility
 
 ## Scope
 
-[#2375](https://github.com/Rambolarsen/orkworks/issues/2375) addresses the New session composer losing image attachments after a Codex upgrade. The current Windows x64 route admits native Codex 0.172.0 on fixed local NTFS storage. The sidecar rejects other versions before checking for the image option. The decision below is proposed for owner approval under the [image-context spec](../../../specs/session-image-context.md#coding-tool-delivery) and [ADR 0089](../../adr/0089-new-session-image-context.md). Production admission remains at 0.172.0 until approval, native qualification, and activation.
+[#2375](https://github.com/Rambolarsen/orkworks/issues/2375) addresses the New session composer losing image attachments after a Codex upgrade. The current Windows x64 route admits native Codex 0.172.0 on fixed local NTFS storage. The sidecar rejects other versions before checking for the image option. The decision below was approved by the owner on 2026-12-05 under the [image-context spec](../../../specs/session-image-context.md#coding-tool-delivery) and [ADR 0089](../../adr/0089-new-session-image-context.md). Production admission remains at 0.172.0 until native qualification and activation.
 
-## Proposed compatibility rule
+## Approved compatibility rule
 
 Use 0.172.0 as the Windows x64 floor. Continue admitting that release when its current executable and storage checks pass. After demonstrating the delivery contract on a newer stable release, admit stable versions at or above the floor when the same installed native executable passes all of these checks:
 
@@ -27,7 +27,7 @@ This proposal qualifies the interface rather than adding every release to an all
 
 ## Native qualification
 
-After owner approval, use an owner-controlled Windows x64 checkout and the existing [disposable qualification fixture](../plans/2026-11-26-windows-codex-image-storage.md#running-the-disposable-windows-fixture). Test a stable native Codex build newer than 0.172.0 with the proposed rule in the qualification checkout. Keep the production rule on `main` until the evidence is reviewed. On 2026-11-30, [OpenAI's latest stable release](https://github.com/openai/codex/releases/tag/rust-v0.172.0) was still 0.172.0, and newer listed versions were prereleases. A newer stable candidate is pending.
+Use an owner-controlled Windows x64 checkout and the existing [disposable qualification fixture](../plans/2026-11-26-windows-codex-image-storage.md#running-the-disposable-windows-fixture). Test a stable native Codex build newer than 0.172.0 with the proposed rule in the qualification checkout. Keep the production rule on `main` until the evidence is reviewed. On 2026-11-30, [OpenAI's latest stable release](https://github.com/openai/codex/releases/tag/rust-v0.172.0) was still 0.172.0, and newer listed versions were prereleases. A newer stable candidate is pending.
 
 | Scenario | Required result |
 | --- | --- |
@@ -39,8 +39,24 @@ Run the cases on fixed local NTFS with spaces and non-ASCII characters in the pa
 
 ## Implementation and release checks
 
-1. After the policy is accepted, change the Windows predicate in `image_context.rs` and reuse the existing installation, bounded process runner and launch paths. Give the Windows image route strict stream and overflow handling without changing shared detector behavior. Keep the storage and attachment custody, path and executable pinning, prompt ownership, and visible failure behavior. Test acceptance of 0.172.0 and a newer stable banner, as well as old, malformed and suffixed versions, split or truncated output, selected script shims, missing image help and failed probes. Check that the same ineligible executable is refused by discovery and Start. Replace an eligible executable with an ineligible one after discovery and verify Start refuses it. Confirm in the Windows New session composer that a qualified upgrade leaves Attach available, and that rejection at Start shows the existing error with the selected images intact. The current text-only launch path and other platforms keep their existing behavior.
+1. Change the Windows predicate in `image_context.rs` and reuse the existing installation, bounded process runner and launch paths. Give the Windows image route strict stream and overflow handling without changing shared detector behavior. Keep the storage and attachment custody, path and executable pinning, prompt ownership, and visible failure behavior. Test acceptance of 0.172.0 and a newer stable banner, as well as old, malformed and suffixed versions, split or truncated output, selected script shims, missing image help and failed probes. Check that the same ineligible executable is refused by discovery and Start. Replace an eligible executable with an ineligible one after discovery and verify Start refuses it. Confirm in the Windows New session composer that a qualified upgrade leaves Attach available, and that rejection at Start shows the existing error with the selected images intact. The current text-only launch path and other platforms keep their existing behavior.
 2. Record the native evidence above before enabling the rule in production. Run the focused Windows image and launch tests, the repository verifier and applicable CI and code review. A simulated executable or a macOS test can verify guard behavior but cannot qualify Windows delivery.
 3. Record the accepted policy in the image-context spec and ADR, and put the verified source compatibility in the harness contract and user guidance. Distinguish the exact tested versions from compatibility-based admission and source behavior from published installers.
 
-Preparation review covers scope, custody, rollback and evidence. Capability discovery and Start share the existing sidecar route, so this change needs no new API or storage format. The material risk is making a new Windows executable eligible for image-bearing launch. Native qualification and the existing per-launch checks cover that risk before activation. Owner approval remains pending.
+Preparation review covers scope, custody, rollback and evidence. Capability discovery and Start share the existing sidecar route, so this change needs no new API or storage format. The material risk is making a new Windows executable eligible for image-bearing launch. Native qualification and the existing per-launch checks cover that risk before activation. Owner approved the compatibility design for both Codex and Antigravity on 2026-12-05. Native qualification remains pending.
+
+## Accepted Antigravity extension - 2026-12-05
+
+[#2990](https://github.com/Rambolarsen/orkworks/issues/2990) extends the same
+Windows x64 compatibility rule to native `agy.exe`, with a stable version
+floor of 1.5.20 and a bare MAJOR.MINOR.PATCH banner on exactly one stream.
+Require the existing interactive prompt flag match within an individual help
+stream. Preserve the executable pin, standard startup arguments, private fixed
+local NTFS store, command-line size bound, ordered image references, single
+initial turn and visible denied-read error. Native visual identification on the
+newer build is required before activation; no provider/permission change.
+
+Installed executables report Codex 0.174.0 and Antigravity 1.5.23 and advertise
+the respective flags. This is probe evidence only, not delivery qualification.
+Existing exact-version production admission stays in force on main until
+native qualification and review.

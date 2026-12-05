@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Windows image attachment upgrade compatibility](2026-12-05-windows-image-compatibility.md) - Approved policy and native qualification for #2375 and #2990.
+
 - [Offline installer derivative and provisioning controller](2026-12-05-claude-offline-provisioning-controller.md) — Approved offline-substitute implementation and proposed live Setup/custody gates for #2570.
 
 - [Qualify a longer Windows uncommitted Changes capture budget](2026-12-05-windows-uncommitted-capture-budget.md) — Proposed #2989 Windows-only shared deadline, read authority and native qualification gate.
