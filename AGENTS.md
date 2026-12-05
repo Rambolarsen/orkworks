@@ -110,6 +110,12 @@ Before GitHub work, use
 to confirm an authorized path to the exact target. A sandbox block is not an
 authentication failure; read access does not establish write permission.
 
+A Git warning that the user-level ignore file is unreadable does not by itself
+establish command failure. Check the command's exit status and actual output;
+qualify findings that depend on ignore rules (such as untracked/ignored file
+classification). Leave user-level Git configuration and access permissions
+unchanged without owner authorization.
+
 If the verified diff implements an active Taskmaster recommendation, complete
 it through the authenticated sidecar API **before the PR reaches a terminal
 state**, following [recommendation tie-off](docs/agents/development-workflow.md#taskmaster-recommendation-tie-off).
