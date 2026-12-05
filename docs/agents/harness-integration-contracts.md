@@ -713,7 +713,7 @@ each newer CLI or provider/model. Missing image support, failed help probes and
 unparseable/prerelease/old versions remain disabled. CLI upgrades with the same
 interface no longer need a source allowlist update.
 
-The Windows x64 source route is qualified for native Codex 0.172.0 with fixed
+The initial Windows x64 source route qualified native Codex 0.172.0 with fixed
 local NTFS storage. It requires successful native version and image-option
 probes and uses the same pinned executable for PTY launch. The sidecar retains
 verified image handles through launch and reports a startup error if an
@@ -729,12 +729,28 @@ widening permissions or prompting for approval, returned `red green blue orange`
 in order for the two-image prompt, described the red circle and green square in
 a single turn for the image-only prompt, and failed before launch with
 `ImageAttachmentUnavailable` and no spawned PID when an attachment was
-exclusively locked. Windows x64 admits pinned native `agy.exe` when the bounded
-`--version` probe reports exactly `1.5.20` and `--help` advertises
+exclusively locked. The initial Windows x64 policy admitted pinned native `agy.exe` when the bounded
+`--version` probe reported exactly `1.5.20` and `--help` advertised
 `--prompt-interactive`. OrkWorks passes explicit local image paths inside
 `--prompt-interactive=<prompt>`, disables queued PTY prompt submission, and
 keeps session labels and Peon hints bound to the clean user prompt. This is
 source qualification evidence, not a claim about published installers.
+
+On 2026-12-05, owner-approved stable upgrade compatibility qualified native
+Codex 0.174.0 (GPT-6.2-Sol High) and Antigravity CLI 1.5.25 (Gemini 4 Neon
+High) on Windows x64 fixed local NTFS. The source policy admits stable
+versions at or above the initial floors (0.172.0 and 1.5.20 respectively),
+with complete single-stream tool-specific version banners and successful
+separate-stream help probes, bounded to three seconds and 64 KiB per stream,
+rejecting overflow. The existing storage and pinned executable checks,
+Antigravity argument restrictions, and shared discovery/Start checks remain.
+Codex capture confirmed ordered, byte-identical images in one initial user
+turn for image-only and multi-image starts; the image-only model omission
+was also observed directly outside OrkWorks. Antigravity recognized both
+visual fixtures. Both refused locked images before launch. See the
+[qualification record](../superpowers/plans/2026-12-05-windows-image-compatibility.md).
+This is delivery compatibility, not qualification of all later versions
+or proof of every model's visual interpretation or installer availability.
 
 Native Codex `--image` auto-submits startup content. Supplying only image argv and
 then using the queued PTY text creates two turns. The qualified route passes image
