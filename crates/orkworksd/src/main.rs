@@ -35,7 +35,9 @@ mod metadata;
 mod migration;
 mod opencode_session_store;
 mod peon;
+mod peon_evaluation_capture;
 mod plan_handoff;
+mod privacy_authority;
 mod probe_process;
 #[cfg(windows)]
 mod process_job;
@@ -79,14 +81,14 @@ use crate::http::provider_handlers::{
 use crate::http::retention_handlers::set_retention;
 use crate::http::session_handlers::{
     apply_debug_attention, create_session, delete_session, forget_session,
-    get_workspace_git_branches, list_sessions, remove_managed_worktree, report_attention_route,
+    get_workspace_git_branches, list_sessions, remove_managed_worktree, report_attention_http,
     report_harness_session_envelope_with_headers, report_session_plan_path, resume_session,
     select_terminal_plan, session_action, set_active_harnesses, set_active_session, set_workspace,
 };
 use crate::http::taskmaster_handlers::{
     accept_recommendation, analyze_taskmaster, assess_workflow, complete_recommendation,
-    dismiss_recommendation, get_recommendation, list_recommendations, report_completion_packet,
-    run_recommendation_audit,
+    dismiss_recommendation, get_recommendation, list_recommendations, recommendation_inbox,
+    report_completion_packet, run_recommendation_audit,
 };
 use crate::http::taskmaster_settings_handlers::{
     get_taskmaster_run_status, get_taskmaster_settings, post_taskmaster_knowledge,
@@ -121,6 +123,9 @@ struct SessionHandle {
 }
 
 struct WorkspaceState {
+    // The actual adoption identity is retained for privacy qualification;
+    // directly constructed legacy fixtures do not have that authority.
+    adopted_identity: Option<Arc<workspace_runtime::WorkspaceIdentity>>,
     evaluation_revocation: Option<taskmaster::publication_lifecycle::WorkspaceRevocation>,
     path: PathBuf,
     metadata: metadata::MetadataStore,
@@ -514,6 +519,16 @@ pub(crate) fn build_router_with_access(
             get(http::inference_trust_handlers::get_inference_trust)
                 .post(http::inference_trust_handlers::post_inference_trust),
         )
+        .route(
+            "/settings/privacy/authority",
+            get(http::privacy_authority_handlers::get_authority)
+                .post(http::privacy_authority_handlers::post_authority)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/settings/privacy/peon-disclosure",
+            get(http::privacy_authority_handlers::get_peon_disclosure),
+        )
         .route("/workspace", post(set_workspace))
         .route("/workspace/git/branches", get(get_workspace_git_branches))
         .route("/workspace/active-session", post(set_active_session))
@@ -583,7 +598,7 @@ pub(crate) fn build_router_with_access(
         )
         .route(
             "/sessions/:id/attention",
-            post(report_attention_route).layer(DefaultBodyLimit::max(
+            post(report_attention_http).layer(DefaultBodyLimit::max(
                 http::session_handlers::MAX_ATTENTION_BODY_BYTES,
             )),
         )
@@ -655,6 +670,10 @@ pub(crate) fn build_router_with_access(
             post(run_recommendation_audit),
         )
         .route("/taskmaster/recommendations", get(list_recommendations))
+        .route(
+            "/taskmaster/recommendation-inbox/:view",
+            get(recommendation_inbox),
+        )
         .route("/taskmaster/recommendations/:id", get(get_recommendation))
         .route(
             "/taskmaster/recommendations/:id/dismiss",
@@ -886,6 +905,27 @@ pub(crate) mod test_support {
     #[cfg(not(unix))]
     pub(crate) fn make_test_executable(_path: &std::path::Path) {}
 
+    #[cfg(unix)]
+    pub(crate) fn write_test_executable(path: &std::path::Path, script: &str) {
+        // Keep the writer out of the test runner. A parallel fork can retain
+        // its writable descriptor and cause ETXTBSY when the script executes.
+        let setup = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"umask 077; printf '%s' "$2" > "$1" && /bin/chmod 700 "$1""#,
+                "fixture-setup",
+            ])
+            .arg(path)
+            .arg(script)
+            .status()
+            .expect("run the test executable setup shell");
+        assert!(
+            setup.success(),
+            "fixture executable setup failed for {}: {setup}",
+            path.display()
+        );
+    }
+
     pub(crate) fn with_fake_home<T>(home: &std::path::Path, f: impl FnOnce() -> T) -> T {
         let _home = FakeHome::set(home);
         f()
@@ -903,6 +943,7 @@ pub(crate) mod test_support {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: path.to_path_buf(),
                 metadata: metadata::MetadataStore::new(&metadata_root),
@@ -949,6 +990,7 @@ pub(crate) mod test_support {
     pub(crate) fn swap_workspace(state: &AppState, path: &std::path::Path) {
         let metadata_root = path.join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: path.to_path_buf(),
             metadata: metadata::MetadataStore::new(&metadata_root),

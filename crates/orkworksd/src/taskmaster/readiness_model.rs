@@ -73,7 +73,7 @@ pub(crate) fn decode(
         output,
         fact_count,
         rubric,
-        super::advice_text::TextPolicy::Legacy,
+        super::advice_text::TextPolicy::InertAdvice,
     )
 }
 
@@ -158,12 +158,53 @@ pub(crate) fn decode_discovery(output: &str, catalog_size: usize) -> Result<Vec<
 mod tests {
     use super::*;
     use crate::taskmaster::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
+    fn decode_legacy(
+        output: &str,
+        fact_count: usize,
+        rubric: &ReadinessRubric,
+    ) -> Result<ReadinessResponse, String> {
+        decode_with_policy(
+            output,
+            fact_count,
+            rubric,
+            super::super::advice_text::TextPolicy::Legacy,
+        )
+    }
+    #[test]
+    fn current_readiness_accepts_inert_prose_but_not_invalid_assessment() {
+        let mut response = result(2);
+        response["concepts"][0]["rationale"] = serde_json::json!(
+            "The documented pnpm test invocation does not establish runtime behavior."
+        );
+        assert!(super::decode(&response.to_string(), 1, &rubric()).is_ok());
+        assert!(decode_with_policy(
+            &response.to_string(),
+            1,
+            &rubric(),
+            super::super::advice_text::TextPolicy::Legacy
+        )
+        .is_err());
+        for bad in [
+            "The tests passed.",
+            "Line\nbreak",
+            "Hidden \u{202e} text",
+            &"x".repeat(501),
+            " ",
+        ] {
+            let mut invalid = response.clone();
+            invalid["concepts"][0]["rationale"] = serde_json::json!(bad);
+            assert!(super::decode(&invalid.to_string(), 1, &rubric()).is_err());
+        }
+        response["concepts"][0]["repositoryFactIds"] = serde_json::json!([99]);
+        assert!(super::decode(&response.to_string(), 1, &rubric()).is_err());
+    }
+
     #[test]
     fn retained_unknown_evidence_prose_is_accepted_without_inventing_a_score() {
         let input: serde_json::Value = serde_json::from_str(include_str!("../../../../docs/validation/fixtures/score-directed-readiness-v4-2026-10-31/evidence-unknown-score-final-input.json")).unwrap();
         let rubric: ReadinessRubric = serde_json::from_value(input["rubric"].clone()).unwrap();
         let output=include_str!("../../../../docs/validation/fixtures/score-directed-readiness-v4-2026-10-31/evidence-unknown-score-final-output.json");
-        let response = decode(
+        let response = decode_legacy(
             output,
             input["repositoryFacts"].as_array().unwrap().len(),
             &rubric,
@@ -178,13 +219,13 @@ mod tests {
         let rubric: ReadinessRubric = serde_json::from_value(input["rubric"].clone()).unwrap();
         let output = include_str!("../../../../docs/validation/fixtures/score-directed-readiness-2026-10-30/skipped-tests-score-final-output.json");
         let fact_count = input["repositoryFacts"].as_array().unwrap().len();
-        assert!(decode(output, fact_count, &rubric).is_err());
+        assert!(decode_legacy(output, fact_count, &rubric).is_err());
         let mut described: serde_json::Value = serde_json::from_str(output).unwrap();
         let rationale = described["concepts"][8]["rationale"].as_str().unwrap();
         described["concepts"][8]["rationale"] =
             serde_json::json!(rationale.replace("pnpm test", "the package test script"));
         assert!(
-            decode(&described.to_string(), fact_count, &rubric).is_ok(),
+            decode_legacy(&described.to_string(), fact_count, &rubric).is_ok(),
             "a role description must not require relaxing command-text rejection"
         );
     }
@@ -225,7 +266,7 @@ mod tests {
             let input = &evidence["inputsByOriginalSha256"]
                 [sample["providerInputSha256"].as_str().unwrap()];
             let rubric: ReadinessRubric = serde_json::from_value(input["rubric"].clone()).unwrap();
-            let parsed = decode(
+            let parsed = decode_legacy(
                 &sample["output"].to_string(),
                 input["repositoryFacts"].as_array().unwrap().len(),
                 &rubric,
@@ -263,7 +304,7 @@ mod tests {
                     _ => response["concepts"][0][field] = text.clone(),
                 }
                 assert_eq!(
-                    decode(&response.to_string(), 1, &rubric()).is_ok(),
+                    decode_legacy(&response.to_string(), 1, &rubric()).is_ok(),
                     expected,
                     "readiness {} in {field}: {text}",
                     case["id"]
@@ -303,8 +344,13 @@ mod tests {
                 }
             }
             assert!(
-                decode(&v.to_string(), 1, &rubric()).is_err(),
-                "case {mutate}"
+                decode_legacy(&v.to_string(), 1, &rubric()).is_err(),
+                "legacy case {mutate}"
+            );
+            assert_eq!(
+                decode(&v.to_string(), 1, &rubric()).is_ok(),
+                mutate == 6,
+                "current case {mutate}"
             );
         }
     }

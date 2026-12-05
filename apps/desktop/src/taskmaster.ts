@@ -1,5 +1,6 @@
-import { requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
+import { adviceIsSupported, isUnverifiedAdvice, requireSupportedAdvice, unverifiedAdviceWarning } from './advice.ts';
 import { readImprovementReference } from "./improvement.ts";
+import { recommendationInboxView } from "./adviceApi.ts";
 import type {
   CompletionPacket,
   AcceptRecommendationOptions,
@@ -7,9 +8,15 @@ import type {
   PacketReadiness,
   ProposedChange,
   TargetSurface,
+  RecommendationInboxView,
   WorkflowObservationEvidence,
   WorkflowRecommendation,
 } from "./api.ts";
+
+export function formatRecommendationUpdateTime(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value)) ? value : "Unknown";
+}
 
 export function formatImpact(impact: Impact): string {
   return impact[0].toUpperCase() + impact.slice(1);
@@ -33,11 +40,64 @@ export function recommendationOrigin(dedupeKey: string): RecommendationOrigin | 
   return null;
 }
 
+export const problemAreaLabels = {
+  all: "All areas",
+  instructions: "Agent instructions",
+  workflow: "Skills & workflow",
+  verification: "Verification & testing",
+  context: "Context & documentation",
+  configuration: "Configuration & tooling",
+  maintenance: "Backlog maintenance",
+  multiple: "Multiple areas",
+  other: "Other / unknown",
+} as const;
+export type PanelProblemAreaFilter = keyof typeof problemAreaLabels;
+type ProblemArea = Exclude<PanelProblemAreaFilter, "all" | "multiple">;
+export const problemAreaFilters = Object.keys(problemAreaLabels) as PanelProblemAreaFilter[];
+
+const surfaceAreas = new Map<TargetSurface, ProblemArea>([
+  ["instructions", "instructions"], ["skill", "workflow"], ["test", "verification"],
+  ["tooling", "configuration"], ["documentation", "context"],
+]);
+
+export function recommendationProblemAreas(recommendation: WorkflowRecommendation): ProblemArea[] {
+  if (!adviceIsSupported(recommendation)) return ["other"];
+  if (recommendation.type === "cleanup") return ["maintenance"];
+  const areas = new Set<ProblemArea>();
+  const surface = surfaceAreas.get(recommendation.workflowImprovement?.targetSurface);
+  if (surface) areas.add(surface);
+  for (const observation of recommendation.evidence ?? []) {
+    if (observation.kind === "verification_gap") areas.add("verification");
+    if (observation.kind === "missing_context") areas.add("context");
+  }
+  // Only typed metadata is classified: a free-text title/problemArea is not a taxonomy.
+  return areas.size ? problemAreaFilters.filter((area): area is ProblemArea =>
+    area !== "all" && area !== "multiple" && areas.has(area)) : ["other"];
+}
+
+export function recommendationProblemAreaGroup(recommendation: WorkflowRecommendation): Exclude<PanelProblemAreaFilter, "all"> {
+  const areas = recommendationProblemAreas(recommendation);
+  return areas.length > 1 ? "multiple" : areas[0];
+}
+
+function matchesProblemArea(recommendation: WorkflowRecommendation, area: PanelProblemAreaFilter): boolean {
+  if (area === "all") return true;
+  const areas = recommendationProblemAreas(recommendation);
+  return area === "multiple" ? areas.length > 1 : areas.includes(area);
+}
+
+export function recommendationProblemAreaCounts(recommendations: WorkflowRecommendation[]): Record<PanelProblemAreaFilter, number> {
+  return Object.fromEntries(problemAreaFilters.map(area =>
+    [area, recommendations.filter(recommendation => matchesProblemArea(recommendation, area)).length])) as Record<PanelProblemAreaFilter, number>;
+}
+
 export function filterPanelRecommendations(
   recommendations: WorkflowRecommendation[],
   originFilter: PanelOriginFilter,
   focusedRecommendationId?: string | null,
   alwaysVisibleIds: string[] = [],
+  problemAreaFilter: PanelProblemAreaFilter = "all",
+  lifecycleView?: RecommendationInboxView,
 ): WorkflowRecommendation[] {
   return recommendations.filter((recommendation) => {
     if (
@@ -46,12 +106,45 @@ export function filterPanelRecommendations(
     ) {
       return true;
     }
-    const visibleStatus = recommendation.status === "proposed"
-      || (recommendation.status === "executing" && recommendation.rollupMemberIds.length > 0);
+    const visibleStatus = lifecycleView ? recommendationInboxView(recommendation.status) === lifecycleView
+      : recommendation.status === "proposed" || (recommendation.status === "executing" && recommendation.rollupMemberIds.length > 0);
     if (!visibleStatus) return false;
-    if (originFilter === "all") return true;
-    return recommendationOrigin(recommendation.dedupeKey) === originFilter;
+    return (originFilter === "all" || recommendationOrigin(recommendation.dedupeKey) === originFilter)
+      && matchesProblemArea(recommendation, problemAreaFilter);
   });
+}
+
+/** Select from the current, filtered base inbox only; no action or score is minted. */
+export function bestNextImprovement(recommendations: WorkflowRecommendation[], now = Date.now()): { recommendation: WorkflowRecommendation; reason: string } | null {
+  let candidates = recommendations.flatMap(recommendation => {
+    const origin = recommendationOrigin(recommendation.dedupeKey);
+    if (recommendation.type !== "improve_workflow" || recommendation.status !== "proposed"
+      || (origin !== "observations" && origin !== "analysis") || !adviceIsSupported(recommendation)
+      || recommendation.assessment?.accessRedacted || recommendation.rolledUpBy || recommendation.completionPacket
+      || recommendation.proposedChange?.targets?.some(target => target.sensitive)
+      || !["medium", "high"].includes(recommendation.priority) || !["medium", "high"].includes(recommendation.confidence)
+      || (recommendation.expiresAt != null && !(Date.parse(recommendation.expiresAt) > now))) return [];
+    const observations = new Set((recommendation.evidence ?? []).map(item => item.observationId).filter(id => typeof id === "string" && id.length > 0)).size;
+    const snapshots = new Set((recommendation.repositoryEvidence ?? []).filter(item => item.path && /^[a-f0-9]{64}$/i.test(item.sha256)).map(item => JSON.stringify([item.path,item.sha256]))).size;
+    if (!observations && !snapshots) return [];
+    const recurrence = recommendation.workflowImprovement?.recurrenceCount;
+    return [{ recommendation, origin, observations, snapshots, recurrence }];
+  });
+  if (candidates.some(item => item.recommendation.priority === "high")) candidates = candidates.filter(item => item.recommendation.priority === "high");
+  if (candidates.some(item => item.recommendation.confidence === "high")) candidates = candidates.filter(item => item.recommendation.confidence === "high");
+  let recurrenceTieBreak = false;
+  if (candidates.length > 1 && candidates.every(item => item.origin === "observations"
+      && Number.isSafeInteger(item.recurrence) && item.recurrence > 0 && item.recurrence <= item.observations)) {
+    const most = Math.max(...candidates.map(item => item.recurrence));
+    candidates = candidates.filter(item => item.recurrence === most);
+    recurrenceTieBreak = true;
+  }
+  if (candidates.length !== 1) return null;
+  const { recommendation, observations, snapshots, recurrence } = candidates[0];
+  const sources = [observations && `${observations} observation report${observations === 1 ? "" : "s"}`,
+    snapshots && `${snapshots} repository snapshot${snapshots === 1 ? "" : "s"}`].filter(Boolean).join(", ");
+  return { recommendation, reason: `${formatImpact(recommendation.priority)} reported impact, ${formatImpact(recommendation.confidence)} confidence; ${sources}.`
+    + (recurrenceTieBreak ? ` Greater recorded recurrence (${recurrence}) among equally rated observation proposals.` : "") };
 }
 
 export function panelEmptyMessage(originFilter: PanelOriginFilter): string {
@@ -77,7 +170,7 @@ export function formatAuditSummary(recommendation: WorkflowRecommendation): stri
 }
 
 export function formatTargetSurface(surface: TargetSurface): string {
-  return surface[0].toUpperCase() + surface.slice(1);
+  return typeof surface === "string" && surface.length > 0 ? surface[0].toUpperCase() + surface.slice(1) : "Unknown target";
 }
 
 export function formatPacketReadiness(readiness: PacketReadiness): string {
@@ -108,6 +201,120 @@ export function formatRecurrence(recommendation: WorkflowRecommendation): string
   const count = recommendation.workflowImprovement.recurrenceCount;
   const sessions = recommendation.workflowImprovement.affectedSessionIds.length;
   return `${count} occurrence${count === 1 ? "" : "s"} across ${sessions} session${sessions === 1 ? "" : "s"}`;
+}
+
+/** Compare sidecar RFC3339 dates exactly through nanoseconds; Date.parse alone truncates precision and normalizes impossible dates. */
+function recordedDateNanos(value: unknown): bigint | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})([Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match) return null;
+  const day = Date.parse(`${match[1]}T00:00:00Z`);
+  const time = Date.parse(`${match[1]}${match[2]}${match[4]}`);
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1] || !Number.isFinite(time)) return null;
+  return BigInt(time) * 1_000_000n + BigInt((match[3] ?? "").padEnd(9, "0"));
+}
+
+function ordinaryObservationFamily(item: WorkflowRecommendation): boolean {
+  const surface = item.workflowImprovement?.targetSurface;
+  const prefix = `improve_workflow:v1:${surface}:`;
+  return adviceIsSupported(item) && !isUnverifiedAdvice(item)
+    && (item.protocolVersion === undefined || item.protocolVersion === 3)
+    && item.type === "improve_workflow" && !item.assessment && !item.audit
+    && surfaceAreas.has(surface) && typeof item.dedupeKey === "string"
+    && item.dedupeKey.startsWith(prefix) && item.dedupeKey.length > prefix.length
+    && Array.isArray(item.rollupMemberIds) && item.rollupMemberIds.length === 0
+    && Array.isArray(item.rollupMemberDedupeKeys) && item.rollupMemberDedupeKeys.length === 0
+    && !item.rolledUpBy;
+}
+
+function retainedObservationIdentity(item: WorkflowRecommendation): Map<string, number> | null {
+  if (!Array.isArray(item.evidence) || item.evidence.length === 0 || item.evidence.length > 64) return null;
+  const ids = new Map<string, number>();
+  const sequences = new Set<number>();
+  for (const row of item.evidence) {
+    if (!row || typeof row.observationId !== "string" || !row.observationId.trim()
+      || typeof row.sessionId !== "string" || !row.sessionId.trim()
+      || !Number.isSafeInteger(row.sequence) || row.sequence <= 0
+      || ids.has(row.observationId) || sequences.has(row.sequence)) return null;
+    ids.set(row.observationId, row.sequence);
+    sequences.add(row.sequence);
+  }
+  const cited = item.workflowImprovement.observationIds;
+  if (!Array.isArray(cited) || cited.length !== ids.size || new Set(cited).size !== ids.size
+    || !cited.every(id => ids.has(id)) || item.workflowImprovement.recurrenceCount !== ids.size) return null;
+  return ids;
+}
+
+/** Documentary lower bound only: no completion watermark or complete observation window is retained. */
+export function retainedCompletionEvidence(
+  recommendation: WorkflowRecommendation,
+  predecessor: WorkflowRecommendation,
+): { count: number; completedAt: string; latestObservedAt: string } | null | undefined {
+  if (!ordinaryObservationFamily(recommendation) || !ordinaryObservationFamily(predecessor)
+    || predecessor.status !== "completed" || !predecessor.id || !recommendation.id
+    || predecessor.id === recommendation.id
+    || predecessor.id !== recommendation.workflowImprovement.supersedesRecommendationId
+    || !predecessor.workspaceId || predecessor.workspaceId !== recommendation.workspaceId
+    || predecessor.dedupeKey !== recommendation.dedupeKey) return undefined;
+  const completionTime = recordedDateNanos(predecessor.updatedAt);
+  const prior = retainedObservationIdentity(predecessor);
+  const current = retainedObservationIdentity(recommendation);
+  if (completionTime === null || !prior || !current) return null;
+  const priorSequences = new Set(prior.values());
+  for (const [id, sequence] of current) {
+    if (prior.has(id) ? prior.get(id) !== sequence : priorSequences.has(sequence)) return null;
+  }
+  const maximum = Math.max(...prior.values());
+  let count = 0;
+  let latestTime = completionTime;
+  let latestObservedAt = "";
+  for (const row of recommendation.evidence) {
+    if (prior.has(row.observationId) || row.sequence <= maximum) continue;
+    const time = recordedDateNanos(row.observedAt);
+    if (time === null || time <= completionTime) continue;
+    count++;
+    if (time > latestTime) {
+      latestTime = time;
+      latestObservedAt = row.observedAt;
+    }
+  }
+  return count ? { count, completedAt: predecessor.updatedAt, latestObservedAt } : null;
+}
+
+/**
+ * Explain only qualifying evidence still present in the exact-family successor.
+ * The evaluator gates before its evidence cap, so a missing witness is unknown,
+ * not proof that the recorded decision was unsupported.
+ */
+export function retainedResurfacingReasons(
+  recommendation: WorkflowRecommendation,
+  predecessor: WorkflowRecommendation,
+): string[] {
+  const watermark = predecessor.workflowImprovement.dismissalWatermark;
+  if (!watermark || predecessor.status !== "dismissed"
+    || predecessor.id !== recommendation.workflowImprovement.supersedesRecommendationId
+    || predecessor.workspaceId !== recommendation.workspaceId
+    || !recommendation.dedupeKey.startsWith("improve_workflow:v1:")
+    || recommendation.dedupeKey !== predecessor.dedupeKey
+    || recommendation.rollupMemberIds.length || predecessor.rollupMemberIds.length
+    || recommendation.assessment?.accessRedacted || predecessor.assessment?.accessRedacted) return [];
+  const impactRank = { low: 0, medium: 1, high: 2 } as const;
+  const reasons: string[] = [];
+  if (recommendation.evidence.some(item => impactRank[item.reportedImpact] > impactRank[watermark.highestImpact])) {
+    reasons.push("Retained evidence includes a higher reported impact than the dismissal watermark.");
+  }
+  if (Number.isSafeInteger(watermark.dismissedThroughSequence) && watermark.dismissedThroughSequence >= 0
+    && Array.isArray(watermark.affectedSessionIds)) {
+    const later = new Map(recommendation.evidence.filter(item =>
+      typeof item.observationId === "string" && item.observationId.length > 0
+      && typeof item.sessionId === "string" && item.sessionId.length > 0
+      && Number.isSafeInteger(item.sequence) && item.sequence > watermark.dismissedThroughSequence,
+    ).map(item => [item.observationId, item]));
+    if (later.size >= 2 && [...later.values()].some(item => !watermark.affectedSessionIds.includes(item.sessionId))) {
+      reasons.push(`Retained observations include ${later.size} with sequences beyond the dismissal watermark, including a session not listed in that watermark.`);
+    }
+  }
+  return reasons;
 }
 
 export function sortedEvidence(

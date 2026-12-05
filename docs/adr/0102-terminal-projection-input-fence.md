@@ -72,3 +72,50 @@ follows publication outside the workspace lock. The terminal input fence and
 delivery ordering in ADR 0075 still apply.
 
 The owner approved this scope on 2026-11-19.
+
+## Amendment 2026-11-30: cold history decoding
+
+The owner approved the measured cold-refresh tradeoff in
+[#1222](https://github.com/Rambolarsen/orkworks/issues/1222). The
+[cold decoding plan](../superpowers/plans/2026-11-30-cold-session-decode-input-fence.md)
+allows bounded preparation of historical records on leased Unix stores.
+One nonblocking slot owns preparation. An occupied slot leaves other
+refreshes on the existing path. Preparation uses read-only directory
+handles and releases its strong lease reference before scanning records.
+
+The fenced listing still determines which records exist and reads the
+current bytes. It reuses a prepared decode only after byte-for-byte
+comparison and revalidates the exact workspace reader. Identity checking,
+legacy timestamp hydration, failures, and the existing stat cache retain
+their authority. A new workspace or reader cannot inherit prepared rows.
+Established directories, Windows, and unleased stores use the existing
+read path. There is no higher authority for preparation and no migration.
+
+
+## Amendment 2026-12-04: cold organization record decoding
+
+The owner accepted the [bounded organization preparation design and measured
+tradeoff](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7417492179)
+with “go ahead”. In synthetic populated 800-row comparisons, the initial input
+fence held 9–38 ms less; status cold refresh took 17–19 ms longer overall.
+These observations are not live typing or release performance qualification.
+
+Reuse the existing cold-history nonblocking preparation slot on leased Unix
+stores. The request-local organization candidates have a separate limit of
+800 directory entries, 4096 bytes per record, and 1 MiB cumulative read work
+(including failed reads and overflow detection). Prepare only eligible regular
+single-leaf records through the validated anchored `session-state` directory;
+keep weak store identity and release state locks and strong lease references
+before scanning. Empty, established, unavailable, busy, unleased and non-Unix
+paths retain ordinary behavior.
+
+The current organization store, workspace, metadata root and reader must still
+match. Current directory discovery and stat-cache admission remain authoritative;
+otherwise open and read the current bounded bytes under the existing projection
+fence. Reuse the prepared decoded value only after exact byte and record identity
+comparison, retaining ordinary fallback and creation-time matching. Errors,
+organization/runtime authority, action-token encoding, archival, favorite,
+cleanup and write-back ordering are unchanged. No new schema, cross-refresh
+cache, permissions, or other reader behavior. Rollback is a code revert and
+owner-controlled restart; no file repair or migration. Live input and CPU
+qualification remains separate.

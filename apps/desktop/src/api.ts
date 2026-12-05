@@ -1,11 +1,12 @@
 export { ApiError } from './requestError.ts';
 import { acceptAdviceRecommendation, dismissAdviceRecommendation } from './adviceApi.ts';
-export { getAdviceRecommendations, getAdviceRecommendation, runAdviceAudit } from './adviceApi.ts';
+export { getAdviceRecommendations, getAdviceRecommendation, getAdviceRecommendationInbox, runAdviceAudit } from './adviceApi.ts';
 import type {
   HarnessConfig,
   HarnessConfigEntry,
   HarnessEditorMode,
   HarnessListResponse,
+  TerminalColorLaunchOptions,
 } from "./harnessTypes.ts";
 import type { ProviderEffectiveState } from "./providerTypes.ts";
 import {
@@ -15,6 +16,7 @@ import {
   type StartupFailure,
 } from "./startupDiagnostics.ts";
 import { backendFetch } from "./backendAccess.ts";
+import { TERMINAL_COLOR_REPLY_VERSION } from "./terminalProtocol.ts";
 
 export type { StartupFailure, StartupFailureCode } from "./startupDiagnostics.ts";
 
@@ -228,7 +230,14 @@ export interface BranchDocuments {
   notice?: string | null;
 }
 
-export class CreateSessionError extends Error {}
+export class CreateSessionError extends Error {
+  readonly reason?: "workspace-conflict";
+
+  constructor(message: string, reason?: "workspace-conflict") {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 export async function createSession(
   baseUrl: string,
@@ -242,6 +251,9 @@ export async function createSession(
     body: JSON.stringify(opts ?? {}),
   });
   if (!resp.ok) {
+    if (resp.status === 409) {
+      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.", "workspace-conflict");
+    }
     if (resp.status === 400 && opts?.reasoningEffort) {
       throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
     }
@@ -308,6 +320,25 @@ export async function listHarnesses(baseUrl: string): Promise<HarnessListRespons
     documentRevision,
     harnesses,
   };
+}
+
+export function negotiateTerminalColorMode(baseUrl: string): Promise<TerminalColorLaunchOptions | undefined> | undefined {
+  const getInitialAppearance = typeof window === "undefined" ? undefined : window.orkworks?.getInitialAppearance;
+  if (!getInitialAppearance) return;
+  return backendFetch(`${baseUrl}/harnesses`, { signal: AbortSignal.timeout(500) }).then(async (response): Promise<TerminalColorLaunchOptions | undefined> => {
+    if (response.ok) {
+      const capabilities: Pick<HarnessListResponse, "terminalColorHintVersion" | "terminalColorReplyVersion"> = await response.json();
+      if (capabilities.terminalColorHintVersion === 1) {
+        const mode = getInitialAppearance().resolvedTheme;
+        if (mode === "light" || mode === "dark") return {
+          terminalColorMode: mode,
+          ...(capabilities.terminalColorReplyVersion === TERMINAL_COLOR_REPLY_VERSION
+            ? { terminalColorReplyVersion: TERMINAL_COLOR_REPLY_VERSION }
+            : {}),
+        };
+      }
+    }
+  }).catch(() => undefined);
 }
 
 export interface HarnessApiDiagnostic {
@@ -607,10 +638,13 @@ export async function resumeSession(
   baseUrl: string,
   id: string,
   strategy?: ResumeStrategy,
+  terminalColor?: TerminalColorLaunchOptions,
 ): Promise<SessionInfo> {
   const resp = await backendFetch(`${baseUrl}/sessions/${id}/resume`, {
     method: "POST",
-    ...(strategy ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy }) } : {}),
+    ...(strategy || terminalColor
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategy, ...terminalColor }) }
+      : {}),
   });
   if (!resp.ok) {
     const body = await readResponseTextBounded(resp, 1024);
@@ -676,8 +710,12 @@ export type TerminalOutputRecord = string | { text: string; delimiter: string };
 export async function getTerminalOutput(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<{ lines: TerminalOutputRecord[]; cols?: number; rows?: number }> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/terminal-output`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/terminal-output`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get terminal output failed: ${resp.status}`);
   const data = await resp.json();
   return { lines: data.lines ?? [], cols: data.cols, rows: data.rows };
@@ -997,6 +1035,20 @@ export interface ObservationDiagnostic {
 export interface RecommendationListResponse {
   recommendations: WorkflowRecommendation[];
   diagnostics: ObservationDiagnostic[];
+}
+
+export type RecommendationInboxView = "to-review" | "in-progress" | "needs-attention" | "history";
+export interface RecommendationInboxTotals {
+  toReview: number;
+  inProgress: number;
+  needsAttention: number;
+  history: number;
+}
+export interface RecommendationInboxResponse extends RecommendationListResponse {
+  workspaceId: string;
+  view: RecommendationInboxView;
+  totals: RecommendationInboxTotals;
+  historyWindow: { limit: 50; hasOlder: boolean } | null;
 }
 
 export interface ManualTaskmasterAnalysisResponse {

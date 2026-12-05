@@ -1,3 +1,5 @@
+import type { AppearanceSettings, ResolvedAppearance } from "./appearance";
+import type { RendererSettings } from "./settingsMemory";
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
 import type { SessionTitleRequest, SessionTitleResult } from "./sessionTitle";
 import type {
@@ -102,12 +104,16 @@ contextBridge.exposeInMainWorld("orkworks", {
   requestAdviceAssessment: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("request-advice-assessment", workspacePath),
   cancelAdviceImprovement: (workspacePath: string, runId: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("cancel-advice-improvement", workspacePath, runId),
   getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendations", workspacePath, expectedBackendUrl),
+  getAdviceRecommendationInbox: (workspacePath: string, expectedBackendUrl: string, view: "to-review" | "in-progress" | "needs-attention" | "history"): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation-inbox", workspacePath, expectedBackendUrl, view),
   getAdviceRecommendation: (workspacePath: string, expectedBackendUrl: string, id: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation", workspacePath, expectedBackendUrl, id),
   runAdviceAudit: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("run-advice-audit", workspacePath, expectedBackendUrl),
   dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("dismiss-advice-recommendation", workspacePath, id, reason),
   acceptAdviceRecommendation: (workspacePath: string, id: string, options: TaskmasterAcceptOptions): Promise<Record<string, unknown>> => ipcRenderer.invoke("accept-advice-recommendation", workspacePath, id, options),
   applyDebugAttention: (id: string, attention: string, message?: string): Promise<void> =>
     ipcRenderer.invoke("apply-debug-attention", id, attention, message),
+  getPrivacyAuthority: (): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("get-privacy-authority"),
+  getPeonDisclosure: (): Promise<import("./privacyAuthority").PeonDisclosurePreview> => ipcRenderer.invoke("get-peon-disclosure"),
+  mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("mutate-privacy-authority", request),
   getInferenceTrust: (): Promise<import("./inferenceTrust").InferenceAdapterView[]> => ipcRenderer.invoke("get-inference-trust"),
   approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest): Promise<boolean> => ipcRenderer.invoke("approve-inference-adapter", request),
   revokeInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest): Promise<void> => ipcRenderer.invoke("revoke-inference-adapter", request),
@@ -122,6 +128,14 @@ contextBridge.exposeInMainWorld("orkworks", {
   saveRetention: (retention: unknown): Promise<{ ok: boolean; retentionApplyStatus?: { appliedRevision: number | null; appliedAt: string | null; lastApplyError: string | null } }> =>
     ipcRenderer.invoke("save-retention", retention),
   saveDebugSettings: (debug: unknown): Promise<unknown> => ipcRenderer.invoke("save-debug-settings", debug),
+  getInitialAppearance: (): ResolvedAppearance => ipcRenderer.sendSync("get-initial-appearance-sync"),
+  saveAppearance: (appearance: AppearanceSettings): Promise<{ ok: true; settings: RendererSettings; resolved: ResolvedAppearance }> =>
+    ipcRenderer.invoke("save-appearance", appearance),
+  onAppearanceChange: (callback: (appearance: ResolvedAppearance) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, appearance: ResolvedAppearance) => callback(appearance);
+    ipcRenderer.on("orkworks:appearance-changed", handler);
+    return () => ipcRenderer.removeListener("orkworks:appearance-changed", handler);
+  },
   saveDesktopSessionNotifications: (enabled: boolean): Promise<void> => ipcRenderer.invoke("save-desktop-session-notifications", enabled),
   showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning"): Promise<boolean> =>
     kind === undefined

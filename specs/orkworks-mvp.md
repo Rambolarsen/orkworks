@@ -73,8 +73,17 @@ OrkWorks should not own by default:
 - stashing
 - branch deletion or force-discarding uncommitted worktree changes
 - task decomposition
-- automatic terminal input, except the explicit user-approved session-plan review prompt defined in `specs/session-plan-review.md`
+- automatic terminal input outside the explicitly approved session-plan review path in
+  `specs/session-plan-review.md` and the fixed terminal-protocol reply exception below
 - automatic command approval
+
+For a qualified managed terminal, its live PTY driver may answer a fresh,
+standalone OSC 10 or 11 color query with a fixed-format reply derived from
+the runtime's bound palette. The driver answers only its own original live
+output. Replay and recovery cannot initiate a reply. The exception grants no
+command, prompt, approval, or renderer-provided input authority. Production
+eligibility starts empty under
+[ADR 0128](../docs/adr/0128-live-pty-color-reply-ownership.md).
 
 Workflow actions may be added later as explicit opt-in conveniences, such as the opt-in launch-time managed worktree convenience accepted in [ADR 0125](../docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md) ([#2306](https://github.com/Rambolarsen/orkworks/issues/2306)).
 
@@ -839,6 +848,10 @@ original validated evidence; do not normalize the candidate or alter terminal
 replay, situation/label/capacity inference or explicit agent-report validation.
 The [accepted first #1077 policy slice](../docs/superpowers/specs/2026-11-23-workflow-evidence-policy-design.md)
 records parser limits and preservation of existing observation history.
+The [owner-approved one-shot evaluation capture](../docs/superpowers/specs/2026-12-04-peon-one-shot-evaluation-capture-design.md)
+(ADR 0131) permits a bounded opt-in local diagnostic only; actual capture
+activation remains gated by #2174 dispatch integration, privacy and platform
+qualification. It changes no ordinary retention or provider grant.
 
 ### Explicit agent reporting
 
@@ -927,6 +940,10 @@ The first useful MVP should include:
   composer. Cancel returns to previous content; Start opens the created terminal
   only after successful creation. Existing sessions continue running. Creation
   drafts are workspace-scoped presentation state and never restored as actions.
+  Explicitly attempted ordinary text-only drafts may be retained in renderer memory
+  on a workspace transition and recovered only for their original workspace under
+  the [interrupted creation draft recovery contract](../docs/superpowers/specs/2026-12-02-session-creation-draft-recovery-design.md).
+  A fresh Start remains explicit; uncertain outcomes require acknowledgment.
 - central context shows Terminal, the reusable Review surface, transient Recommendations or Skills, or Workflow when
   a validated and separately gated orchestration projection is available
 - no user-arranged panels, drag-and-drop docking, movable floating panels, or
@@ -942,6 +959,16 @@ The first useful MVP should include:
   preserves the clicked surface's action and focus. Pinned inspectors and responsive
   temporary pages remain open; each content toggle and the resize handle retain
   their existing behavior.
+- The fixed right inspector can show a read-only Document mode for an
+  explicitly selected, validated plan/spec Markdown artifact. It shares the
+  panel with Details and the separately scoped local app preview, retaining
+  the existing overlay/pin, resize, and temporary-page behavior. At wide
+  widths, the selected terminal stays central beside or beneath the panel;
+  below 1180 CSS px the temporary Document page visually hides the still
+  attached terminal until Back. Document targets and reading positions are
+  transient. Central Review retains its selected-session review action and
+  explicit independent-review handoff. See the approved
+  [side preview design](../docs/superpowers/specs/2026-11-30-markdown-side-preview-design.md).
 - details follow the visible subject; Actions is available through
   the optional inspector or a labeled compact page. Recommendations replaces
   central content at every width, preserving the responsive Sessions sidebar.
@@ -955,12 +982,10 @@ The first useful MVP should include:
   title editing, source/confidence, Git details and diagnostics. Resume and
   actionable recovery warnings remain directly available. Changing the visible
   subject resets the activity subpage and disclosure.
-- The selected live session's Terminal header offers **Start new task**.
-  Saving a task title uses the existing desktop-authorized title operation
-  and focuses the same terminal. The title is explicitly user-owned and
-  replaces the previous title. The user submits the task prompt in the
-  terminal. Cancel or change of session or workspace discards an unsaved
-  draft. This action sends no terminal input.
+- Users may enter a new task directly in the existing live session's terminal.
+  Conversation context management belongs to the coding tool. Session titles
+  remain independently editable in Details; no separate task-boundary control,
+  automated prompt submission or context-renewal handoff is introduced.
 - The Terminal header for a live session shown as Idle offers **Copy
   continuation prompt**. The explicit click copies the fixed text “Keep going
   with the current task.” to the clipboard and reports success or failure.
@@ -1259,14 +1284,45 @@ states (`healthy`, `degraded`, `capped`, `unknown`, `disabled`), cost tiers
 remain unchanged. Correctness and provenance fixes belong on those existing
 surfaces.
 
-When one session of a harness detects a usage limit, sibling live sessions of
-that harness display the projected harness-wide Capped state for as long as
-the detecting session holds it. That display is provenance-marked as inherited
-from another session (projection-only `usageLimitInherited` field) and never
+Except for an explicitly session-scoped detection, when one session of a
+harness detects a usage limit, sibling live sessions of that harness display
+the projected harness-wide Capped state for as long as the detecting session
+holds it. That display is provenance-marked as inherited from another session
+(projection-only `usageLimitInherited` field) and never
 latches the sibling's own usage-limit state: a sibling that never detected a
 limit carries no sticky latch and clears with the detecting session. A reset
 hint borrowed from a sibling is display-only and is not retained by the
 sibling ([#1083](https://github.com/Rambolarsen/orkworks/issues/1083)).
+
+An OpenCode free-message exhaustion banner is a narrower signal than a
+harness-wide limit. The cap sentence “You've used today's free messages.”
+marks the **detecting live session** Capped when recognized as an actual
+terminal status row. The optional following “They reset at 21:00.” sentence
+does not identify the quota account, provider, model, or other sessions that
+share the allowance. The new built-in match must reject quoted examples and
+prose echoes; a generic `reset at` phrase or HTTP 429 alone is not a match.
+An absent or malformed reset hint does not turn a genuine cap row into a
+healthy signal.
+The time is an observed display hint only: do not assign a timezone, schedule
+an automatic retry or quota probe, clear the latch, or claim restored
+availability at 21:00.
+
+This free-message detection has session scope for its entire latch lifetime.
+It uses the existing own-session latch, aged Capped display, and accepted
+input/recheck and lifecycle clearing rules, but does not set sibling
+`usageLimitInherited`, borrow its reset hint, or contribute to the
+harness-wide provider-cap projection. A paid, custom-provider, or otherwise
+unidentified OpenCode session remains unaffected unless it has its own cap
+evidence or an independent harness-wide signal. Retain the scope with the
+runtime latch so an old boolean or a later output scan cannot silently widen
+it; pre-existing latches retain their existing harness scope. Existing
+OpenCode Go and other limit patterns retain their current scope and behavior.
+Future propagation requires a verified identity for the same quota bucket
+and eligible model/provider on both live runtimes; an OpenCode label, visible
+model name, or unknown identity is insufficient. Regression
+coverage must include the captured row, missing and malformed hints, quoted
+and prose echoes, an unrelated paid/custom session, and the existing OpenCode
+Go and other cap patterns ([#2414](https://github.com/Rambolarsen/orkworks/issues/2414)).
 
 While a resumed session's usage-limit determination is still open, the
 existing one-shot `capacityCheckPending` field is rendered as a "Checking

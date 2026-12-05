@@ -14,25 +14,38 @@ you work in one terminal at a time.
 ## Create a session
 
 In current source builds, **New session** opens a composer in the main pane.
-Choose a coding tool and optional model in the friendly introduction, enter an
-optional initial prompt, then
-choose **Start session** to open its terminal. Empty workspaces show the composer
-automatically; no session starts until you choose **Start session**. **Cancel** returns
-to the previous view. Existing sessions keep running while you compose.
+Choose a coding tool and optional model in the introduction. Enter an optional
+initial prompt, then choose **Start session** or press **Enter** in the prompt to
+open the terminal. Press **Shift+Enter** to add a line to the prompt. When the
+launch button is disabled, **Enter** adds a line if the prompt is editable.
+Empty workspaces show the composer automatically. **Cancel** returns to the previous
+view. Existing sessions keep running while you compose.
 Published installers may still show the earlier creation popup.
+
+In current Windows source builds, Command Prompt and batch-based tools require
+a workspace on a local drive.
 
 In current source builds, Git workspaces with at least one commit show a
 **Location** picker in the introductory sentence. It starts at
-**the current workspace** every time you open the composer. Choose
+**the current workspace** every time you open the composer. Hover over
+**Location** while this option is selected to see the full workspace path. Choose
 **a new worktree** to reveal the **Base branch** picker after “from” in the same
 sentence. The picker starts at the repository’s default branch when available,
-falling back to the current branch. OrkWorks uses locally available refs and
+falling back to the current branch. Hover over **Base branch** to reveal the full
+name when the selection is shortened to fit. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
-workspaces omit the location picker. Repositories with no commits show a hint
-to create the first commit.
+workspaces omit the location picker. The sentence says “working in the current
+workspace” as plain text whenever the picker is unavailable. Repositories with
+no commits show a hint to create the first commit. While the initial branch
+lookup runs, the composer shows a status and you can still start in the current
+workspace. If the branch lookup fails, the composer explains why the picker is
+unavailable. Choose
+**Retry branch lookup** to reload the
+branches without clearing your draft. You can still start in the current
+workspace while the retry runs.
 
-With **a new worktree** selected, starting the session creates an isolated Git
-worktree under
+With **a new worktree** selected, choose **Start in new worktree**. This creates
+an isolated Git worktree under
 `~/.orkworks/worktrees/<workspace-hash>/<worktree-id>/` on a new
 `orkworks/<slug>-<short-id>` branch, launches the coding tool inside that
 worktree, and reconciles gitignored workspace hook files when safe (degrading
@@ -43,28 +56,39 @@ yet.
 In current source builds, Claude Code's model dropdown shows the main model
 aliases first. Choose **More options…** to reveal explicit versions, long-context
 variants and special modes, or **Custom model…** to enter a model ID. A saved
-catalog selection remains visible and keeps its exact model ID.
+catalog selection remains visible and keeps its exact model ID. Hover over
+**Model** or the custom model field to see the full ID when it is shortened to fit.
 
-Current source builds recheck the chosen coding tool when you press **Start
-session**. If the check fails or the tool cannot be found, the composer explains
-the problem and keeps your tool, model, prompt and attachments. Check the tool
-settings or installation, then press **Start session** to retry.
+Current source builds recheck the chosen coding tool when you launch a session.
+If the check fails or the tool cannot be found, the composer explains the
+problem and keeps your tool, model, prompt and attachments. Check the tool
+settings or installation, then use the launch button to retry. If a launch
+request fails, the composer keeps your draft and shows the error above the
+launch button. If the failure leaves keyboard focus on the page, the composer
+returns it to the control you launched from, or to the prompt if that control
+is no longer available.
 
 Current source builds can include images when starting Codex 0.163.0 or later
-on macOS arm64. On Windows x64, image attachments require native Codex 0.172.0
-and a workspace metadata directory on fixed local NTFS. The installed CLI
-must pass the image-interface check on either platform.
-Paste a screenshot, drop image files
-into the composer, or choose **Attach images**. Review the thumbnails and use
+on macOS arm64. On Windows x64, image attachments require a workspace metadata
+directory on fixed local NTFS and either native Codex 0.172.0 or native
+Antigravity CLI (`agy.exe`) 1.5.20. The installed CLI must pass its
+startup capability check on either platform. Antigravity image attachments
+require the standard launch arguments, which allow an optional model selection.
+On Windows, shorten the prompt or remove attachments if Antigravity image
+delivery exceeds the operating system's command-line limit.
+Paste a screenshot, drop image files onto the highlighted composer, or choose
+**Attach images**. Review the thumbnails and use
 **Remove** before starting. PNG, JPEG, and WebP are supported, up to eight images,
-5 MiB each and 20 MiB total. An image-only start asks the agent to describe them.
+5 MiB each and 20 MiB total. The composer shows the attached count and total
+size. An image-only start asks the agent to describe them.
 Unsupported coding tools retain the draft and explain why Start is disabled.
 Published installers may not include image attachments yet.
 
 
 With an explicit Codex model selected, **Reasoning effort** offers the values
-reported by that installed coding tool. **Tool default effort** keeps Codex's
-configured default. Changing the tool or model clears the effort selection.
+reported by that installed coding tool. Hover over **Reasoning effort** to see
+the selected effort's description when available. **Tool default effort** keeps
+Codex's configured default. Changing the tool or model clears the effort selection.
 This applies to the new interactive session, including image attachments, and
 is separate from background analysis settings. Other coding tools keep their
 own effort defaults. This describes current source builds; an older published
@@ -143,9 +167,11 @@ In current source builds, choose **Jump to Session** in the Sessions header or
 installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
 change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
 if another saved action already uses it. Search by title, branch, or worktree
-folder name. Results show the available branch and worktree names. Arrow keys
-move the highlight, Enter opens the highlighted
-session, and Escape returns to where you were. Opening a Closed session shows
+folder name. You can combine words from different fields. Each word must
+match the same session. Results show the available branch and worktree names.
+While the picker is open, focus stays inside it. Tab moves between the search
+field and **Close**. Arrow keys move the highlight, Enter
+opens the highlighted session, and Escape returns to where you were. Opening a Closed session shows
 its saved terminal history without resuming it. Older published installers may
 not include this picker.
 
@@ -234,11 +260,14 @@ files unreadable so they fail closed against automatic deletion.
 
 ## Start another task in the same session
 
-In current source builds, choose **Start new task** in a live session's
-Terminal header, enter a task title, and choose **Save title**. Then enter
-your instructions in the same terminal. The title replaces the previous
-title and stays until you rename it or choose **Use automatic title** in
-Details. Published installers may not include this action yet.
+Enter your next task directly in the live session's terminal. The coding
+tool manages conversation context. To change the session's display title,
+open Details → Session info and choose **Rename session**; the title stays
+until you rename it again or choose **Use automatic title**. To start with
+a fresh conversation, use **New session**.
+
+Current source builds no longer include the redundant title-only
+**Start new task** button. Published installers may still show it.
 
 ## Continue an idle session
 
@@ -435,7 +464,8 @@ published installers may have earlier behavior.
 When a coding tool hits its provider's usage limit, its session row shows
 **Capped**, and the detail panel adds any reset hint the tool printed. In current
 source builds, the **New session** coding-tool selector also shows that hint
-beside capped tools, or **reset time unknown** when no hint is available. These
+beside capped tools, or **reset time unknown** when no hint is available. Hover
+over **Coding tool** to see the full label when it is shortened to fit. These
 are reported hints, not a guarantee that capacity has recovered. The
 badge is framed by when the limit was detected — **Capped · detected \<time\>
 ago** — so an old latch is never presented as a current fact, even after the
@@ -443,9 +473,10 @@ printed reset time has passed. Expanding **Session info** on the detecting
 session also shows **Capped evidence** (the bounded terminal row, matched
 pattern, scan source, and output timestamp); this clears when the latch clears
 and is omitted on inherited peer displays. Sessions
-sharing one coding tool show a limit detected in any one of them as Capped with
-an "inherited" mark; the mark clears when the detecting session recovers. A
-resumed session whose limit status is not yet known shows a muted **Checking
+sharing one coding tool show a tool-wide limit as Capped with an "inherited"
+mark that clears when the detecting session recovers. In current source builds,
+an OpenCode free-message limit marks only the session that saw the banner.
+Its reset text appears in that session's Details when available. A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or
 omit these marks.

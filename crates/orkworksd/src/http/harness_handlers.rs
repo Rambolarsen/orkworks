@@ -38,6 +38,8 @@ struct CreateHarnessRequest {
 struct HarnessesResponse {
     document_revision: Option<HarnessDocumentRevision>,
     harnesses: Vec<HarnessConfigEntry>,
+    terminal_color_hint_version: u8,
+    terminal_color_reply_version: u8,
 }
 
 #[derive(Serialize)]
@@ -100,6 +102,8 @@ pub(crate) async fn list_harnesses(State(state): State<Arc<AppState>>) -> axum::
     Json(HarnessesResponse {
         document_revision: snapshot.document_revision.clone(),
         harnesses: snapshot_entries(&snapshot),
+        terminal_color_hint_version: crate::runtime::terminal_color::PROTOCOL_VERSION,
+        terminal_color_reply_version: crate::runtime::terminal_color::REPLY_PROTOCOL_VERSION,
     })
     .into_response()
 }

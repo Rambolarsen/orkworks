@@ -84,7 +84,15 @@ impl CapacityAnalysisCache {
                                     .entry(*revision)
                                     .or_insert_with(|| scan(patterns, text));
                                 if let Some(matched) = &evidence.0 {
-                                    line_match = Some(matched.clone());
+                                    if !crate::peon::is_opencode_free_message_pattern(
+                                        &matched.pattern,
+                                    ) || line_match.as_ref().is_none_or(|previous| {
+                                        crate::peon::is_opencode_free_message_pattern(
+                                            &previous.pattern,
+                                        )
+                                    }) {
+                                        line_match = Some(matched.clone());
+                                    }
                                 }
                                 if evidence.1.is_some() {
                                     hint = evidence.1.clone();
@@ -102,13 +110,15 @@ impl CapacityAnalysisCache {
                                 cache.raw = Some((raw.to_string(), scan(patterns, raw)));
                             }
                             let raw_evidence = &cache.raw.as_ref().unwrap().1;
-                            let latch_match = line_latch.or_else(|| {
+                            let raw_latch =
                                 raw_evidence.0.as_ref().map(|matched| UsageLimitLatchMatch {
                                     pattern: matched.pattern.clone(),
                                     matched_row: matched.matched_row.clone(),
                                     source: UsageLimitEvidenceSource::RawScanBuffer,
-                                })
-                            });
+                                });
+                            let latch_match = crate::capacity_state::prefer_broad_latch_match(
+                                line_latch, raw_latch,
+                            );
                             (latch_match, hint.or_else(|| raw_evidence.1.clone()))
                         })
                 });
@@ -247,5 +257,42 @@ mod tests {
                 source: UsageLimitEvidenceSource::RawScanBuffer,
             })
         );
+    }
+
+    #[test]
+    fn mixed_opencode_caps_select_independent_go_evidence() {
+        let go = "│ OpenCode Go weekly usage limit reached";
+        let free = "│ You've used today's free messages. They reset at 21:00.";
+        let raw_rows = format!("{free}\r{go}");
+        for (lines, raw, source) in [
+            (vec![go, free], "", UsageLimitEvidenceSource::LineSnapshot),
+            (vec![free, go], "", UsageLimitEvidenceSource::LineSnapshot),
+            (vec![free], go, UsageLimitEvidenceSource::RawScanBuffer),
+            (
+                vec![],
+                raw_rows.as_str(),
+                UsageLimitEvidenceSource::RawScanBuffer,
+            ),
+        ] {
+            let mut cache = CapacityAnalysisCache::default();
+            let retained = lines
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| ((index + 1) as u64, Arc::from(text)))
+                .collect();
+            let mut mixed = input(1, retained);
+            mixed.patterns = Some(vec![
+                "OpenCode Go weekly usage limit reached".into(),
+                crate::peon::OPENCODE_FREE_MESSAGES_LIMIT.into(),
+            ]);
+            mixed.raw = raw.into();
+            let result = cache.analyze(vec![mixed]);
+            let observation = result["cache"].observation.as_ref().unwrap();
+            assert!(observation.at_usage_limit);
+            assert!(!observation.session_only_latch, "{raw:?}");
+            let matched = observation.latch_match.as_ref().unwrap();
+            assert_eq!(matched.pattern, "OpenCode Go weekly usage limit reached");
+            assert_eq!(matched.source, source);
+        }
     }
 }

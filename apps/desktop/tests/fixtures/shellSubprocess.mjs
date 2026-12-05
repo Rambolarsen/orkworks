@@ -22,6 +22,8 @@ export async function runShellSubprocess(command, args, options = {}) {
   const stdoutPath = join(dir, 'shell-subprocess-stdout.log');
   const stderrPath = join(dir, 'shell-subprocess-stderr.log');
   const detached = process.platform !== 'win32';
+  const started = performance.now();
+  const elapsedMs = () => Math.round(performance.now() - started);
 
   try {
     let stdoutFd;
@@ -62,6 +64,8 @@ export async function runShellSubprocess(command, args, options = {}) {
       let settled = false;
       let timeoutError = null;
       let forceTimer = null;
+      // Observe parent events, not inferred child or OS state.
+      const lifecycle = { spawnedMs: null, timeout: null, completion: null, finishedMs: null };
 
       const forwardSignal = sig => {
         killTree('SIGKILL');
@@ -72,9 +76,11 @@ export async function runShellSubprocess(command, args, options = {}) {
         }
       };
 
-      const finish = (status, signal, error) => {
+      const finish = (status, signal, error, completion) => {
         if (settled) return;
         settled = true;
+        lifecycle.completion = completion;
+        lifecycle.finishedMs = elapsedMs();
         clearTimeout(timer);
         if (forceTimer) clearTimeout(forceTimer);
         process.off('SIGTERM', forwardSignal);
@@ -89,6 +95,7 @@ export async function runShellSubprocess(command, args, options = {}) {
           stdout: readLog(stdoutPath),
           stderr: readLog(stderrPath),
           error: error ?? timeoutError,
+          lifecycle,
         });
       };
 
@@ -96,19 +103,21 @@ export async function runShellSubprocess(command, args, options = {}) {
       process.on('SIGINT', forwardSignal);
 
       const timer = timeout > 0 ? setTimeout(() => {
+        lifecycle.timeout = { elapsedMs: elapsedMs(), exitCode: child.exitCode, signalCode: child.signalCode };
         timeoutError = Object.assign(new Error(`Shell subprocess timed out after ${timeout}ms`), {
           code: 'ETIMEDOUT',
         });
         killTree('SIGKILL');
         forceTimer = setTimeout(() => {
           child.unref();
-          finish(null, 'SIGKILL', timeoutError);
+          finish(null, 'SIGKILL', timeoutError, 'force-fallback');
         }, 2000);
         forceTimer.unref();
       }, timeout) : null;
 
-      child.once('error', error => finish(null, null, error));
-      child.once('exit', (code, signal) => finish(code, signal, null));
+      child.once('spawn', () => { lifecycle.spawnedMs = elapsedMs(); });
+      child.once('error', error => finish(null, null, error, 'error-event'));
+      child.once('exit', (code, signal) => finish(code, signal, null, 'exit-event'));
     });
   } finally {
     if (ownDir) {
@@ -127,6 +136,7 @@ export function assertShellSubprocess(result) {
   const details = JSON.stringify({
     pid: result.pid, status: result.status, signal: result.signal,
     error: result.error?.code ?? null,
+    lifecycle: result.lifecycle,
   });
   const diagnostic = `Shell subprocess failed: ${details}\nstdout:\n${result.stdout ?? ''}\nstderr:\n${result.stderr ?? ''}`;
   if (result.error) throw new Error(diagnostic, { cause: result.error });

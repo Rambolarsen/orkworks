@@ -27,9 +27,16 @@ use tokio::sync::watch;
 pub(crate) struct Revisions {
     sessions: u64,
     enrichment: u64,
+    session_inputs: u64,
     recommendations: u64,
     workspace: u64,
     watcher: u64,
+}
+
+impl Revisions {
+    fn inspection_generation(self) -> (u64, u64) {
+        (self.enrichment, self.session_inputs)
+    }
 }
 
 #[derive(Clone)]
@@ -39,6 +46,8 @@ pub(crate) struct UpdateHub {
     shared: Arc<std::sync::Mutex<Option<split::Shared>>>,
     #[cfg(test)]
     inspections: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    fixture_watcher_unavailable: bool,
 }
 impl Default for UpdateHub {
     fn default() -> Self {
@@ -48,6 +57,8 @@ impl Default for UpdateHub {
             shared: Default::default(),
             #[cfg(test)]
             inspections: Default::default(),
+            #[cfg(test)]
+            fixture_watcher_unavailable: false,
         }
     }
 }
@@ -67,6 +78,13 @@ impl UpdateHub {
         self.revisions.send_modify(|r| {
             r.sessions = r.sessions.wrapping_add(1);
             r.enrichment = r.enrichment.wrapping_add(1);
+        });
+    }
+    /// Recheck changed row inputs without clearing checked enrichment globally.
+    pub(crate) fn session_inputs_changed(&self) {
+        self.revisions.send_modify(|r| {
+            r.sessions = r.sessions.wrapping_add(1);
+            r.session_inputs = r.session_inputs.wrapping_add(1);
         });
     }
     pub(crate) fn recommendations_changed(&self) {
@@ -89,6 +107,22 @@ impl UpdateHub {
     }
 }
 
+/// A narrower effect is opt-in for handlers that can account for their writes.
+#[derive(Clone, Copy)]
+pub(crate) enum MutationImpact {
+    Unchanged,
+    Status,
+    Recommendations,
+}
+
+impl MutationImpact {
+    pub(crate) fn annotate(self, response: impl IntoResponse) -> Response {
+        let mut response = response.into_response();
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
 pub(crate) async fn invalidate_mutations(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -100,7 +134,7 @@ pub(crate) async fn invalidate_mutations(
     );
     let workspace = request.uri().path() == "/workspace";
     let response = next.run(request).await;
-    // Failed mutations can have completed partial work too; reconcile, never infer success.
+    // Unclassified responses may include partially applied mutations.
     if mutation {
         if workspace && response.status().is_success() {
             state
@@ -108,7 +142,12 @@ pub(crate) async fn invalidate_mutations(
                 .revisions
                 .send_modify(|r| r.workspace = r.workspace.wrapping_add(1));
         }
-        state.updates.all_changed();
+        match response.extensions().get::<MutationImpact>() {
+            Some(MutationImpact::Unchanged) => {}
+            Some(MutationImpact::Status) => state.updates.status_changed(),
+            Some(MutationImpact::Recommendations) => state.updates.recommendations_changed(),
+            None => state.updates.all_changed(),
+        }
     }
     response
 }
@@ -272,8 +311,12 @@ fn metadata_event(event: notify::Event, root: &Path, global: &Path, hub: &Update
             hub.rearm();
         }
         match first {
-            Some("sessions" | "session-state" | "capacity" | "workflow-observations") => {
-                hub.output_changed()
+            Some("sessions" | "session-state" | "capacity") => hub.output_changed(),
+            // Observations affect both session rows and assessment/readiness
+            // evidence. Ordinary attention/output writes affect only sessions.
+            Some("workflow-observations") => {
+                hub.output_changed();
+                hub.recommendations_changed();
             } // Captured location/plan inputs determine enrichment invalidation.
             Some("branch-documents") => hub.sessions_changed(),
             Some("recommendations" | "taskmaster" | "assessment.json") => {
@@ -285,6 +328,16 @@ fn metadata_event(event: notify::Event, root: &Path, global: &Path, hub: &Update
     }
 }
 
+// A fixture testing exact API, ownership or virtual-time ordering must drive
+// its own producer signals. Native watcher integration tests keep the default.
+#[cfg(test)]
+fn simulate_unavailable_native_watcher(state: &mut Arc<AppState>) {
+    Arc::get_mut(state)
+        .expect("configure watcher before sharing the fixture")
+        .updates
+        .fixture_watcher_unavailable = true;
+}
+
 /// Watch immediate metadata children, not terminal logs or arbitrary repositories.
 /// Parent watches and periodic rearming cover atomic directory replacement.
 fn watch_metadata(
@@ -292,6 +345,10 @@ fn watch_metadata(
     global: &Path,
     hub: UpdateHub,
 ) -> notify::Result<notify::RecommendedWatcher> {
+    #[cfg(test)]
+    if hub.fixture_watcher_unavailable {
+        return Err(notify::Error::generic("fixture watcher unavailable"));
+    }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     let watched_root = root.clone();
     let global = global.canonicalize().unwrap_or_else(|_| global.to_owned());
@@ -503,6 +560,117 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn authenticated_routes_scope_stream_invalidation() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(directory.path());
+        seed_sessions(&state, directory.path(), 2);
+        let app = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("fixture-renderer".into()),
+        );
+        let attention = "/sessions/session-0/attention";
+        let cases = [
+            (
+                attention,
+                "{",
+                StatusCode::BAD_REQUEST,
+                (false, false, false),
+            ),
+            (
+                attention,
+                r#"{"status":"idle"}"#,
+                StatusCode::OK,
+                (true, false, false),
+            ),
+            (
+                attention,
+                r#"{"status":"idle"}"#,
+                StatusCode::OK,
+                (true, false, false),
+            ),
+            (
+                "/workspace/active-session",
+                r#"{"sessionId":"session-0"}"#,
+                StatusCode::OK,
+                (false, false, true),
+            ),
+            (
+                attention,
+                r#"{"status":"idle","cwd":"/tmp/a-new-location"}"#,
+                StatusCode::OK,
+                (true, false, false),
+            ),
+            (
+                attention,
+                r#"{"status":"idle","planPath":null}"#,
+                StatusCode::OK,
+                (true, false, false),
+            ),
+        ];
+        let mut results = Vec::new();
+        for (route, payload, status, expected) in cases {
+            let before = *state.updates.revisions.borrow();
+            let request = Request::post(route)
+                .header("content-type", "application/json")
+                .header("x-orkworks-renderer-token", "fixture-renderer")
+                .body(Body::from(payload))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{route} {payload}");
+            let after = *state.updates.revisions.borrow();
+            results.push((
+                route,
+                payload,
+                (
+                    after.sessions != before.sessions,
+                    after.enrichment != before.enrichment,
+                    after.recommendations != before.recommendations,
+                ),
+                expected,
+            ));
+        }
+        for (route, payload, actual, expected) in results {
+            assert_eq!(actual, expected, "{route} {payload}");
+        }
+    }
+
+    #[test]
+    fn metadata_changes_invalidate_only_affected_views() {
+        let root = Path::new("metadata");
+        let global = Path::new("global");
+        for (path, sessions, recommendations) in [
+            (root.join("sessions/session.json"), true, false),
+            (
+                root.join("workflow-observations/observation.json"),
+                true,
+                true,
+            ),
+            (
+                root.join("recommendations/recommendation.json"),
+                false,
+                true,
+            ),
+            (root.join("taskmaster/.evaluation.lock"), false, true),
+            (global.join("evaluations.json"), false, true),
+        ] {
+            let hub = UpdateHub::default();
+            metadata_event(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(path.clone()),
+                root,
+                global,
+                &hub,
+            );
+            let revision = *hub.revisions.borrow();
+            assert_eq!(revision.sessions != 0, sessions, "{path:?}");
+            assert_eq!(revision.recommendations != 0, recommendations, "{path:?}");
+        }
+    }
+
     #[test]
     fn directory_content_modification_does_not_rearm_repository_inspection() {
         let hub = UpdateHub::default();
@@ -639,6 +807,238 @@ mod tests {
         })
         .await
         .expect("session update deadline")
+    }
+
+    #[tokio::test]
+    async fn authenticated_attention_and_selection_preserve_unrelated_enrichment() {
+        use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = crate::test_support::test_app_state_with_workspace(directory.path());
+        simulate_unavailable_native_watcher(&mut state);
+        let metadata = seed_sessions(&state, directory.path(), 2);
+        let mut record = metadata.read_session("session-0").unwrap();
+        record.lifecycle = "alive".into();
+        record.lifecycle_phase = "active".into();
+        record.status = "running".into();
+        record.terminal_outcome = None;
+        record.cwd = directory.path().display().to_string();
+        metadata.write_session(&record);
+        let moved = directory.path().join("new-cwd");
+        std::fs::create_dir(&moved).unwrap();
+        let plan_path = "docs/superpowers/plans/fixture.md";
+        let plan = directory.path().join(plan_path);
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        std::fs::write(plan, "# Test plan\n").unwrap();
+
+        let access = crate::http::api_auth::ApiAccess::enforced("fixture-token".into());
+        let (server, address) = serve(crate::build_router_with_access(state.clone(), access)).await;
+        let mut url = url::Url::parse(&format!("ws://{address}/workspace/updates")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("workspace", &directory.path().display().to_string())
+            .append_pair("capability", "status-enrichment-v1")
+            .append_pair("snapshot", "status-first");
+        let mut request = url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            "orkworks.v1, orkworks.token.fixture-token".parse().unwrap(),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let snapshot = next_json(&mut socket).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 2);
+        let mut cursor = snapshot["sequence"].as_u64().unwrap();
+        let baseline = snapshot["sessions"].as_array().unwrap();
+        if baseline
+            .iter()
+            .any(|row| row["enrichment"]["state"] == "pending")
+        {
+            // Status-first allows an independent status capture to publish
+            // before Git inspection finishes. Establish the checked baseline
+            // without treating a valid status-only delta as enrichment.
+            let ready = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let message = next_session_update(&mut socket, &mut cursor).await;
+                    if message["type"] != "session-status-delta" {
+                        break message;
+                    }
+                    assert_eq!(message["removed"], json!([]), "{message}");
+                    for row in message["changed"].as_array().unwrap() {
+                        let original = baseline
+                            .iter()
+                            .find(|item| item["id"] == row["id"])
+                            .unwrap();
+                        assert_eq!(
+                            row["enrichmentRevision"], original["enrichmentRevision"],
+                            "{message}"
+                        );
+                    }
+                }
+            })
+            .await
+            .expect("initial enrichment deadline");
+            assert_eq!(ready["type"], "session-enrichment-delta", "{ready}");
+            let rows = ready["changed"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row["state"] != "pending"));
+        }
+        let unrelated_revision = &baseline
+            .iter()
+            .find(|row| row["id"] == "session-1")
+            .unwrap()["enrichmentRevision"];
+        let before = *state.updates.revisions.borrow();
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let oversized = " ".repeat(crate::http::session_handlers::MAX_ATTENTION_BODY_BYTES + 1);
+        for (path, body, expected) in [
+            (
+                "/workspace/active-session",
+                r#"{"sessionId":"session-0"}"#,
+                StatusCode::OK,
+            ),
+            (
+                "/sessions/session-0/attention",
+                "{",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/sessions/session-0/attention",
+                r#"{"status":"invalid"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/sessions/session-0/attention",
+                &oversized,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            ("/sessions/%FF/attention", "{}", StatusCode::BAD_REQUEST),
+            (
+                "/sessions/session-0/attention",
+                r#"{"status":"waiting_for_input","source":"claude_hook","event":"Notification","notificationType":"permission_prompt","harnessSessionId":"fixture","promptHookGeneration":"fixture"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/sessions/session-0/attention",
+                r#"{"status":"waiting_for_input"}"#,
+                StatusCode::OK,
+            ),
+            (
+                "/sessions/session-0/attention",
+                r#"{"status":"waiting_for_input"}"#,
+                StatusCode::OK,
+            ),
+        ] {
+            let status = client
+                .post(format!("http://{address}{path}"))
+                .header(
+                    crate::http::api_auth::RENDERER_TOKEN_HEADER,
+                    "fixture-token",
+                )
+                .header("content-type", "application/json")
+                .body(body.to_owned())
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, expected, "{path}, body length {}", body.len());
+            assert_eq!(
+                state.updates.revisions.borrow().enrichment,
+                before.enrichment,
+                "{path}, body length {}",
+                body.len()
+            );
+        }
+        assert_ne!(
+            state.updates.revisions.borrow().recommendations,
+            before.recommendations
+        );
+        let attention = next_session_update(&mut socket, &mut cursor).await;
+        assert_eq!(attention["type"], "session-status-delta");
+        let rows = attention["changed"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "session-0");
+        assert_eq!(rows[0]["attention"], "needs_you");
+        let mut revision = rows[0]["enrichmentRevision"].clone();
+        assert_eq!(
+            revision,
+            snapshot["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "session-0")
+                .unwrap()["enrichmentRevision"]
+        );
+
+        for body in [
+            json!({"status":"waiting_for_input", "cwd":moved}),
+            json!({"status":"waiting_for_input", "planPath":plan_path}),
+        ] {
+            let response = client
+                .post(format!("http://{address}/sessions/session-0/attention"))
+                .header(
+                    crate::http::api_auth::RENDERER_TOKEN_HEADER,
+                    "fixture-token",
+                )
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{body}");
+            let changed_revision = loop {
+                let msg = next_session_update(&mut socket, &mut cursor).await;
+                let rows = msg["changed"].as_array().unwrap();
+                assert!(
+                    rows.iter().all(|row| row["id"] == "session-0"
+                        || (row["revision"] == *unrelated_revision && row["state"] != "pending")),
+                    "{msg}"
+                );
+                if msg["type"] == "session-status-delta" {
+                    let row = &rows[0];
+                    if row["enrichmentRevision"] != revision {
+                        break row["enrichmentRevision"].clone();
+                    }
+                }
+            };
+            loop {
+                let msg = next_session_update(&mut socket, &mut cursor).await;
+                let rows = msg["changed"].as_array().unwrap();
+                assert!(
+                    rows.iter().all(|row| row["id"] == "session-0"
+                        || (row["revision"] == *unrelated_revision && row["state"] != "pending")),
+                    "{msg}"
+                );
+                if msg["type"] == "session-enrichment-delta" {
+                    if let Some(row) = rows.iter().find(|row| {
+                        row["id"] == "session-0"
+                            && row["revision"] == changed_revision
+                            && row["state"] != "pending"
+                    }) {
+                        if body.get("planPath").is_some() {
+                            assert_eq!(row["data"]["hasOpenablePlan"], true);
+                        }
+                        break;
+                    }
+                }
+            }
+            revision = changed_revision;
+        }
+
+        let before = state.updates.revisions.borrow().enrichment;
+        let unknown = client
+            .post(format!("http://{address}/sessions/session-0/plan-path"))
+            .header(
+                crate::http::api_auth::RENDERER_TOKEN_HEADER,
+                "fixture-token",
+            )
+            .header("content-type", "application/json")
+            .body("{")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        assert_ne!(state.updates.revisions.borrow().enrichment, before);
+        server.abort();
     }
 
     #[tokio::test]

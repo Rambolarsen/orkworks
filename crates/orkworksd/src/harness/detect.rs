@@ -35,6 +35,14 @@ pub(crate) fn probe_installed_tool(command: &str) -> Option<DetectedTool> {
     probe_bare_command(command, &path_var, fallback)
 }
 
+/// Resolve with established inherited PATH executable rules but never retry
+/// the registered PATH. Strict presence is not itself an executable grant.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn probe_inherited_tool(command: &str) -> Option<DetectedTool> {
+    let path = env::var_os("PATH")?;
+    probe_bare_command(command, &path, Vec::new)
+}
+
 /// Searches a bare launch `command` first in the process-inherited `PATH`
 /// directories (`process_path`), then — only after they miss — in
 /// directories supplied by `fallback` (on Windows: the current registered
@@ -110,6 +118,256 @@ fn windows_candidate_names(command: &str, pathext: &str) -> Vec<String> {
         .iter()
         .map(|ext| format!("{command}.{ext}"))
         .collect()
+}
+
+/// Taskmaster's Store fallback must distinguish a complete search miss from
+/// uncertainty. Presence includes opaque entries (wrappers, aliases and
+/// reparse points); this result is not itself an executable trust grant.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WindowsCodexLookup {
+    Inherited(PathBuf),
+    Registered(PathBuf),
+    Missing,
+    Indeterminate,
+}
+
+#[cfg(any(windows, test))]
+fn valid_inherited_windows_path_quotes(path: &std::ffi::OsStr) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    let (mut start, mut quoted, mut closed) = (true, false, false);
+    for ch in text.chars() {
+        if ch == '\0' {
+            return false;
+        }
+        if quoted {
+            if ch == '"' {
+                quoted = false;
+                closed = true;
+            }
+            continue;
+        }
+        match ch {
+            ';' => (start, closed) = (true, false),
+            '"' if start && !closed => {
+                quoted = true;
+                start = false;
+            }
+            '"' => return false,
+            _ if closed => return false,
+            _ => start = false,
+        }
+    }
+    !quoted
+}
+
+#[cfg(any(windows, test))]
+fn strict_codex_lookup(
+    inherited: Option<&std::ffi::OsStr>,
+    pathext: Option<&str>,
+    registered: impl FnOnce() -> Result<Vec<PathBuf>, ()>,
+    mut inspect: impl FnMut(&Path) -> std::io::Result<()>,
+) -> WindowsCodexLookup {
+    let Some(inherited) = inherited.filter(|value| !value.is_empty()) else {
+        return WindowsCodexLookup::Indeterminate;
+    };
+    if cfg!(windows) && !valid_inherited_windows_path_quotes(inherited) {
+        return WindowsCodexLookup::Indeterminate;
+    }
+    let pathext = pathext.unwrap_or_default();
+    // Reject malformed extensions rather than treating them as an absent
+    // candidate. Supplemental common executable/wrapper names are only
+    // presence checks; they cannot change ordinary launch precedence.
+    if pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .any(|ext| {
+            let ext = ext.strip_prefix('.').unwrap_or(ext);
+            ext.is_empty() || !ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+    {
+        return WindowsCodexLookup::Indeterminate;
+    }
+    let mut candidates = windows_candidate_names("codex", pathext);
+    for name in ["codex", "codex.exe", "codex.com", "codex.cmd", "codex.bat"] {
+        if !candidates.iter().any(|candidate| candidate == name) {
+            candidates.push(name.into());
+        }
+    }
+    let mut scan = |dirs: Vec<PathBuf>| -> Result<Option<PathBuf>, ()> {
+        for dir in dirs {
+            if !dir.is_absolute() {
+                return Err(());
+            }
+            for candidate in &candidates {
+                let path = dir.join(candidate);
+                match inspect(&path) {
+                    Ok(()) => return Ok(Some(path)),
+                    Err(error) if definite_lookup_miss(&error) => {}
+                    Err(_) => return Err(()),
+                }
+            }
+        }
+        Ok(None)
+    };
+    match scan(env::split_paths(inherited).collect()) {
+        Ok(Some(path)) => WindowsCodexLookup::Inherited(path),
+        Err(()) => WindowsCodexLookup::Indeterminate,
+        Ok(None) => match registered().and_then(scan) {
+            Ok(Some(path)) => WindowsCodexLookup::Registered(path),
+            Ok(None) => WindowsCodexLookup::Missing,
+            Err(()) => WindowsCodexLookup::Indeterminate,
+        },
+    }
+}
+
+#[cfg(any(windows, test))]
+fn definite_lookup_miss(error: &std::io::Error) -> bool {
+    if cfg!(windows) {
+        // ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND are definite misses.
+        // Other native failure codes must not be swallowed as absence.
+        match error.raw_os_error() {
+            Some(2 | 3) => true,
+            Some(_) => false,
+            None => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    } else {
+        error.kind() == std::io::ErrorKind::NotFound
+    }
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn strict_windows_codex_lookup() -> WindowsCodexLookup {
+    strict_windows_codex_lookup_with_inspector(inspect_windows_codex_candidate)
+}
+
+#[cfg(windows)]
+fn strict_windows_codex_lookup_with_inspector(
+    inspect: impl FnMut(&Path) -> std::io::Result<()>,
+) -> WindowsCodexLookup {
+    let inherited = env::var_os("PATH");
+    let pathext = match env::var("PATHEXT") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return WindowsCodexLookup::Indeterminate,
+    };
+    strict_codex_lookup(
+        inherited.as_deref(),
+        pathext.as_deref(),
+        strict_registered_windows_path_dirs,
+        inspect,
+    )
+}
+
+#[cfg(windows)]
+fn inspect_windows_codex_candidate(path: &Path) -> std::io::Result<()> {
+    windows_path_attributes(path).map(|_| ())
+}
+
+/// Recheck the same precedence at the action boundary without visiting known
+/// remote or redirected directories. The query budget is checked between
+/// native calls (not a claim that synchronous filesystem calls are cancellable).
+#[cfg(windows)]
+pub(crate) fn strict_local_windows_codex_lookup() -> WindowsCodexLookup {
+    use std::io::{Error, ErrorKind};
+    use std::time::Instant;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut remaining = 4096usize;
+    let mut budget = || {
+        remaining = remaining.checked_sub(1).ok_or(ErrorKind::TimedOut)?;
+        if Instant::now() >= deadline {
+            return Err(Error::from(ErrorKind::TimedOut));
+        }
+        Ok(())
+    };
+    let mut previous: Option<(PathBuf, bool)> = None;
+    let result = strict_windows_codex_lookup_with_inspector(|path| {
+        budget()?;
+        let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+        if previous.as_ref().is_none_or(|(last, _)| last != dir) {
+            let present = match local_windows_search_directory(dir, &mut budget) {
+                Ok(()) => true,
+                Err(error) if definite_lookup_miss(&error) => false,
+                Err(error) => return Err(error),
+            };
+            previous = Some((dir.to_owned(), present));
+        }
+        if !previous.as_ref().is_some_and(|(_, present)| *present) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        inspect_windows_codex_candidate(path)
+    });
+    if Instant::now() >= deadline {
+        WindowsCodexLookup::Indeterminate
+    } else {
+        result
+    }
+}
+
+#[cfg(windows)]
+fn local_windows_search_directory(
+    dir: &Path,
+    budget: &mut impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let mut components = dir.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        || components.next() != Some(Component::RootDir)
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut root = PathBuf::from(prefix.as_os_str());
+    root.push(r"\");
+    let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+    wide.push(0);
+    budget()?;
+    // SAFETY: root is a NUL-terminated drive-letter root; DRIVE_FIXED is 3.
+    if unsafe { GetDriveTypeW(wide.as_ptr()) } != 3 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        root.push(name);
+        budget()?;
+        let attrs = windows_path_attributes(&root)?;
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_path_attributes(path: &Path) -> std::io::Result<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    // SAFETY: NUL-terminated path. GetFileAttributesW reports the link's
+    // attributes without opening its target, so opaque entries block fallback.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(attrs)
+    }
 }
 
 /// Whether a Windows-style PATH entry is absolute: a UNC path (`\\server\…`)
@@ -194,40 +452,164 @@ fn windows_registered_fallback_dirs() -> Vec<PathBuf> {
 #[cfg(windows)]
 const MAX_REGISTRY_PATH_UNITS: usize = 64 * 1024;
 
-/// Reads one registry value as auto-expanded string data (`REG_SZ` or
-/// `REG_EXPAND_SZ`) and returns it as UTF-8. Returns `None` on any failure,
-/// including values larger than the bound.
-///
-/// # Safety
-///
-/// `hive` must be one of the predefined registry keys; `subkey` and
-/// `value_name` must be NUL-terminated UTF-16 strings.
+#[cfg(any(windows, test))]
+fn bounded_registry_units(buf: &[u16], bytes: u32) -> Result<Vec<u16>, ()> {
+    if bytes % 2 != 0 {
+        return Err(());
+    }
+    let units = buf.get(..(bytes as usize / 2)).ok_or(())?;
+    let Some((&0, value)) = units.split_last() else {
+        return Err(());
+    };
+    Ok(value.to_vec())
+}
+
+// Keep the ordinary detector's previous lossy registry semantics; this is
+// intentionally not used by the strict selection/admission path.
+#[cfg(any(windows, test))]
+fn legacy_registry_units(buf: &[u16], bytes: u32) -> Option<Vec<u16>> {
+    if bytes == 0 {
+        return None;
+    }
+    let units = (bytes as usize / 2).saturating_sub(1).min(buf.len());
+    Some(buf[..units].to_vec())
+}
+
+#[cfg(any(windows, test))]
+fn strict_registry_string(units: &[u16]) -> Result<String, ()> {
+    if units.contains(&0) {
+        return Err(());
+    }
+    String::from_utf16(units).map_err(|_| ())
+}
+
+#[cfg(any(windows, test))]
+fn validate_then_expand_registry_path(
+    units: &[u16],
+    needs_expansion: bool,
+    expand: impl FnOnce(&str) -> Result<String, ()>,
+) -> Result<String, ()> {
+    let raw = strict_registry_string(units)?;
+    if !needs_expansion {
+        return Ok(raw);
+    }
+    let expanded = expand(&raw)?;
+    // A remaining nonempty paired expansion token is ambiguous. Literal
+    // unpaired percent signs and empty pairs are valid directory characters.
+    let mut percent_segments = expanded.split('%').skip(1).peekable();
+    while let Some(token) = percent_segments.next() {
+        if percent_segments.peek().is_some() && !token.is_empty() {
+            return Err(());
+        }
+    }
+    if expanded.contains('\0') {
+        return Err(());
+    }
+    Ok(expanded)
+}
+
+#[cfg(any(windows, test))]
+fn strict_registered_path_entries(raw: &str) -> Result<Vec<PathBuf>, ()> {
+    // A semicolon is a separator only outside a quoted directory. Validate
+    // quote placement per complete entry below.
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, ch) in raw.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                entries.push(&raw[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quoted {
+        return Err(());
+    }
+    entries.push(&raw[start..]);
+    let mut dirs = Vec::new();
+    for entry in entries.into_iter().map(str::trim) {
+        let entry = if let Some(quoted) = entry.strip_prefix('"') {
+            quoted.strip_suffix('"').ok_or(())?
+        } else {
+            entry
+        };
+        if entry.contains('"') {
+            return Err(());
+        }
+        // Existing registered PATH contract ignores empty entries only.
+        if entry.is_empty() {
+            continue;
+        }
+        if !windows_style_path_is_absolute(entry) {
+            return Err(());
+        }
+        let dir = PathBuf::from(entry);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    Ok(dirs)
+}
+
+/// Bounded native registry query. For strict lookup, return raw bytes and type
+/// before any expansion; the ordinary detector retains its existing auto-expand
+/// and lossy-conversion behavior.
 #[cfg(windows)]
-unsafe fn read_registry_path_value_raw(
+unsafe fn read_registry_path_units(
     hive: windows_sys::Win32::System::Registry::HKEY,
     subkey: *const u16,
     value_name: *const u16,
-) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
-
+    raw: bool,
+) -> Result<Option<(Vec<u16>, u32)>, ()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    };
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
     let mut buf = vec![0u16; MAX_REGISTRY_PATH_UNITS];
     let mut len = (buf.len() * 2) as u32;
+    let mut kind = 0;
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | if raw { RRF_NOEXPAND } else { 0 };
+    // SAFETY: predefined hive and NUL-terminated key/name provided by caller,
+    // writable buffer, output type and byte capacity are valid for the call.
     let err = unsafe {
         RegGetValueW(
             hive,
             subkey,
             value_name,
-            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-            std::ptr::null_mut(),
+            flags,
+            &mut kind,
             buf.as_mut_ptr().cast(),
             &mut len,
         )
     };
-    if err != 0 || len == 0 {
-        return None;
+    if matches!(err, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(None);
     }
-    let units = (len as usize / 2).saturating_sub(1).min(buf.len());
-    Some(String::from_utf16_lossy(&buf[..units]))
+    if err != ERROR_SUCCESS {
+        return Err(());
+    }
+    if raw {
+        bounded_registry_units(&buf, len).map(|units| Some((units, kind)))
+    } else {
+        Ok(legacy_registry_units(&buf, len).map(|units| (units, kind)))
+    }
+}
+
+#[cfg(windows)]
+fn read_registry_path_units_for_key(
+    hive: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    raw: bool,
+) -> Result<Option<(Vec<u16>, u32)>, ()> {
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_name: Vec<u16> = b"Path\0".iter().map(|b| *b as u16).collect();
+    // SAFETY: both strings NUL-terminated; hive is one of the predefined keys.
+    unsafe { read_registry_path_units(hive, subkey_wide.as_ptr(), value_name.as_ptr(), raw) }
 }
 
 #[cfg(windows)]
@@ -235,11 +617,62 @@ fn read_registry_path_value(
     hive: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
 ) -> Option<String> {
-    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let value_name: Vec<u16> = b"Path\0".iter().map(|b| *b as u16).collect();
-    // SAFETY: `subkey_wide` and `value_name` are NUL-terminated UTF-16, and
-    // `hive` is a predefined registry key passed by the caller.
-    unsafe { read_registry_path_value_raw(hive, subkey_wide.as_ptr(), value_name.as_ptr()) }
+    read_registry_path_units_for_key(hive, subkey, false)
+        .ok()
+        .flatten()
+        .map(|(units, _)| String::from_utf16_lossy(&units))
+}
+
+#[cfg(windows)]
+fn expand_registry_path(raw: &str) -> Result<String, ()> {
+    // Exact Win32 Environment API ABI; keep the frozen Cargo feature set.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ExpandEnvironmentStringsW(
+            source: *const u16,
+            destination: *mut u16,
+            capacity: u32,
+        ) -> u32;
+    }
+    let source: Vec<u16> = raw.encode_utf16().chain([0]).collect();
+    let mut output = vec![0u16; MAX_REGISTRY_PATH_UNITS];
+    // SAFETY: validated raw source is NUL-terminated; output holds capacity units.
+    let used = unsafe {
+        ExpandEnvironmentStringsW(source.as_ptr(), output.as_mut_ptr(), output.len() as u32)
+    };
+    let bytes = used.checked_mul(2).ok_or(())?;
+    strict_registry_string(&bounded_registry_units(&output, bytes)?)
+}
+
+#[cfg(windows)]
+fn strict_registered_windows_path_dirs() -> Result<Vec<PathBuf>, ()> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_SZ,
+    };
+    let mut dirs = Vec::new();
+    for (hive, subkey) in [
+        (
+            HKEY_LOCAL_MACHINE,
+            "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+        ),
+        (HKEY_CURRENT_USER, "Environment"),
+    ] {
+        if let Some((units, kind)) = read_registry_path_units_for_key(hive, subkey, true)? {
+            let needs_expansion = match kind {
+                REG_SZ => false,
+                REG_EXPAND_SZ => true,
+                _ => return Err(()),
+            };
+            let raw =
+                validate_then_expand_registry_path(&units, needs_expansion, expand_registry_path)?;
+            for dir in strict_registered_path_entries(&raw)? {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+    }
+    Ok(dirs)
 }
 
 #[cfg(unix)]
@@ -1058,4 +1491,299 @@ mod tests {
         }
         panic!("child process {pid} is still alive after kill_on_drop should have killed it");
     }
+}
+
+#[cfg(test)]
+mod strict_codex_lookup_tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io;
+
+    #[test]
+    fn strict_lookup_preserves_directory_order_and_does_not_consult_registry_after_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        let process = env::join_paths([&first, &second]).unwrap();
+        let expected = first.join("codex.cmd");
+        let later = second.join("codex.exe");
+        let result = strict_codex_lookup(
+            Some(&process),
+            Some(".EXE;.CMD"),
+            || panic!("registry must not be read"),
+            |path| {
+                if path == expected || path == later {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            },
+        );
+        assert_eq!(result, WindowsCodexLookup::Inherited(expected));
+    }
+
+    #[test]
+    fn strict_lookup_only_confirms_miss_after_both_sources_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let registered = dir.path().join("registered");
+        let process = env::join_paths([dir.path()]).unwrap();
+        let result = strict_codex_lookup(
+            Some(&process),
+            Some(".EXE"),
+            || Ok(vec![registered.clone()]),
+            |_| Err(io::ErrorKind::NotFound.into()),
+        );
+        assert_eq!(result, WindowsCodexLookup::Missing);
+        let result = strict_codex_lookup(
+            Some(&process),
+            Some(".EXE"),
+            || Ok(vec![registered.clone()]),
+            |path| {
+                if path == registered.join("codex.exe") {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            },
+        );
+        assert_eq!(
+            result,
+            WindowsCodexLookup::Registered(registered.join("codex.exe"))
+        );
+    }
+
+    #[test]
+    fn strict_lookup_fails_closed_for_unknown_metadata_registry_or_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = env::join_paths([dir.path()]).unwrap();
+        assert_eq!(
+            strict_codex_lookup(
+                Some(&process),
+                Some(".EXE"),
+                || Ok(vec![]),
+                |_| Err(io::ErrorKind::PermissionDenied.into())
+            ),
+            WindowsCodexLookup::Indeterminate
+        );
+        assert_eq!(
+            strict_codex_lookup(
+                Some(&process),
+                Some(".EXE"),
+                || Err(()),
+                |_| Err(io::ErrorKind::NotFound.into())
+            ),
+            WindowsCodexLookup::Indeterminate
+        );
+        assert_eq!(
+            strict_codex_lookup(
+                Some(OsStr::new("relative")),
+                Some(".EXE"),
+                || panic!("invalid inherited PATH"),
+                |_| panic!("relative directory inspected")
+            ),
+            WindowsCodexLookup::Indeterminate
+        );
+        assert_eq!(
+            strict_codex_lookup(
+                None,
+                Some(".EXE"),
+                || panic!("missing inherited PATH"),
+                |_| panic!("missing inherited PATH")
+            ),
+            WindowsCodexLookup::Indeterminate
+        );
+        assert_eq!(
+            strict_codex_lookup(
+                Some(&process),
+                Some(r".EXE;..\bad"),
+                || panic!("invalid extension"),
+                |_| panic!("invalid extension")
+            ),
+            WindowsCodexLookup::Indeterminate
+        );
+    }
+
+    #[test]
+    fn strict_lookup_treats_opaque_wrapper_as_present_even_if_omitted_from_pathext() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = env::join_paths([dir.path()]).unwrap();
+        let wrapper = dir.path().join("codex.cmd");
+        let result = strict_codex_lookup(
+            Some(&process),
+            Some(".EXE"),
+            || panic!("wrapper blocks fallback"),
+            |path| {
+                if path == wrapper {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            },
+        );
+        assert_eq!(result, WindowsCodexLookup::Inherited(wrapper));
+    }
+}
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "read-only actual Windows PATH/registry lookup; no executable launch"]
+fn strict_codex_lookup_actual_environment() {
+    // Fixed outcome only: do not disclose host PATH entries.
+    let result = strict_windows_codex_lookup();
+    let outcome = match result {
+        WindowsCodexLookup::Inherited(_) => "inherited",
+        WindowsCodexLookup::Registered(_) => "registered",
+        WindowsCodexLookup::Missing => "missing",
+        WindowsCodexLookup::Indeterminate => "indeterminate",
+    };
+    println!("native installed-Codex PATH lookup: {outcome}");
+}
+
+#[cfg(test)]
+#[test]
+fn registry_path_units_keep_legacy_string_but_strict_lookup_rejects_embedded_nul() {
+    assert_eq!(bounded_registry_units(&[65, 0], 4).unwrap(), vec![65]);
+    let raw = bounded_registry_units(&[65, 0, 66, 0], 8).unwrap();
+    assert_eq!(String::from_utf16_lossy(&raw), "A\0B");
+    assert!(strict_registry_string(&raw).is_err());
+    assert_eq!(strict_registry_string(&[65, 66]).unwrap(), "AB");
+    // Legacy detector removed the last reported unit and decoded lossily,
+    // even on successful malformed registry metadata; strict remains closed.
+    assert_eq!(legacy_registry_units(&[65, 66], 4), Some(vec![65]));
+    assert_eq!(legacy_registry_units(&[65, 0], 1), Some(vec![]));
+    assert_eq!(legacy_registry_units(&[65, 66], 8), Some(vec![65, 66]));
+    assert_eq!(legacy_registry_units(&[65, 0], 0), None);
+    for (value, bytes) in [
+        (&[65u16, 0][..], 1),
+        (&[65, 0], 6),
+        (&[65, 66], 4),
+        (&[], 0),
+    ] {
+        assert!(bounded_registry_units(value, bytes).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn strict_registry_validates_raw_expandable_string_before_expansion() {
+    let result = validate_then_expand_registry_path(&[65, 0, 66], true, |_| {
+        panic!("malformed raw registry value must not expand")
+    });
+    assert!(result.is_err());
+    let raw: Vec<u16> = r"%SYSTEMROOT%\System32".encode_utf16().collect();
+    assert_eq!(
+        validate_then_expand_registry_path(&raw, true, |_| Ok(r"C:\Windows\System32".into()))
+            .unwrap(),
+        r"C:\Windows\System32"
+    );
+    assert!(validate_then_expand_registry_path(
+        &raw,
+        true,
+        |_| Ok(r"%SYSTEMROOT%\System32".into())
+    )
+    .is_err());
+    for literal in [r"C:\Tools\100%", r"C:\Tools\100%%"] {
+        assert_eq!(
+            validate_then_expand_registry_path(&raw, true, |_| Ok(literal.into())).unwrap(),
+            literal
+        );
+    }
+    for unresolved in [r"C:\%MISSING%\bin", r"C:\%%MISSING%"] {
+        assert!(validate_then_expand_registry_path(&raw, true, |_| Ok(unresolved.into())).is_err());
+    }
+    assert_eq!(
+        validate_then_expand_registry_path(&[65], false, |_| panic!("REG_SZ must not expand"))
+            .unwrap(),
+        "A"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn strict_registered_path_parser_rejects_unbalanced_or_inner_quotes() {
+    let valid = strict_registered_path_entries(r#""C:\Program Files\Tools";C:\bin;"#).unwrap();
+    assert_eq!(
+        valid,
+        vec![
+            PathBuf::from(r"C:\Program Files\Tools"),
+            PathBuf::from(r"C:\bin")
+        ]
+    );
+    assert_eq!(
+        strict_registered_path_entries(r#""C:\semi;colon"; C:\bin"#).unwrap(),
+        vec![PathBuf::from(r"C:\semi;colon"), PathBuf::from(r"C:\bin")]
+    );
+    for bad in [
+        r#""C:\bin"#,
+        r#"C:\bin""#,
+        r#"""C:\bin"""#,
+        r#"C:\b"in"#,
+        "relative",
+    ] {
+        assert!(
+            strict_registered_path_entries(bad).is_err(),
+            "malformed registered entry accepted"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn strict_inherited_windows_path_quotes_are_balanced_and_entry_scoped() {
+    use std::ffi::OsStr;
+    for valid in [
+        r"C:\bin;C:\other",
+        r#""C:\semi;colon";C:\bin"#,
+        r#"C:\bin;"C:\Program Files\tool""#,
+    ] {
+        assert!(valid_inherited_windows_path_quotes(OsStr::new(valid)));
+    }
+    for bad in [
+        r#"C:\bin""#,
+        r#""C:\bin"#,
+        r#"C:\b"in""#,
+        r#""C:\bin"x"#,
+        r#"""C:\bin"""#,
+    ] {
+        assert!(!valid_inherited_windows_path_quotes(OsStr::new(bad)));
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn strict_lookup_does_not_scan_unmatched_inherited_quote() {
+    use std::ffi::OsStr;
+    assert_eq!(
+        strict_codex_lookup(
+            Some(OsStr::new(r#"C:\bin""#)),
+            Some(".EXE"),
+            || panic!("malformed inherited PATH"),
+            |_| panic!("malformed inherited PATH")
+        ),
+        WindowsCodexLookup::Indeterminate
+    );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn local_search_directory_refuses_nonlocal_and_limits_queries() {
+    use std::io::ErrorKind;
+    let mut calls = 0;
+    let mut budget = || {
+        calls += 1;
+        Ok(())
+    };
+    assert!(
+        local_windows_search_directory(Path::new(r"\\not-a-server\share"), &mut budget).is_err()
+    );
+    assert_eq!(calls, 0, "UNC is rejected before any native query");
+    let directory = tempfile::tempdir().unwrap();
+    let mut budget = || Err(ErrorKind::TimedOut.into());
+    assert_eq!(
+        local_windows_search_directory(directory.path(), &mut budget)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TimedOut
+    );
+    let mut budget = || Ok(());
+    assert!(local_windows_search_directory(directory.path(), &mut budget).is_ok());
 }

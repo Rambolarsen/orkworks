@@ -8,6 +8,16 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Completion follow-up watermark continuity](completion-watermark-continuity.md) — Synthetic ordering and counter controls; follow-up window remains unqualified.
+
+- [Windows ConPTY input mode visibility](windows-conpty-input-mode.md) — Native host pipe and attached child input mode evidence for #2599.
+
+- [Read-only Agent Host observation source qualification](ahp-observation-source-qualification.md) — Pinned AHP source, synthetic workspace/attention/reconnect fixture and the remaining local-host gate for #2495.
+
+- [Codex plan preview evidence](codex-plan-preview.md) — Pinned source and synthetic read-only replay for #2562.
+
+- [Claude saved review evidence](claude-saved-review-evidence.md) — Synthetic Windows x64 saved-session scope, completion and subagent attribution checks for #2505.
+
 - [Repository identity platform qualification](repository-identity-platforms.md) — Handle-backed canonical path, directory-object identity, durable publication, retained advisory locking, and `git2` layout evidence for ADR 0080 and #810 Task 1.
 
 - [Initial evaluation publication trace in the fresh pair](initial-evaluation-publication-trace.md) — Exact core key and proof map, with the original accepted result as the first unsupported join.
@@ -17,6 +27,8 @@ Capability research, validation results, and evidence fixtures.
 - [Antigravity resume identity evidence](antigravity-resume-identity.md) — Pinned 1.5.18 continue/exact identity captures, reporter replay, exact-resume native question status, and one source-built resumed desktop question cancellation with explicit limits.
 
 - [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18 plus source-build desktop checks: startup permission for 1.5.17, question answering for 1.5.17/1.5.18, and question cancellation/command rejection for 1.5.18; source eligibility and remaining limits stay explicit.
+
+- [Expected PR gates versus workflow friction](pr-approval-evidence-qualification.md) — Retained approval-state evidence, synthetic contrast replay and the remaining semantic-quality gate for #1077.
 
 - [Offline workflow evidence boundary replay](workflow-evidence-replay.md) — Explicit-input current Rust policy checks, synthetic controls and unqualified historical/usefulness boundaries.
 
@@ -138,6 +150,10 @@ Capability research, validation results, and evidence fixtures.
 
 - [Backup maintenance writer admission and drain audit](backup-maintenance-writer-audit.md) — Pinned current writer families, local ownership/SQL close and missing complete capture/restore admission/settlement guarantees.
 
+- [Codex local scripted parent-continuation canary](parent-codex-continuation.md) — Native tool delivery, gap recovery and exact paginated resume witness; no hosted-model or production qualification.
+
+- [Codex 0.173.0 orchestrator qualification proposal](codex-173-orchestrator-qualification.md) — Version-delta evidence and scoped offline handoff; no native or runtime execution authority.
+
 - [Model-free parent continuation oracles](parent-continuation-fixture.md) — Synthetic direct-call event/gap/revocation/resume tests and pinned receipt evidence; no native qualification.
 
 - [Prepared parent native continuation canary](parent-native-packet.md) — Exact stdio packet, synthetic checks, five spent batches and fixed history diagnostics.
@@ -150,6 +166,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Wait for initial history directory creation](native-history-startup.md) — Pristine phase-one empty-root waiting and fixed layout failure booleans, tested offline.
 
+- [Windows ConPTY transport for OSC color queries](windows-conpty-osc-color-transport.md) — Native Shell transport control, pinned parser and loader evidence, and remaining qualification checks.
+- [Windows ConPTY transport for hard-wrap fixtures](windows-conpty-hard-wrap-fixtures.md) — Unix delimiter measurements, Windows transport evidence, and the remaining fixture qualification.
 - [Offline terminal authority and receipt components](terminal-authority-components.md) — Conditional scope ordering, local pending and exact receipt-v2 membership/byte oracles; no complete publication or native proof.
 - [Terminal producer, history and consumer closure](terminal-producer-history-consumer-contract.md) — Gate 2 producer, report-ledger initialization and complete consumer/index gaps; written investigation only.
 - [Offline fresh report-ledger creation witnesses](report-ledger-initialization.md) — Independent conditional creation/proof/byte checks for fresh workspace/run ledgers; no admitted report or terminal history.
@@ -187,6 +205,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Offline research execution-proposal components](research-execution-components.md) — Accepted execution-proposal source examples: exact summary binding, publication/approval/rejection records with label-assertion grants; supplied authority and qualification facts stay unqualified.
 
+- [Offline research execution-launch-chain components](research-execution-launch-components.md) — Accepted execution-launch-chain source examples: positive `executing` approval, execution reservation/assignment codecs (`63 → 65`), proof-owned `research-execution-source-attach` dispatch, zero-collection checks, interruption precedence, and ordinary end/resume; supplied authority and native facts stay unqualified.
+
 - [Offline research terminal-completion components](research-terminal-components.md) — Accepted execution final-completion source examples: typed trigger reuse, absorbing terminal transition, collection retirement and label-assertion grants; supplied authority and launch-chain facts stay unqualified.
 
 - [Offline ordinary-review source components](ordinary-review-source-components.md) — Canonical registry bytes, conservative artifact binding and serialized logical admission/fault traces; no runtime or durability qualification.
@@ -206,3 +226,5 @@ Capability research, validation results, and evidence fixtures.
 - [MSVC reader source audit](msvc-reader-source-audit.md) — Frozen operation counts and the within-root observation gap; no new execution allowance.
 
 - [Root reader diagnostics verification](root-reader-diagnostics.md) — Owned v3 checkpoint and custody evidence; live entry disabled and no renewed allowance.
+
+- [Offline Copilot plan-review comparison](copilot-plan-review-offline.md) — Pinned SDK client and synthetic CLI replay evidence for exact artifact delivery, result attribution, and cancellation.

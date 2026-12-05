@@ -1,0 +1,111 @@
+name: Windows NTFS orderly preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Exact approved workflow commit on main
+        required: true
+        type: string
+      runner_image:
+        description: Exact approved ubuntu-24.04 runner image version
+        required: true
+        type: string
+      qemu_version:
+        description: Exact approved Ubuntu qemu-system-x86 package version
+        required: true
+        type: string
+      ovmf_version:
+        description: Exact approved Ubuntu ovmf package version
+        required: true
+        type: string
+      swtpm_version:
+        description: Exact approved Ubuntu swtpm package version
+        required: true
+        type: string
+      xorriso_version:
+        description: Exact approved Ubuntu xorriso package version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ntfs-orderly-preflight
+  cancel-in-progress: false
+
+jobs:
+  orderly-preflight:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.actor == 'Rambolarsen' &&
+      github.triggering_actor == 'Rambolarsen' &&
+      github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ORKWORKS_EXPECTED_REVISION: ${{ inputs.revision }}
+      ORKWORKS_EXPECTED_IMAGE: ${{ inputs.runner_image }}
+      QEMU_PACKAGE_VERSION: ${{ inputs.qemu_version }}
+      OVMF_PACKAGE_VERSION: ${{ inputs.ovmf_version }}
+      SWTPM_PACKAGE_VERSION: ${{ inputs.swtpm_version }}
+      XORRISO_PACKAGE_VERSION: ${{ inputs.xorriso_version }}
+    steps:
+      - name: Check the authorized revision and runner before provisioning
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ORKWORKS_EXPECTED_REVISION" = "$GITHUB_SHA"
+          test "$ORKWORKS_EXPECTED_IMAGE" = "${ImageVersion:?runner-image-version-unavailable}"
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          for version in "$QEMU_PACKAGE_VERSION" "$OVMF_PACKAGE_VERSION" "$SWTPM_PACKAGE_VERSION" "$XORRISO_PACKAGE_VERSION"; do
+            [[ "$version" =~ ^[0-9][0-9A-Za-z.:+~_-]{0,79}$ ]]
+          done
+          minimum=$((40 * 1024 * 1024 * 1024))
+          available="$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1 | tr -d ' ')"
+          if (( available < minimum )); then
+            echo 'Unarmed: the isolated runner has less than 40 GiB available for the pinned media and VM.'
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the authorized host tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            "qemu-system-x86=$QEMU_PACKAGE_VERSION" "ovmf=$OVMF_PACKAGE_VERSION" \
+            "swtpm=$SWTPM_PACKAGE_VERSION" "xorriso=$XORRISO_PACKAGE_VERSION"
+          test "$(dpkg-query -W -f='${Version}' qemu-system-x86)" = "$QEMU_PACKAGE_VERSION"
+          test "$(dpkg-query -W -f='${Version}' ovmf)" = "$OVMF_PACKAGE_VERSION"
+          test "$(dpkg-query -W -f='${Version}' swtpm)" = "$SWTPM_PACKAGE_VERSION"
+          test "$(dpkg-query -W -f='${Version}' xorriso)" = "$XORRISO_PACKAGE_VERSION"
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Acquire pinned media and run the orderly preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          media="$(mktemp -d "$RUNNER_TEMP/ntfs-media.XXXXXXXX")"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 600 \
+            'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' \
+            --output "$media/windows.iso"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            'https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip' \
+            --output "$media/python.zip"
+          python3 -B scripts/qualification/ntfs_hosted_preflight.py \
+            "$media" "$RUNNER_TEMP/ntfs-orderly-preflight.json"
+      - name: Retain only the bounded preflight receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ntfs-orderly-preflight-receipt
+          path: ${{ runner.temp }}/ntfs-orderly-preflight.json
+          if-no-files-found: error
+          retention-days: 7

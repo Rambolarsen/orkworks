@@ -1192,6 +1192,62 @@ pub(crate) struct SessionWriteToken {
     write: crate::runtime::observed_status::AttentionWriteToken,
 }
 
+/// An input can retire only the summary it saw before dispatch. A volatile
+/// identity distinguishes identical accepted writes without changing JSON.
+pub(crate) struct SummaryWritePosition {
+    owner: Arc<()>,
+    created_at: String,
+    snapshot: CurrentSummary,
+}
+
+#[derive(Default, PartialEq)]
+struct CurrentSummary {
+    text: Option<String>,
+    source: Option<String>,
+    confidence: Option<f64>,
+    observed_at: Option<String>,
+}
+
+impl CurrentSummary {
+    fn read(meta: &SessionMetadata) -> Self {
+        Self {
+            text: meta.summary.clone(),
+            source: meta.provenance.summary_source.clone(),
+            confidence: meta.provenance.summary_confidence,
+            observed_at: meta.provenance.summary_observed_at.clone(),
+        }
+    }
+
+    fn write(self, meta: &mut SessionMetadata) {
+        meta.summary = self.text;
+        meta.provenance.summary_source = self.source;
+        meta.provenance.summary_confidence = self.confidence;
+        meta.provenance.summary_observed_at = self.observed_at;
+    }
+}
+
+impl SessionMetadata {
+    fn replace_current_summary(
+        &mut self,
+        text: &str,
+        source: &str,
+        confidence: f64,
+        observed_at: &str,
+    ) {
+        CurrentSummary {
+            text: Some(text.into()),
+            source: Some(source.into()),
+            confidence: Some(confidence),
+            observed_at: Some(observed_at.into()),
+        }
+        .write(self);
+    }
+
+    fn clear_current_summary(&mut self) {
+        CurrentSummary::default().write(self);
+    }
+}
+
 pub(crate) const STRICT_METADATA_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1340,6 +1396,7 @@ pub struct MetadataStore {
     pub(crate) organization: Arc<crate::session_archive::OrganizationStore>,
     root: PathBuf,
     session_writes: Mutex<HashMap<String, crate::runtime::observed_status::AttentionOwner>>,
+    summary_writes: Mutex<HashMap<String, Arc<()>>>,
     session_write_locks: session_reader::SessionWriteLocks,
     terminal_output_locks: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     summary_checkpoints: Arc<Mutex<HashMap<String, SummaryCheckpointCacheEntry>>>,
@@ -1403,6 +1460,7 @@ impl MetadataStore {
             root: root.to_path_buf(),
             organization: Arc::new(crate::session_archive::OrganizationStore::new(root)),
             session_writes: Mutex::new(HashMap::new()),
+            summary_writes: Mutex::new(HashMap::new()),
             session_write_locks,
             terminal_output_locks: Arc::new(Mutex::new(HashMap::new())),
             summary_checkpoints: Arc::new(Mutex::new(HashMap::new())),
@@ -1479,10 +1537,12 @@ impl MetadataStore {
         self.root.join("workspace.json")
     }
 
+    #[cfg(test)]
     pub fn codex_hook_observation_path(&self) -> PathBuf {
         self.root.join("codex-hook-observation.json")
     }
 
+    #[cfg(test)]
     pub fn read_codex_hook_observation(&self) -> Option<CodexHookObservation> {
         self.hook_observations.read()
     }
@@ -1495,12 +1555,14 @@ impl MetadataStore {
         self.hook_observations.stamp()
     }
 
+    #[cfg(test)]
     pub fn write_codex_hook_observation(&self, observation: &CodexHookObservation) {
         if let Err(error) = self.hook_observations.write(observation) {
             warn!(%error, "failed to write Codex hook observation");
         }
     }
 
+    #[cfg(test)]
     pub fn clear_codex_hook_observation(&self) {
         if let Err(error) = self.hook_observations.clear() {
             warn!(%error, "failed to clear Codex hook observation");
@@ -1540,6 +1602,7 @@ impl MetadataStore {
         .map_err(|_| StrictMetadataReadError::InvalidJson)
     }
 
+    #[cfg(test)]
     pub fn write_workspace_memory(&self, memory: &WorkspaceMemory) {
         if let Err(e) = self.try_write_workspace_memory(memory) {
             warn!("failed to write workspace memory: {e}");
@@ -1555,6 +1618,7 @@ impl MetadataStore {
         self.workspace_memory.edit()
     }
 
+    #[cfg(test)]
     fn try_write_workspace_memory(&self, memory: &WorkspaceMemory) -> std::io::Result<()> {
         self.edit_workspace_memory()?.write(memory)
     }
@@ -1727,6 +1791,68 @@ impl MetadataStore {
             })
     }
 
+    // Access the summary owner only within the existing per-session write lane.
+    fn accept_summary_write(&self, id: &str) {
+        self.summary_writes
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), Arc::new(()));
+    }
+
+    pub(crate) fn capture_summary_write_position(
+        &self,
+        id: &str,
+    ) -> std::io::Result<Option<SummaryWritePosition>> {
+        self.with_session_write_lock(id, || {
+            let Some(record) = self.try_read_revisioned_session(id)? else {
+                return Ok(None);
+            };
+            let snapshot = CurrentSummary::read(&record.metadata);
+            if snapshot == CurrentSummary::default() {
+                return Ok(None);
+            }
+            let owner = self
+                .summary_writes
+                .lock()
+                .unwrap()
+                .entry(id.to_owned())
+                .or_insert_with(|| Arc::new(()))
+                .clone();
+            Ok(Some(SummaryWritePosition {
+                owner,
+                created_at: record.metadata.created_at,
+                snapshot,
+            }))
+        })
+    }
+
+    /// Called inside a metadata mutation. The snapshot comparison is an extra
+    /// check for legacy writes that do not participate in the sidecar lane.
+    pub(crate) fn clear_summary_at_position(
+        &self,
+        meta: &mut SessionMetadata,
+        expected: Option<&SummaryWritePosition>,
+    ) -> bool {
+        let Some(expected) = expected else {
+            return false;
+        };
+        if meta.lifecycle != "alive"
+            || meta.lifecycle_phase != "active"
+            || meta.created_at != expected.created_at
+            || !self
+                .summary_writes
+                .lock()
+                .unwrap()
+                .get(&meta.id)
+                .is_some_and(|owner| Arc::ptr_eq(owner, &expected.owner))
+            || CurrentSummary::read(meta) != expected.snapshot
+        {
+            return false;
+        }
+        meta.clear_current_summary();
+        true
+    }
+
     /// Serializes the ownership check and replacement with cooperating writers
     /// for this session. Direct agent JSON writes are NOT serialized by this
     /// lock; native clears remain separately disabled in production for that reason.
@@ -1822,7 +1948,8 @@ impl MetadataStore {
         let staged = atomic_write::stage(&path, json.as_bytes())?;
         let mut token = None;
         atomic_write::publish(staged, &path, || {
-            token = self.accept_session_write(&meta.id)
+            token = self.accept_session_write(&meta.id);
+            self.accept_summary_write(&meta.id);
         })?;
         Ok(token)
     }
@@ -1870,6 +1997,7 @@ impl MetadataStore {
             let path = self.sessions_dir().join(format!("{}.json", id));
             remove_files([path.clone(), corrupt_session_path(&path)])?;
             self.session_writes.lock().unwrap().remove(id);
+            self.summary_writes.lock().unwrap().remove(id);
             Ok(())
         })
     }
@@ -2202,6 +2330,7 @@ impl MetadataStore {
     /// authoritative source are turn boundaries that must apply immediately (e.g.
     /// `working` -> `waiting_for_input` as soon as the model finishes), not gated
     /// behind a staleness window.
+    #[cfg(test)]
     pub fn merge_agent_attention_signal_with_plan(
         &self,
         id: &str,
@@ -2213,6 +2342,31 @@ impl MetadataStore {
         confidence: f64,
         activate_work_hook: bool,
     ) -> AttentionMergeResult {
+        self.merge_agent_attention_with_plan_effect(
+            id,
+            status,
+            message,
+            plan_path,
+            timestamp,
+            source,
+            confidence,
+            activate_work_hook,
+        )
+        .0
+    }
+
+    /// Return whether the accepted merge changed the stored plan reference.
+    pub(crate) fn merge_agent_attention_with_plan_effect(
+        &self,
+        id: &str,
+        status: &str,
+        message: Option<&str>,
+        plan_path: &PlanPathUpdate,
+        timestamp: &str,
+        source: &str,
+        confidence: f64,
+        activate_work_hook: bool,
+    ) -> (AttentionMergeResult, bool) {
         use session_transactions::{SessionTransactionError, WriteScope};
         let event_type = match plan_path {
             PlanPathUpdate::Clear => "session.plan_path_cleared",
@@ -2225,17 +2379,18 @@ impl MetadataStore {
         let opencode_hook = source == "opencode_hook" || antigravity_hook;
         let source = if opencode_hook { "agent" } else { source };
         let mut checkpoint_written = false;
-        let result = self.mutate_session_optional_before_replace(
+        let mut plan_changed = false;
+        let result = self.mutate_session_decided_before_replace(
             id,
-            WriteScope::ATTENTION,
             |meta| {
+                let mut summary_changed = message.is_some();
                 let existing = meta.provenance.attention_source_or(&meta.metadata_source);
                 if !source_priority::can_overwrite(
                     source,
                     existing,
                     meta.provenance.attention_age_secs(),
                 ) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 // A prompt message is a snapshot of a resolved request, not ongoing work.
                 // Preserve newer descriptive snapshots and incomplete/unknown provenance.
@@ -2265,20 +2420,15 @@ impl MetadataStore {
                     && prompt_summary
                     && summary_precedes_attention
                 {
-                    meta.summary = None;
-                    meta.provenance.summary_source = None;
-                    meta.provenance.summary_confidence = None;
-                    meta.provenance.summary_observed_at = None;
+                    meta.clear_current_summary();
+                    summary_changed = true;
                 }
                 meta.observed_status = Some(status.to_string());
                 if meta.lifecycle == "alive" {
                     meta.attention = canonical_attention(Some(status));
                 }
                 if let Some(msg) = message {
-                    meta.summary = Some(msg.to_string());
-                    meta.provenance.summary_source = Some(source.to_string());
-                    meta.provenance.summary_confidence = Some(confidence);
-                    meta.provenance.summary_observed_at = Some(timestamp.to_string());
+                    meta.replace_current_summary(msg, source, confidence, timestamp);
                 }
                 let preserve_user_selection = source != "user"
                     && meta
@@ -2287,13 +2437,17 @@ impl MetadataStore {
                         .is_some_and(|reference| reference.source == PlanSource::UserSelected);
                 match plan_path {
                     PlanPathUpdate::Unchanged => {}
-                    PlanPathUpdate::Clear if !preserve_user_selection => meta.plan_path = None,
+                    PlanPathUpdate::Clear if !preserve_user_selection => {
+                        plan_changed = meta.plan_path.take().is_some();
+                    }
                     PlanPathUpdate::Set(path) if !preserve_user_selection => {
-                        meta.plan_path = Some(PlanReference {
+                        let reference = Some(PlanReference {
                             worktree_root: None,
                             relative_path: path.clone(),
                             source: PlanSource::HookReported,
                         });
+                        plan_changed = meta.plan_path != reference;
+                        meta.plan_path = reference;
                     }
                     PlanPathUpdate::Clear | PlanPathUpdate::Set(_) => {}
                 }
@@ -2325,7 +2479,10 @@ impl MetadataStore {
                     meta.detected_question = None;
                     meta.suggested_options = None;
                 }
-                Ok(true)
+                Ok(Some(WriteScope {
+                    summary: summary_changed,
+                    ..WriteScope::ATTENTION
+                }))
             },
             |meta| {
                 if let Some(checkpoint) = self.summary_checkpoint(id, message) {
@@ -2349,15 +2506,15 @@ impl MetadataStore {
         );
         let meta = match result {
             Ok(Some(record)) => record.metadata,
-            Ok(None) => return AttentionMergeResult::Ignored,
+            Ok(None) => return (AttentionMergeResult::Ignored, false),
             Err(SessionTransactionError::Io(error))
                 if error.kind() == std::io::ErrorKind::NotFound =>
             {
-                return AttentionMergeResult::NotFound
+                return (AttentionMergeResult::NotFound, false)
             }
             Err(error) => {
                 warn!("failed to persist attention signal for {id}: {error}");
-                return AttentionMergeResult::PersistFailed;
+                return (AttentionMergeResult::PersistFailed, false);
             }
         };
 
@@ -2377,7 +2534,7 @@ impl MetadataStore {
             );
         }
 
-        AttentionMergeResult::Accepted
+        (AttentionMergeResult::Accepted, plan_changed)
     }
 
     /// Applies the initial Claude/Copilot prompt wait without changing
@@ -4797,18 +4954,10 @@ mod tests {
             .unwrap()
             .unwrap();
         store
-            .try_update_session_scoped(
-                &meta.id,
-                &record.revision,
-                WriteScope {
-                    attention: false,
-                    work: true,
-                },
-                |current| {
-                    current.task = "New work metadata".into();
-                    Ok(())
-                },
-            )
+            .try_update_session_scoped(&meta.id, &record.revision, WriteScope::WORK, |current| {
+                current.task = "New work metadata".into();
+                Ok(())
+            })
             .unwrap();
         let mut cleared = store.read_session(&meta.id).unwrap();
         cleared.attention = Some("working".into());

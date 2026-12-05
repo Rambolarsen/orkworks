@@ -41,8 +41,8 @@ export interface TerminalMouseTarget {
 }
 
 export interface TerminalMouseGuardTarget {
-  addEventListener(type: "mousedown", listener: (event: MouseEvent) => void, capture: boolean): void;
-  removeEventListener(type: "mousedown", listener: (event: MouseEvent) => void, capture: boolean): void;
+  addEventListener(type: "mousedown" | "mousemove", listener: (event: MouseEvent) => void, capture: boolean): void;
+  removeEventListener(type: "mousedown" | "mousemove", listener: (event: MouseEvent) => void, capture: boolean): void;
 }
 
 export function isMacPlatform(platform?: string): boolean {
@@ -60,20 +60,16 @@ export function classifyTerminalKeyEvent(
   if (event.type !== "keydown") return { kind: "passthrough" };
   const key = event.key.toLowerCase();
 
-  if (!context.isMac && event.ctrlKey && !event.altKey && !event.metaKey) {
-    if (event.shiftKey && key === "c") {
-      return context.hasSelection
-        ? { kind: "copy", clearSelection: false }
-        : { kind: "suppress", preventDefault: true };
-    }
-    if (event.shiftKey && key === "v") {
-      return context.canPaste ? { kind: "paste" } : { kind: "suppress", preventDefault: true };
-    }
-    if (!event.shiftKey && key === "c") {
-      return context.hasSelection
-        ? { kind: "copy", clearSelection: true }
-        : { kind: "passthrough" };
-    }
+  const terminalControl = !context.isMac && event.ctrlKey && !event.altKey && !event.metaKey;
+  const shiftedTerminalControl = terminalControl && event.shiftKey;
+  if (terminalControl && key === "c" && context.hasSelection) {
+    return { kind: "copy", clearSelection: !event.shiftKey };
+  }
+  if (shiftedTerminalControl && key === "v" && context.canPaste) {
+    return { kind: "paste" };
+  }
+  if (shiftedTerminalControl && (key === "c" || key === "v")) {
+    return { kind: "suppress", preventDefault: true };
   }
 
   const mod = event.metaKey || event.ctrlKey;
@@ -267,8 +263,25 @@ export function installTerminalMouseGuards(
     }
   };
 
+  // Under ?1003h (ANY-event mouse tracking), xterm forwards hover-only
+  // mousemove (buttons === 0) through triggerMouseEvent -> onUserInput, which
+  // immediately calls SelectionService.clearSelection(). Stopping hover-only
+  // mousemove in capture phase while a selection is active lets forced
+  // Shift/Option-drag selections survive mouse release and cursor movement.
+  const onMouseMoveCapture = (event: MouseEvent): void => {
+    if (
+      event.buttons === 0 &&
+      term.modes.mouseTrackingMode === "any" &&
+      term.hasSelection()
+    ) {
+      event.stopPropagation();
+    }
+  };
+
   host.addEventListener("mousedown", onMouseDownCapture, true);
+  host.addEventListener("mousemove", onMouseMoveCapture, true);
   return () => {
     host.removeEventListener("mousedown", onMouseDownCapture, true);
+    host.removeEventListener("mousemove", onMouseMoveCapture, true);
   };
 }

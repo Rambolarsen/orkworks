@@ -94,6 +94,10 @@ test('runShellSubprocess returns on clean child exit even when a descendant inhe
     assert.equal(result.error, null);
     assert.equal(result.status, 0);
     assert.equal(result.signal, null);
+    assert.equal(result.lifecycle.completion, 'exit-event');
+    assert.equal(result.lifecycle.timeout, null);
+    assert.ok(Number.isFinite(result.lifecycle.spawnedMs));
+    assert.ok(result.lifecycle.finishedMs >= result.lifecycle.spawnedMs);
     assert.match(result.stdout, /child stdout before exit/);
     assert.match(result.stderr, /\[shell-fixture\] process exit: 0/);
     assert.ok(elapsedMs < 1500, `expected prompt exit before 2000ms timeout, took ${Math.round(elapsedMs)}ms`);
@@ -119,7 +123,14 @@ test('runShellSubprocess times out stalled child, terminates descendants, and re
       setInterval(() => {}, 1000);
     `], { timeout: 1500, logDir: dir });
     assert.equal(result.error?.code, 'ETIMEDOUT');
+    assert.ok(Number.isFinite(result.lifecycle.spawnedMs));
+    assert.ok(result.lifecycle.timeout.elapsedMs >= 1400);
+    assert.equal(result.lifecycle.timeout.exitCode, null);
+    assert.equal(result.lifecycle.timeout.signalCode, null);
+    assert.ok(['exit-event', 'force-fallback'].includes(result.lifecycle.completion));
+    assert.ok(result.lifecycle.finishedMs >= result.lifecycle.timeout.elapsedMs);
     assert.throws(() => assertShellSubprocess(result), error => {
+      assert.ok(error.message.includes(JSON.stringify(result.lifecycle)));
       assert.match(error.message, /stalled stdout/);
       assert.match(error.message, /\[shell-fixture\] waiting for renderer/);
       assert.ok(error.message.includes(`"pid":${result.pid}`));
@@ -152,6 +163,9 @@ test('runShellSubprocess retains streams and exit code on nonzero exit', async (
 test('runShellSubprocess surfaces spawn errors without hanging', async () => {
   const result = await runShellSubprocess('/nonexistent-orkworks-shell-binary', [], { timeout: 2000 });
   assert.equal(result.error?.code, 'ENOENT');
+  assert.equal(result.lifecycle.completion, 'error-event');
+  assert.equal(result.lifecycle.spawnedMs, null);
+  assert.equal(result.lifecycle.timeout, null);
   assert.throws(() => assertShellSubprocess(result), error => {
     assert.equal(error.cause, result.error);
     return true;

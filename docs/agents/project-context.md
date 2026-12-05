@@ -19,7 +19,7 @@ OpenCode, Gemini CLI, or Aider.
 ## State of the repository
 
 This is an APM-bootstrapped project: agent skills, hooks, and plugins are
-installed through [APM](https://github.com/anthropics/apm) at the repository
+installed through [APM](https://github.com/microsoft/apm) at the repository
 root. M1 (the Electron app shell and Rust sidecar scaffold) is implemented;
 subsequent milestones are tracked as GitHub issues.
 
@@ -68,9 +68,15 @@ bash scripts/verify-repo.sh --dry-run
 
 Use your installation's `bin` directory if Git is installed elsewhere.
 
+The full verifier needs a working `python3` command in the Bash shell.
+The reporter tests invoke that command. On Windows, confirm that
+`python3 --version` runs in Git Bash. The standalone
+`pnpm --dir docs docs:check` fixtures use `python` on Windows and
+`python3` elsewhere.
+
 The verifier's read-only first step checks the Node major from `.nvmrc`, the
-installed direct dependencies of both `apps/desktop/` and `docs/`, and whether
-`fs-ext` loads in host Node. Select
+installed direct dependencies of both `apps/desktop/` and `docs/`, whether
+`fs-ext` loads in host Node, and whether Bash can execute Python 3. Select
 the pinned Node version, then prepare both surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for
@@ -84,10 +90,48 @@ establish GUI or loopback-socket access: sandbox restrictions remain visible tes
 failures and require an authorized execution environment. The later native ABI
 repair, builds and tests retain their existing behavior.
 
+On POSIX, local verification and the hosted Rust jobs run the 12-publisher
+completion test before the bulk Rust suite. The test uses the real publisher and
+file syncs, with the rest of the unit fixtures scheduled separately.
+
 The PR documentation job runs the verifier's isolated prerequisite and ordering
 fixtures on Linux. The Windows workspace reporting job runs the same fixtures
 under Git Bash. These checks require no desktop dependency installation or
 native rebuild.
+
+#### When Cargo waits for the build directory
+
+Cargo reports `Blocking waiting for file lock on build directory` when it
+cannot yet acquire the build-directory lock. Treat the invocation as pending
+until Cargo exits. Check the effective target directory, including any
+`CARGO_TARGET_DIR` or `--target-dir` override, and allow an active build
+using that directory to finish. Reuse the running invocation when it can
+provide the intended verification. Independent concurrent work can use
+separate target directories at the cost of separate build artifacts.
+Preserve other tasks' running processes and lock files.
+
+#### When a test exits without useful output
+
+Recover the exact command, working directory, test filter and exit status
+from the tool or job record. If a rerun is appropriate, use the same runner
+and filter with output formatting that retains diagnostics. Keep the rerun
+focused on the affected test. If the original command is unavailable, record
+that any later check is a separate observation.
+
+Capture stdout and stderr together before inspecting or filtering the output.
+For example, to rerun the desktop terminal theme tests from the repo root
+in Bash:
+
+```bash
+test_log=$(mktemp "${TMPDIR:-/tmp}/orkworks-test.XXXXXX")
+test_status=0
+rtk proxy node --experimental-strip-types --test apps/desktop/tests/terminalTheme.test.ts >"$test_log" 2>&1 || test_status=$?
+printf 'Test exit status %s; combined output in %s\n' "$test_status" "$test_log"
+```
+
+Keep the command's recorded status even if reading the log succeeds. If the
+rerun passes or the log still has no diagnostic, record the original failure
+as unclassified.
 
 ### Hosted checks
 
@@ -112,9 +156,21 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   before running them, preventing a platform gate from producing an empty pass.
   The same Windows job runs the workspace update socket/native watcher tests,
   with required discovery of atomic-update and directory-recovery regressions.
+  The Windows documentation fixture job runs the OKF validator tests and
+  `pnpm docs:check` when the validator, offline validation files, linked
+  parent fixtures, or their CI and toolchain inputs change. It checks Git
+  checkout with `core.autocrlf=true` and Python using the Windows locale
+  encoding. The Linux documentation job
+  continues to build the site on every PR. Both jobs run the same offline
+  Copilot loopback and preflight tests.
+  Changes to the harmless structured Claude review fixtures or their CI inputs
+  run the synthetic host isolation checks on Ubuntu 24.04. A Windows Server
+  2022 x64 job checks synthetic guest observations and builds and exercises the
+  fixed harmless launcher with Node from `.nvmrc`.
+  These checks use no actual guest, Claude SDK or hosted provider.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
-  proof and SDK decoder tests on a macOS arm64 runner for Rust changes on PRs
+  proof, SDK decoder and ordinary observation file-compatibility tests on a macOS arm64 runner for Rust changes on PRs
   and `main`, plus manual dispatch. It requires supported-platform test discovery
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

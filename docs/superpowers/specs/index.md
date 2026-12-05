@@ -1,12 +1,26 @@
 # Design history
 
+- [First research report cutoff qualification](2026-11-30-first-research-report-cutoff-design.md) — Proposed evidence for joining current child authority and original ordinary-session lineage to one durable first acceptance.
+
 - [Antigravity native terminal attention](2026-11-24-antigravity-native-attention-design.md) — Proposed native input-wait evidence, qualification gates and hook coexistence.
 
 Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture-design.md) — Accepted selected-session ephemeral capture; live privacy/dispatch qualification gated.
+
+- [Verified installed Codex reuse for Taskmaster](2026-12-02-taskmaster-installed-codex-design.md) — Proposed Windows app-package discovery and executable qualification for #2769.
+
+- [Structured Claude plan review](2026-12-01-claude-structured-review-design.md) — Proposed separate approved snapshot review and native qualification boundary for #2570.
+
+- [Claude review evidence producer qualification](2026-12-01-claude-review-evidence-producers-design.md) — Proposed source owners and qualification checks for #2550.
+
+- [Read-only Markdown preview in the shared right panel](2026-11-30-markdown-side-preview-design.md) — Approved plan/spec preview, shared-panel behavior, and read/review boundaries under #18.
+
 - [Windows Codex image attachment compatibility](2026-11-30-windows-codex-image-upgrade-design.md) — Proposed admission policy and native delivery qualification for Windows upgrades under #2375.
+
+- [Protect the Codex executable used for review qualification](2026-11-30-review-codex-protected-executable-design.md) — Proposed administrator provisioned macOS arm64 executable custody and native qualification under #2353.
 
 - [Terminal color detection for qualified harnesses](2026-11-30-terminal-color-detection-design.md) — Proposed launch hints, replay-safe OSC replies, and per-harness qualification under #2348.
 
@@ -418,4 +432,8 @@ Dated design records; these do not establish current product behavior.
 
 - [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
 
-- [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) - Proposed opt-in raw replay expiry for ended sessions, with protected evidence, crash recovery, and a read-only impact preview.
+- [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) — Proposed opt-in raw replay expiry for ended sessions, with protected evidence, crash recovery, and a read-only impact preview.
+
+- [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
+
+- [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Accepted source-only preparation after #2952 reviewed terminal evidence; no live budget or runtime activation.

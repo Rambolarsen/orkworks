@@ -1,3 +1,5 @@
+param([string]$PackageDirectory)
+
 # This fixture uses a disposable runner and a short-lived test certificate.
 # The private key stays in the runner's certificate store.
 $ErrorActionPreference = 'Stop'
@@ -6,8 +8,6 @@ if (-not $env:RUNNER_TEMP -or $env:GITHUB_ACTIONS -ne 'true') {
 }
 $identity = 'OrkWorks.AppX.Test'
 $subject = 'CN=OrkWorks AppX Test'
-$output = Join-Path $env:RUNNER_TEMP 'orkworks-appx-test'
-New-Item -Path $output -ItemType Directory | Out-Null
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -109,32 +109,34 @@ function Test-InstalledDesktop {
     }
 }
 
-$kit = Get-ChildItem -Path "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
-    Sort-Object FullName | Select-Object -Last 1
-if (-not $kit) { throw 'Windows SDK SignTool is unavailable' }
+function New-TestPackages {
+    param([string]$OutputDirectory)
+    New-Item -Path $OutputDirectory -ItemType Directory | Out-Null
 
-$keyParameters = @{
-    Type = 'CodeSigningCert'
-    Subject = $subject
-    CertStoreLocation = 'Cert:\CurrentUser\My'
-    KeyExportPolicy = 'NonExportable'
-    NotAfter = (Get-Date).AddDays(14)
-}
-$certificate = New-SelfSignedCertificate @keyParameters
-$publicCertificate = Join-Path $output 'OrkWorks-AppX-Test.cer'
-$trustedPath = "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)"
+    $kit = Get-ChildItem -Path "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
+        Sort-Object FullName | Select-Object -Last 1
+    if (-not $kit) { throw 'Windows SDK SignTool is unavailable' }
 
-try {
-    Export-Certificate -Cert $certificate -FilePath $publicCertificate | Out-Null
-    Import-Certificate -FilePath $publicCertificate -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+    $keyParameters = @{
+        Type = 'CodeSigningCert'
+        Subject = $subject
+        CertStoreLocation = 'Cert:\CurrentUser\My'
+        KeyExportPolicy = 'NonExportable'
+        NotAfter = (Get-Date).AddDays(14)
+    }
+    $certificate = New-SelfSignedCertificate @keyParameters
+    $publicCertificate = Join-Path $OutputDirectory 'OrkWorks-AppX-Test.cer'
 
-    Push-Location "$PSScriptRoot/../../apps/desktop"
     try {
-        # Reuse the release layout with a disposable test identity and output.
-        $env:ORKWORKS_APPX_TEST_OUTPUT = $output
-        $env:ORKWORKS_APPX_TEST_SUBJECT = $subject
-        $env:ORKWORKS_APPX_TEST_IDENTITY = $identity
-        $config = @'
+        Export-Certificate -Cert $certificate -FilePath $publicCertificate | Out-Null
+
+        Push-Location "$PSScriptRoot/../../apps/desktop"
+        try {
+            # Reuse the release layout with a disposable test identity and output.
+            $env:ORKWORKS_APPX_TEST_OUTPUT = $OutputDirectory
+            $env:ORKWORKS_APPX_TEST_SUBJECT = $subject
+            $env:ORKWORKS_APPX_TEST_IDENTITY = $identity
+            $config = @'
 const fs = require("node:fs");
 const yaml = require("js-yaml");
 const config = yaml.load(fs.readFileSync("electron-builder.yml", "utf8"));
@@ -155,19 +157,37 @@ config.appx = {
 };
 fs.writeFileSync("appx-test.ci.json", JSON.stringify(config));
 '@
-        Set-Content -LiteralPath 'appx-test.ci.cjs' -Value $config -Encoding ASCII
-        Invoke-Checked node @('appx-test.ci.cjs')
-        foreach ($build in @(1, 2)) {
-            $env:BUILD_NUMBER = "$build"
-            Invoke-Checked pnpm @('exec', 'electron-builder', '--win', 'appx', '--x64', '--publish', 'never', '--config', 'appx-test.ci.json')
-            $built = Join-Path $output 'OrkWorks-AppX-Test.appx'
-            $package = Join-Path $output "OrkWorks-AppX-Test-$build.appx"
-            Invoke-Checked $kit.FullName @('sign', '/fd', 'SHA256', '/sha1', $certificate.Thumbprint, $built)
-            Move-Item -LiteralPath $built -Destination $package
+            Set-Content -LiteralPath 'appx-test.ci.cjs' -Value $config -Encoding ASCII
+            Invoke-Checked node @('appx-test.ci.cjs')
+            foreach ($build in @(1, 2)) {
+                $env:BUILD_NUMBER = "$build"
+                Invoke-Checked pnpm @('exec', 'electron-builder', '--win', 'appx', '--x64', '--publish', 'never', '--config', 'appx-test.ci.json')
+                $built = Join-Path $OutputDirectory 'OrkWorks-AppX-Test.appx'
+                $package = Join-Path $OutputDirectory "OrkWorks-AppX-Test-$build.appx"
+                Invoke-Checked $kit.FullName @('sign', '/fd', 'SHA256', '/sha1', $certificate.Thumbprint, $built)
+                Move-Item -LiteralPath $built -Destination $package
+            }
+        } finally {
+            Pop-Location
         }
     } finally {
-        Pop-Location
+        Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint)
     }
+}
+
+if ($PackageDirectory) {
+    $output = (Resolve-Path -LiteralPath $PackageDirectory).Path
+} else {
+    $output = Join-Path $env:RUNNER_TEMP 'orkworks-appx-test'
+    New-TestPackages $output
+}
+$publicCertificate = Join-Path $output 'OrkWorks-AppX-Test.cer'
+$certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($publicCertificate)
+if ($certificate.Subject -ne $subject) { throw 'The artifact has an unexpected certificate subject' }
+$trustedPath = "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)"
+
+try {
+    Import-Certificate -FilePath $publicCertificate -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
 
     $first = Install-TestPackage (Join-Path $output 'OrkWorks-AppX-Test-1.appx')
     Assert-BundledFiles $first
@@ -191,5 +211,4 @@ fs.writeFileSync("appx-test.ci.json", JSON.stringify(config));
 } finally {
     Get-AppxPackage -Name $identity | Remove-AppxPackage -ErrorAction Continue
     if (Test-Path -LiteralPath $trustedPath) { Remove-Item -LiteralPath $trustedPath }
-    Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint)
 }

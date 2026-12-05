@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -7,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  entryPoints: [new URL("../src/components/SessionListPanel.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/SessionListPanel.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const component = { exports: {} };
@@ -103,6 +104,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     menuOpen: false,
     harnesses,
     activityTime: "2m",
+    activityTimestamp: "2026-11-28T10:00:00Z",
     archiveCountdown: null,
     itemRefs,
     onSelect,
@@ -157,6 +159,7 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     ["resuming", true],
     ["menuOpen", true],
     ["activityTime", "3m"],
+    ["activityTimestamp", "2026-11-28T10:00:01Z"],
     ["archiveCountdown", "6h"],
     ["harnesses", [{ id: "codex", name: "Codex" }]],
   ]) {

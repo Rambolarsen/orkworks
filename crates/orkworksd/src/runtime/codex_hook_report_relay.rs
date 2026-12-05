@@ -26,6 +26,77 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[cfg(windows)]
+mod mailbox_wake;
+
+/// The existing PTY driver remains the sole reader. Native notifications can
+/// only bring forward a quiet Windows reconciliation; all other platforms keep
+/// their original interval.
+pub(super) struct MailboxPoller {
+    interval: tokio::time::Interval,
+    #[cfg(windows)]
+    subscription: Option<mailbox_wake::Subscription>,
+    #[cfg(windows)]
+    started: tokio::time::Instant,
+    #[cfg(windows)]
+    fast: bool,
+}
+
+impl MailboxPoller {
+    pub(super) fn new(relay: Option<&CodexHookReportRelay>) -> Self {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(not(windows))]
+        let _ = relay;
+        Self {
+            interval,
+            #[cfg(windows)]
+            subscription: relay
+                .and_then(|relay| mailbox_wake::Subscription::register(relay.mailbox_path())),
+            #[cfg(windows)]
+            started: tokio::time::Instant::now(),
+            #[cfg(windows)]
+            fast: false,
+        }
+    }
+
+    pub(super) async fn tick(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(subscription) = self.subscription.as_ref().filter(|_| !self.fast) {
+                tokio::select! {
+                    _ = self.interval.tick() => {},
+                    _ = subscription.notified() => {},
+                }
+            } else {
+                self.interval.tick().await;
+            }
+            self.started = tokio::time::Instant::now();
+        }
+        #[cfg(not(windows))]
+        self.interval.tick().await;
+    }
+
+    pub(super) fn pass_completed(&mut self, relay: &CodexHookReportRelay) {
+        #[cfg(windows)]
+        {
+            self.fast = !self
+                .subscription
+                .as_ref()
+                .is_some_and(|watch| watch.healthy())
+                || !relay.receipts.lock().unwrap().pending.is_empty()
+                || relay
+                    .mailbox
+                    .as_ref()
+                    .is_some_and(|mailbox| mailbox.scan.lock().unwrap().is_some());
+            let delay = std::time::Duration::from_millis(if self.fast { 100 } else { 250 });
+            self.interval.reset_at(self.started + delay);
+        }
+        #[cfg(not(windows))]
+        let _ = relay;
+    }
+}
+
 const MAX_REPORT_BYTES: u64 = 4 * 1024;
 const MAX_REPORTS_PER_PASS: usize = 32;
 const MAX_MAILBOX_ENTRIES_PER_PASS: usize = 1024;
@@ -1376,5 +1447,126 @@ pub(crate) mod read_testing {
             let _ = entered.send(());
             let _ = release.recv();
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod polling_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn shared_watcher_routes_and_unregisters_mailboxes() {
+        let first = CodexHookReportRelay::new().unwrap();
+        let second = CodexHookReportRelay::new().unwrap();
+        let first_watch = mailbox_wake::Subscription::register(first.mailbox_path()).unwrap();
+        let second_watch = mailbox_wake::Subscription::register(second.mailbox_path()).unwrap();
+        assert!(first_watch.healthy());
+        assert!(second_watch.healthy());
+
+        let marker = first
+            .mailbox_path()
+            .join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+        let staging = first.mailbox_path().join(".pending-fixture");
+        std::fs::write(&staging, b"fixture").unwrap();
+        std::fs::rename(staging, &marker).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), first_watch.notified())
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), second_watch.notified())
+                .await
+                .is_err()
+        );
+        drop(first_watch);
+        let marker = second
+            .mailbox_path()
+            .join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+        std::fs::write(marker, b"fixture").unwrap();
+        tokio::time::timeout(Duration::from_secs(3), second_watch.notified())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_and_quiet_reconciliation_and_backlog_cadence() {
+        let relay = CodexHookReportRelay::new().unwrap();
+        let mut poll = MailboxPoller::new(Some(&relay));
+        assert!(poll.subscription.as_ref().unwrap().healthy());
+        let start = tokio::time::Instant::now();
+        poll.tick().await;
+        assert_eq!(tokio::time::Instant::now(), start);
+        poll.pass_completed(&relay);
+        poll.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now() - start,
+            Duration::from_millis(250)
+        );
+
+        // A retained receipt keeps retries at the original cadence.
+        let name = std::ffi::OsString::from("fixture");
+        relay.receipts.lock().unwrap().pending.insert(
+            name.clone(),
+            PendingReceipt {
+                bytes: None,
+                first_receipt: std::time::Instant::now(),
+                observation: None,
+            },
+        );
+        poll.pass_completed(&relay);
+        let before = tokio::time::Instant::now();
+        poll.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now() - before,
+            Duration::from_millis(100)
+        );
+        relay.receipts.lock().unwrap().pending.remove(&name);
+
+        // Retain a scan page directly, using an inert filename.
+        let mailbox = relay.mailbox.as_ref().unwrap();
+        std::fs::write(relay.mailbox_path().join("fixture.txt"), b"fixture").unwrap();
+        assert_eq!(mailbox.entries(1).unwrap().len(), 1);
+        poll.pass_completed(&relay);
+        let before = tokio::time::Instant::now();
+        poll.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now() - before,
+            Duration::from_millis(100)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reported_failure_wakes_quiet_poller_and_restores_fast_cadence() {
+        let relay = CodexHookReportRelay::new().unwrap();
+        let mut poll = MailboxPoller::new(Some(&relay));
+        poll.tick().await;
+        poll.pass_completed(&relay);
+        let before = tokio::time::Instant::now();
+        poll.subscription.as_ref().unwrap().mark_failed_for_test();
+        poll.tick().await;
+        assert_eq!(tokio::time::Instant::now(), before);
+        poll.pass_completed(&relay);
+        poll.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now() - before,
+            Duration::from_millis(100)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_registration_keeps_original_polling_cadence() {
+        let relay = CodexHookReportRelay::new().unwrap();
+        assert!(
+            mailbox_wake::Subscription::register(&relay.mailbox_path().join("missing")).is_none()
+        );
+        let mut poll = MailboxPoller::new(None);
+        let start = tokio::time::Instant::now();
+        poll.tick().await;
+        poll.pass_completed(&relay);
+        poll.tick().await;
+        assert_eq!(
+            tokio::time::Instant::now() - start,
+            Duration::from_millis(100)
+        );
     }
 }

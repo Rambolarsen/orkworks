@@ -33,3 +33,30 @@ test('new advice API uses the fenced bridge and rejects unlabelled or unsupporte
   delete (window.orkworks as any).getAdviceRecommendations;
   await assert.rejects(get('http://127.0.0.1:1234','/repo'),/protocol upgrade/i);
 });
+
+
+test('lifecycle inbox validates exact scope, view, count and history window', async t => {
+  const originalWindow=globalThis.window;
+  t.after(()=>{globalThis.window=originalWindow;});
+  const calls: unknown[][]=[];
+  const card={...unverifiedRecommendation(),status:'completed'};
+  const good={protocolVersion:3,workspaceId:'/repo',view:'history',totals:{toReview:2,inProgress:3,needsAttention:0,history:1},recommendations:[card],diagnostics:[],historyWindow:{limit:50,hasOlder:false}};
+  let response: any=good;
+  (globalThis as any).window={orkworks:{getAdviceRecommendationInbox:async (...args: unknown[])=>{calls.push(args);return response;}}};
+  const get=(api as any).getAdviceRecommendationInbox;
+  assert.equal(typeof get,'function');
+  assert.deepEqual(await get('http://127.0.0.1:1234','/repo','history'),good);
+  assert.deepEqual(calls[0],['/repo','http://127.0.0.1:1234','history']);
+  for(const invalid of [
+    {...good,workspaceId:'/other'},
+    {...good,view:'in-progress'},
+    {...good,recommendations:[{...card,workspaceId:'/other'}]},
+    {...good,recommendations:[{...card,status:'proposed'}]},
+    {...good,totals:{...good.totals,history:2}},
+    {...good,historyWindow:{limit:100,hasOlder:false}},
+    {...good,historyWindow:{limit:50,hasOlder:true}},
+  ]) {
+    response=invalid;
+    await assert.rejects(get('http://127.0.0.1:1234','/repo','history'));
+  }
+});

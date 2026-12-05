@@ -112,9 +112,11 @@ impl CapturedEnding {
             root,
             workflow: _workflow,
         } = self;
+        let fallback_status = TerminalStatus::parse(&fallback_status)
+            .ok_or_else(|| StoreError::Invalid("invalid lifecycle intent".into()))?;
         let intent = LifecycleMutation::Finalize {
             snapshot: final_snapshot,
-            fallback_status,
+            fallback_status: fallback_status.as_str().into(),
             timestamp: iso_now(),
         };
         if !intent.valid() {
@@ -292,11 +294,10 @@ pub(crate) use provider::ProviderWrite;
 mod evidence;
 
 #[cfg(test)]
-pub(crate) use evidence::CandidateResult;
-pub(crate) use evidence::{CapturedEndingEvidence, EvidenceWrite};
+pub(crate) use evidence::{CandidateResult, CapturedEndingEvidence};
 
 mod sql_origin;
-pub(crate) use sql_origin::{CapturedSqlObservation, SqlCandidateResult, SqlEvidenceWrite};
+pub(crate) use sql_origin::{CapturedSqlObservation, SqlEvidenceWrite};
 
 #[cfg(test)]
-pub(crate) use sql_origin::{hold_observation, ObservationStage};
+pub(crate) use sql_origin::{hold_observation, ObservationStage, SqlCandidateResult};

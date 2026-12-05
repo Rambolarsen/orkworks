@@ -14,9 +14,11 @@ OrkWorks is in early alpha. These guides follow current source; an older
 installer may not include every feature described here.
 
 The source desktop app starts in the workspace picker, even when history
-contains remembered workspaces. The picker shows pinned and recently opened
-workspaces, if any, and an **Open workspace** button for choosing a new folder.
-Click a remembered workspace to open it again. This idle state does not
+contains remembered workspaces. Click a pinned or recent workspace to reopen
+it. Workspaces with the same folder name show their full paths in both Pinned
+and Recent. Choose **Open other folder…** to browse, including while history
+loads or if it can’t be read. If the history request fails, choose **Retry
+history** to reload the list. This idle state does not
 indicate a backend outage and does not offer backend recovery. If workspace
 history is corrupt, the picker reports it and preserves the original history
 file.
@@ -78,6 +80,13 @@ menu keyboard shortcuts remain available while it is hidden.
    keep the session’s context nearby.
 5. To enable AI observation, configure a model provider and Peon selection in
    Settings. Check that the provider works before relying on its summaries.
+
+Current source builds can block a changed Peon selection when removing its
+stored provider authority does not complete. Inspect **Recommendations →
+Privacy & Authority**, resolve the reported recovery or revocation issue,
+then retry the selection change. This is preparation for provider privacy
+enforcement, not a claim that live dispatch is already gated; published
+installers may differ.
 
 Current source builds show session creation in the main content pane, including
 when the workspace has no sessions. Published installers may still use a popup.

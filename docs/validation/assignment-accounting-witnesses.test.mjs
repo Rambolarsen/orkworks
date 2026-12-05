@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {measureArchivedRecord,measureEmptyOutputState,measureEmptyOutputTransition} from './assignment-accounting-witnesses.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url));
 const store=JSON.parse(read('hierarchy-empty-output-profile.json'));
@@ -14,7 +15,7 @@ const source=id=>claims.vectors.find(v=>v.id===id);
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 test('original full witness checker still validates exact golden states and complete transitions',()=>{
-  const output=execFileSync(process.execPath,[new URL('./check-hierarchy-empty-output-profile.mjs',import.meta.url).pathname],{encoding:'utf8'});
+  const output=execFileSync(process.execPath,[fileURLToPath(new URL('./check-hierarchy-empty-output-profile.mjs',import.meta.url))],{encoding:'utf8'});
   assert.equal(JSON.parse(output).status,'verified');
 });
 for(const [name,digest] of Object.entries(packet.inputs))test(`${name}: exact source catalog fingerprint`,()=>assert.equal(sha(read(name)),digest));

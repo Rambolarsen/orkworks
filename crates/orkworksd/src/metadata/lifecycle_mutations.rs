@@ -1,6 +1,58 @@
 //! Metadata-only lifecycle decisions; live runtime authority stays at the caller.
 use super::session_transactions::WriteScope;
 use super::{ObservedStatusSnapshotMetadata, SessionMetadata};
+/// Validated newly produced lifecycle inputs. Persisted legacy statuses remain strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalStatus {
+    Killed,
+    Ended,
+    Error,
+}
+impl TerminalStatus {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "killed" => Some(Self::Killed),
+            "ended" => Some(Self::Ended),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Killed => "killed",
+            Self::Ended => "ended",
+            Self::Error => "error",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransitionStatus {
+    Creating,
+    Running,
+    Terminal(TerminalStatus),
+}
+impl TransitionStatus {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "creating" => Some(Self::Creating),
+            "running" => Some(Self::Running),
+            _ => TerminalStatus::parse(value).map(Self::Terminal),
+        }
+    }
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Running => "running",
+            Self::Terminal(status) => status.as_str(),
+        }
+    }
+    pub(crate) fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminal(_))
+    }
+}
+
+/// Raw internal command representation. SQL admission independently validates
+/// it, and its serialized bytes remain compatible with the existing budget.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) enum LifecycleMutation {
     Transition {
@@ -21,16 +73,13 @@ pub(crate) enum LifecycleMutation {
 impl LifecycleMutation {
     pub(crate) fn valid(&self) -> bool {
         match self {
-            Self::Transition { status, .. } => matches!(
-                status.as_str(),
-                "creating" | "running" | "killed" | "ended" | "error"
-            ),
+            Self::Transition { status, .. } => TransitionStatus::parse(status).is_some(),
             Self::Finalize {
                 fallback_status,
                 snapshot,
                 ..
             } => {
-                matches!(fallback_status.as_str(), "killed" | "ended" | "error")
+                TerminalStatus::parse(fallback_status).is_some()
                     && snapshot.confidence.is_none_or(f64::is_finite)
             }
         }
@@ -136,6 +185,58 @@ impl LifecycleMutation {
                 meta.last_activity = timestamp.clone();
                 Some(WriteScope::ATTENTION)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_intent_serialization_retains_existing_wire_bytes() {
+        for status in ["creating", "running", "killed", "ended", "error"] {
+            let parsed = TransitionStatus::parse(status).unwrap();
+            assert_eq!(
+                parsed.is_terminal(),
+                matches!(status, "killed" | "ended" | "error")
+            );
+            let intent = LifecycleMutation::Transition {
+                status: parsed.as_str().into(),
+                had_live_handle: true,
+                already_ending: false,
+                live_phase: Some("active".into()),
+                resume: None,
+                resumed_from: None,
+                timestamp: "now".into(),
+            };
+            assert!(intent.valid());
+            assert_eq!(
+                serde_json::to_string(&intent).unwrap(),
+                format!(
+                    r#"{{"Transition":{{"status":"{status}","had_live_handle":true,"already_ending":false,"live_phase":"active","resume":null,"resumed_from":null,"timestamp":"now"}}}}"#
+                )
+            );
+        }
+        for status in ["killed", "ended", "error"] {
+            let intent = LifecycleMutation::Finalize {
+                snapshot: ObservedStatusSnapshotMetadata {
+                    attention_origin: None,
+                    value: Some("blocked".into()),
+                    source: "peon".into(),
+                    confidence: Some(0.8),
+                    observed_at: Some("then".into()),
+                },
+                fallback_status: TerminalStatus::parse(status).unwrap().as_str().into(),
+                timestamp: "now".into(),
+            };
+            assert!(intent.valid());
+            assert_eq!(
+                serde_json::to_string(&intent).unwrap(),
+                format!(
+                    r#"{{"Finalize":{{"snapshot":{{"value":"blocked","source":"peon","confidence":0.8,"observedAt":"then"}},"fallback_status":"{status}","timestamp":"now"}}}}"#
+                )
+            );
         }
     }
 }

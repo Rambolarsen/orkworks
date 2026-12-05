@@ -87,6 +87,13 @@ test("HarnessConfigEditor exposes the planned in-place editor API and override/c
   assert.match(editor, /Configuration JSON/);
 });
 
+test("harness configuration editor keeps the shared focus ring inset", () => {
+  const css = source("../src/App.css");
+  const focusRule = css.match(/\.harness-config-editor-pane textarea:focus\s*\{([^}]+)\}/)?.[1] ?? "";
+  assert.match(focusRule, /outline:\s*var\(--focus-ring\)\s*;/);
+  assert.match(focusRule, /outline-offset:\s*-1px\s*;/);
+});
+
 test("Settings renders origin badges for built-ins, overrides, and custom harnesses", () => {
   const editor = source("../src/components/HarnessConfigEditor.tsx");
   const settings = source("../src/components/SettingsModal.tsx");

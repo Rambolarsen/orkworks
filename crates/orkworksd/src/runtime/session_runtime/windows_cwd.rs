@@ -1,18 +1,19 @@
-//! Windows PTY launch directory handling for command shims.
+//! Windows PTY launch directory handling for Command Prompt and batch scripts.
 use std::io;
 use std::path::Path;
 
-/// Windows canonicalization returns device paths (\\?\C:\...), but cmd shims
-/// started through ConPTY cannot use them as a working directory. Keep the
-/// canonical path in session metadata and simplify only the child's cwd.
+/// Command Prompt treats Windows canonical device paths (\\?\C:\...) like UNC
+/// paths. Keep the canonical path in session metadata and simplify only the
+/// child's cwd when it runs Command Prompt or a batch script.
 pub(super) fn process_cwd(cwd: &str, program: &str) -> io::Result<String> {
-    let is_cmd_shim = Path::new(program)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
-        });
-    if !is_cmd_shim {
+    let program = Path::new(program);
+    let is_command_prompt = program.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe")
+    });
+    let is_batch_script = program.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+    });
+    if !is_command_prompt && !is_batch_script {
         return Ok(cwd.to_owned());
     }
 
@@ -25,18 +26,14 @@ pub(super) fn process_cwd(cwd: &str, program: &str) -> io::Result<String> {
         {
             return Ok(path.to_owned());
         }
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Windows command shims require a local drive workspace",
-        ));
+    } else if !cwd.starts_with(r"\\") {
+        return Ok(cwd.to_owned());
     }
-    if cwd.starts_with(r"\\") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Windows command shims require a local drive workspace",
-        ));
-    }
-    Ok(cwd.to_owned())
+
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Windows Command Prompt and batch scripts require a local drive workspace",
+    ))
 }
 
 #[cfg(test)]
@@ -88,11 +85,62 @@ mod tests {
     }
 
     #[test]
-    fn only_command_shims_need_the_simplified_cwd() {
+    fn command_prompt_starts_in_selected_workspace() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("repo with spaces & notes");
+        std::fs::create_dir(&workspace).unwrap();
+        let canonical = workspace.canonicalize().unwrap();
+        let canonical_text = canonical.to_str().unwrap();
+        let expected = canonical_text
+            .strip_prefix(r"\\?\")
+            .expect("Windows canonicalization must exercise the device path");
+        let cmd = Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        let program = cmd.to_str().unwrap();
+        let launch_cwd = process_cwd(canonical_text, program).unwrap();
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 512,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            output
+        });
+        let mut command = CommandBuilder::new(program);
+        command.args(["/D", "/C", "cd"]);
+        command.cwd(launch_cwd);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let status = child.wait().unwrap();
+        drop(pair.master);
+        let output = drain.join().unwrap();
+        let output = String::from_utf8_lossy(&output);
+        assert!(
+            status.success() && output.lines().any(|line| line.ends_with(expected)),
+            "Command Prompt did not start in the selected workspace ({status}): {output:?}"
+        );
+    }
+
+    #[test]
+    fn command_prompt_and_shims_need_the_simplified_cwd() {
         let cwd = r"\\?\C:\repo";
         assert_eq!(process_cwd(cwd, "codex.exe").unwrap(), cwd);
-        assert_eq!(process_cwd(cwd, "codex.CMD").unwrap(), r"C:\repo");
-        assert_eq!(process_cwd(cwd, "codex.bat").unwrap(), r"C:\repo");
+        for program in [
+            "cmd",
+            r"C:\Windows\System32\CmD.ExE",
+            "codex.CMD",
+            "codex.bat",
+        ] {
+            assert_eq!(process_cwd(cwd, program).unwrap(), r"C:\repo");
+        }
     }
 
     #[test]
@@ -102,18 +150,20 @@ mod tests {
     }
 
     #[test]
-    fn command_shims_reject_unc_workspaces() {
-        assert_eq!(
-            process_cwd(r"\\?\UNC\server\share\repo", "codex.cmd")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(
-            process_cwd(r"\\server\share\repo", "codex.cmd")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
+    fn command_prompt_and_shims_reject_unc_workspaces() {
+        for program in ["cmd.exe", "codex.cmd", "codex.bat"] {
+            for cwd in [
+                r"\\?\UNC\server\share\repo",
+                r"\\server\share\repo",
+                r"\\?\Volume{fixture}\repo",
+            ] {
+                assert_eq!(
+                    process_cwd(cwd, program).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+        }
+        let unc = r"\\?\UNC\server\share\repo";
+        assert_eq!(process_cwd(unc, "codex.exe").unwrap(), unc);
     }
 }

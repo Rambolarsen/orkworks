@@ -184,3 +184,15 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Opt-in managed worktree launch for new agent sessions](0125-opt-in-worktree-launch-for-new-sessions.md) — Accepted on 2026-11-28 (#2306); amends ADR 0008 with opt-in launch-time worktree provisioning under `~/.orkworks/worktrees/`, Git-safe hook reconciliation, `ORKWORKS_MANAGED_WORKTREE=1` handoff, and fail-closed clean-only cleanup on Archive/Delete.
 
 - [Preserve Activity history during current-summary consolidation](0126-preserve-activity-history.md) — Accepted on 2026-11-30 for #313. Supersedes only ADR 0042's history removal clauses.
+
+- [Bind terminal launch color to the live runtime](0127-runtime-terminal-launch-color.md) — Accepted launch and attachment protocol for #2348, with production qualification pending.
+
+- [Give the live PTY sole ownership of managed color replies](0128-live-pty-color-reply-ownership.md) — Accepted fixed OSC 10/11 reply exception for #2348, with implementation and production qualification pending.
+
+- [Version inert readiness assessment prose](0129-inert-readiness-prose.md) - Accepted bounded readiness text-policy change for #2905; source delivery and usefulness verification pending.
+
+- [One physically anchored ordinary observation continuity domain](0130-ordinary-observation-continuity.md) — Accepted restricted Linux/macOS prerequisite for #2763; implementation and activation gated.
+
+- [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Accepted one-shot local diagnostic design; live dispatch integration and activation remain gated.
+
+- [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.

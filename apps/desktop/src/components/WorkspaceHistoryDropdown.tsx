@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { WorkspaceHistoryList, type WorkspaceHistoryListProps } from "./WorkspaceHistoryList";
 
 export interface WorkspaceHistoryDropdownProps extends WorkspaceHistoryListProps {
@@ -16,6 +16,7 @@ export function WorkspaceHistoryDropdown({
   ...listProps
 }: WorkspaceHistoryDropdownProps) {
   const [open, setOpen] = useState(false);
+  const panelId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const close = useCallback(() => setOpen(false), []);
@@ -50,13 +51,15 @@ export function WorkspaceHistoryDropdown({
         ref={triggerRef}
         className={triggerClassName}
         aria-label={triggerAriaLabel}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         title={triggerAriaLabel}
         onClick={() => setOpen((value) => !value)}
       >
         {triggerLabel}
       </button>
       {open && (
-        <div className="workspace-history-panel">
+        <div id={panelId} className="workspace-history-panel">
           <WorkspaceHistoryList
             {...listProps}
             onOpenPath={(path) => { close(); onOpenPath(path); }}

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { analysisStatusAdvanced, formatAnalysisDuration, type TaskmasterRunStatus } from "../src/taskmasterAnalysisFeedback.ts";
@@ -37,7 +38,7 @@ const { build } = await import("esbuild");
 const { createRequire } = await import("node:module");
 const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
-const compiled = await build({ entryPoints: [new URL("../src/components/TaskmasterAnalysisStatus.tsx", import.meta.url).pathname], bundle: true, write: false, platform: "node", format: "cjs", packages: "external" });
+const compiled = await build({ entryPoints: [fileURLToPath(new URL("../src/components/TaskmasterAnalysisStatus.tsx", import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs", packages: "external" });
 const module = { exports: {} as Record<string, unknown> };
 new Function("require", "module", "exports", compiled.outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const Status = module.exports.default as (props: { status: TaskmasterRunStatus | null; requesting: boolean; pending: boolean; error?: string }) => import("react").ReactElement;
@@ -65,6 +66,35 @@ test("status polling failures are visible even while waiting for admission", () 
   const markup = render(null, { pending: true, error: "Sidecar disconnected" });
   assert.match(markup, /Sidecar disconnected/);
   assert.match(markup, /Analysis status unavailable/);
+});
+
+test("a local request takes precedence over errors and a queued run", () => {
+  const queued: TaskmasterRunStatus = {
+    ...previous,
+    activeAttempt: {
+      id: 2, state: "queued", queuedAt: new Date().toISOString(), startedAt: null,
+      trigger: "background", provider: "codex", model: "gpt-queued",
+    },
+    latestManualRequest: {
+      id: 3, requestedAt: "2026-10-17T11:00:00Z", completedAt: "2026-10-17T11:00:01Z",
+      disposition: "cached", reason: "unchanged_inputs",
+    },
+  };
+
+  const requesting = render(queued, { requesting: true, pending: true, error: "Sidecar disconnected" });
+  assert.match(requesting, /Requesting Brain analysis/);
+  assert.match(requesting, /indicator--busy/);
+  assert.doesNotMatch(requesting, /Sidecar disconnected|Queued for|gpt-queued|Previous analysis reused/);
+
+  const unavailable = render(queued, { error: "Sidecar disconnected" });
+  assert.match(unavailable, /Analysis status unavailable/);
+  assert.doesNotMatch(unavailable, /indicator--busy|Queued for|gpt-queued/);
+
+  const active = render(queued);
+  assert.match(active, /Brain analysis queued/);
+  assert.match(active, /Queued for \d/);
+  assert.match(active, /gpt-queued · Background analysis/);
+  assert.doesNotMatch(active, /Previous analysis reused/);
 });
 
 test("failed and interrupted runs show their failure, without presenting an empty success", () => {

@@ -1539,6 +1539,7 @@ fn apply_model_output_parsed(
             ) {
                 return;
             }
+            if !snapshot.native_executable_current() { return; }
             for recommendation in updates.iter().filter(|item| !is_rollup_record(item)) {
                 if workspace.recommendation_store.put(recommendation).is_err() { return; }
             }
@@ -1553,6 +1554,7 @@ fn apply_model_output_parsed(
                     !recommendations.iter().any(|recommendation| recommendation.id == parent_id)
                 })
                 .count();
+            if !snapshot.native_executable_current() { return; }
             accepted = SessionApplication::apply_rollup_clusters_locked(
                 workspace, request.token.workspace_instance, &request.snapshots,
                 &resolved_rollups, request.token.generation, &updates,
@@ -1564,6 +1566,7 @@ fn apply_model_output_parsed(
             }
         }
     } else {
+        if !snapshot.native_executable_current() { return; }
         for recommendation in updates {
             if workspace.recommendation_store.put(&recommendation).is_err() { return; }
         }
@@ -1930,6 +1933,8 @@ mod tests {
             native_revision: Some(super::super::provider_catalog::NativeRevision {
                 document_revision: state.harness_store.snapshot().unwrap().document_revision,
                 profile: crate::providers::native_inference::NativeProfile::Codex,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                registered_executable: None,
             }),
             settings: TaskmasterSettings {
                 context_level: ContextLevel::WorkflowContext,
@@ -1965,6 +1970,8 @@ mod tests {
         snapshot.native_revision = Some(super::super::provider_catalog::NativeRevision {
             document_revision: state.harness_store.snapshot().unwrap().document_revision,
             profile: crate::providers::native_inference::NativeProfile::Codex,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            registered_executable: None,
         });
         let facts = vec![RepositoryEvidence {
             path: "README.md".into(),
@@ -2008,6 +2015,8 @@ mod tests {
             native_revision: Some(super::super::provider_catalog::NativeRevision {
                 document_revision: state.harness_store.snapshot().unwrap().document_revision,
                 profile: crate::providers::native_inference::NativeProfile::Codex,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                registered_executable: None,
             }),
             settings: TaskmasterSettings::default(),
             knowledge: None,
@@ -2034,6 +2043,8 @@ mod tests {
         snapshot.native_revision = Some(super::super::provider_catalog::NativeRevision {
             document_revision: state.harness_store.snapshot().unwrap().document_revision,
             profile: crate::providers::native_inference::NativeProfile::Codex,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            registered_executable: None,
         });
         let facts = vec![RepositoryEvidence {
             path: "README.md".into(),
@@ -2095,6 +2106,8 @@ mod tests {
             native_revision: Some(super::super::provider_catalog::NativeRevision {
                 document_revision: state.harness_store.snapshot().unwrap().document_revision,
                 profile: crate::providers::native_inference::NativeProfile::Codex,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                registered_executable: None,
             }),
             settings: TaskmasterSettings::default(),
             knowledge: None,
@@ -2121,6 +2134,8 @@ mod tests {
         snapshot.native_revision = Some(super::super::provider_catalog::NativeRevision {
             document_revision: state.harness_store.snapshot().unwrap().document_revision,
             profile: crate::providers::native_inference::NativeProfile::Codex,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            registered_executable: None,
         });
         let facts = crate::taskmaster::context::collect_repository_facts(
             directory.path(),

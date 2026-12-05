@@ -1,0 +1,141 @@
+{
+  "status": "awaiting-exact-native-launch-approval",
+  "argv": [
+    "/opt/homebrew/Caskroom/codex/0.172.0/bin/codex",
+    "app-server",
+    "--stdio",
+    "--strict-config"
+  ],
+  "limits": {
+    "nativeInvocations": 2,
+    "seconds": 600,
+    "retries": 0,
+    "signIns": 0,
+    "turns": 2
+  },
+  "provider": "ork742-local",
+  "fixtureModelLabel": "gpt-5.4-mini",
+  "route": {
+    "host": "127.0.0.1",
+    "path": "/v1/responses",
+    "request_max_retries": 0,
+    "stream_max_retries": 0,
+    "supports_websockets": false,
+    "requires_openai_auth": false
+  },
+  "phaseOne": "One persisted root thread, exact fixture prompt and completed evidence join for 21 tool calls and 22 loopback requests.",
+  "phaseTwo": "After phase-one exit and evidence join, resume exact root metadata only, verify the completed first turn and exact prior MCP tool identities using two bounded read-only history RPCs, then run the second exact fixture prompt and two tool calls/three requests.",
+  "failClosed": "No subsequent launch if startup, provider, native events, helper binding, receipt join or cleanup fails.",
+  "scope": "Private disposable home, no hosted model, no sign-in, no Copilot. Native behavior with a scripted Responses endpoint only.",
+  "priorBatchReceiptSha256": "d2825a636e2771728a7a2852da6bc2f9eeaf73d25e8dae4ca0e39cebc47b8c89",
+  "diagnostic": "When a JSON-RPC response fails, retain only the allowlisted outbound method, fixed response category, and signed 32-bit error code if bound to the matching response ID. Discard message, data, and actual ID.",
+  "helperBinding": "Derived locally from the unchanged pinned fixture. Admit only a direct child of the owned App Server with a distinct process group led by the helper. Require observed disappearance of the admitted group after the App Server exits.",
+  "priorStop": {
+    "stage": "resume-history",
+    "native": "unsupported-notification",
+    "notificationFailure": {
+      "duringRpc": "thread/turns/list",
+      "extraEnvelopeFields": true,
+      "idShape": "absent",
+      "method": "thread/goal/cleared",
+      "paramsShape": "object",
+      "stage": "rpc-response"
+    },
+    "phaseOneJoined": true,
+    "phaseTwoExactRootMetadataMatched": true,
+    "phaseTwoProviderRequests": 0
+  },
+  "catalog": {
+    "request": "mcpServerStatus/list",
+    "params": {
+      "threadId": "<exact current root thread ID>",
+      "serverName": "ork742",
+      "detail": "toolsAndAuthOnly",
+      "limit": 10
+    },
+    "success": "One selected server, no cursor, no tool error, and precisely the three pinned fixture tool names.",
+    "failure": "Retain a fixed runtime status and bounded counts and flags only."
+  },
+  "notificationDiagnostic": "Keep the documented method or fixed other label, in-flight RPC or turn-events stage, and fixed envelope shapes. Stop exactly as in the prior batch. No payload or raw ID retained.",
+  "localModelWarning": {
+    "admission": "One exact pinned fallback-metadata warning for the configured model per phase, on the same root thread at startup or before the first completed tool call. Local provider only.",
+    "retention": "Count admitted warnings. On rejected warning, retain the fixed warning category and normal sanitized envelope. Other warnings stop."
+  },
+  "boundaryDiagnostic": "Keep the fixed stage, wire or evidence failure code, and current phase provider request and issued-call counts with the first fixed provider failure code. Do not retain raw frames, tool inputs or outputs, traces, or exception text.",
+  "mcpOutputFraming": "For local provider only, normalize the pinned Codex wall-time header in string or two-input-text-item encoding. Reject non-fixture text and errors. Native successful MCP completion and the receipt join are still required.",
+  "mcpFailureEvidence": "Keep the fixed tool and status, native error and result flags, and bound helper counts and bootstrap/fatal flags. Retain no messages or output.",
+  "nativeErrorDiagnostic": "Classify only the pinned exact approval-policy-never and configuration-blocked messages, the pinned tool-call-error wrapper, or other/absent. Record zero/positive/absent/invalid duration class, never the message or numeric duration. Preserve all failure, cleanup and authority gates; no permissions or route changes.",
+  "fixtureApproval": {
+    "globalApprovalPolicy": "never",
+    "sandbox": "read-only",
+    "server": "ork742",
+    "defaultToolsApprovalMode": "prompt",
+    "enabledTools": [
+      "acknowledge",
+      "read_run_state",
+      "wait_for_run_event"
+    ],
+    "perToolApprovalMode": "approve",
+    "scope": "Only three synthetic fixture actions in the owned disposable configuration; verified effective config before each thread operation; no other MCP server or permission changes."
+  },
+  "rawCapDiagnostic": {
+    "trigger": "raw-file-cap",
+    "limitBytes": 2097152,
+    "retention": "Fixed path category, bounded number of oversized regular files, largest size band per category, bounded scan completion flag. Never open files or retain paths, file contents, exact sizes, or unknown names.",
+    "policy": "Behavior Reader derives pinned startup guard; the approved source-defined SQLite allowance is the only cap change. Diagnostic reports only files exceeding applicable cap."
+  },
+  "sqliteBudget": {
+    "scope": "Direct regular files under owned codex-home only",
+    "approvedNames": [
+      "logs_2.sqlite",
+      "goals_1.sqlite",
+      "memories_1.sqlite",
+      "memories_v2_1.sqlite",
+      "queue_1.sqlite",
+      "state_5.sqlite",
+      "thread_history_1.sqlite"
+    ],
+    "companions": [
+      "-wal",
+      "-shm",
+      "-journal"
+    ],
+    "sqlitePerFileBytes": 8388608,
+    "otherPerFileBytes": 2097152,
+    "aggregateBytes": 33554432,
+    "sourceBlob": "733cf1de86d55fe956a3c440e7f8ad267af62a82",
+    "cleanup": "Delete entire owned root; no content retention."
+  },
+  "paginatedResume": {
+    "resume": {
+      "excludeTurns": true
+    },
+    "turns": {
+      "method": "thread/turns/list",
+      "params": {
+        "threadId": "<exact prior root>",
+        "limit": 2,
+        "sortDirection": "asc",
+        "itemsView": "notLoaded"
+      },
+      "require": "Exactly one completed first-turn ID, no next cursor."
+    },
+    "items": {
+      "method": "thread/items/list",
+      "params": {
+        "threadId": "<exact prior root>",
+        "turnId": "<exact prior turn>",
+        "limit": 100,
+        "sortDirection": "asc"
+      },
+      "require": "No next cursor, unique item IDs, exactly prior completed tool-call IDs and names at ork742, exact turn binding."
+    },
+    "limits": "One call to each method, phase two only; no retries or cursor continuation."
+  },
+  "emptyGoalSnapshot": {
+    "method": "thread/goal/cleared",
+    "admission": "Local provider only, one event after exact resume has been requested, params exactly {threadId: exact prior root}, during resume, one of the history reads, or named catalog. Existing envelope validation unchanged. Goal-updated, wrong thread, duplicate, callbacks and other stages stop.",
+    "retention": "Count only.",
+    "goalMutations": 0
+  }
+}

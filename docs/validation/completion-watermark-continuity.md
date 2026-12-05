@@ -1,0 +1,767 @@
+---
+type: Validation Evidence
+title: Completion follow-up watermark continuity
+description: Source and synthetic ordering controls for the proposed recommendation follow-up window; current continuity remains unqualified.
+tags: [taskmaster, recommendations, observations, qualification]
+status: stable
+---
+
+# Completion follow-up watermark continuity
+
+[#2763](https://github.com/Rambolarsen/orkworks/issues/2763) tracks outcome
+feedback without inferring effectiveness. The owner approved qualification of the
+[post-commit watermark and bounded window pilot](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7391883494)
+on December 3, 2026. The existing
+[recorded-completion evidence presentation](../../specs/taskmaster.md) remains
+independent. The new pilot is **not activated**: continuity qualification found a
+missing invariant. This report is not a runtime contract approval or a live
+workspace failure diagnosis.
+
+## Pinned source and boundaries
+
+Base `46ad027228d70cc15bec5b902f029a39fc9a9855`; macOS arm64 local synthetic
+Rust unit controls. No user workspace, live observation, provider, or session
+metadata was accessed or modified.
+
+| Source owner | Evidence and limit |
+| --- | --- |
+| [`complete_recommendation_with_packet`](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/session_application.rs#L1620) | Existing workspace guard, accepted transition, checked packet/target binding, completion event append and rollback; existing retries return without another event. No observation-order fence or durable completion watermark. |
+| [`WorkflowObservationStore::open` / `record_locked`](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/workflow_observations.rs) | Each independent open builds a separate cache and reads the retained/counter sequence. A clone shares the inner cache; the counter is written before the observation append. Any counter read error falls back to the maximum retained accepted-observation or tombstone sequence; a readable but malformed counter degrades, and gaps are possible. |
+| [`operation::Owner`](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/workflow_observations/operation.rs) | Root-keyed registry shares a weak owner across independent opens. Legacy admission counts operations; it does not serialize independent caches as one counter. SQL admission is exclusive against active legacy operations. |
+| [`CapturedWriter`](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/workflow_observations/captured.rs) and [ending evidence composition](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/session_application/sql_writes/lifecycle/history/evidence.rs) | Captured writer shares its original cache, validates claim and revocation, and performs blocking record effects outside application guards. Existing lifecycle/currentness checks surround the write; they do not alone establish every cross-open/counter ordering interleaving. |
+| [`SqlObservationWorkspace::open`](https://github.com/Rambolarsen/orkworks/blob/46ad027228d70cc15bec5b902f029a39fc9a9855/crates/orkworksd/src/session_application/sql_writes/observation_opening.rs) | Existing source-only checked opening binds original root/lease/SQL epoch, admits read of a coherent bounded snapshot, and settles the SQL owner. Its existing test switches shared admission to SQL and revokes independent legacy reads/writes without granting producer writes, deletion or AppState adoption. This operation is not an ordinary renderer read; do not activate it merely to measure feedback. |
+
+The session-storage spec retains the existing authorities for recommendations
+and observations. SQL transactions do not by themselves make external-file
+effects atomic. The owner-lifetime pilot cannot assume a durable counter epoch
+or use the legacy cache as a substitute for the SQL-origin snapshot.
+
+## Temporary independent-open witness
+
+A temporary Rust unit witness was inserted into the existing `captured.rs`
+`tests` module, with its `candidate()` helper (synthetic Peon obstacle report).
+Its binary diff SHA-256 was
+`aa853c31839dd40b7ea818a1bd16a255e97c37be1c56cf4e6947e30e7dee7709`.
+The witness used a new `tempfile::tempdir`, two independent file-store opens
+before either write, distinct synthetic session IDs, and a clone of the first
+store. The relevant test body was:
+
+```rust
+let root = tempfile::tempdir().unwrap();
+let first = WorkflowObservationStore::open(root.path().into()).unwrap();
+let second = WorkflowObservationStore::open(root.path().into()).unwrap();
+assert!(Arc::ptr_eq(&first.owner, &second.owner));
+assert_ne!(first.instance_id(), second.instance_id());
+let writer = first.capture_writer("synthetic-a".into(), "creation".into());
+let first_row = accepted(writer.record_batch(&FileClaim::new(), 1,
+    vec![(0, candidate())]).unwrap().remove(0).1.unwrap());
+let watermark = first.inner.lock().unwrap().last_issued_sequence;
+let second_row = accepted(second.record_observation("synthetic-b",
+    ObservationOrigin::Peon, "independent", candidate()).unwrap());
+let clone = first.clone();
+let third_row = accepted(clone.record_observation("synthetic-a",
+    ObservationOrigin::Peon, "same-cache", candidate()).unwrap());
+```
+
+`accepted` destructured `RecordOutcome::Accepted(row)`. The witness asserted
+`first_row.sequence == watermark`, equal sequence with distinct observation IDs
+for the independent write, and a strictly larger sequence for the same-cache
+control. Its exact command (from the owned checkout):
+
+```sh
+rtk proxy cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::captured::tests::completion_watermark_independent_open_witness \
+  -- --exact --nocapture
+```
+
+Observed exit 0, one test passed, zero failed:
+
+```text
+qualification: shared owner, independent caches; first=1 watermark=1 independent=1 same-cache-later=2
+```
+
+This deliberately constructs two independent opens at the low-level store API;
+it is not a reproduction through ordinary workspace adoption or a claim that a
+live product session can duplicate a sequence. It demonstrates that the shared
+owner identity by itself is insufficient for the new watermark contract.
+The temporary test edit was restored before the documentation change; no test
+now codifies duplicate sequence issuance as desired behavior.
+
+## Existing controls
+
+The same test binary also ran each unchanged test individually with the exact
+name substituted for `FILTER` in this command:
+
+```sh
+rtk proxy cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd "$FILTER" -- --exact
+```
+
+Every invocation passed one test, zero failures.
+
+- `workflow_observations::captured::tests::shared_owner_preserves_sequence_duplicate_conflict_and_reopen`
+  — clones and captured writes share sequence ordering; duplicate identity and
+  conflict handling survive normal reopen after dropping the original owners.
+- `workflow_observations::tests::sequence_numbers_skip_over_a_deliberate_counter_gap`
+  — reserved counter gap need not represent an accepted observation.
+- `workflow_observations::tests::malformed_counter_file_degrades_store_and_rejects_writes`
+  — malformed counter fails closed for writes.
+- `session_application::sql_writes::observation_opening::tests::checked_workspace_open_revokes_independent_legacy_instances_and_never_adopts_state`
+  — checked SQL opening rejects legacy reads/writes and does not adopt live
+  workspace state. It is not proof of an independently reusable follow-up read.
+
+This is focused qualification evidence, not a full repository test run or
+physical Windows qualification.
+
+## Application-adoption follow-up — 2026-12-03
+
+Pinned base `da3ec133f115f44be7f4485a5c339e0bd5e199e9`. This follow-up
+narrows the reachability claim in the independent-open control. It uses only
+synthetic test metadata, a temporary fake home and temporary workspace.
+
+### Distinct writer paths and refused mixed fixture
+
+The ordinary JSON application paths
+([agent records](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/session_application.rs#L2274) and [Peon records](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/session_application.rs#L2169),
+including the ordinary final scan) select the current workspace observation
+store while holding the workspace guard. The independent captured ending
+writer belongs to the source-only SQL history composition. The
+[ending-persistence selector](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/runtime/terminal_runtime/ending_persistence.rs)
+explicitly retains JSON for production; the
+[final-scan code](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/runtime/terminal_runtime/final_scan.rs)
+contains the separately gated SQL composition. Therefore the raw independent
+open witness is not sufficient evidence of a production legacy writer race.
+
+A temporary variant of the existing SQL ending-evidence fixture first attempted
+a real ordinary same-root reopen with a captured writer paused after admission.
+The setup performed a real ordinary open and then initialized its private SQL
+fixture. The second ordinary open returned
+`Internal("failed to open workflow observation store")`; the witness exited
+101 before a new owner or a current observation write. Temporary diff SHA-256
+`a3198b9edf2b1c6a926629a948900c340ad2e4464b591a914b2f7f61e3d22340`.
+
+The source's [legacy preflight](https://github.com/Rambolarsen/orkworks/blob/da3ec133f115f44be7f4485a5c339e0bd5e199e9/crates/orkworksd/src/workflow_observations/operation/preflight.rs#L106)
+explicitly refuses roots containing `format.json` or `session-store`, consistent
+with the mixed fixture's initialized private SQL store. The captured output
+has only the outer error, not a traced underlying preflight reason. No marker
+was removed or ownership guard weakened to force the interleaving. This arm
+cannot establish same-root ordinary adoption reachability for a SQL-origin
+capture. Its temporary edits were restored before the next witness.
+
+### Real ordinary JSON adoption control
+
+A separate temporary test exercised the actual `SessionApplication::open_workspace`
+and `record_agent_workflow_observation` operations using the ordinary JSON
+workspace. The existing test helper wrote one synthetic session record. The
+fixture took these steps:
+
+1. Open the actual application workspace in the fake home; capture its
+   metadata root path and store instance. Record one agent observation via the
+   application boundary.
+2. Temporarily invoke the existing test-only `after_harness_snapshot` callback
+   a second time immediately after `drop(preparing_workspace)` in
+   `open_workspace_inner`, before final adoption. The first invocation does
+   nothing; the second calls the real application observation writer. This
+   placement deliberately exercises an accepted observation after the preflight
+   snapshot while the workspace guard is released, without changing the
+   production path or adding a raw independent writer.
+3. Reopen the same canonical workspace using the real application method and
+   record another agent observation through that method after final adoption.
+   Assert metadata root path unchanged, instance changed, retained sequence
+   list exactly `[1, 2, 3]`, and exact retained IDs in that order.
+
+The temporary binary diff SHA-256 was
+`f98409319cee24a68ca672bac98675135a0b0b6d9528e2c076103c44cf2be794`.
+The exact command was:
+
+```sh
+rtk proxy cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd session_application::tests::completion_watermark_json_adoption_witness \
+  -- --exact --nocapture
+```
+
+Exit 0, one test passed:
+
+```text
+qualification: real JSON same-root reopen; before=1 after-preflight=2 after-adoption=3 retained=[1, 2, 3] new-instance=true
+```
+
+The test verifies that final adoption's fresh open includes that accepted
+preflight-gap record, and the application's next record advances the sequence.
+It is a positive selected interleaving, not proof of every application writer,
+physical replacement, counter recovery, or an atomic completion fence. An
+old-instance receipt must still become unavailable across the reopen. The
+added test-only hook and test were restored; no source/test behavior changed.
+
+### Adjacent controls
+
+The same compiled test binary ran these unchanged exact tests individually;
+each passed one test with zero failures:
+
+- `session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_original_owner_replacements_cannot_capture_or_publish`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_admitted_old_owner_returns_detached_without_scheduling_replacement`
+- `runtime::peon_runtime::sql_ending_evidence_tests::evidence_composition_cannot_adopt_store_replaced_since_original_capture`
+
+The existing detached-capture test admits an old writer, changes runtime
+control identity during its held file operation, then lets the operation settle;
+it demonstrates detached accepted evidence without scheduling replacement
+analysis, not same-root production adoption or sequence reuse. Keep that
+behavior distinct from the ordinary JSON application path.
+
+### Qualification disposition
+
+No application-level duplicate sequence was reproduced. Ordinary JSON
+same-root reopen in the selected preflight-gap interleaving passed, and the
+mixed SQL arm is refused. Restrict any next proposed pilot to a qualified
+ordinary JSON owner lifetime; do not expand to source-only SQL or permit an
+old-instance receipt to survive reopen. The remaining physical-root/counter
+continuity proof, exact first-success completion ordering and coherent bounded
+source/access projection are still prerequisites. If a new authority or
+storage/lock-order design is needed, obtain scoped review before dependent
+implementation. No live feedback state is enabled by this evidence.
+
+## Decision and remaining gate
+
+Keep follow-up unavailable and do not add a completion receipt, count/window
+projection, background scan, API, retention or inference. The approved
+256-issued-slot / 128-memory-receipt pilot remains conditional on an observation
+continuity proof. Neither an exact timestamp, the maximum retained sequence,
+root key, process-local store-instance ID alone, nor the existing checked SQL
+opening establishes that proof. Missing/failed append slots cannot establish
+zero matching reports, and even a fully retained accepted-report window would
+not establish absence of underlying friction.
+
+Next bounded prerequisite is a reviewed sequence-domain continuity design and
+synthetic application-level interleaving qualification:
+
+- Establish one authoritative counter/accepted-record snapshot per qualified
+  physical owner lifetime, including independent opens, captured-writer
+  admission and close/replacement. Prove old writers cannot publish a stale
+  sequence after a new authority has been admitted; preserve current runtime,
+  lease, deletion and SQL-origin fences. Do not assume the low-level witness
+  is reachable through the product.
+- Select an ordering operation after first successful authorized completion and
+  its metadata event; demonstrate no new blocking under app/terminal guards,
+  rollback ambiguity or retry mutation. No watermark on failed/unknown capture.
+- Prove coherent bounded counter and report snapshot with source eligibility,
+  physical identity and retention/deletion currentness. An unavailable owner
+  profile stays unavailable. Do not open or activate SQL ownership for a
+  feedback read or weaken existing read budgets.
+- Only then review the memory receipt and renderer projection implementation
+  against the approved positive/partial/incomplete/unknown rules. A durable
+  cross-restart epoch needs a separate compatibility and recovery contract.
+
+No production behavior, authority, schema, or spec semantics changed in this
+qualification packet. Keep #2763 open.
+
+## Windows-first native file compatibility - 2026-12-04
+
+The owner approved first qualifying a single ordinary JSON owner lifetime on
+Windows x64/local NTFS in [#2763](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7404520255).
+Source pinned to `bd8044ff46f686787a59c4b33c07035a6a4de507`. No live
+workspace, production observation records, or provider access were used.
+
+### Existing native seams
+
+The crate already exposes the image storage native primitives as
+`windows_fs`. Taskmaster's
+[Windows rollup journal](https://github.com/Rambolarsen/orkworks/blob/bd8044ff46f686787a59c4b33c07035a6a4de507/crates/orkworksd/src/taskmaster/store/rollup_windows.rs)
+uses inherited-ACL child opens and handle-relative publication, including
+replace-existing mode. The ordinary observation writer still uses its
+path-based counter and segment operations; in particular the existing-file
+replacement calls the harness atomic replacement primitive (Windows
+`ReplaceFileW`). A shared native primitive is not itself a shared ownership,
+durability, or access contract.
+
+The earlier Windows baseline at `06e16f70` ran 19 successful image storage
+tests (one subprocess helper ignored) and nine workspace runtime tests,
+including directory identity and lease exclusivity. Those controls do not
+establish ordinary observation publication compatibility.
+
+### Native compatibility witness
+
+Two temporary unit tests in the existing native module used only synthetic
+temporary-directory files. They checked ordinary inherited-file creation and
+read, append with explicit successful flush, staged counter and segment
+replacement, removal, and preservation of original and staged bytes when
+replacement was refused. Both passed. A third temporary compatibility check
+compared the existing Windows replacement primitive and handle-relative
+replacement on synthetic files with a protected owner-only ACL. The existing
+primitive preserved the tested ACL; the candidate did not pass the existing
+ACL verification. This is a file-publication compatibility failure, not
+evidence of a live observation-store incident.
+
+The combined command, after adding the compatibility check, was:
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd \
+  windows_fs::observation_file_qualification:: -- --nocapture
+```
+
+Observed: 2 passed, 1 failed, 0 ignored, exit 101. The first isolated
+two-test run exited 0. Both runs used the same Windows host and temporary
+synthetic files. The temporary fixture source SHA-256 was
+`08015a45dbdf8f97e9646d4b612b5f9fc715896d755d1a7a7102a7a009de2ee6`;
+the source was restored, so the temporary failed test is not retained and
+the product build is unchanged. The successful flush and content checks are
+not a power-loss/durability guarantee.
+
+### Disposition
+
+Do not replace the ordinary observation writer's existing publication
+primitive with the candidate native rename. The current Windows candidate
+is not qualified for an observation continuity receipt; preserve existing
+storage, ACL, ownership and completion semantics. The next design must
+retain the existing replacement guarantees, provide exact physical
+ownership and compatible file effects, and pass native qualification before
+dependent integration. A separate Unix-first qualification remains an
+alternative. Neither introduces permission to activate SQL origins or
+changes the approved 128-receipt / 256-issued-slot bounds. No completion
+receipt, new projection, or feedback feature has been enabled.
+
+## Windows pinned-namespace compatibility control - 2026-12-04
+
+Following the failed publication-compatibility arm, the next Windows control
+retains the actual existing observation-store file operations. At
+`c0d768ca3dee8f68e4962a4c6e5b20e33a87b146`, the Windows x64 test
+`workflow_observations::tests::windows_pinned_namespace_preserves_legacy_observation_file_effects`
+acquires a real lease in a synthetic temporary metadata root, opens the
+ordinary store, and holds the existing lease-bound metadata-root pins and
+native observation-directory anchor throughout the fixture.
+
+Direct and captured writers accepted sequence slots 1-4. A trim retained
+the exact first and latest observation identities (1 and 4), deletion
+removed the segment without changing the issued counter, and the next
+accepted report advanced both the durable and in-memory counter to 5.
+This ran the legacy counter replacement, segment append/rewrite, and
+deletion paths unchanged. The test passed on the Windows host (one passed,
+zero failed); it is retained as a compatibility control, not a new
+production ownership grant.
+
+The control supports preserving the existing publication primitive rather
+than substituting the incompatible candidate. It does **not** establish
+lifetime qualification: directory pins were held by the test, not the
+application; independently opened caches can still coexist; physical
+identity, compatible leaf operations and invalidation at all mutation,
+adoption and read boundaries remain unqualified. A receipt or feedback
+projection must remain unavailable until the owner-lifetime architecture
+is reviewed and its interleaving and privacy/coverage tests pass.
+
+## Approved restricted architecture and macOS baseline — 2026-12-04
+
+The project owner approved the
+[restricted Linux/macOS ordinary JSON continuity proposal](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7403663668).
+The architecture is now recorded in [ADR 0130](../adr/0130-ordinary-observation-continuity.md),
+the [Taskmaster spec](../../specs/taskmaster.md#conditional-post-completion-follow-up-pilot-2763),
+and the [reviewed implementation plan](../superpowers/plans/2026-12-04-ordinary-observation-continuity.md).
+The approval gate for that architecture is satisfied; the storage implementation
+and its qualification gates are not. The receipt expiry decision is still separate.
+
+Reviewed and tested `06e16f705c0c1084140409a13c84b70772075d82` on
+macOS arm64 27.2.1 (build 26B131). This is current main at the start of this
+task; there are four intervening commits after #2890 and no intervening
+observation-store or session-application source changes. The Rust binary is
+unchanged source. Tests used synthetic temporary stores only. By integration
+base `92b65564`, #2907 and #2913 had added the independent Windows controls
+above and a Windows-only test; no Linux/macOS runtime source changed. This
+Unix qualification work neither extends nor replaces that Windows profile.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exit 0: **130 passed, 0 failed**. Includes cloned/captured ordering,
+intentional sequence gaps, reopen/corruption, retention, durable unlink against
+retired physical directories, independent legacy admissions, and source-only
+SQL refusal and checked descriptor reader/writer controls. SQL tests are
+compatibility controls, not qualification or activation of SQL feedback.
+
+The following filters were run individually with the same cargo command
+substituting the filter for `workflow_observations::` (exit 0 each):
+
+| Filter | Passed |
+|---|---:|
+| `evaluation_close_workspace_reload_preserves_observation_recorded_during_cutoff` | 1 |
+| `evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation` | 1 |
+| `checked_workspace_open_revokes_independent_legacy_instances_and_never_adopts_state` | 1 |
+| `evidence_original_owner_replacements_cannot_capture_or_publish` | 1 |
+| `evidence_admitted_old_owner_returns_detached_without_scheduling_replacement` | 1 |
+| `evidence_composition_cannot_adopt_store_replaced_since_original_capture` | 1 |
+| `complete_recommendation` | 2 |
+
+The first test is a permanent application-level ordinary reopen control: a
+report accepted during the evaluation cutoff survives adoption, the duplicate
+retry retains its identity, and the next accepted report advances sequence.
+The other tests preserve lease currentness, detached evidence and completion
+failure behavior. They do not certify the new lifetime authority.
+
+### Native operation compatibility control
+
+A separate Python 3 temporary-directory fixture used the actual macOS
+filesystem and descriptor-relative operations, not an OrkWorks store or
+mock. It retained metadata root, child directory and exact locked
+`.sidecar.lock` descriptors (`os.open` with `O_DIRECTORY | O_NOFOLLOW` for
+directories; `fcntl.flock(LOCK_EX | LOCK_NB)` for the lease). Identity
+comparison used `os.fstat(fd)` versus `os.stat(name, dir_fd=parent,
+follow_symlinks=False)` and the device/inode pair. Created each temporary
+counter with `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, mode 0600, wrote and
+fsynced it, then used `os.replace(temp, "sequence", src_dir_fd=directory,
+dst_dir_fd=directory)` and `os.fsync(directory)`.
+
+Exit 0, four assertions/groups passed:
+
+1. Replacing counter bytes `1` with `2` changes the retained old counter
+   inode but leaves the pinned directory identity unchanged.
+2. Rename the observation child aside, create a replacement child with
+   sentinel counter bytes, and perform the same descriptor-relative replace
+   to `3`. Only the original directory changes; the replacement sentinel
+   survives. Checking the current child against the pinned descriptor
+   detects the change.
+3. Rename the metadata root aside and create a replacement root and lock.
+   The original root's lock still validates against the held lease, while
+   comparing the original root descriptor with the current root path fails.
+   Thus a checked lease alone does not establish current canonical root.
+4. Rename the original lock entry and create a different entry inside the
+   original root. Comparing the held lease to the new entry fails.
+
+This verifies necessary physical operation semantics for the local macOS
+fixture. It does not prove crash/power-loss persistence, every filesystem,
+actual Rust ordinary-file effect routing, or Linux behavior. No live records,
+test source, or runtime behavior were changed.
+
+### Qualification matrix disposition
+
+| Required arm | Baseline / disposition |
+|---|---|
+| Independent opens and clone ordering | Existing shared-clone ordering passes; the documented independent-cache gap remains. New generation admission and retirement not implemented/tested. |
+| App reopen, admitted and delayed old writers; failed preflight | Ordinary cutoff case passes; old-owner detachment controls pass for source-only SQL. New ordinary owner replacement, delayed admission, preflight and failure-after-retirement tests pending. |
+| Physical root/child/lease replacement while operation is held | macOS descriptor/lock primitive fixture and existing durable deletion/SQL controls pass. Ordinary anchored append/counter/repair/trim effects pending. |
+| Missing/malformed/regressed counter, uncertain persistence | Existing malformed counter degradation and recovery/gap controls pass; permanent feedback invalidation and fault-injection matrix pending. |
+| Intentional counter replacement/gap/trim/deletion | Native replace and existing retention tests pass; coherent lifetime H and bounded accepted-slot projection pending. |
+| Source-only SQL refusal / unsupported platform | Existing SQL refusal controls pass on macOS; no Windows activation or qualification. Linux execution of the new storage implementation remains required. |
+| Completion and publication | Existing two completion controls pass. First-success ordered post-event capture, privacy/access, and publication remain a separate reviewed step. |
+
+Disposition: **baseline passed; new ordinary continuity domain remains
+unqualified and unavailable**. The next runtime change must implement and
+test the reviewed plan rather than rely on these controls as proof. No
+receipts, API, expiry policy, history read, retention or completion changes.
+Keep #2763 open.
+
+## Source-only ordinary Linux/macOS file adapter - 2026-12-04
+
+The next implementation slice follows ADR 0130 and the merged generation
+reservation prerequisite (#2921), at base
+`6ec86bcaac12e27f59fcd596721a85043f92928f`. The internal
+`workflow_observations/ordinary_io.rs` adapter is compiled only on
+Linux/macOS, with no production caller. It retains the original metadata
+and observation directory descriptors and exact lease, checks the current
+root and child identities, and returns separate physical identities for
+future registry admission. Ordinary file effects use the original
+descriptor, not a path resolved after admission. No existing legacy or
+SQL write/read path is redirected to this adapter.
+
+The ten synthetic controls cover bounded read, ordinary byte-preserving
+append/replacement, segment recovery truncation and deletion, unsupported
+inputs, exact lease/root/child currentness, and a held original-directory
+publication versus replacement, refusal of a changed staged target, and
+pre-open classification of ordinary single-link entries and refusal of an
+expected deletion when the current entry changed, basic POSIX mode preservation,
+and the complete component-name length limit.
+The source-only primitives classify regular single-link entries before opening existing
+operands and recheck the descriptor identity/type, preserve the
+ordinary new-file creation mode/umask, preserve existing basic POSIX mode and
+owner/group on replacement (or refuse), use exclusive same-directory staging,
+explicit file/directory sync, and return errors on detected uncertainty.
+An error after a publication is not a rollback claim. Deletion retains the expected handle, revalidates immediately before
+unlink and requires its post-removal unlinked state. This is not an
+atomic POSIX inode comparison; the future exclusive managed domain is
+still required. Basic POSIX mode checks do not certify extended ACLs or other
+metadata; the future domain must qualify the supported profile. The future domain
+must invalidate continuity on uncertainty and provide its own exclusive
+admission and inner synchronization; the adapter alone is not a grant.
+
+Linux x86_64 WSL ran the tests on actual temporary Linux directories with
+an isolated Rust stable 1.100.1 toolchain and OpenSSL development inputs.
+RED: the new test module failed compilation because the adapter was
+missing (E0432). GREEN: first three native tests passed, followed by the
+full observation group including all six controls: 139 passed, zero
+failed. Independent review requested pre-open classification; the new
+regression first failed with E0425 (missing classification helper), then
+the final observation group passed 140 tests, including all seven adapter
+controls. A hosted review then requested retaining the expected deletion
+handle; the new expected-deletion test failed with E0425 before the helper
+and the final group passed 141 tests including eight adapter controls.
+Another hosted review requested basic permission preservation and physical
+component length checking. Both tests failed against the prior code (mode
+changed and wrong over-limit error), then the final Linux observation group
+passed 143 tests including ten adapter controls. Rust formatting passed.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+The complete local Rust build succeeded. The broad WSL Rust test workflow
+had 4,002 passed, three failed and 27 ignored in the bulk unit run; the
+failures were the Git repository-root fixture (the Windows worktree
+pointer is not a native WSL Git worktree) and two fixtures requiring
+uninstalled desktop dependencies (fs-ext and xterm). They are not
+adapter-test failures. The full repository verifier stopped at those
+missing desktop dependencies. No full-green local claim is made.
+
+The existing hosted macOS arm64 proof job now explicitly discovers and
+runs the ten adapter controls; actual macOS results must be recorded
+before treating this adapter as tested on that host.
+
+This is partial implementation evidence, not qualification of the new
+owner lifetime. Native macOS execution of this adapter, bounded directory
+inventory/reconstruction, physical owner registry, attached domain
+admission/retirement, strict counter and cache qualification/invalidation,
+application adoption and coherent snapshot interleavings remain gates.
+No Windows qualification, SQL activation, completion behavior, new wire
+or storage format, API, receipt, access, retention or inference changed.
+Keep #2763 open.
+
+## Weak physical registry and checked generation reservation — 2026-12-04
+
+Following #2921 (generation token) and #2926 (native ordinary I/O adapter),
+this slice binds the source-only generation reservation to the **same** weak
+owner registry used by existing legacy and checked SQL admission. Initial
+source base `b667d7c9`; macOS arm64 27.2.1 (26B131), Rust 1.96.0.
+Only synthetic temporary directories and leases were used.
+
+The registry now indexes canonical path plus independent physical root and
+observation-child identities on Linux/macOS. Both physical keys are backed
+by retained directory descriptors; registry entries are weak. Native
+probes occur before the registry mutex, opening the child relative to the
+retained no-follow root. Distinct live path/root/child owner claims refuse
+rather than merge. Ordinary open registers before preflight and refreshes
+after mkdir, before parsing or repair, with the original legacy permit
+still held. The final cleanup anchor or canonical alias recheck must agree
+with the enrolled pair. This does not redirect the existing tolerant
+ordinary file effects to the new adapter or certify a legacy cache.
+
+A traversable but unreadable root retains ordinary compatibility without
+physical proof. Permission-only probe failure, missing final pin, or
+failed final anchor recheck produces a lifetime-retained unresolved
+registration; any live unresolved registration and checked authority
+exclude each other, symmetrically and atomically under the registry
+mutex. Existing checked SQL candidate and settled owner retain their
+original claims and checked fence; no SQL selection or admission grant
+was added. A canonical alias that fails the original no-follow cleanup
+anchor may still prove the same physical pair through the canonical root;
+that does not grant the original cleanup operation.
+
+The source-only bound reservation validates the original adapter root,
+directory and exact lease before and after checked registration and an
+exclusive generation reservation. Each admitted operation retains the
+original registration and adapter/lease through settlement. Idle retirement
+and same-binding replacement use the existing generation token; busy
+retirement does not revoke the current token or wait. A changed binding does
+not silently replace the generation. All ordinary data-path effects and
+completion behavior remain unchanged; Windows retains path-only admission.
+
+### Synthetic evidence
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Final focused macOS exit 0: **152 passed, zero failed** (nine new registry
+controls, including the existing-source permission subprocess and weak
+uncertainty fence unit control). Red/green sequence:
+
+- Missing bound registry seam: compile failure E0433; first five native
+  registry tests then passed; full group 148 passed.
+- Real traversal-only root: new ordinary open initially refused with
+  PermissionDenied; after retaining unresolved registration it succeeded
+  without qualifying checked authority. The added renamed-root checked SQL
+  uncertainty arm initially failed, then passed with the retained checked
+  fence. Full group 150 passed. The local Mac actually exercised the mode
+  restriction; a superuser host cannot establish that specific permission
+  refusal, while the isolated weak-fence control remains deterministic.
+- Missing final physical pair and failed final anchor recheck: E0599 for
+  missing lifecycle seams; controls passed after enrollment persisted
+  uncertainty and allowed checked admission only after the last registration
+  dropped. Final group 152 passed, including existing native adapter,
+  retention, recovery, clone/independent store and source-only SQL controls.
+
+The native registry controls also cover a legacy operation held across a
+root rename, checked reservation against the active legacy owner, observed
+root-only alias (no mkdir on refusal), a moved child under a different
+root/lease, conflicting existing physical owners, competing reservations,
+original permits retained after the domain handle drops, idle retirement
+and stale-generation rejection, and settled checked SQL ownership across a
+rename. The installation-wide unresolved/checked controls run in isolated
+test-binary subprocesses so unrelated parallel SQL fixtures do not alter their
+outcomes. No live observation records or provider state were read.
+
+An earlier iteration with the first five registry controls passed the full
+repository verifier: bulk Rust 4,039 passed plus one isolated control,
+27 ignored; integration suites, OpenCode reporters, 2,073 Desktop tests
+(5 skipped), native ABI/type/build and docs checks/build passed. Subsequent
+permission/missing-pin and anchor-recheck changes require the final exact
+code verification; this earlier run is not claimed as that proof.
+
+Disposition: the physical registry and bound admission seam are implemented,
+but the ordinary exclusive sequence/cache lifetime is **not qualified**.
+Still required: bounded ordinary inventory and strict counter/cache starting
+and permanent invalidation proof, integration of all ordinary file effects
+with that same admitted cache, application adoption/retirement (including
+changed physical binding), and coherent bounded snapshot. Linux execution,
+first-success completion ordering, expiry, privacy/access and publication
+remain gates. No receipt, new API/read grant, feedback projection, storage
+format or retention change, Windows qualification, SQL activation or
+effectiveness claims. Keep #2763 open.
+
+## Source-only bounded ordinary inventory — 2026-12-04
+
+Independent native inventory prerequisite following the merged #2926 adapter.
+Source base `63b896bb`; #2936 physical registry remains a separate unmerged
+review-gated PR. This slice neither contains that registry diff nor selects
+the adapter in production. Synthetic temporary Linux/macOS profile only;
+actual local evidence here is macOS arm64 27.2.1 (26B131), Rust 1.96.0.
+
+The source-only adapter now copies a bounded raw ordinary inventory from
+the retained observation-directory descriptor. A fresh descriptor-relative
+directory stream enumerates names, validates supported sequence/session
+entries and singly linked regular leaves, captures metadata stamps, and
+checks the original directory before and after enumeration. File reads
+require the captured leaf stamp, copy no more than its exact bounded size,
+then recheck it; the full manifest is rechecked after copying, and the
+original root/child/lease binding is validated again before any result is
+returned. No partial result, repair, file mutation or pathname fallback.
+A missing counter remains absent, an empty counter remains present/empty:
+neither establishes zero. Unknown names (including leftover temporary
+entries), unsupported operands, duplicate names, detected changes and
+errors refuse the inventory rather than silently omit an entry.
+
+The conservative default caps are 4,097 directory entries, 4,096 segments,
+64 MiB total copied payload (including sequence bytes), the existing 2 MiB
+ordinary segment cap, and a 64-byte raw counter cap. These match the checked
+reader's entry/aggregate envelope with a small explicit raw counter bound;
+larger/unsupported historical stores remain ordinary-compatible but cannot
+establish this proof. A supplied deadline is capped at two seconds.
+Inventory byte copying checks before and after each at-most 8 KiB read,
+including interrupted reads. Synchronous filesystem calls can stall;
+this is cooperative work/deadline enforcement and a successful-result
+cutoff, not a hard real-time bound. Requested byte allocations and manifest
+counts are bounded; this is not an exact native heap or latency certificate.
+Existing single-entry source reads retain their original read-to-end
+behavior.
+
+### Synthetic evidence
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Final local focused result: **151 passed, 0 failed**, including eight
+new inventory controls. RED E0432/E0599 for the missing inventory interface;
+first six inventory tests passed. Expanded default-budget/operand
+controls found that the actual APFS host refused creating a non-UTF-8 byte
+name (EILSEQ); the fixture now only exercises native invalid-name
+refusal when creation is supported, and a separate parser test rejects
+the invalid byte name on every supported host. Independent read-only
+source review identified the per-copy deadline gap. The new deterministic
+mid-copy/interrupted-read regression failed E0422 before the checked
+reader existed, then passed with cooperative per-chunk checks. The exact
+source re-review found the required item resolved and no new Critical or
+Required issues; it did not independently execute tests or satisfy the
+native PR review gate.
+
+Controls cover:
+- explicit missing and present-empty counter; raw bytes and deterministic
+  segment order without a write, repeated scans on fresh streams;
+- independent exact/over entry, segment, aggregate and per-file caps,
+  actual oversized ordinary segment and counter refusal;
+- unknown/invalid names, symlinks, hardlinks, directory and FIFO operands;
+- leaf change between enumeration and copy and after copy, legitimate
+  atomic counter replacement invalidating the old inventory without losing
+  the physical directory binding, and namespace/binding replacement;
+- expired capture/read/verification and deterministic expiration during
+  successful or interrupted byte reads.
+
+Disposition: native bounded copying is a prerequisite only. It is not an
+atomic snapshot against arbitrary external editors; the future exclusive
+managed generation and inner synchronization must surround the operation.
+Strict ordinary JSON record/line decoding, exact identity/sequence
+uniqueness including tombstones, trustworthy starting counter and sticky
+invalidation, application adoption/retirement, coherent bounded window
+snapshot and the full Linux/macOS continuity matrix remain gates. No new
+data-access route, raw evidence exposed to renderer, receipt, inference,
+SQL activation, Windows qualification, format/retention or completion
+behavior. Keep #2763 open.
+
+## Source-only strict ordinary reconstruction - 2026-12-04
+
+Independent prerequisite from merged base
+`6610d1458aea3fb58fb03b7fea78b1feafdaae62` under ADR 0130:
+`workflow_observations/ordinary_reconstruction.rs` reconstructs a candidate
+counter, sorted per-session ordinary cache and live retry map from borrowed
+complete inventory bytes. It has no file effects, admission, cache publication
+or production caller. It does not qualify inventory completeness, exclusive
+creation, physical identity, counter currentness or the lifetime itself.
+
+Strict decoding refuses a missing, empty, zero, noncanonical, overflowed or
+exhausted counter, a retained slot above the counter, duplicate segment/slot/ID
+(including tombstone identity), conflicting live retry keys, unsupported
+record tags or fields, duplicate JSON fields, invalid record identities,
+times, sources, fingerprints and payload hashes, and incomplete or malformed
+lines. A gap or a counter above the retained maximum is not itself an error.
+The existing 15-minute retry test is reused, including legitimate expired
+key reuse. Legacy missing `problemArea` remains supported; exact capped
+trailing-space areas produced by normalize-then-truncate are accepted by
+proving a writer preimage, without changing the retained value or its
+identity. Other representations whose canonical origin cannot be established
+conservatively refuse qualification; this does not change ordinary recovery.
+The decoder cannot establish zero: separate exclusive empty-store
+initialization proof remains required.
+
+The candidate is all-or-nothing under a 4,096-segment, 64 MiB total byte
+(including counter), 65,536-line, 64 KiB line (excluding terminator), 64-byte
+counter and existing 2 MiB/1,000-observation/1,024-tombstone per-segment
+envelope. A monotonic caller deadline, capped at two seconds, is checked
+between segments, before and after bounded record decode and after sorting.
+This is a cooperative work cap, not a hard real-time guarantee. No partial
+state is returned on failure; ordinary tolerant parse/recovery remains
+unchanged.
+
+Local macOS arm64, Rust 1.96.0, isolated synthetic fixtures only. Initial RED
+failed compilation for the absent reconstruction API (E0422/E0425); GREEN
+passed all seven initial contract tests. Independent source review identified
+the normalize-then-truncate boundary, and a real temporary-store ordinary
+writer fixture failed with InvalidData before the correction. The reviewer
+rechecked the revised source and found no remaining required changes.
+
+Final focused command, exit 0: 151 passed, zero failed (including all eight
+reconstruction controls and unchanged observation, retention and SQL controls).
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested module SHA-256:
+`d055260a87c6726820f224e723593badf2f074fef2910508e43166f0ad576685`;
+test module SHA-256:
+`133070accc8a875db77bbbf97e280eecc5056a679f3e0f14f4ee871f6815e523`.
+Linux execution of this new fixture matrix, native admission/inventory
+integration, uncertainty invalidation, retirement/adoption, and coherent
+snapshot/publication checks remain qualification gates. No Windows
+qualification, new history or wire format, SQL activation, completion
+change, receipt or expiry implementation, or effectiveness inference.
+The pilot remains inactive; keep #2763 open.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting and Rust build;
+4,064 bulk Rust tests passed, zero failed, 27 ignored, plus one separately
+run unit test and all integration arms; reporter, desktop type/native ABI,
+2,073 desktop tests passed (five skipped), desktop build, 2,798 docs checks
+passed, docs build, diff, documentation and worktree checks. Documentation
+currency warned about public claims; no user-facing behavior or installer
+changed, so no public page adjustment is warranted. Worktree warnings
+concerned other tasks, which were not modified.

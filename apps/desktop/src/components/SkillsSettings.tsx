@@ -126,15 +126,13 @@ export default function SkillsSettings({
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
-  const grouped = skillNameGroups(filtered);
+  const skillCount = new Set(filtered.map(({ name }) => name)).size;
   const pluginEntries = new Map<string, SkillEntry[]>();
   const localSkills: SkillEntry[] = [];
   for (const skill of filtered) {
-    const plugins = [...new Set(
-      skill.plugins?.length ? skill.plugins
-        : skill.management === "plugin" ? ["Plugin (name unknown)"] : [],
-    )];
-    if (!plugins.length) localSkills.push(skill);
+    const plugins = new Set(skill.plugins);
+    if (plugins.size === 0 && skill.management === "plugin") plugins.add("Plugin (name unknown)");
+    if (plugins.size === 0) localSkills.push(skill);
     for (const plugin of plugins) {
       const entries = pluginEntries.get(plugin) || [];
       entries.push(skill);
@@ -142,6 +140,7 @@ export default function SkillsSettings({
     }
   }
   const pluginGroups = [...pluginEntries].sort(([a], [b]) => a.localeCompare(b));
+  const localGroups = skillNameGroups(localSkills);
   const overlappingNames = new Set(
     skillNameGroups(inventory?.skills || [])
       .filter(([, sources]) =>
@@ -153,8 +152,8 @@ export default function SkillsSettings({
       )
       .map(([name]) => name),
   );
-  const renderRows = (entries: SkillEntry[]) =>
-    skillNameGroups(entries).map(([name, sources]) => (
+  const renderRows = (groups: ReturnType<typeof skillNameGroups>) =>
+    groups.map(([name, sources]) => (
       <article key={name} data-skill-row={name} className="skills-row">
         <details>
           <summary className="skills-row-heading">
@@ -453,10 +452,10 @@ export default function SkillsSettings({
       )}
       <section className="skills-group" aria-label="Discovered skills">
         <h3 data-skill-counts>
-          {grouped.length} {grouped.length === 1 ? "skill" : "skills"}
+          {skillCount} {skillCount === 1 ? "skill" : "skills"}
           <span>· {filtered.length} {filtered.length === 1 ? "source" : "sources"}</span>
         </h3>
-        {!grouped.length && (
+        {skillCount === 0 && (
           <p>{inventory
             ? changedOnly ? "No changed skills match the current filters." : "No matching skills found in the inspected roots."
             : "Loading skills…"}</p>
@@ -468,25 +467,28 @@ export default function SkillsSettings({
               <Package size={16} aria-hidden="true" />
               <h3>Plugins <span>{pluginGroups.length}</span></h3>
             </summary>
-            {pluginGroups.map(([plugin, entries]) => (
-              <details key={plugin} data-skill-plugin={plugin} className="skills-plugin" aria-label={`Plugin: ${plugin}`}>
-                <summary className="skills-plugin-heading">
-                  <ChevronRight className="skills-chevron" size={15} aria-hidden="true" />
-                  <h4><Package size={14} aria-hidden="true" />{plugin}<span className="skills-badge">{skillNameGroups(entries).length} {skillNameGroups(entries).length === 1 ? "skill" : "skills"}</span></h4>
-                </summary>
-                {renderRows(entries)}
-              </details>
-            ))}
+            {pluginGroups.map(([plugin, entries]) => {
+              const groups = skillNameGroups(entries);
+              return (
+                <details key={plugin} data-skill-plugin={plugin} className="skills-plugin" aria-label={`Plugin: ${plugin}`}>
+                  <summary className="skills-plugin-heading">
+                    <ChevronRight className="skills-chevron" size={15} aria-hidden="true" />
+                    <h4><Package size={14} aria-hidden="true" />{plugin}<span className="skills-badge">{groups.length} {groups.length === 1 ? "skill" : "skills"}</span></h4>
+                  </summary>
+                  {renderRows(groups)}
+                </details>
+              );
+            })}
           </details>
         )}
-        {!!localSkills.length && (
+        {localGroups.length > 0 && (
           <details data-local-skills className="skills-installation-group" aria-label="Local skills">
             <summary className="skills-section-heading">
               <ChevronRight className="skills-chevron" size={15} aria-hidden="true" />
-              <h3>Local skills <span>{skillNameGroups(localSkills).length}</span></h3>
+              <h3>Local skills <span>{localGroups.length}</span></h3>
             </summary>
             <p className="skills-group-caption">No recorded plugin ownership. These may include manually installed or APM-generated files.</p>
-            {renderRows(localSkills)}
+            {renderRows(localGroups)}
           </details>
         )}
       </section>

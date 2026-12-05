@@ -2970,6 +2970,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn portable_reporter_path_rewrites_the_resolved_path_as_home_relative() {
         let home = tempfile::tempdir().unwrap();
@@ -2986,6 +2987,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn portable_reporter_path_errors_when_reporter_is_not_under_home() {
         let home = tempfile::tempdir().unwrap();
@@ -3195,6 +3197,7 @@ function Invoke-RestMethod {
 
     // ----- Plan-path mode (ADR 0038) ------------------------------------
 
+    #[cfg(unix)]
     #[test]
     fn report_harness_event_forwards_plan_path_in_plan_path_mode() {
         let trace = run_report_harness_event_sh_trace_with_args(
@@ -3222,6 +3225,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn report_harness_event_skips_plan_path_for_non_markdown_files() {
         // The cheap lexical whitelist at the reporter edge is not the
@@ -3242,6 +3246,7 @@ function Invoke-RestMethod {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn report_harness_event_skips_plan_path_for_markdown_outside_plan_roots() {
         // A Markdown file outside the recognized plan/spec roots (e.g. a
@@ -3255,6 +3260,100 @@ function Invoke-RestMethod {
             !trace.contains("/sessions/test-session/plan-path"),
             "must not POST for a non-plan Markdown file; trace:\n{trace}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let temp = tempfile::tempdir().unwrap();
+        let wrapper = temp.path().join("run-reporter.ps1");
+        let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts/report-harness-event.ps1");
+        fs::write(
+            &wrapper,
+            r#"function Invoke-RestMethod {
+    param($Method, $Uri, $Headers, $ContentType, $Body, $TimeoutSec)
+    $record = @{ method = [string]$Method; uri = [string]$Uri; body = [string]$Body } | ConvertTo-Json -Compress
+    [IO.File]::AppendAllText($env:ORKWORKS_REQUEST_CAPTURE, $record + [Environment]::NewLine)
+}
+& $env:ORKWORKS_REPORTER_SCRIPT -Marker 'orkworks:harness-integration:v2:claude-code' -ReportPlanPath"#,
+        )
+        .unwrap();
+        for (index, (path, tool, expect_post)) in [
+            (r"C:\fixture\specs\plan.md", "Write", true),
+            (r"C:\fixture\specs\main.rs", "Write", false),
+            (r"C:\fixture\docs\readme.md", "Edit", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let capture = temp.path().join(format!("requests-{index}.jsonl"));
+            let payload = serde_json::json!({
+                "session_id": "abc",
+                "cwd": r"C:\fixture",
+                "tool_input": { "file_path": path },
+                "tool_name": tool,
+            });
+            let mut child = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&wrapper)
+                .env("ORKWORKS_REPORTER_SCRIPT", &script_path)
+                .env("ORKWORKS_REQUEST_CAPTURE", &capture)
+                .env("ORKWORKS_SESSION_ID", "test-session")
+                .env("ORKWORKS_PORT", "1")
+                .env("ORKWORKS_REPORT_TOKEN", "test-report-token")
+                .env_remove("ORKWORKS_CODEX_NATIVE_APPROVAL")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn PowerShell plan-path reporter");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "PowerShell reporter failed for case {index}"
+            );
+            let trace = match fs::read_to_string(&capture) {
+                Ok(trace) => trace,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => panic!("read fixture request capture: {error}"),
+            };
+            let requests: Vec<serde_json::Value> = trace
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            if expect_post {
+                assert_eq!(requests.len(), 1, "exactly one plan-path request");
+                assert_eq!(requests[0]["method"], "Post");
+                assert_eq!(
+                    requests[0]["uri"],
+                    "http://127.0.0.1:1/sessions/test-session/plan-path"
+                );
+                let body: serde_json::Value =
+                    serde_json::from_str(requests[0]["body"].as_str().unwrap()).unwrap();
+                assert_eq!(body, serde_json::json!({"planPath": path}));
+            } else {
+                assert!(
+                    requests.is_empty(),
+                    "non-plan fixture must not post any request: case {index}"
+                );
+            }
+        }
     }
 
     #[test]

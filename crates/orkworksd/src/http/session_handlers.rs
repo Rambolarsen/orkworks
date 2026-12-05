@@ -8,12 +8,12 @@ use crate::session_projection::enrich_sessions_with_git_context as project_git_c
 use crate::session_projection::SessionProjection;
 #[cfg(test)]
 use crate::session_types::{PeonDiagnostics, SessionInfo};
-use crate::workspace_runtime::WorkspaceIdentity;
 #[cfg(test)]
 use crate::workspace_runtime::{orkworks_global_dir, WorkspaceLease};
 #[cfg(test)]
 use crate::{git, peon, SessionHandle, WorkspaceState};
 use crate::{harness, metadata, AppState};
+use crate::{workspace_runtime::WorkspaceIdentity, workspace_updates::MutationImpact};
 use axum::{
     extract::{Path, State},
     http::HeaderMap,
@@ -302,17 +302,18 @@ async fn set_workspace_inner(
 pub(crate) async fn set_active_session(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActiveSessionRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     match tokio::task::spawn_blocking(move || {
         SessionApplication::new(state).set_active_session(&req.session_id)
     })
     .await
     {
-        Ok(Ok(())) => axum::http::StatusCode::OK,
+        Ok(Ok(())) => crate::workspace_updates::MutationImpact::Recommendations
+            .annotate(axum::http::StatusCode::OK),
         Ok(Err(crate::session_application::SessionError::Conflict)) => {
-            axum::http::StatusCode::CONFLICT
+            axum::http::StatusCode::CONFLICT.into_response()
         }
-        Ok(Err(_)) | Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(Err(_)) | Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -409,6 +410,10 @@ pub(crate) async fn create_session(
     let projection_state = state.clone();
     SessionApplication::new(state)
         .create_session(crate::session_application::CreateSessionCommand {
+            terminal_color: crate::runtime::terminal_color::TerminalColorRequest::from_request(
+                &req.terminal_color_mode,
+                Some(&req.terminal_color_reply_version),
+            ),
             reasoning_effort: req.reasoning_effort,
             initial_images: req.initial_images,
             expected_workspace_path: req.expected_workspace_path,
@@ -429,10 +434,22 @@ pub(crate) async fn create_session(
         .unwrap_or_else(application_error_response)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResumeRequest {
-    strategy: harness::ResumeStrategy,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    strategy: Option<harness::ResumeStrategy>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    terminal_color_mode: Option<serde_json::Value>,
+    terminal_color_reply_version: Option<serde_json::Value>,
+}
+
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 pub(crate) async fn resume_session(
@@ -440,12 +457,16 @@ pub(crate) async fn resume_session(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let requested_strategy = if body.is_empty() {
-        None
+    let request = if body.is_empty() {
+        ResumeRequest::default()
     } else {
-        let request = match super::parse_bounded_json::<ResumeRequest>(&body, MAX_RESUME_BODY_BYTES)
-        {
-            Ok(request) if request.strategy != harness::ResumeStrategy::None => request,
+        match super::parse_bounded_json::<ResumeRequest>(&body, MAX_RESUME_BODY_BYTES) {
+            Ok(request)
+                if request.strategy != Some(harness::ResumeStrategy::None)
+                    && (request.strategy.is_some() || request.terminal_color_mode.is_some()) =>
+            {
+                request
+            }
             Err(super::BoundedJsonError::TooLarge) => {
                 return application_error_response(SessionError::BadRequest(
                     "Resume request is too large",
@@ -456,12 +477,17 @@ pub(crate) async fn resume_session(
                     "Choose exact, latest_cwd or latest_repo resume",
                 ));
             }
-        };
-        Some(request.strategy)
+        }
     };
+    let terminal_color = request.terminal_color_mode.as_ref().and_then(|mode| {
+        crate::runtime::terminal_color::TerminalColorRequest::from_request(
+            mode,
+            request.terminal_color_reply_version.as_ref(),
+        )
+    });
     let projection_state = state.clone();
     SessionApplication::new(state)
-        .resume_session(&id, requested_strategy)
+        .resume_session(&id, request.strategy, terminal_color)
         .await
         .map(|mut info| {
             crate::session_projection::project_live_peon_diagnostics_one(
@@ -479,7 +505,7 @@ pub(crate) async fn report_attention_with_headers(
     headers: HeaderMap,
     Json(req): Json<AttentionReportRequest>,
 ) -> axum::response::Response {
-    SessionApplication::new(state)
+    match SessionApplication::new(state)
         .report_attention(
             &id,
             crate::session_application::AttentionSignal {
@@ -495,8 +521,27 @@ pub(crate) async fn report_attention_with_headers(
             },
         )
         .await
-        .map(|_| axum::http::StatusCode::OK.into_response())
-        .unwrap_or_else(application_error_response)
+    {
+        Ok(()) => MutationImpact::Status.annotate(axum::http::StatusCode::OK),
+        Err(error @ (SessionError::EmptyBadRequest | SessionError::Conflict)) => {
+            MutationImpact::Unchanged.annotate(application_error_response(error))
+        }
+        // A storage error can surface as NotFound after a partial write.
+        Err(error) => application_error_response(error),
+    }
+}
+
+pub(crate) async fn report_attention_http(
+    state: State<Arc<AppState>>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    headers: HeaderMap,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    match (path, body) {
+        (Ok(path), Ok(body)) => report_attention_route(state, path, headers, body).await,
+        (Err(rejection), _) => MutationImpact::Unchanged.annotate(rejection),
+        (_, Err(rejection)) => MutationImpact::Unchanged.annotate(rejection),
+    }
 }
 
 pub(crate) async fn report_attention_route(
@@ -511,10 +556,10 @@ pub(crate) async fn report_attention_route(
     ) {
         Ok(raw) => raw,
         Err(super::BoundedJsonError::TooLarge) => {
-            return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
         }
         Err(super::BoundedJsonError::InvalidJson) => {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::BAD_REQUEST);
         }
     };
     if matches!(raw.source.as_deref(), Some("claude_hook" | "copilot_hook")) {
@@ -524,7 +569,7 @@ pub(crate) async fn report_attention_route(
             raw.harness_session_id,
             raw.prompt_hook_generation,
         ) else {
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
+            return MutationImpact::Unchanged.annotate(axum::http::StatusCode::BAD_REQUEST);
         };
         let token = bearer_token(&headers).map(str::to_owned);
         let notification_type = raw.notification_type;
@@ -533,8 +578,8 @@ pub(crate) async fn report_attention_route(
         let cwd = raw.cwd;
         return match tokio::task::spawn_blocking(move || {
             let application = SessionApplication::new(state);
-            application
-                .report_prompt_attention(crate::session_application::PromptAttentionRequest {
+            let (result, write_attempted) = application.report_prompt_attention_with_effect(
+                crate::session_application::PromptAttentionRequest {
                     id: &id,
                     source: &source,
                     event: Some(&event),
@@ -545,18 +590,21 @@ pub(crate) async fn report_attention_route(
                     observed_at: observed_at.as_deref(),
                     cwd: cwd.as_deref(),
                     token: token.as_deref(),
-                })
-                .map(|_| axum::http::StatusCode::OK.into_response())
-                .or_else(|error| match error {
-                    crate::session_application::SessionError::Accepted => {
-                        if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
-                            application.commit_prompt_identity_reset(&id);
-                        }
-                        Ok(axum::http::StatusCode::ACCEPTED.into_response())
+                },
+            );
+            match result {
+                Ok(()) => MutationImpact::Status.annotate(axum::http::StatusCode::OK),
+                Err(SessionError::Accepted) => {
+                    if crate::runtime::prompt_authority::registry().reset_acknowledged(&id) {
+                        application.commit_prompt_identity_reset(&id);
                     }
-                    error => Err(error),
-                })
-                .unwrap_or_else(application_error_response)
+                    axum::http::StatusCode::ACCEPTED.into_response()
+                }
+                Err(error) if !write_attempted => {
+                    MutationImpact::Unchanged.annotate(application_error_response(error))
+                }
+                Err(error) => application_error_response(error),
+            }
         })
         .await
         {
@@ -843,6 +891,10 @@ pub(crate) async fn apply_debug_attention(
 
 #[derive(Deserialize, Default)]
 pub(crate) struct CreateSessionRequest {
+    #[serde(rename = "terminalColorMode", default)]
+    pub(crate) terminal_color_mode: serde_json::Value,
+    #[serde(rename = "terminalColorReplyVersion", default)]
+    pub(crate) terminal_color_reply_version: serde_json::Value,
     #[serde(rename = "expectedWorkspacePath", default)]
     pub(crate) expected_workspace_path: Option<String>,
     #[serde(rename = "initialImages", default)]
@@ -7770,6 +7822,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -8554,7 +8607,7 @@ mod tests {
             },
         );
 
-        list_sessions(State(state.clone())).await.into_response();
+        let _ = list_sessions(State(state.clone())).await.into_response();
 
         let response = state.providers.get_providers_response();
         let opencode = response
@@ -9221,6 +9274,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -9954,8 +10008,8 @@ mod tests {
             .read_session("plan-session")
             .unwrap();
         assert_eq!(
-            metadata.plan_path.as_deref(),
-            Some("docs/superpowers/plans/plan.md")
+            metadata.plan_path.as_deref().map(std::path::Path::new),
+            Some(std::path::Path::new("docs/superpowers/plans/plan.md"))
         );
         assert_eq!(metadata.attention.as_deref(), Some("working"));
     }
@@ -10174,6 +10228,308 @@ mod tests {
         );
         assert_eq!(body["activeHarnessRevision"], 1);
     }
+    #[tokio::test]
+    async fn resume_accepts_optional_terminal_color_mode_before_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = axum::Router::new()
+            .route("/sessions/:id/resume", axum::routing::post(resume_session))
+            .with_state(test_app_state_with_workspace(dir.path()));
+        for body in [
+            "",
+            r#"{"strategy":"exact"}"#,
+            r#"{"terminalColorMode":"light"}"#,
+            r#"{"terminalColorMode":false}"#,
+            r#"{"strategy":"latest_cwd","terminalColorMode":"dark"}"#,
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post("/sessions/missing/resume")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::NOT_FOUND,
+                "{body}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_color_shell_keeps_launch_and_replay_in_sync_across_resume() {
+        use crate::runtime::terminal_color::{SHELL_FIXTURE_ID, SHELL_FIXTURE_SCRIPT};
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{
+            client::IntoClientRequest, http::header::SEC_WEBSOCKET_PROTOCOL, Message,
+        };
+
+        const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x07";
+        // Use a different palette from the managed driver so the Shell's
+        // capture distinguishes a client reply from an accidental PTY reply.
+        const LEGACY_BACKGROUND_REPLY: &str = "\x1b]11;rgb:abcd/1234/5678\x1b\\";
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let router = crate::build_router_with_access(
+            state.clone(),
+            ApiAccess::enforced("terminal-color-fixture-token".into()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = |path: &str| format!("http://{addr}{path}");
+        let revision = client
+            .get(url("/harnesses"))
+            .header(RENDERER_TOKEN_HEADER, "terminal-color-fixture-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(revision["terminalColorHintVersion"], 1);
+        assert_eq!(revision["terminalColorReplyVersion"], 1);
+        let shell = serde_json::json!({"command":"/bin/sh","args":["-c", SHELL_FIXTURE_SCRIPT]});
+        let definition = client
+            .post(url("/harnesses"))
+            .header(RENDERER_TOKEN_HEADER, "terminal-color-fixture-token")
+            .json(&serde_json::json!({
+                "definition": {
+                    "id": SHELL_FIXTURE_ID,
+                    "name": "Terminal color Shell fixture",
+                    "launch": {
+                        "kind": "command-template",
+                        "command": shell["command"],
+                        "args": shell["args"],
+                    },
+                    "resume": {"latestCwd": shell},
+                },
+                "expectedRevision": revision["documentRevision"],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            definition.status().is_success(),
+            "{}",
+            definition.text().await.unwrap()
+        );
+        let created = client
+            .post(url("/sessions"))
+            .header(RENDERER_TOKEN_HEADER, "terminal-color-fixture-token")
+            .json(&serde_json::json!({
+                "harnessId": SHELL_FIXTURE_ID,
+                "terminalColorMode": "light",
+                "terminalColorReplyVersion": 1
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let id = created["id"].as_str().unwrap();
+        let inherited_hint = std::env::var("COLORFGBG").unwrap_or_else(|_| "<unset>".into());
+        let connect = |attach_capability| async move {
+            let mut request = format!("ws://{addr}/sessions/{id}/terminal{attach_capability}")
+                .into_client_request()
+                .unwrap();
+            request.headers_mut().insert(
+                SEC_WEBSOCKET_PROTOCOL,
+                "orkworks.v1, orkworks.token.terminal-color-fixture-token"
+                    .parse()
+                    .unwrap(),
+            );
+            tokio_tungstenite::connect_async(request).await.unwrap().0
+        };
+        for unsupported in ["", "?terminalColorReplyVersion=2"] {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut socket = connect(unsupported).await;
+                let frame = socket.next().await.unwrap().unwrap();
+                let refusal: serde_json::Value =
+                    serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(
+                    refusal,
+                    serde_json::json!({
+                        "type": "terminal-unavailable",
+                        "reason": "terminal-color-reply-version"
+                    })
+                );
+                assert!(!state.sessions.lock().unwrap()[id].terminal_attached);
+                assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+            })
+            .await
+            .unwrap();
+        }
+        for (replay_mode, hint, managed, detach, next_mode) in [
+            (Some("light"), "0;15", true, true, None),
+            (Some("light"), "0;15", true, false, Some("dark")),
+            (Some("dark"), "15;0", true, false, Some("legacy")),
+            (Some("dark"), "15;0", false, false, Some("no-hint")),
+            (None, inherited_hint.as_str(), false, false, None),
+        ] {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut socket = connect(if managed || replay_mode.is_none() {
+                    "?terminalColorReplyVersion=1"
+                } else {
+                    ""
+                })
+                .await;
+                let frame = socket.next().await.unwrap().unwrap();
+                let start: serde_json::Value =
+                    serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(start["type"], "replay-start");
+                assert_eq!(
+                    start.get("terminalColorMode"),
+                    replay_mode.map(serde_json::Value::from).as_ref(),
+                );
+                assert_eq!(
+                    start
+                        .get("terminalColorReplyPalette")
+                        .and_then(|value| value.as_str()),
+                    managed.then_some("phosphor-v1")
+                );
+                let mut output = Vec::new();
+                let expected = format!("launch-color={hint}");
+                while !String::from_utf8_lossy(&output).contains(&expected) {
+                    match socket.next().await.unwrap().unwrap() {
+                        Message::Binary(bytes) => output.extend(bytes),
+                        Message::Text(text) => assert_eq!(
+                            serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"],
+                            "replay-end",
+                        ),
+                        message => panic!("unexpected terminal frame: {message:?}"),
+                    }
+                }
+                if detach {
+                    socket.close(None).await.unwrap();
+                    drop(socket);
+                    while state.sessions.lock().unwrap()[id].terminal_attached {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                } else {
+                    socket
+                        .send(Message::Text(
+                            serde_json::json!({ "type": "input", "data": "query\r" })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    let mut reply_output = Vec::new();
+                    let mut legacy_reply = (!managed).then_some(LEGACY_BACKGROUND_REPLY);
+                    loop {
+                        match socket.next().await.unwrap().unwrap() {
+                            Message::Binary(bytes) => {
+                                reply_output.extend(bytes);
+                                if let Some(reply) = legacy_reply.take_if(|_| {
+                                    reply_output
+                                        .windows(BACKGROUND_QUERY.len())
+                                        .any(|bytes| bytes == BACKGROUND_QUERY)
+                                }) {
+                                    socket
+                                        .send(Message::Text(
+                                            serde_json::json!({
+                                                "type": "input",
+                                                "data": reply
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
+                            Message::Text(text) => {
+                                if serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"]
+                                    == "ended"
+                                {
+                                    break;
+                                }
+                            }
+                            message => panic!("unexpected terminal frame: {message:?}"),
+                        }
+                    }
+                    let expected = match (managed, replay_mode) {
+                        (true, Some("light")) => "\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\",
+                        (true, _) => "\x1b]11;rgb:1111/1313/1919\x1b\\",
+                        (false, _) => LEGACY_BACKGROUND_REPLY,
+                    };
+                    let output = String::from_utf8_lossy(&reply_output);
+                    let compact: String = output
+                        .chars()
+                        .filter(|ch| !ch.is_ascii_whitespace())
+                        .collect();
+                    assert_eq!(
+                        compact.split_once("background=").map(|(_, bytes)| bytes),
+                        Some(hex::encode(expected).as_str()),
+                        "managed={managed}, mode={replay_mode:?}, output={output:?}"
+                    );
+                    if next_mode.is_some() {
+                        loop {
+                            let durable_ended = state
+                                .workspace
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .unwrap()
+                                .metadata
+                                .read_session(id)
+                                .is_some_and(|meta| meta.lifecycle_phase == "ended");
+                            let memory_ended = state
+                                .sessions
+                                .lock()
+                                .unwrap()
+                                .get(id)
+                                .is_none_or(|handle| handle.info.lifecycle_phase == "ended");
+                            let pid_released = !state.session_pids.lock().unwrap().contains_key(id);
+                            if durable_ended && memory_ended && pid_released {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if let Some(next_mode) = next_mode {
+                let mut resume = serde_json::json!({"strategy":"latest_cwd"});
+                if next_mode != "no-hint" {
+                    resume["terminalColorMode"] = serde_json::json!("dark");
+                }
+                if next_mode == "dark" {
+                    resume["terminalColorReplyVersion"] = serde_json::json!(1);
+                } else if next_mode == "legacy" {
+                    resume["terminalColorReplyVersion"] = serde_json::json!(2);
+                }
+                client
+                    .post(url(&format!("/sessions/{id}/resume")))
+                    .header(RENDERER_TOKEN_HEADER, "terminal-color-fixture-token")
+                    .json(&resume)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            }
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn resume_request_rejects_invalid_explicit_choices_before_lookup() {
         let oversized = format!("{}{}", " ".repeat(1024), r#"{"strategy":"exact"}"#);

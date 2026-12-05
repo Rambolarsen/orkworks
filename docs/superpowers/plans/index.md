@@ -4,7 +4,41 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Offline installer derivative and provisioning controller](2026-12-05-claude-offline-provisioning-controller.md) — Approved offline-substitute implementation and proposed live Setup/custody gates for #2570.
+
+- [Qualify a longer Windows uncommitted Changes capture budget](2026-12-05-windows-uncommitted-capture-budget.md) — Proposed #2989 Windows-only shared deadline, read authority and native qualification gate.
+
+- [Capture the exact adopted Peon Ollama route identity](2026-12-05-peon-route-binding.md) — Source-only #2174 workspace/model/route binding prerequisite.
+
+- [Bound and preview Peon consent disclosure](2026-12-05-peon-disclosure-preview.md) — Bounded context and read-only #2174 disclosure prerequisite.
+
+- [Revoke Peon authority before changed preferences](2026-12-05-peon-preference-revocation.md) — #2174 purpose revocation ordering for established Peon preferences.
+
+- [Refreshed three-profile paused inventory](2026-12-04-claude-three-profile-paused-inventory.md) — Exact renewed diagnostic and verified three-profile receipt, adopted for offline preparation for #2570.
+
+- [Qualify the fixed direct Ollama authorization route](2026-12-04-privacy-ollama-route-qualification.md) — Bounded non-activating route-policy prerequisite for #2174.
+
+- [Paused disk-first provisioning restart inventory](2026-12-04-claude-disk-first-paused-inventory.md) — Exact one-shot diagnostic delta and host-pin refusal evidence for #2570.
+
+- [Desktop-only provider authority management](2026-12-04-privacy-authority-management.md) — Bounded #2174 inspection, revocation and recovery; no dispatch activation.
+
+- [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture.md) — Accepted gated implementation plan; source-only prerequisite before live integration.
+
+- [Qualify and deliver verified installed Codex reuse](2026-12-02-taskmaster-installed-codex.md) — Proposed phase gates for #2769; no production admission before qualification.
+
+- [Windows loopback trial for structured Claude review](2026-12-01-claude-structured-review-windows-trial.md) — Proposed artifact pins, isolation controls and six-case trial budget for #2570.
+
+- [Claude review trial preflight](2026-12-01-claude-review-trial-preflight.md) — Source-only disposition and entry checks for #2550.
+
+- [Managed terminal color replies for a Shell fixture](2026-11-30-managed-terminal-color-replies.md) — Scoped OSC 10/11 implementation handoff with renderer and PTY investigation gates.
+
+- [Prepare cold session record decoding outside the input fence](2026-11-30-cold-session-decode-input-fence.md) — Proposed #1222 cold history preparation with authoritative byte comparison and input timing checks.
+
+- [Prepare the Windows Copilot plan-review trial](2026-11-30-copilot-native-trial-preflight.md) — Proposed #2443 launch packet, harmless-substitute checks, and approval boundary.
+
 - [Consolidate current session summaries while preserving Activity](2026-11-30-current-summary-activity-implementation.md) — Proposed #313 runtime delivery and compatibility checks under ADR 0126.
+
+- [Qualify dormant Codex executable custody and isolation evidence](2026-11-29-review-codex-native-isolation-custody.md) — Stage 4A executable identity, bounded probes, and live evidence qualification under #2353.
 
 - [Qualify dormant Codex typed join and capture publication](2026-11-29-review-codex-typed-join-publication.md) — Stage 3 bounded dormant producer plan joining canonical leaves, five-resource custody, strict workspace/readiness reads, prequalified evidence, and race-fenced publication under #2327.
 
@@ -441,3 +475,13 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Root reader diagnostics implementation](2026-11-28-root-reader-diagnostics.md) — Accepted isolated v3 tooling and bounded owned fixtures; live entry disabled.
 
 - [Windows NTFS repository identity qualification](2026-11-30-windows-repository-identity-qualification.md) — Accepted evidence-first plan for the dormant Windows adapter; power-loss durability gates implementation.
+
+- [Recover interrupted ordinary text session drafts](2026-12-02-session-creation-draft-recovery.md) — Accepted bounded renderer recovery plan for #1009.
+
+- [Lifecycle-aware Recommendations inbox](2026-12-02-recommendation-lifecycle-inbox.md) - Accepted scoped recommendation lifecycle read, bounded history and renderer delivery plan for #2760.
+
+- [Bridge stored provider authority through desktop main](2026-12-04-desktop-privacy-authority-bridge.md) — Narrow authenticated stored-grant IPC prerequisite.
+
+- [Deliver inert readiness prose](2026-12-04-inert-readiness-prose.md) - Accepted bounded text-policy and focus isolation plan for #2905.
+
+- [Qualify ordinary JSON observation continuity](2026-12-04-ordinary-observation-continuity.md) — Accepted reviewed prerequisite plan for #2763; receipts and activation remain gated.

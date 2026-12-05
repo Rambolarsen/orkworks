@@ -5,6 +5,7 @@ import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext
 import { sessionAttentionStatus } from "../sessionSort";
 import { attentionRowLabel, liveAttentionReason } from "../labels";
 import { jumpCandidates, sessionJumpLocation } from "../sessionJump";
+import ModalBackdrop from "./ModalBackdrop";
 
 interface Props {
   sessions: SessionInfo[];
@@ -24,8 +25,8 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
   useEffect(() => {
     if (highlighted) document.getElementById(`session-jump-${highlighted.id}`)?.scrollIntoView({ block: "nearest" });
   }, [highlighted?.id]);
-  return <div className="session-jump-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="session-jump-dialog" role="dialog" aria-modal="true" aria-labelledby="session-jump-title"
+  return <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
+    <div className="session-jump-dialog"
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
@@ -39,6 +40,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
       <div className="session-jump-heading"><h2 id="session-jump-title">Jump to Session</h2><button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button></div>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
+        placeholder="Search by title, branch, or worktree"
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -62,17 +64,23 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
           const status = sessionAttentionStatus(session);
           const statusLabel = attentionRowLabel(status, liveAttentionReason(session, status))
             || (session.sessionState === "archived" ? "Archived" : "Closed");
-          return <li key={session.id} id={`session-jump-${session.id}`} role="option"
-          aria-selected={highlighted?.id === session.id}>
-          <button type="button" onMouseEnter={() => setHighlightedId(session.id)} onClick={() => onPick(session.id)}>
-            <span className="session-jump-title">{session.label}</span>
-            <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
-            {location && <span className="session-jump-meta session-jump-location">{location}</span>}
-          </button>
-        </li>;
+          return (
+            <li
+              key={session.id}
+              id={`session-jump-${session.id}`}
+              role="option"
+              aria-selected={highlighted?.id === session.id}
+              onMouseEnter={() => setHighlightedId(session.id)}
+              onClick={() => onPick(session.id)}
+            >
+              <span className="session-jump-title">{session.label}</span>
+              <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
+              {location && <span className="session-jump-meta session-jump-location">{location}</span>}
+            </li>
+          );
         })}
       </ul>
       {candidates.length === 0 && <p className="session-jump-empty">No matching sessions.</p>}
     </div>
-  </div>;
+  </ModalBackdrop>;
 }

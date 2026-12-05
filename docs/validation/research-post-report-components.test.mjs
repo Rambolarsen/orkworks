@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -15,7 +16,7 @@ function reseal(p){for(const c of p.cases){const b=c.after.input.value.body;dele
  const r=c.publication.receiptRow;r.value.requestDigest=domain('orkworks.research-report-request.v1',c.publication.request);
  c.measurements=c.writes.map(k=>measurePostReportRow(k==='head'?c.publication.headRow:k==='receipt'?r:c.after[k]));}}
 test('Python independently reproduces UTF-8 LF bytes through a spaced path',()=>{const d=mkdtempSync(join(tmpdir(),'post report % '));try{
- const out=join(d,'result %.json'),r=spawnSync('python3',[fileURLToPath(new URL('generate-research-post-report.py',import.meta.url)),'--output',out],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(out),raw());}finally{rmSync(d,{recursive:true,force:true});}});
+ const out=join(d,'result %.json'),r=spawnSync(pythonCommand,[fileURLToPath(new URL('generate-research-post-report.py',import.meta.url)),'--output',out],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(out),raw());}finally{rmSync(d,{recursive:true,force:true});}});
 test('all four finite alternatives validate against independent measurements',()=>{const p=packet();assert.equal(p.cases.length,4);assert.deepEqual(validatePostReport(p),p.cases.map(c=>c.measurements));});
 test('literal contract separates first selection, correction and completed summary invalidation',()=>{
  const p=packet();validatePostReport(p);const [first,correction,empty,summary]=p.cases;

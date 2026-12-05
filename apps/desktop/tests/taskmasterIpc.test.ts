@@ -10,7 +10,7 @@ function fixture(response: unknown = { protocolVersion: 3 }, afterFetch: () => v
   installTaskmasterIpc({
     handle: (name, handler) => handlers.set(name, handler),
     withReady: async operation => operation(1234, 'test-authority', abort.signal),
-    workspacePath: () => workspacePath,
+    workspaceIdentity: () => workspacePath,
     getGeneration: () => 1,
     getReadiness: async () => 1234,
     getToken: () => 'test-authority',
@@ -74,6 +74,18 @@ test('consolidated Taskmaster IPC owns advice protocol v3, route and workspace f
   assert.equal(f.calls[0].init?.signal?.aborted, true);
 });
 
+test('Taskmaster IPC accepts canonical Windows identity and rejects display or foreign paths', async () => {
+  const displayPath = "C:\\Users\\test\\project";
+  const canonicalPath = "\\\\?\\" + displayPath;
+  const f = fixture();
+  f.select(canonicalPath);
+  await f.invoke('get-advice-recommendations', canonicalPath, 'http://127.0.0.1:1234');
+  await f.invoke('get-advice-readiness-status', canonicalPath);
+  await assert.rejects(f.invoke('get-advice-recommendations', displayPath, 'http://127.0.0.1:1234'), /Workspace changed/);
+  await assert.rejects(f.invoke('request-advice-improvement', canonicalPath + '-other'), /Workspace changed/);
+  assert.equal(f.calls.length, 2);
+});
+
 test('consolidated IPC refuses old-server output without retrying or falling back', async () => {
   const f = fixture({ available: true });
   await assert.rejects(f.invoke('get-advice-improvement-status', '/repo'), /protocol upgrade/i);
@@ -117,7 +129,7 @@ test('consolidated IPC owns settings, model refresh, and inference trust handler
   installTaskmasterIpc({
     handle: (name, handler) => handlers.set(name, handler),
     withReady: async operation => operation(1234, 'test-authority', new AbortController().signal),
-    workspacePath: () => '/repo',
+    workspaceIdentity: () => '/repo',
     getGeneration: () => generation,
     getReadiness: async () => 1234,
     getToken: () => 'test-authority',
@@ -200,4 +212,28 @@ test('normalizeRecommendationAcceptOptions accepts cleanup payloads and validate
   assert.throws(() => normalizeRecommendationAcceptOptions({ packetRevision: 0 }), /Invalid completion packet revision/);
   assert.throws(() => normalizeRecommendationAcceptOptions({ evidenceFingerprint: 'bad' }), /Invalid completion packet evidence fingerprint/);
   assert.throws(() => normalizeRecommendationAcceptOptions({ idempotencyKey: 'has space' }), /Invalid completion packet idempotency key/);
+});
+
+
+test('lifecycle inbox uses one fixed authenticated GET and rejects arbitrary views', async () => {
+  const f = fixture();
+  await f.invoke('get-advice-recommendation-inbox', '/repo', 'http://127.0.0.1:1234', 'history');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:1234/taskmaster/recommendation-inbox/history');
+  assert.equal(f.calls[0].init?.method, 'GET');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('X-OrkWorks-Advice-Protocol'), '3');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/repo', 'http://127.0.0.1:1234', '../recommendations'), /Invalid inbox view/);
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/wrong', 'http://127.0.0.1:1234', 'history'), /Workspace changed/);
+  await assert.rejects(f.invoke('get-advice-recommendation-inbox', '/repo', 'http://outside.invalid', 'history'), /Workspace changed/);
+  assert.equal(f.calls.length, 1);
+});
+
+
+test('lifecycle inbox applies the existing bounded response ceiling and preserves 404', async () => {
+  const older=fixture(new Response(null,{status:404}));
+  assert.deepEqual(await older.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),{protocolVersion:3,requestError:{status:404}});
+  const huge=fixture({protocolVersion:3,oversized:'x'.repeat(8*1024*1024+128*1024)});
+  await assert.rejects(huge.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),/too large|limit|bound/i);
+  assert.equal(huge.calls.length,1);
 });

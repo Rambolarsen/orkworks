@@ -4,12 +4,12 @@ use crate::{metadata, AppState};
 use axum::{
     extract::{
         ws::{Message, WebSocketUpgrade},
-        Path, State,
+        Path, Query, State,
     },
     response::IntoResponse,
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 #[derive(Serialize)]
@@ -134,9 +134,16 @@ pub(crate) async fn get_session_workflow_observations(
     Json(WorkflowObservationsResponse { observations })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TerminalAttachmentQuery {
+    terminal_color_reply_version: Option<String>,
+}
+
 pub(crate) async fn session_terminal_handler(
     ws: WebSocketUpgrade,
     Path(id): Path<String>,
+    Query(query): Query<TerminalAttachmentQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     // Every branch must select the offered subprotocol: a browser fails the
@@ -159,7 +166,15 @@ pub(crate) async fn session_terminal_handler(
                 let _ = ws.close().await;
             })
         }
-        Some(_) => ws.on_upgrade(move |ws| handle_session_terminal(ws, id, state)),
+        Some(_) => {
+            let supports_managed_color_replies =
+                query.terminal_color_reply_version.is_some_and(|version| {
+                    version == super::terminal_color::REPLY_PROTOCOL_VERSION.to_string()
+                });
+            ws.on_upgrade(move |ws| {
+                handle_session_terminal(ws, id, state, supports_managed_color_replies)
+            })
+        }
     }
 }
 
@@ -272,90 +287,111 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_summary_log_filters_incomplete_events_and_preserves_public_shape_and_order() {
+    async fn get_summary_log_preserves_legacy_history_across_current_summary_clear_and_reopen() {
+        use crate::metadata::agent_patch::AgentPatchEnvelope;
+        use serde_json::json;
+
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());
-        let session_id = "summary-session".to_string();
-
-        {
-            let ws_guard = state.workspace.lock().unwrap();
-            let store = &ws_guard.as_ref().unwrap().metadata;
-            store.write_session(&test_session_metadata(
-                &session_id,
+        let session_id = "summary-session";
+        let history = concat!(
+            r#"{"type":"session.status","timestamp":"2026-10-31T08:00:00Z","status":"working"}"#,
+            "\n",
+            r#"{"type":"peon.checkpoint","timestamp":"2026-10-31T10:00:00Z","status":"working","summary":"First checkpoint","source":"peon","confidence":0.91}"#,
+            "\n",
+            "{unreadable line}\n",
+            r#"{"type":"peon.checkpoint","timestamp":"2026-10-31T10:00:00Z","status":"working","summary":"Missing provenance"}"#,
+            "\n",
+            r#"{"type":"recommendation.completed","timestamp":"2026-10-31T10:00:00Z","status":"done","summary":"Completed previous task","source":"agent_hook","confidence":null,"recommendationId":"recommendation-retired-task"}"#,
+            "\n",
+            r#"{"type":"peon.checkpoint","timestamp":"2026-10-31T09:00:00Z","status":"done","summary":"Late imported checkpoint","source":"agent","confidence":0.8}"#,
+            "\n",
+        );
+        let events_path = {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut metadata = test_session_metadata(
+                session_id,
                 "Persisted",
                 dir.path().display().to_string(),
-                "ended",
-                "t0",
-                "t0",
-            ));
-            for event in [
-                metadata::Event {
-                    event_type: "session.status".into(),
-                    timestamp: "t0".into(),
-                    status: "working".into(),
-                    observed_status: Some("working".into()),
-                    confidence: Some(0.5),
-                    summary: None,
-                    source: None,
-                    recommendation_id: None,
+                "running",
+                "2026-10-31T08:00:00Z",
+                "2026-10-31T10:00:00Z",
+            );
+            metadata.lifecycle = "alive".into();
+            metadata.lifecycle_phase = "active".into();
+            metadata.connectivity = "online".into();
+            metadata.terminal_outcome = None;
+            metadata.final_observed_status_snapshot = None;
+            metadata.cwd = dir.path().display().to_string();
+            metadata.summary = Some("Current work".into());
+            metadata.provenance.summary_source = Some("agent".into());
+            metadata.provenance.summary_confidence = Some(1.0);
+            metadata.provenance.summary_observed_at = Some("2026-10-31T10:00:00Z".into());
+            store.try_write_session(&metadata).unwrap();
+            let path = store.events_dir().join(format!("{session_id}.ndjson"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, history).unwrap();
+            path
+        };
+        let expected = json!({
+            "entries": [
+                {
+                    "timestamp": "2026-10-31T10:00:00Z",
+                    "summary": "First checkpoint",
+                    "source": "peon",
+                    "confidence": 0.91
                 },
-                metadata::Event {
-                    event_type: "peon.checkpoint".into(),
-                    timestamp: "t1".into(),
-                    status: "working".into(),
-                    observed_status: Some("working".into()),
-                    confidence: Some(0.91),
-                    summary: Some("First checkpoint".into()),
-                    source: Some("peon".into()),
-                    recommendation_id: None,
+                {
+                    "timestamp": "2026-10-31T10:00:00Z",
+                    "summary": "Completed previous task",
+                    "source": "agent_hook",
+                    "confidence": null,
+                    "recommendationId": "recommendation-retired-task"
                 },
-                metadata::Event {
-                    event_type: "peon.checkpoint".into(),
-                    timestamp: "t2".into(),
-                    status: "waiting_for_input".into(),
-                    observed_status: Some("waiting_for_input".into()),
-                    confidence: None,
-                    summary: Some("Missing provenance".into()),
-                    source: None,
-                    recommendation_id: None,
-                },
-                metadata::Event {
-                    event_type: "peon.checkpoint".into(),
-                    timestamp: "t3".into(),
-                    status: "done".into(),
-                    observed_status: Some("done".into()),
-                    confidence: None,
-                    summary: Some("Second checkpoint".into()),
-                    source: Some("agent".into()),
-                    recommendation_id: Some("recommendation-1".into()),
-                },
-            ] {
-                store.append_event(&session_id, &event);
-            }
+                {
+                    "timestamp": "2026-10-31T09:00:00Z",
+                    "summary": "Late imported checkpoint",
+                    "source": "agent",
+                    "confidence": 0.8
+                }
+            ]
+        });
+        let initial =
+            response_json(get_summary_log(State(state.clone()), Path(session_id.into())).await)
+                .await;
+        assert_eq!(initial, expected);
+        assert_eq!(std::fs::read(&events_path).unwrap(), history.as_bytes());
+
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let current = store
+                .try_read_revisioned_session(session_id)
+                .unwrap()
+                .unwrap();
+            let request: AgentPatchEnvelope = serde_json::from_value(json!({
+                "metadataRevision": String::from(current.revision),
+                "patch": { "agentMetadata": { "summary": null } }
+            }))
+            .unwrap();
+            let updated = store
+                .apply_agent_patch(session_id, &request.metadata_revision, &request.patch)
+                .unwrap()
+                .metadata;
+            assert_eq!(updated.summary, None);
+            assert_eq!(updated.provenance.summary_source, None);
+            assert_eq!(updated.provenance.summary_confidence, None);
+            assert_eq!(updated.provenance.summary_observed_at, None);
         }
+        assert_eq!(std::fs::read(&events_path).unwrap(), history.as_bytes());
+        drop(state);
 
-        let payload = response_json(get_summary_log(State(state), Path(session_id)).await).await;
-
-        assert_eq!(
-            payload,
-            serde_json::json!({
-                "entries": [
-                    {
-                        "timestamp": "t1",
-                        "summary": "First checkpoint",
-                        "source": "peon",
-                        "confidence": 0.91
-                    },
-                    {
-                        "timestamp": "t3",
-                        "summary": "Second checkpoint",
-                        "source": "agent",
-                        "confidence": null,
-                        "recommendationId": "recommendation-1"
-                    }
-                ]
-            })
-        );
+        let reopened = test_app_state_with_workspace(dir.path());
+        let reloaded =
+            response_json(get_summary_log(State(reopened), Path(session_id.into())).await).await;
+        assert_eq!(reloaded, expected);
+        assert_eq!(std::fs::read(&events_path).unwrap(), history.as_bytes());
     }
 
     #[tokio::test]

@@ -1,14 +1,12 @@
 import { useEffect, useState } from "react";
 import type { IntegrationStatusResult } from "../harnessTypes";
-import { getHarnessDetectionStatus } from "../harnessDetection";
+import { getHarnessDetectionStatus, isHarnessDetected } from "../harnessDetection";
 
 interface HarnessDetectionStatusProps {
   harnessId: string;
   onResult?: (harnessId: string, result: IntegrationStatusResult | null) => void;
   refreshGeneration?: number;
 }
-
-type DetectionState = "loading" | "detected" | "not-detected" | "unknown";
 
 /**
  * Always-on "Detected"/"Not detected" indicator for a coding-tool row.
@@ -34,17 +32,10 @@ export default function HarnessDetectionStatus({ harnessId, onResult, refreshGen
     };
   }, [harnessId, onResult, refreshGeneration]);
 
-  const state: DetectionState =
-    result === null
-      ? "loading"
-      : !result.ok
-        ? "unknown"
-        : result.status.toolDetected
-          ? "detected"
-          : "not-detected";
-
-  const text =
-    state === "loading" ? "Checking…" : state === "unknown" ? "Unknown" : state === "detected" ? "Detected" : "Not detected";
+  const detected = isHarnessDetected(result ?? undefined);
+  let text = "Checking…";
+  if (result?.ok) text = detected ? "Detected" : "Not detected";
+  else if (result !== null) text = "Unknown";
 
   return (
     <span
@@ -53,7 +44,7 @@ export default function HarnessDetectionStatus({ harnessId, onResult, refreshGen
       aria-live="polite"
       aria-label={`Coding tool detection status: ${text}`}
     >
-      <span className={`harness-detection-dot${state === "detected" ? " harness-detection-dot--ok" : ""}`} />
+      <span className={`harness-detection-dot${detected ? " harness-detection-dot--ok" : ""}`} />
       <span className="harness-detection-text">{text}</span>
     </span>
   );

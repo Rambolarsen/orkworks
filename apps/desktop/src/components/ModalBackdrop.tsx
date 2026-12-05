@@ -4,6 +4,7 @@ interface ModalBackdropProps {
   className: string;
   labelledBy: string;
   describedBy?: string;
+  dismissOnBackdrop?: boolean;
   onCancel: () => void;
   children: ReactNode;
 }
@@ -16,7 +17,7 @@ const fallbackSelectors = [
   "[data-shell-terminal-focus]",
 ];
 
-export default function ModalBackdrop({ className, labelledBy, describedBy, onCancel, children }: ModalBackdropProps) {
+export default function ModalBackdrop({ className, labelledBy, describedBy, dismissOnBackdrop, onCancel, children }: ModalBackdropProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -40,6 +41,12 @@ export default function ModalBackdrop({ className, labelledBy, describedBy, onCa
 
   return <dialog ref={ref} className={`modal-backdrop ${className}`}
     aria-labelledby={labelledBy} aria-describedby={describedBy}
+    onMouseDown={dismissOnBackdrop ? event => {
+      if (event.target === event.currentTarget) {
+        event.preventDefault();
+        onCancel();
+      }
+    } : undefined}
     onCancel={event => { event.preventDefault(); onCancel(); }}>
     {children}
   </dialog>;

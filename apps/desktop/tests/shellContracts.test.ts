@@ -26,7 +26,7 @@ test("TerminalPanel uses read-only replay only for dead sessions", () => {
 test("HistoricalTerminal loads output without opening an interactive terminal transport", () => {
   const source = readFileSync(new URL("../src/components/HistoricalTerminal.tsx", import.meta.url), "utf8");
 
-  assert.match(source, /getTerminalOutput\(baseUrl, sessionId\)/);
+  assert.match(source, /getTerminalOutput\(baseUrl, sessionId(?:,|\))/);
   assert.match(source, /loadTerminalReplay/);
   assert.doesNotMatch(source, /WebSocket/);
   assert.doesNotMatch(source, /ensureTerminal/);
@@ -195,7 +195,8 @@ test("SessionDetailPanel resets task history synchronously on session switch, no
   // The reset has to run during render (not inside a useEffect, which only
   // fires after the stale content has already painted once).
   assert.match(source, /summaryLogSessionId/);
-  const resetIndex = source.indexOf("active.id !== summaryLogSessionId");
+  assert.match(source, /const summaryLogSubjectId = showingActivity \? active\.id : null/);
+  const resetIndex = source.indexOf("summaryLogSubjectId !== summaryLogSessionId");
   const firstEffectIndex = source.indexOf("useEffect(");
   assert.notEqual(resetIndex, -1, "expected a render-time session-id comparison");
   assert.ok(
@@ -508,13 +509,13 @@ test("TerminalPanel replays dead sessions without retaining their interactive ha
   assert.match(controller, /!isHistoricalSession\(session\)/);
 });
 
-test("App routes user-facing error catches through the toast feedback primitive", () => {
+test("App routes shell errors and background controller errors through toast feedback", () => {
   const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 
   assert.match(source, /import \{ pushToast \} from "\.\/feedback"/);
   assert.match(source, /pushToast\("error", "Couldn't open workspace\."\)/);
   assert.match(source, /load app settings/);
-  assert.match(source, /pushToast\("error", "Couldn't start a new session\."\)/);
+  assert.match(source, /onError: \(\{ message \}\) => pushToast\("error", message\)/);
   assert.doesNotMatch(source, /\/\* ignore \*\//);
 });
 

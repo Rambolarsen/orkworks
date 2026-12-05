@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { unverifiedRecommendation } from './fixtures/unverifiedAdvice.ts';
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import * as React from "react";
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  entryPoints: [new URL("../src/components/RecommendationEvidence.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/RecommendationEvidence.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const evidence = (id) => ({ observationId: id, sessionId: `session-${id}`, description: `Observation ${id}`, source: "agent", observedAt: "2026-09-14T10:00:00Z", problemArea: "Testing", evidence: `Full evidence ${id}` });
@@ -16,7 +17,7 @@ const parent = { ...family("parent"), rollupMemberIds: ["a", "b"] };
 
 async function fixture(t, respond = async (id) => family(id)) {
   const requests = [], selected = [], values = [], deps = [], cleanups = [], effects = [];
-  let index = 0, effectIndex = 0, props = { recommendation: parent, onSelectSession: (id) => selected.push(id) };
+  let index = 0, effectIndex = 0, props = { recommendation: parent, knownSessionIds: new Set(["session-b", "session-exact"]), onSelectSession: (id) => selected.push(id) };
   const oldWindow = globalThis.window, oldFetch = globalThis.fetch;
   globalThis.window = { orkworks: { getBackendUrl: async () => "http://sidecar" } };
   globalThis.window.orkworks.getAdviceRecommendation = async (workspace, _backend, id) => {
@@ -152,4 +153,74 @@ test("changing only the workspace identity discards cached family details", asyn
   assert.deepEqual(view.requests, ["a", "b", "a", "b"]);
   assert.match(text(view.render()), /second family a/);
   assert.doesNotMatch(text(view.render()), /first family/);
+});
+
+test("direct evidence distinguishes reported observations, repository snapshots and Brain guidance", async (t) => {
+  const view = await fixture(t);
+  view.render({ recommendation: { ...family("exact"), evidence: [evidence("exact"), evidence("missing")] } });
+  await view.settle();
+  const tree = view.render();
+  assert.match(text(tree), /2 recorded observations · 1 repository snapshot · 1 Brain guidance reference/);
+  assert.match(text(tree), /Reported observation · agent/);
+  assert.match(text(tree), /Repository snapshot/);
+  assert.match(text(tree), /Brain guidance/);
+  const links = nodes(tree).filter(node => node.type === "button");
+  assert.equal(links.length, 1);
+  assert.match(text(tree), /Source session session-.*unavailable/);
+  links[0].props.onClick();
+  assert.deepEqual(view.selected, ["session-exact"]);
+  assert.deepEqual(view.requests, []);
+});
+
+test("missing and redacted source states are explicit and never claim repository discovery", async (t) => {
+  const view = await fixture(t);
+  view.render({ recommendation: { ...family("exact"), evidence: [], repositoryEvidence: [], knowledgeEvidence: [] } });
+  await view.settle();
+  assert.match(text(view.render()), /No cited sources reported/);
+  view.render({ recommendation: { ...family("exact"), assessment: { accessRedacted: true }, evidence: [], repositoryEvidence: [], knowledgeEvidence: [] } });
+  await view.settle();
+  assert.match(text(view.render()), /Evidence access changed/);
+  assert.doesNotMatch(text(view.render()), /No cited sources reported/);
+  assert.deepEqual(view.requests, []);
+});
+
+test("a guarded refresh hides cached family evidence and reloads exact details", async (t) => {
+  let sanitized = false;
+  const view = await fixture(t, async (id) => sanitized ? {
+    ...family(id), title: "Access changed", assessment: { accessRedacted: true }, evidence: [],
+    repositoryEvidence: [], knowledgeEvidence: [],
+  } : family(id));
+  await view.toggle(true);
+  assert.match(text(view.render()), /Full evidence a/);
+  view.render({ refreshing: true });
+  assert.doesNotMatch(text(view.render()), /Full evidence a/);
+  await view.settle();
+  sanitized = true;
+  view.render({ refreshing: false }); await view.settle();
+  assert.deepEqual(view.requests, ["a", "b", "a", "b"]);
+  assert.match(text(view.render()), /Evidence access changed/);
+  assert.doesNotMatch(text(view.render()), /Full evidence a/);
+});
+
+test("unsupported or wrong-workspace family detail remains unavailable and cannot link a session", async (t) => {
+  const view = await fixture(t, async (id) => id === "a"
+    ? {...family(id), improvementVersion: 99, title: "Unsupported title"}
+    : {...family(id), workspaceId: "wrong", title: "Wrong workspace title"});
+  await view.toggle(true);
+  assert.match(text(view.render()), /Couldn't load all family evidence/);
+  assert.doesNotMatch(text(view.render()), /Unsupported title|Wrong workspace title|Full evidence [ab]/);
+  assert.deepEqual(view.selected, []);
+});
+
+test("an admitted read revision revalidates family data even without a pending render", async (t) => {
+  let changed = false;
+  const view = await fixture(t, async (id) => ({ ...family(id), title: changed ? "Current family" : "Old family" }));
+  await view.toggle(true);
+  assert.match(text(view.render()), /Old family/);
+  changed = true;
+  view.render({ evidenceRevision: 2 });
+  assert.doesNotMatch(text(view.render()), /Old family/);
+  await view.settle();
+  assert.match(text(view.render()), /Current family/);
+  assert.deepEqual(view.requests, ["a", "b", "a", "b"]);
 });

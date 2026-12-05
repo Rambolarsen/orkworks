@@ -760,3 +760,24 @@ desktop with Peon disabled. Resumed answering/command rejection, continue-mode
 desktop behavior, Windows, other version profiles, published installers and
 human-operated confirmation remain unqualified. Runtime behavior, eligibility
 and the broader #1996 scope are unchanged.
+
+## Hook contract source check, 2026-11-30
+
+For [#1996](https://github.com/Rambolarsen/orkworks/issues/1996), reviewed
+Google's hook reference and the CLI release notes through 1.5.20. The
+published event list covers session start, tool and model invocation
+boundaries, and execution stop. It lists no permission-prompt or
+question-wait lifecycle event. The 1.5.19 and 1.5.20 release notes do not
+announce one. [Hook event reference](https://antigravity.google/docs/hooks#supported-events)
+· [CLI 1.5.19](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.19)
+· [CLI 1.5.20](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.20)
+
+The documented tool matchers include `ask_permission` and `ask_question`.
+`PreToolUse` occurs before tool execution and can affect the permission
+decision. `PostToolUse`
+describes the completed tool call. These events cannot establish that a
+human prompt actually appeared or when it resolved. Retain the
+[qualified terminal signal](../adr/0120-antigravity-native-terminal-attention.md)
+for the profiled native question and permission waits. The live
+installed-reporter and authenticated-sidecar check in #1996 remains open.
+[Hook tool and payload reference](https://antigravity.google/docs/hooks.md)

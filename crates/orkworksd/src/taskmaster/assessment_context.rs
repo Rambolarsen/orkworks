@@ -80,6 +80,7 @@ impl InputManifest {
                         self.prompt_version.as_str(),
                         "taskmaster-readiness-v3"
                             | "taskmaster-readiness-v4"
+                            | "taskmaster-readiness-v5"
                             | super::readiness::PROMPT_VERSION
                     )
                 } else {
@@ -106,6 +107,7 @@ impl InputManifest {
                     self.prompt_version.as_str(),
                     "taskmaster-readiness-v3"
                         | "taskmaster-readiness-v4"
+                        | "taskmaster-readiness-v5"
                         | super::readiness::PROMPT_VERSION
                 )
                 || self.preferred_file_ids.len() > 8
@@ -1052,16 +1054,10 @@ mod tests {
                 fs::write(path.join("AGENTS.md"), "s").unwrap();
             }
             fs::write(path.join("main.rs"), "x").unwrap();
-            targets.push(
-                path.strip_prefix(dir.path())
-                    .unwrap()
-                    .join("main.rs")
-                    .to_string_lossy()
-                    .to_string(),
-            );
+            targets.push(path.strip_prefix(dir.path()).unwrap().join("main.rs"));
         }
         fs::write(dir.path().join("small.rs"), "x").unwrap();
-        targets.push("small.rs".into());
+        targets.push(PathBuf::from("small.rs"));
         let mut c = RepositoryContext::collect_for_readiness(
             dir.path(),
             ContextLevel::SourceCode,
@@ -1071,7 +1067,12 @@ mod tests {
         .unwrap();
         let ids = targets
             .iter()
-            .map(|target| c.catalog.iter().position(|p| p == target).unwrap())
+            .map(|target| {
+                c.catalog
+                    .iter()
+                    .position(|path| Path::new(path) == target.as_path())
+                    .expect("fixture target is present in the readiness catalog")
+            })
             .collect::<Vec<_>>();
         c.follow_up(&ids, "").unwrap();
         assert_eq!(c.manifest.files.len(), 32);

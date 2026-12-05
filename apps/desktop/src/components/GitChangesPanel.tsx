@@ -174,58 +174,38 @@ export default function GitChangesPanel({
         throw new Error("Inspection source changed; refresh.");
       }
       const saved = pendingRestoreRef.current;
-      if (
-        saved
-        && saved.comparison === comparison
+      const decision = saved?.comparison === comparison
         && (comparison === "uncommitted" || (saved.baseRef === comparisonBase && (saved.commitOid ?? "") === comparisonCommit))
-      ) {
-        const decision = evaluateChangesCaptureReturn(saved, c);
-        if (decision.action === "reset-scope") {
-          pendingRestoreRef.current = null;
-          pendingAnchorRef.current = null;
-          onScopeInvalidated?.(c.worktree, c.branch, decision.reason ?? "Branch or worktree changed. Saved reading positions were reset.");
-          setRoundTripNotice(decision.reason);
-          setFilter("");
-          setDiffMode("unified");
-          setAllowEmptySelection(false);
-          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
-          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
-          if (comparison !== "uncommitted") {
-            setComparison("uncommitted");
-            setBaseRef("");
-            setCommitOid("");
-            setBranchCommits(null);
-            setSelected(null);
-            return;
-          }
-          setState({ key, capture: c, error: null, loading: false });
-          setSelected(c.files[0]?.path ?? null);
+        ? evaluateChangesCaptureReturn(saved, c)
+        : null;
+      if (decision?.action === "reset-scope") {
+        pendingRestoreRef.current = null;
+        pendingAnchorRef.current = null;
+        onScopeInvalidated?.(c.worktree, c.branch, decision.reason ?? "Branch or worktree changed. Saved reading positions were reset.");
+        setRoundTripNotice(decision.reason);
+        setFilter("");
+        setDiffMode("unified");
+        setAllowEmptySelection(false);
+        setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+        visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+        if (comparison !== "uncommitted") {
+          setComparison("uncommitted");
+          setBaseRef("");
+          setCommitOid("");
+          setBranchCommits(null);
+          setSelected(null);
           return;
-        }
-        if (comparison === "branch") {
-          setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
         }
         setState({ key, capture: c, error: null, loading: false });
-        if (decision.action === "reset-missing-file") {
-          pendingRestoreRef.current = null;
-          pendingAnchorRef.current = null;
-          setAllowEmptySelection(true);
-          setSelected(null);
-          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
-          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
-          setRoundTripNotice(decision.reason);
-          return;
-        }
-        if (decision.action === "reset-file-changed") {
-          pendingRestoreRef.current = null;
-          pendingAnchorRef.current = null;
-          setAllowEmptySelection(false);
-          setSelected(decision.selectedPath);
-          setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
-          visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
-          setRoundTripNotice(decision.reason);
-          return;
-        }
+        setSelected(c.files[0]?.path ?? null);
+        return;
+      }
+
+      if (comparison === "branch") {
+        setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
+      }
+      setState({ key, capture: c, error: null, loading: false });
+      if (decision?.action === "load-patch") {
         setAllowEmptySelection(false);
         pendingEndpointsMatchRef.current = decision.endpointsMatch;
         setSelected(decision.selectedPath);
@@ -234,10 +214,16 @@ export default function GitChangesPanel({
         }
         return;
       }
-      if (comparison === "branch") {
-        setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
+      if (decision) {
+        pendingRestoreRef.current = null;
+        pendingAnchorRef.current = null;
+        setAllowEmptySelection(decision.action === "reset-missing-file");
+        setSelected(decision.selectedPath);
+        setMinVisibleRows(DIFF_ROW_BATCH_SIZE);
+        visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
+        setRoundTripNotice(decision.reason);
+        return;
       }
-      setState({ key, capture: c, error: null, loading: false });
       setAllowEmptySelection(false);
       setSelected(old => {
         if (old && c.files.some(f => f.path === old)) return old;

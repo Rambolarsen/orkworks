@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -11,7 +12,7 @@ const require = createRequire(import.meta.url);
 
 async function loadComponent(relativePath) {
   const compiled = await build({
-    entryPoints: [new URL(relativePath, import.meta.url).pathname],
+    entryPoints: [fileURLToPath(new URL(relativePath, import.meta.url))],
     bundle: true,
     write: false,
     platform: "node",

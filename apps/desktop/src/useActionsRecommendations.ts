@@ -6,7 +6,7 @@ import { subscribeWorkspaceUpdateSignal, workspaceUpdateSignal } from "./workspa
 type Source = ReturnType<typeof createRecommendationSource>;
 interface Entry { source: Source; users: number; unsubscribeSignal(): void }
 const sources = new Map<string, Entry>();
-const empty: RecommendationSnapshot = { response: { recommendations: [], diagnostics: [] }, status: "loading", revision: 0 };
+const empty: RecommendationSnapshot = { response: { recommendations: [], diagnostics: [] }, status: "loading", revision: 0, refreshing: false };
 function acquire(scope: string, workspacePath: string): Entry {
   let entry = sources.get(scope);
   if (!entry) {

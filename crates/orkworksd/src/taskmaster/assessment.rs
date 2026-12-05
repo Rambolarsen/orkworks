@@ -1871,6 +1871,9 @@ fn run_captured_assessment(
             {
                 return;
             }
+            if !snapshot.evaluation.native_executable_current() {
+                return;
+            }
             let published = super::assessment_report::publish_with(
                 &mut record,
                 |record| store.save(record),

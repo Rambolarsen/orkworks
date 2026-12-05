@@ -1,0 +1,517 @@
+{
+  "schemaVersion": 1,
+  "repository": "Rambolarsen/orkworks",
+  "origin": "observed-read-only-GitHub-GraphQL-projection",
+  "qualification": "candidate controls only; not actual Peon scan windows or independent labels",
+  "capturedAt": "2026-12-04T16:14:02.283779+00:00",
+  "requiredChecks": {
+    "checks": [
+      {
+        "app_id": 15368,
+        "context": "Desktop"
+      },
+      {
+        "app_id": 15368,
+        "context": "Rust"
+      },
+      {
+        "app_id": 15368,
+        "context": "No relevant code changes"
+      }
+    ],
+    "contexts": [
+      "Desktop",
+      "Rust",
+      "No relevant code changes"
+    ],
+    "strict": false
+  },
+  "cases": [
+    {
+      "prNumber": 2928,
+      "snapshot": {
+        "number": 2928,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "b793f6961b51cae97510863c9f7cb05eeb7dba12",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "b793f6961b51cae97510863c9f7cb05eeb7dba12",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2927,
+      "snapshot": {
+        "number": 2927,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "c98c91c840630247605d500fb2266281c54ffa6e",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "c98c91c840630247605d500fb2266281c54ffa6e",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "IN_PROGRESS",
+          "conclusion": null,
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2899,
+      "snapshot": {
+        "number": 2899,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "cc1212fd64a159af176efefc9ae509423659adc8",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "cc1212fd64a159af176efefc9ae509423659adc8",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2818,
+      "snapshot": {
+        "number": 2818,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "CONFLICTING",
+        "mergeStateStatus": "DIRTY",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "fd2f231d5cd9782d473a3fdc9fefbc8dfd84d9ed",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "fd2f231d5cd9782d473a3fdc9fefbc8dfd84d9ed",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2768,
+      "snapshot": {
+        "number": 2768,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "CONFLICTING",
+        "mergeStateStatus": "DIRTY",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "9a30229bd01c340a4af2066c29167afdab83a88c",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "9a30229bd01c340a4af2066c29167afdab83a88c",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2737,
+      "snapshot": {
+        "number": 2737,
+        "state": "OPEN",
+        "isDraft": true,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "reviewDecision": null,
+        "headRefOid": "a75a9636841ba3e79a7fdfcdd2aae1d77d1d415f",
+        "baseRefName": "codex-native-custody-plan",
+        "mergedAt": null
+      },
+      "headCommit": "a75a9636841ba3e79a7fdfcdd2aae1d77d1d415f",
+      "checkRollupAvailable": false,
+      "checkRollupComplete": false,
+      "requiredCheckRuns": []
+    },
+    {
+      "prNumber": 2424,
+      "snapshot": {
+        "number": 2424,
+        "state": "OPEN",
+        "isDraft": false,
+        "mergeable": "CONFLICTING",
+        "mergeStateStatus": "DIRTY",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "b88a1ede4a578ad730b3eeb9275366d3f0084a4d",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "b88a1ede4a578ad730b3eeb9275366d3f0084a4d",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2378,
+      "snapshot": {
+        "number": 2378,
+        "state": "OPEN",
+        "isDraft": true,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "c47c6142905a077e0c66651b4b8c214879cf0e14",
+        "baseRefName": "main",
+        "mergedAt": null
+      },
+      "headCommit": "c47c6142905a077e0c66651b4b8c214879cf0e14",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2901,
+      "snapshot": {
+        "number": 2901,
+        "state": "MERGED",
+        "isDraft": false,
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "ccbe0a6ac9f7053c045ad885fbde1e4da4128be6",
+        "baseRefName": "main",
+        "mergedAt": "2026-12-04T16:01:37Z"
+      },
+      "headCommit": "ccbe0a6ac9f7053c045ad885fbde1e4da4128be6",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    },
+    {
+      "prNumber": 2862,
+      "snapshot": {
+        "number": 2862,
+        "state": "MERGED",
+        "isDraft": false,
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "a234cdb3e7c6719eaa99674e41b2c81f9288f01e",
+        "baseRefName": "main",
+        "mergedAt": "2026-12-03T20:52:36Z"
+      },
+      "headCommit": "a234cdb3e7c6719eaa99674e41b2c81f9288f01e",
+      "checkRollupAvailable": true,
+      "checkRollupComplete": true,
+      "requiredCheckRuns": [
+        {
+          "__typename": "CheckRun",
+          "name": "Desktop",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "Rust",
+          "status": "COMPLETED",
+          "conclusion": "SKIPPED",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "No relevant code changes",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "checkSuite": {
+            "app": {
+              "databaseId": 15368
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

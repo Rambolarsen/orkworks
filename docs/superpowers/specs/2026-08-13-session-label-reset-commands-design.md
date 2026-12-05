@@ -23,19 +23,28 @@ an exact member of the active session harness's list. The current built-ins are:
 | --- | --- |
 | Claude Code | `/clear`, `/reset`, `/new` |
 | OpenCode | `/clear`, `/new` |
+| Codex | `/clear`, `/new` |
+| Antigravity CLI | `/clear`, `/new` |
+| Aider | `/clear`, `/reset` |
 | Copilot | `/clear`, `/new` |
-| Codex, Antigravity CLI, Aider, Shell | none |
+| Shell | none |
 
-When this design was originally written, Copilot was undeclared. Copilot
-currently declares `/clear` and `/new`. Its documented commands are sourced
-from the
-[GitHub Copilot CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference).
-`/reset` is intentionally deferred: the existing `minVersion` gate controls
-integration-status probing only, not terminal label-reset matching, so it
-cannot safely protect a `/reset` declaration.
+When this design was originally written, Copilot, Codex, Antigravity CLI, and
+Aider were undeclared. Copilot declares `/clear` and `/new` from the
+[GitHub Copilot CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+(`/reset` remains deferred because `minVersion` gates integration-status probing
+only, not terminal label-reset matching). Codex declares `/clear` and `/new`
+(#413). Antigravity CLI declares `/clear` and `/new` (#433, verified 2026-11-29
+against official CLI docs and installed `agy 1.5.20`; no `/reset` command).
+Aider declares `/clear` and `/reset` (#433, verified 2026-11-29 against official
+docs and upstream `aider/commands.py` at `v0.86.0`/`v0.86.2`; Aider CLI not
+locally installed; no `/new` command).
 Only the bare forms are declared. The runtime's exact-match rule intentionally
-does not treat optional prompt-bearing forms such as `/new fix auth` as label
-resets; prompt-bearing reset semantics are outside this design.
+does not treat optional prompt-bearing or argument-bearing forms such as
+`/new fix auth` or `/reset files` as label resets; prompt-bearing reset
+semantics are outside this design. Declaring `labelResetCommands` stays separate
+from native session identity replacement, attention authority, resume
+capability, and orchestration state.
 
 On a successfully delivered, non-sensitive reset command, OrkWorks atomically
 replaces the live and persisted label with `Session <id-prefix>`, clears that

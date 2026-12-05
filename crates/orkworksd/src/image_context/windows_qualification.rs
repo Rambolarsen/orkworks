@@ -61,7 +61,7 @@ pub(super) fn release_read_lock() {
     });
 }
 
-pub(super) fn configure(state: &Arc<AppState>) {
+pub(super) fn configure(state: &Arc<AppState>, harness: &str) {
     let mut workspace = state.workspace.lock().unwrap();
     let workspace = workspace.as_mut().expect("qualification workspace");
     workspace.lease = Some(Arc::new(
@@ -69,9 +69,14 @@ pub(super) fn configure(state: &Arc<AppState>) {
             .expect("qualification workspace lease"),
     ));
 
+    let env_var = match harness {
+        "codex" => "ORKWORKS_IMAGE_FIXTURE_CODEX",
+        "antigravity" => "ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY",
+        other => panic!("unsupported Windows image qualification harness: {other}"),
+    };
     let path = PathBuf::from(
-        std::env::var_os("ORKWORKS_IMAGE_FIXTURE_CODEX")
-            .expect("set ORKWORKS_IMAGE_FIXTURE_CODEX to the installed native Codex .exe"),
+        std::env::var_os(env_var)
+            .unwrap_or_else(|| panic!("set {env_var} to the installed native {harness} .exe")),
     );
     assert!(path.is_absolute() && path.is_file());
     assert!(path
@@ -82,17 +87,17 @@ pub(super) fn configure(state: &Arc<AppState>) {
         .into_string()
         .expect("native executable path must be Unicode");
     let mut builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
-    let codex = builtins
+    let tool = builtins
         .builtins
         .iter_mut()
-        .find(|tool| tool.id == "codex")
+        .find(|tool| tool.id == harness)
         .unwrap();
     let LaunchCapability::CommandTemplate {
         command: executable,
         ..
-    } = &mut codex.launch
+    } = &mut tool.launch
     else {
-        panic!("Codex fixture requires the built-in native launch template");
+        panic!("{harness} fixture requires the built-in native launch template");
     };
     *executable = command;
     let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();

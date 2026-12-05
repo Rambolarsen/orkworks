@@ -82,8 +82,10 @@ impl LifecycleWrite {
                 {
                     return Err(StoreError::Conflict);
                 }
+                let status = TransitionStatus::parse(&status)
+                    .ok_or_else(|| StoreError::Invalid("invalid lifecycle intent".into()))?;
                 LifecycleMutation::Transition {
-                    status,
+                    status: status.as_str().into(),
                     had_live_handle: true,
                     already_ending: h.info.lifecycle_phase == "ending",
                     live_phase: Some(h.info.lifecycle_phase.clone()),
@@ -99,9 +101,11 @@ impl LifecycleWrite {
                 if h.info.lifecycle_phase != "ending" {
                     return Err(StoreError::Conflict);
                 }
+                let fallback_status = TerminalStatus::parse(&fallback_status)
+                    .ok_or_else(|| StoreError::Invalid("invalid lifecycle intent".into()))?;
                 LifecycleMutation::Finalize {
                     snapshot,
-                    fallback_status,
+                    fallback_status: fallback_status.as_str().into(),
                     timestamp,
                 }
             }
@@ -343,12 +347,12 @@ impl SessionWrites {
 
 mod history;
 
-#[cfg(test)]
-pub(crate) use history::CandidateResult;
 pub(crate) use history::{
-    CapturedEnding, CapturedEndingEvidence, CapturedSqlObservation, EvidenceWrite, Finalization,
-    MetadataResult, ProviderWrite, SqlCandidateResult, SqlEvidenceWrite,
+    CapturedEnding, CapturedSqlObservation, Finalization, ProviderWrite, SqlEvidenceWrite,
 };
 
 #[cfg(test)]
-pub(crate) use history::{hold_observation, ObservationStage};
+pub(crate) use history::{
+    hold_observation, CandidateResult, CapturedEndingEvidence, MetadataResult, ObservationStage,
+    SqlCandidateResult,
+};

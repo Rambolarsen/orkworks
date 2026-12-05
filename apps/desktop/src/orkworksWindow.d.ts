@@ -1,6 +1,6 @@
 import type { GitChangesRequest, GitChangesResult } from "./gitChangesTypes";
-import type { SessionAttention, WorkflowRecommendation, WorkspaceInfo } from "./api";
-import type { AppSettings, DebugSettings, HotkeySettings, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
+import type { RecommendationInboxView, SessionAttention, WorkflowRecommendation, WorkspaceInfo } from "./api";
+import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedAppearance, RetentionSettings, SaveHotkeysResult } from "./appSettingsTypes";
 import type { ProviderModelsResponse, RetentionApplyStatus, PeonAppliedState, PeonProviderVerificationResponse, PeonSelectionSaveResult, PeonSelection } from "./providerTypes";
 import type { HarnessConfig, IntegrationStatusResult } from "./harnessTypes";
 
@@ -195,11 +195,15 @@ declare global {
       requestAdviceAssessment: (workspacePath: string) => Promise<Record<string, unknown>>;
       cancelAdviceImprovement: (workspacePath: string, runId: string) => Promise<Record<string, unknown>>;
       getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string) => Promise<Record<string, unknown>>;
+      getAdviceRecommendationInbox: (workspacePath: string, expectedBackendUrl: string, view: RecommendationInboxView) => Promise<Record<string, unknown>>;
       getAdviceRecommendation: (workspacePath: string, expectedBackendUrl: string, id: string) => Promise<Record<string, unknown>>;
       runAdviceAudit: (workspacePath: string, expectedBackendUrl: string) => Promise<Record<string, unknown>>;
       dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string) => Promise<Record<string, unknown>>;
       acceptAdviceRecommendation: (workspacePath: string, id: string, options: AcceptRecommendationOptions) => Promise<Record<string, unknown>>;
       applyDebugAttention: (id: string, attention: SessionAttention, message?: string) => Promise<void>;
+      getPrivacyAuthority: () => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
+      getPeonDisclosure: () => Promise<import("./privacyAuthority").PeonDisclosurePreview>;
+      mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation) => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getInferenceTrust: () => Promise<import("./inferenceTrust").InferenceAdapterView[]>;
       approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest) => Promise<boolean>;
       revokeInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest) => Promise<void>;
@@ -211,6 +215,9 @@ declare global {
       saveHotkeys: (hotkeys: HotkeySettings) => Promise<SaveHotkeysResult>;
       saveRetention: (retention: RetentionSettings) => Promise<{ ok: boolean; retentionApplyStatus?: RetentionApplyStatus }>;
       saveDebugSettings: (debug: DebugSettings) => Promise<{ ok: true; settings: AppSettings }>;
+      getInitialAppearance?: () => ResolvedAppearance;
+      saveAppearance?: (appearance: AppearanceSettings) => Promise<{ ok: true; settings: AppSettings; resolved: ResolvedAppearance }>;
+      onAppearanceChange?: (callback: (appearance: ResolvedAppearance) => void) => () => void;
       saveDesktopSessionNotifications: (enabled: boolean) => Promise<void>;
       showSessionAttentionNotification: (id: string, kind?: "attention" | "auto_archive_warning") => Promise<boolean>;
       closeSessionAttentionNotification: (id: string) => Promise<void>;

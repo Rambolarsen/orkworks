@@ -13,6 +13,12 @@ pub(crate) mod peon_runtime;
 pub(crate) mod prompt_authority;
 pub(crate) mod retention;
 pub(crate) mod session_runtime;
+pub(crate) mod terminal_color;
+// The Shell fixture owns managed replies. Production qualification is empty.
+#[cfg(test)]
+mod terminal_color_queries;
+#[cfg(all(test, unix))]
+mod terminal_color_write;
 pub(crate) mod terminal_http;
 mod terminal_replay_modes;
 pub(crate) mod terminal_runtime;

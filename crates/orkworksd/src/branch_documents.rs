@@ -81,7 +81,7 @@ pub(crate) struct Scan {
     pub generation: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Step {
     pub kind: DocumentKind,
@@ -92,7 +92,7 @@ pub(crate) struct Step {
     pub pinned: bool,
     pub selection_id: Option<String>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Projection {
     pub branch: Option<String>,
@@ -133,6 +133,7 @@ pub(crate) fn validate_document(id: &Identity, doc: &Document) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     store: &crate::branch_documents_store::Store,
     root: &Path,
@@ -1449,14 +1450,14 @@ mod tests {
             .load(&identity(dir.path()).unwrap())
             .unwrap();
         assert_eq!(documents.len(), 2);
+        let legacy_plan = store
+            .read_session("terminal-docs")
+            .unwrap()
+            .plan_path
+            .unwrap();
         assert_eq!(
-            store
-                .read_session("terminal-docs")
-                .unwrap()
-                .plan_path
-                .unwrap()
-                .relative_path,
-            "specs/current.md"
+            Path::new(&legacy_plan.relative_path),
+            Path::new("specs/current.md")
         );
     }
 

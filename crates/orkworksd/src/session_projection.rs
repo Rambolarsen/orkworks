@@ -13,8 +13,10 @@ use crate::AppState;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
+
+mod cold_decode;
 
 const GIT_CONTEXT_TTL: Duration = Duration::from_secs(5);
 const MAX_GIT_CONTEXT_ENTRIES: usize = 512;
@@ -22,6 +24,7 @@ const RACY_STAT_WINDOW: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 thread_local! {
+    static COLD_BENCH_INITIAL_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     static REMEMBERED_SESSION_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -94,7 +97,7 @@ impl SessionFileStamp {
 
 struct CachedSessionFile {
     stamp: SessionFileStamp,
-    metadata: metadata::SessionMetadata,
+    metadata: Arc<metadata::SessionMetadata>,
 }
 
 /// A fresh workspace may have no session directory. Once observed, its
@@ -105,6 +108,7 @@ pub(crate) struct SessionDirectoryState {
     established: bool,
     analysis: Arc<std::sync::Mutex<CapacityAnalysisCache>>,
     cached_sessions: HashMap<String, CachedSessionFile>,
+    cold_preparation: Arc<std::sync::Mutex<()>>,
 }
 
 impl SessionDirectoryState {
@@ -131,10 +135,11 @@ impl SessionDirectoryState {
     fn read(
         &mut self,
         store: &metadata::MetadataStore,
+        prepared: Option<&mut cold_decode::PreparedHistory>,
     ) -> io::Result<Vec<metadata::SessionMetadata>> {
         let directory = store.sessions_dir();
         self.observe(&directory)?;
-        let sessions = read_remembered_sessions(store, &mut self.cached_sessions)?;
+        let sessions = read_remembered_sessions(store, &mut self.cached_sessions, prepared)?;
         self.observe(&directory)?;
         Ok(sessions)
     }
@@ -173,6 +178,7 @@ struct CachedGitContext {
 #[derive(Default)]
 pub(crate) struct GitContextCache {
     entries: HashMap<PathBuf, CachedGitContext>,
+    in_flight: HashMap<PathBuf, Weak<OnceLock<git::GitContext>>>,
     generation: u64,
     pub(crate) changes: Arc<std::sync::Mutex<crate::git_changes::CaptureStore>>,
     pub(crate) changes_busy: Arc<std::sync::atomic::AtomicBool>,
@@ -206,7 +212,7 @@ impl GitContextCache {
         now: Instant,
         detect: impl FnOnce(&Path) -> git::GitContext,
     ) -> git::GitContext {
-        let generation = {
+        let (generation, scan) = {
             let mut guard = cache.lock().expect("Git context cache lock poisoned");
             if let Some(entry) = guard.entries.get(cwd) {
                 if now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL {
@@ -216,16 +222,27 @@ impl GitContextCache {
             guard.entries.retain(|_, entry| {
                 now.saturating_duration_since(entry.scanned_at) < GIT_CONTEXT_TTL
             });
-            guard.generation
+            // Weak slots left by panicking scanners cannot retain a job.
+            guard.in_flight.retain(|_, slot| slot.strong_count() != 0);
+            let slot = guard.in_flight.entry(cwd.to_path_buf()).or_default();
+            let scan = slot.upgrade().unwrap_or_else(|| {
+                let scan = Arc::new(OnceLock::new());
+                *slot = Arc::downgrade(&scan);
+                scan
+            });
+            (guard.generation, scan)
         };
-        // Release the shared cache mutex while spawning/waiting on the Git
-        // scanner subprocess so concurrent projections do not serialize.
-        let context = detect(cwd);
-        let mut guard = cache.lock().expect("Git context cache lock poisoned");
-        if guard.generation == generation {
-            guard.insert_entry(cwd, now, context.clone());
-        }
-        context
+        // Wait only for this worktree's result, outside the shared cache mutex.
+        scan.get_or_init(|| {
+            let context = detect(cwd);
+            let mut guard = cache.lock().expect("Git context cache lock poisoned");
+            if guard.generation == generation {
+                guard.insert_entry(cwd, now, context.clone());
+                guard.in_flight.remove(cwd);
+            }
+            context
+        })
+        .clone()
     }
 
     fn insert_entry(&mut self, cwd: &Path, now: Instant, context: git::GitContext) {
@@ -257,6 +274,7 @@ impl GitContextCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.in_flight.clear();
         self.generation = self.generation.wrapping_add(1);
         self.changes = Default::default();
         self.changes_busy = Default::default();
@@ -888,13 +906,14 @@ impl SessionProjection {
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
     ) -> io::Result<ProjectionSnapshot> {
-        self.snapshot_with_plan_resolver_mode(resolve, true)
+        self.snapshot_with_plan_resolver_mode(resolve, true, None)
     }
 
     fn snapshot_with_plan_resolver_mode(
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
         resolve_codex_saved: bool,
+        cold_history: Option<&mut cold_decode::PreparedHistory>,
     ) -> io::Result<ProjectionSnapshot> {
         let registry = self
             .state
@@ -938,7 +957,7 @@ impl SessionProjection {
                     .session_directory_state
                     .lock()
                     .map_err(|_| io::Error::other("session directory state lock poisoned"))?
-                    .read(store)
+                    .read(store, cold_history)
             })
             .transpose()?
             .unwrap_or_default();
@@ -1209,6 +1228,33 @@ impl SessionProjection {
         ) -> HashMap<String, PreparedCapacity>,
         enrich: bool,
     ) -> Result<StreamProjection, ProjectionError> {
+        self.prepare_projection_using(analyze, enrich, cfg!(unix), || {}, |_| {})
+    }
+
+    #[cfg(all(test, unix))]
+    fn prepare_projection_with_cold_hook(
+        &self,
+        analyze: impl FnOnce(
+            &mut CapacityAnalysisCache,
+            Vec<CapacityInput>,
+        ) -> HashMap<String, PreparedCapacity>,
+        enrich: bool,
+        observe: impl FnOnce(usize),
+    ) -> Result<StreamProjection, ProjectionError> {
+        self.prepare_projection_using(analyze, enrich, true, || {}, observe)
+    }
+
+    fn prepare_projection_using(
+        &self,
+        analyze: impl FnOnce(
+            &mut CapacityAnalysisCache,
+            Vec<CapacityInput>,
+        ) -> HashMap<String, PreparedCapacity>,
+        enrich: bool,
+        prepare_cold: bool,
+        before_scan: impl FnOnce(),
+        observe: impl FnOnce(usize),
+    ) -> Result<StreamProjection, ProjectionError> {
         let analysis = self
             .state
             .session_directory_state
@@ -1227,8 +1273,28 @@ impl SessionProjection {
         };
         let prepared = analyze(&mut cache, inputs);
         drop(cache);
+        let cold_slot = prepare_cold.then(|| {
+            self.state
+                .session_directory_state
+                .lock()
+                .unwrap()
+                .cold_preparation
+                .clone()
+        });
+        let cold_claim = cold_slot.as_ref().and_then(|slot| slot.try_lock().ok());
+        let mut cold_history = cold_claim
+            .as_ref()
+            .map(|_| cold_decode::prepare(&self.state, workspace.as_ref(), before_scan));
+        observe(
+            cold_history
+                .as_ref()
+                .map_or(0, cold_decode::PreparedHistory::len),
+        );
+
         let _fence = self.state.projection_lock.lock().unwrap();
-        {
+        #[cfg(test)]
+        let initial_hold = std::time::Instant::now();
+        let prepared_is_current = {
             let current = self.state.workspace.lock().unwrap();
             let matches = match (&workspace, current.as_ref()) {
                 (None, None) => true,
@@ -1240,7 +1306,12 @@ impl SessionProjection {
                     "workspace changed during capacity analysis",
                 ));
             }
-        }
+            current.as_ref().is_some_and(|current| {
+                cold_history
+                    .as_ref()
+                    .is_some_and(|history| history.matches(current))
+            })
+        };
         // Capture metadata only under the input fence. Even legacy plan
         // availability can inspect Git and belongs outside that fence.
         let ProjectionSnapshot {
@@ -1248,10 +1319,19 @@ impl SessionProjection {
             live_ids,
             plans,
             codex_resume_states,
-        } =
-            self.snapshot_with_plan_resolver_mode(&mut |_, _| Err("not inspected".into()), false)?;
+        } = self.snapshot_with_plan_resolver_mode(
+            &mut |_, _| Err("not inspected".into()),
+            false,
+            cold_history.as_mut().filter(|_| prepared_is_current),
+        )?;
         let mut infos = self.project_capacity(infos, &prepared)?;
-        self.project_organization(&mut infos);
+        self.project_organization_prepared(
+            &mut infos,
+            cold_history
+                .as_mut()
+                .filter(|_| prepared_is_current)
+                .and_then(cold_decode::PreparedHistory::organization_mut),
+        );
         let documents = self
             .state
             .workspace
@@ -1271,8 +1351,12 @@ impl SessionProjection {
                 )
             })
             .collect();
+        #[cfg(test)]
+        COLD_BENCH_INITIAL_HOLD.with(|time| time.set(initial_hold.elapsed()));
+        drop(_fence);
+        drop(cold_history);
+        drop(cold_claim);
         if !enrich {
-            drop(_fence);
             self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
             project_live_peon_diagnostics_batch(&self.state, &mut infos);
             return Ok(StreamProjection {
@@ -1281,7 +1365,6 @@ impl SessionProjection {
                 plans,
             });
         }
-        drop(_fence);
         let mut plan_resolver = PlanAvailabilityResolver::default();
         for info in &mut infos {
             info.has_openable_plan =
@@ -1401,12 +1484,28 @@ impl SessionProjection {
     }
 
     pub(crate) fn project_organization(&self, infos: &mut [SessionInfo]) {
+        self.project_organization_prepared(infos, None);
+    }
+
+    fn project_organization_prepared(
+        &self,
+        infos: &mut [SessionInfo],
+        mut preparation: Option<&mut crate::session_archive::PreparedOrganization>,
+    ) {
         let use_snapshot = infos.len() > 1;
         let mut snapshot = None;
         self.project_organization_with(infos, |store, info, closed, active, key| {
             let directory = use_snapshot
                 .then(|| snapshot.get_or_insert_with(|| store.snapshot_directory()) as &_);
-            store.project_with_snapshot(&info.id, &info.created_at, closed, active, key, directory)
+            store.project_with_snapshot(
+                &info.id,
+                &info.created_at,
+                closed,
+                active,
+                key,
+                directory,
+                preparation.as_deref_mut(),
+            )
         });
     }
 
@@ -1757,12 +1856,8 @@ impl SessionProjection {
             })
             .collect();
 
-        // Per-session scoped-recheck decisions from `CapacityState::observe`,
-        // kept for the write-back stage: the *latch* write-back uses the
-        // harness-aggregated `at_usage_limit` computed below (a shared
-        // provider limit shows as capped across every session of that
-        // harness), but the recheck-window `origin_update`/`clear_latch`
-        // decision is always this session's own.
+        // Keep own-session evidence separate from the harness-wide projection.
+        let mut session_only_caps = HashSet::new();
         let mut observations: HashMap<String, crate::capacity_state::CapacityObservation> =
             HashMap::new();
         let mut pending_transitions: Vec<(String, bool)> = Vec::new();
@@ -1789,6 +1884,7 @@ impl SessionProjection {
                 } else {
                     resolved_harness.map(|_| crate::capacity_state::CapacityObservation {
                         at_usage_limit: capacity.at_usage_limit_latched,
+                        session_only_latch: capacity.session_only_latch,
                         reset_hint: merged.usage_limit_reset_hint.clone(),
                         latch_match: None,
                         origin_update: None,
@@ -1804,7 +1900,16 @@ impl SessionProjection {
                     && merged.lifecycle == "alive"
                     && merged.attention.as_deref() == Some("capped");
                 let detected_reset_hint = observation.as_ref().and_then(|o| o.reset_hint.clone());
-                if !preserve_debug_hint || detected_reset_hint.is_some() {
+                let session_only = observation.as_ref().is_some_and(|o| o.session_only_latch);
+                if session_only {
+                    session_only_caps.insert(id.clone());
+                }
+                let retain_own_hint = capacity.session_only_latch
+                    && session_only
+                    && observation
+                        .as_ref()
+                        .is_some_and(|o| o.origin_update.is_none());
+                if detected_reset_hint.is_some() || !(preserve_debug_hint || retain_own_hint) {
                     merged.usage_limit_reset_hint = detected_reset_hint;
                 }
                 merged.capacity_check_pending = capacity.rendered_check_pending();
@@ -1873,6 +1978,9 @@ impl SessionProjection {
         let mut harness_reset_hint: HashMap<String, String> = HashMap::new();
         let mut provider_checking: HashSet<String> = HashSet::new();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -1888,7 +1996,9 @@ impl SessionProjection {
             }
         }
         for info in &mut infos {
-            if info.memory_state != crate::session_types::MemoryState::Live {
+            if info.memory_state != crate::session_types::MemoryState::Live
+                || session_only_caps.contains(&info.id)
+            {
                 continue;
             }
             if let Some(hid) = &info.harness_id {
@@ -1934,6 +2044,7 @@ impl SessionProjection {
                         .map(|observation| observation.at_usage_limit)
                         .or_else(|| own_capped.get(&info.id).copied().flatten())
                         .unwrap_or(false),
+                    session_only_latch: session_only_caps.contains(&info.id),
                     reset_hint: None,
                     latch_match: None,
                     origin_update: scoped_observation.and_then(|o| o.origin_update),
@@ -2003,6 +2114,9 @@ impl SessionProjection {
         harness_reset_hint.clear();
         provider_checking.clear();
         for info in &infos {
+            if session_only_caps.contains(&info.id) {
+                continue;
+            }
             if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
                 *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
             }
@@ -2046,6 +2160,7 @@ impl SessionProjection {
 fn read_remembered_sessions(
     store: &metadata::MetadataStore,
     cache: &mut HashMap<String, CachedSessionFile>,
+    mut prepared: Option<&mut cold_decode::PreparedHistory>,
 ) -> io::Result<Vec<metadata::SessionMetadata>> {
     let entries = match std::fs::read_dir(store.sessions_dir()) {
         Ok(entries) => entries,
@@ -2077,12 +2192,12 @@ fn read_remembered_sessions(
         {
             let stamp = SessionFileStamp::from_metadata(meta);
             if let Some(cached) = cache.get(id).filter(|cached| cached.stamp == stamp) {
-                sessions.push(cached.metadata.clone());
+                sessions.push(cached.metadata.as_ref().clone());
                 next_cache.insert(
                     id.to_owned(),
                     CachedSessionFile {
                         stamp,
-                        metadata: cached.metadata.clone(),
+                        metadata: Arc::clone(&cached.metadata),
                     },
                 );
                 continue;
@@ -2090,7 +2205,11 @@ fn read_remembered_sessions(
         }
         #[cfg(test)]
         REMEMBERED_SESSION_DISK_READS.with(|count| count.set(count.get() + 1));
-        let record = store.try_read_revisioned_session(id)?.ok_or_else(|| {
+        let current = match prepared.as_deref_mut().and_then(|history| history.take(id)) {
+            Some(record) => store.try_read_revisioned_session_with_prepared(id, record),
+            None => store.try_read_revisioned_session(id),
+        };
+        let record = current?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "listed session record disappeared")
         })?;
         if let (Some(before), Ok(after)) = (stat_before, std::fs::symlink_metadata(&path)) {
@@ -2103,7 +2222,7 @@ fn read_remembered_sessions(
                         id.to_owned(),
                         CachedSessionFile {
                             stamp,
-                            metadata: record.metadata.clone(),
+                            metadata: Arc::new(record.metadata.clone()),
                         },
                     );
                 }
@@ -2304,6 +2423,596 @@ mod tests {
         (dir, state, receiver)
     }
 
+    #[cfg(unix)]
+    fn cold_record(state: &AppState, root: &std::path::Path) -> std::path::PathBuf {
+        use std::time::{Duration, SystemTime};
+
+        let mut workspace = state.workspace.lock().unwrap();
+        let ws = workspace.as_mut().unwrap();
+        ws.lease = Some(Arc::new(
+            crate::workspace_runtime::WorkspaceLease::acquire(&ws.metadata.root_path()).unwrap(),
+        ));
+        let meta = test_session_metadata(
+            "cold-record",
+            "Before",
+            root.to_str().unwrap(),
+            "ended",
+            "2026-11-30T10:00:00Z",
+            "2026-11-30T10:00:00Z",
+        );
+        ws.metadata.write_session(&meta);
+        let path = ws.metadata.sessions_dir().join("cold-record.json");
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)),
+            )
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn cold_organization_record(state: &AppState, root: &std::path::Path) -> std::path::PathBuf {
+        cold_record(state, root);
+        let workspace = state.workspace.lock().unwrap();
+        let metadata = &workspace.as_ref().unwrap().metadata;
+        metadata
+            .organization
+            .write_at(
+                "cold-record",
+                "2026-11-30T10:00:00Z",
+                crate::session_archive::SessionState::Archived,
+                "2026-12-01T00:00:00Z",
+            )
+            .unwrap();
+        let path = metadata.root_path().join("session-state/cold-record.json");
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                ),
+            )
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_organization_prepares_exact_current_record_and_skips_warm_refresh() {
+        use crate::session_archive::{take_prepared_organization_reuses, SessionState};
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_organization_record(&state, dir.path());
+        let projection = SessionProjection::new(state);
+        crate::session_archive::take_organization_file_opens();
+        let first = projection.stream_projection(false).unwrap();
+        assert_eq!(crate::session_archive::take_organization_file_opens(), 1);
+        let (reads, bytes, retained) = super::cold_decode::testing::take_organization_reads();
+        assert_eq!(reads, 1);
+        assert!(bytes > 0);
+        assert_eq!(bytes, retained);
+        assert_eq!(
+            first.infos[0].organization.session_state,
+            Some(SessionState::Archived)
+        );
+        assert_eq!(
+            take_prepared_organization_reuses(),
+            1,
+            "cold organization decode should be reused only after authoritative read"
+        );
+        let warm = projection.stream_projection(false).unwrap();
+        assert_eq!(warm.infos[0].organization, first.infos[0].organization);
+        assert_eq!(take_prepared_organization_reuses(), 0);
+        assert_eq!(
+            super::cold_decode::testing::take_organization_reads(),
+            (0, 0, 0)
+        );
+        assert_eq!(crate::session_archive::take_organization_file_opens(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_organization_uses_authoritative_bytes_cache_and_owner() {
+        use crate::session_archive::{
+            take_organization_file_opens, take_prepared_organization_reuses, SessionState,
+        };
+        for case in [
+            "revision",
+            "deleted",
+            "malformed",
+            "creation",
+            "owner",
+            "reader",
+            "cached",
+            "young",
+            "unleased",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(dir.path());
+            let path = cold_organization_record(&state, dir.path());
+            let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+            if case == "young" {
+                std::fs::File::open(&path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+                    .unwrap();
+            }
+            if case == "unleased" {
+                state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+            }
+            take_organization_file_opens();
+            let projection = SessionProjection::new(state.clone());
+            let result = projection
+                .prepare_projection_with_cold_hook(
+                    |_, _| Default::default(),
+                    false,
+                    |_| {
+                        let (reads, bytes, retained) =
+                            super::cold_decode::testing::take_organization_reads();
+                        assert_eq!(
+                            reads,
+                            usize::from(!["young", "unleased"].contains(&case)),
+                            "{case} preparation"
+                        );
+                        assert_eq!(bytes, retained, "only valid candidates in this fixture");
+                        match case {
+                            "revision" | "creation" => {
+                                let before = std::fs::read_to_string(&path).unwrap();
+                                let after = if case == "revision" {
+                                    before.replacen("\"revision\":1", "\"revision\":2", 1)
+                                } else {
+                                    before.replacen(
+                                        "2026-11-30T10:00:00Z",
+                                        "2026-11-29T10:00:00Z",
+                                        1,
+                                    )
+                                };
+                                assert_ne!(before, after);
+                                assert_eq!(before.len(), after.len());
+                                std::fs::write(&path, after).unwrap();
+                                std::fs::File::open(&path)
+                                    .unwrap()
+                                    .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                                    .unwrap();
+                            }
+                            "deleted" => std::fs::remove_file(&path).unwrap(),
+                            "malformed" => std::fs::write(&path, b"{").unwrap(),
+                            "owner" => {
+                                let mut workspace = state.workspace.lock().unwrap();
+                                let ws = workspace.as_mut().unwrap();
+                                ws.metadata.organization =
+                                    Arc::new(crate::session_archive::OrganizationStore::new(
+                                        &ws.metadata.root_path(),
+                                    ));
+                            }
+                            "reader" => {
+                                let mut workspace = state.workspace.lock().unwrap();
+                                let ws = workspace.as_mut().unwrap();
+                                ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                            }
+                            "cached" => {
+                                let workspace = state.workspace.lock().unwrap();
+                                let store = &workspace.as_ref().unwrap().metadata.organization;
+                                assert_eq!(
+                                    store
+                                        .project(
+                                            "cold-record",
+                                            "2026-11-30T10:00:00Z",
+                                            true,
+                                            false,
+                                            "remembered"
+                                        )
+                                        .session_state,
+                                    Some(SessionState::Archived)
+                                );
+                            }
+                            _ => {}
+                        }
+                    },
+                )
+                .unwrap();
+            let opens = take_organization_file_opens();
+            assert_eq!(take_prepared_organization_reuses(), 0, "{case} reuse");
+            let projected = &result.infos[0].organization;
+            let store = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .organization
+                .clone();
+            let expected = store.project(
+                "cold-record",
+                "2026-11-30T10:00:00Z",
+                true,
+                false,
+                "remembered",
+            );
+            assert!(
+                projected == &expected,
+                "{case} current action precondition and state"
+            );
+            if case == "malformed" {
+                assert!(
+                    projected.session_state_error.is_some()
+                        && projected.session_action_token.is_none()
+                );
+            } else if ["deleted", "creation"].contains(&case) {
+                assert_eq!(projected.session_state, Some(SessionState::Closed));
+            } else {
+                assert_eq!(projected.session_state, Some(SessionState::Archived));
+            }
+            if case == "revision" {
+                assert_eq!(
+                    store
+                        .read_details("cold-record", "2026-11-30T10:00:00Z", true, false)
+                        .unwrap()
+                        .revision,
+                    2
+                );
+            }
+            if case == "cached" {
+                assert_eq!(opens, 1, "one open by observe, none by projection");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_uses_current_bytes_after_same_length_and_mtime_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let snapshot = SessionProjection::new(state)
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    let before = std::fs::read_to_string(&path).unwrap();
+                    let after = before.replacen("\"Before\"", "\"Latest\"", 1);
+                    assert_ne!(before, after);
+                    assert_eq!(before.len(), after.len());
+                    std::fs::write(&path, after).unwrap();
+                    std::fs::File::open(&path)
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        assert_eq!(snapshot.infos[0].label, "Latest");
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_uses_exact_match_and_skips_warm_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_record(&state, dir.path());
+        let projection = SessionProjection::new(state);
+        let first = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 1),
+            )
+            .unwrap();
+        let warm = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 0),
+            )
+            .unwrap();
+        assert_eq!(super::cold_decode::testing::take_reuses(), 1);
+        assert_eq!(warm.infos[0].label, first.infos[0].label);
+        assert_eq!(warm.infos[0].provenance, first.infos[0].provenance);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_does_not_credit_a_reopened_reader_with_the_same_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_record(&state, dir.path());
+        let projection = SessionProjection::new(state.clone());
+        let snapshot = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    let mut workspace = state.workspace.lock().unwrap();
+                    let ws = workspace.as_mut().unwrap();
+                    let reader = ws.metadata.session_reader();
+                    ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                    assert!(!Arc::ptr_eq(&reader, &ws.metadata.session_reader()));
+                },
+            )
+            .unwrap();
+        assert_eq!(snapshot.infos[0].label, "Before");
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_preserves_deletion_and_strict_read_error() {
+        for corrupt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(dir.path());
+            let path = cold_record(&state, dir.path());
+            let result = SessionProjection::new(state).prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    if corrupt {
+                        std::fs::write(&path, b"{").unwrap();
+                    } else {
+                        std::fs::remove_file(&path).unwrap();
+                    }
+                },
+            );
+            if corrupt {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap().infos.is_empty());
+            }
+            assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_leaves_new_live_runtime_authoritative() {
+        let (dir, state, _commands) = input_fixture();
+        cold_organization_record(&state, dir.path());
+        let identity = state.sessions.lock().unwrap()["lag-test"]
+            .runtime
+            .identity();
+        let result = SessionProjection::new(state.clone())
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    assert_eq!(super::cold_decode::testing::take_organization_reads().0, 1);
+                    {
+                        let mut sessions = state.sessions.lock().unwrap();
+                        let mut handle = sessions.remove("lag-test").unwrap();
+                        handle.info.id = "cold-record".into();
+                        sessions.insert("cold-record".into(), handle);
+                    }
+                    let workspace = state.workspace.lock().unwrap();
+                    let store = &workspace.as_ref().unwrap().metadata;
+                    let mut current = store
+                        .try_read_revisioned_session("cold-record")
+                        .unwrap()
+                        .unwrap()
+                        .metadata;
+                    current.status = "running".into();
+                    current.lifecycle_phase = "active".into();
+                    current.lifecycle = "alive".into();
+                    current.connectivity = "live".into();
+                    current.terminal_outcome = None;
+                    store.write_session(&current);
+                },
+            )
+            .unwrap();
+        assert_eq!(result.infos.len(), 1);
+        assert_eq!(result.infos[0].memory_state, MemoryState::Live);
+        assert_eq!(
+            crate::session_archive::take_prepared_organization_reuses(),
+            1
+        );
+        assert_eq!(
+            result.infos[0].organization.session_state,
+            Some(crate::session_archive::SessionState::Active)
+        );
+        let workspace = state.workspace.lock().unwrap();
+        let sessions = state.sessions.lock().unwrap();
+        let key =
+            crate::session_application::session_actions::runtime_key(sessions.get("cold-record"));
+        assert!(
+            result.infos[0].organization
+                == workspace.as_ref().unwrap().metadata.organization.project(
+                    "cold-record",
+                    &result.infos[0].created_at,
+                    false,
+                    true,
+                    &key
+                )
+        );
+        assert_eq!(super::cold_decode::testing::take_reuses(), 0);
+        assert_eq!(
+            result.locations["cold-record"]
+                .as_ref()
+                .unwrap()
+                .runtime
+                .as_ref(),
+            Some(&identity)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_hydrates_exact_bytes_with_authoritative_mtime() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        let new_modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let result = SessionProjection::new(state)
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    std::fs::File::open(&path)
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(new_modified))
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        assert_eq!(super::cold_decode::testing::take_reuses(), 1);
+        assert_eq!(
+            result.infos[0].provenance.work_metadata_updated_at,
+            Some(chrono::DateTime::<chrono::Utc>::from(new_modified).to_rfc3339())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_preparation_skips_unleased_store_and_preserves_established_directory_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_record(&state, dir.path());
+        state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+        let projection = SessionProjection::new(state);
+        let result = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| assert_eq!(prepared, 0),
+            )
+            .unwrap();
+        assert_eq!(result.infos[0].label, "Before");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(projection.stream_projection(false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_preparation_busy_fallback_preserves_input_and_new_workspace_refresh() {
+        let (dir, state, mut commands) = input_fixture();
+        cold_organization_record(&state, dir.path());
+        let old_org = Arc::downgrade(
+            &state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .organization,
+        );
+        let old_lease = {
+            let workspace = state.workspace.lock().unwrap();
+            Arc::downgrade(workspace.as_ref().unwrap().lease.as_ref().unwrap())
+        };
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, paused) = std::sync::mpsc::channel();
+        let old_state = state.clone();
+        let original = tokio::task::spawn_blocking(move || {
+            SessionProjection::new(old_state).prepare_projection_using(
+                |_, _| Default::default(),
+                false,
+                true,
+                || {
+                    entered.send(()).unwrap();
+                    let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
+                },
+                |prepared| {
+                    assert_eq!(prepared, 1);
+                    assert_eq!(super::cold_decode::testing::take_organization_reads().0, 1);
+                },
+            )
+        });
+        let limit = std::time::Duration::from_secs(4);
+        tokio::time::timeout(limit, ready).await.unwrap().unwrap();
+
+        let input_state = state.clone();
+        let input = tokio::spawn(async move {
+            crate::runtime::terminal_runtime::submit_approved_input(
+                &input_state,
+                "lag-test",
+                "x".into(),
+            )
+            .await
+        });
+        let crate::runtime::session_runtime::RuntimeCommand::Input {
+            data,
+            accepted: Some(ack),
+            ..
+        } = tokio::time::timeout(limit, commands.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("accepted input command")
+        };
+        assert_eq!(data, "x");
+        ack.send(Ok(())).unwrap();
+        assert!(tokio::time::timeout(limit, input)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+
+        assert!(state.sessions.lock().unwrap()["lag-test"]
+            .capacity
+            .control_revision()
+            .is_some_and(|revision| revision > 0));
+        {
+            let _fence = state.projection_lock.lock().unwrap();
+            crate::test_support::swap_workspace(&state, dir.path());
+        }
+        assert!(
+            old_lease.upgrade().is_none(),
+            "optional read must release its lease"
+        );
+        assert!(
+            old_org.upgrade().is_none(),
+            "optional preparation must not retain organization owner"
+        );
+        let path = cold_record(&state, dir.path());
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let after = before.replacen("\"Before\"", "\"Latest\"", 1);
+        assert_ne!(before, after);
+        std::fs::write(&path, after).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(stamp))
+            .unwrap();
+        let new_state = state.clone();
+        let fallback = tokio::task::spawn_blocking(move || {
+            SessionProjection::new(new_state).prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |prepared| {
+                    assert_eq!(prepared, 0);
+                    assert_eq!(
+                        super::cold_decode::testing::take_organization_reads(),
+                        (0, 0, 0)
+                    );
+                },
+            )
+        });
+        let current = tokio::time::timeout(limit, fallback)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(current.infos.iter().any(|info| info.id == "cold-record"
+            && info.label == "Latest"
+            && info.organization.session_state
+                == Some(crate::session_archive::SessionState::Archived)));
+        release.send(()).unwrap();
+        assert!(matches!(
+            original.await.unwrap(),
+            Err(super::ProjectionError::WorkspaceChanged(_))
+        ));
+    }
+
     #[tokio::test]
     async fn status_projection_reuses_remembered_location_without_rereading() {
         let dir = tempfile::tempdir().unwrap();
@@ -2346,6 +3055,140 @@ mod tests {
         let fresh = super::LocationInputs::capture(&state, id);
         assert!(fresh.is_some());
         assert_eq!(result.locations.get(id), Some(&fresh));
+    }
+
+    #[test]
+    fn remembered_cache_reuses_unchanged_metadata_allocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let id = "unchanged";
+        let metadata = test_session_metadata(
+            id,
+            "Original label",
+            dir.path().display().to_string(),
+            "ended",
+            "2026-11-19T10:00:00Z",
+            "2026-11-19T10:00:00Z",
+        );
+        store.write_session(&metadata);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(store.sessions_dir().join(format!("{id}.json")))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .unwrap();
+
+        let mut cache = std::collections::HashMap::new();
+        super::read_remembered_sessions(store, &mut cache, None).unwrap();
+        let original = cache[id].metadata.label.as_ptr();
+        let mut result = super::read_remembered_sessions(store, &mut cache, None).unwrap();
+        assert_eq!(cache[id].metadata.label.as_ptr(), original);
+        result[0].label = "Changed returned copy".into();
+        assert_eq!(cache[id].metadata.label, "Original label");
+
+        let invalid = store.sessions_dir().join("invalid.json");
+        std::fs::write(&invalid, "not JSON").unwrap();
+        assert!(super::read_remembered_sessions(store, &mut cache, None).is_err());
+        assert_eq!(cache[id].metadata.label.as_ptr(), original);
+        std::fs::remove_file(invalid).unwrap();
+        assert_eq!(
+            super::read_remembered_sessions(store, &mut cache, None).unwrap()[0].label,
+            "Original label"
+        );
+    }
+
+    #[test]
+    #[ignore = "manual populated remembered-session refresh benchmark"]
+    fn benchmark_unchanged_remembered_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let count = 833;
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            for i in 0..count {
+                let id = format!("history-{i}");
+                let mut metadata = test_session_metadata(
+                    &id,
+                    "Synthetic remembered session",
+                    dir.path().display().to_string(),
+                    "ended",
+                    "2026-11-19T10:00:00Z",
+                    "2026-11-19T10:00:00Z",
+                );
+                metadata.summary = Some("Synthetic session summary. ".repeat(16));
+                store.write_session(&metadata);
+                if i < 824 {
+                    store
+                        .organization
+                        .write(
+                            &id,
+                            "2026-11-19T10:00:00Z",
+                            crate::session_archive::SessionState::Archived,
+                        )
+                        .unwrap();
+                }
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(store.sessions_dir().join(format!("{id}.json")))
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                    .unwrap();
+            }
+        }
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let mut cache = std::collections::HashMap::new();
+            assert_eq!(
+                super::read_remembered_sessions(store, &mut cache, None)
+                    .unwrap()
+                    .len(),
+                count
+            );
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                for _ in 0..20 {
+                    std::hint::black_box(
+                        super::read_remembered_sessions(store, &mut cache, None).unwrap(),
+                    );
+                }
+                println!(
+                    "remembered_scan_ms={:.3}",
+                    start.elapsed().as_secs_f64() * 1000.0 / 20.0
+                );
+            }
+            assert_eq!(
+                super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get()),
+                0
+            );
+        }
+        let first = SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap();
+        assert_eq!(first.infos.len(), count);
+        super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(
+                    SessionProjection::new(state.clone())
+                        .stream_projection(false)
+                        .unwrap(),
+                );
+            }
+            println!(
+                "workspace_projection_ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0 / 20.0
+            );
+        }
+        assert_eq!(
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get()),
+            0
+        );
     }
 
     #[tokio::test]
@@ -2715,6 +3558,203 @@ mod tests {
                 "hook_clear={hook_clear}"
             );
         }
+    }
+
+    #[test]
+    fn opencode_free_message_cap_stays_local_through_projection_and_recheck() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.model_provider_id = Some("opencode-go".into());
+        peer.attention = Some("working".into());
+        let banner = "You've used today's free messages. They reset at 21:00.";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let projection = SessionProjection::new(state.clone());
+        let assert_local = || {
+            let infos = projection.list().unwrap();
+            let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+            let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+            assert_eq!(source.at_usage_limit, Some(true));
+            assert_eq!(source.attention.as_deref(), Some("capped"));
+            assert_eq!(source.usage_limit_inherited, None);
+            assert_eq!(
+                source.usage_limit_reset_hint.as_deref(),
+                Some("They reset at 21:00")
+            );
+            assert_eq!(peer.at_usage_limit, Some(false));
+            assert_eq!(peer.attention.as_deref(), Some("working"));
+            assert_eq!(peer.usage_limit_inherited, None);
+            assert_eq!(peer.usage_limit_reset_hint, None);
+            let providers = state.providers.get_providers_response();
+            let opencode = providers
+                .providers
+                .iter()
+                .find(|provider| provider.id == "opencode")
+                .unwrap();
+            assert_ne!(opencode.effective_state, "capped");
+            assert_eq!(opencode.runtime.reset_hint, None);
+        };
+        assert_local();
+        // Losing the retained PTY row does not turn the existing latch into a harness cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer = crate::peon::RingBuffer::new(200);
+        }
+        assert_local();
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push("ordinary new output".into());
+            source.capacity.record_output(1, 19);
+        }
+        let recovered = projection.list().unwrap();
+        let source = recovered.iter().find(|info| info.id == "lag-test").unwrap();
+        assert_eq!(source.at_usage_limit, Some(false));
+        assert_eq!(source.usage_limit_reset_hint, None);
+
+        let go_banner = "OpenCode Go weekly usage limit reached";
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(banner.into());
+            source.capacity.record_output(1, banner.len() as u64);
+        }
+        assert_local();
+        // An ordinary scan must not widen the existing cap.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        assert_local();
+
+        // A new turn provides independent, current harness-wide evidence.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.capacity.accepted_input();
+            source.output_buffer.push(go_banner.into());
+            source.capacity.record_output(1, go_banner.len() as u64);
+        }
+        let infos = projection.list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.usage_limit_reset_hint, None);
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
+    }
+
+    #[test]
+    fn fresh_mixed_opencode_caps_still_project_go_to_peers_and_provider() {
+        let (dir, state, _receiver) = input_fixture();
+        let (peer_runtime, _peer_rx) =
+            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        let mut peer = crate::test_support::test_session_info(
+            "paid-peer",
+            "Paid peer",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+        );
+        peer.harness_id = Some("opencode".into());
+        peer.harness = Some("opencode".into());
+        peer.attention = Some("working".into());
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("lag-test").unwrap();
+            source.info.harness_id = Some("opencode".into());
+            source.info.harness = Some("opencode".into());
+            source.info.last_output_at = Some("2026-11-30T06:00:00Z".into());
+            let go = "│ OpenCode Go weekly usage limit reached";
+            let free = "│ You've used today's free messages. They reset at 21:00.";
+            source.output_buffer.push(go.into());
+            source.output_buffer.push(free.into());
+            source
+                .capacity
+                .record_output(2, (go.len() + free.len()) as u64);
+            sessions.insert(
+                "paid-peer".into(),
+                crate::SessionHandle {
+                    info: peer,
+                    runtime: peer_runtime,
+                    kill_tx: tokio::sync::watch::channel(false).0,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: Default::default(),
+                },
+            );
+        }
+        let infos = SessionProjection::new(state.clone()).list().unwrap();
+        let source = infos.iter().find(|info| info.id == "lag-test").unwrap();
+        let peer = infos.iter().find(|info| info.id == "paid-peer").unwrap();
+        assert_eq!(source.at_usage_limit, Some(true));
+        assert_eq!(
+            source.usage_limit_evidence.as_ref().unwrap().pattern,
+            "OpenCode Go weekly usage limit reached"
+        );
+        assert!(
+            !state.sessions.lock().unwrap()["lag-test"]
+                .capacity
+                .session_only_latch
+        );
+        assert_eq!(peer.at_usage_limit, Some(true));
+        assert_eq!(peer.usage_limit_inherited, Some(true));
+        assert_eq!(peer.usage_limit_reset_hint, None);
+        let providers = state.providers.get_providers_response();
+        let opencode = providers
+            .providers
+            .iter()
+            .find(|provider| provider.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode.effective_state, "capped");
+        assert_eq!(opencode.runtime.reset_hint, None);
     }
 
     #[test]
@@ -3191,6 +4231,7 @@ mod tests {
                         match change {
                             "workspace" => {
                                 *mutation.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+                                    adopted_identity: None,
             evaluation_revocation: None,
                                 path: dir.path().to_owned(),
                                 metadata: crate::metadata::MetadataStore::new(
@@ -3465,6 +4506,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git2::Repository::init(dir.path()).unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let mode = std::env::var("ORKWORKS_COLD_BENCH").ok();
+        #[cfg(unix)]
+        if mode.is_some() {
+            let mut workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_mut().unwrap();
+            workspace.lease = Some(Arc::new(
+                crate::workspace_runtime::WorkspaceLease::acquire(&workspace.metadata.root_path())
+                    .unwrap(),
+            ));
+        }
         {
             let workspace = state.workspace.lock().unwrap();
             let metadata = &workspace.as_ref().unwrap().metadata;
@@ -3483,36 +4534,76 @@ mod tests {
                         .unwrap(),
                 );
                 metadata.write_session(&meta);
+                if mode.is_some() {
+                    std::fs::File::open(metadata.sessions_dir().join(format!("{}.json", meta.id)))
+                        .unwrap()
+                        .set_times(std::fs::FileTimes::new().set_modified(
+                            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                        ))
+                        .unwrap();
+                }
             }
         }
-        let done = Arc::new(AtomicBool::new(false));
-        let observe_state = state.clone();
-        let observe_done = done.clone();
-        let observer = std::thread::spawn(move || {
-            let mut maximum = std::time::Duration::ZERO;
-            let mut count = 0_u64;
-            while !observe_done.load(Ordering::Acquire) {
-                let start = std::time::Instant::now();
-                let guard = observe_state.projection_lock.lock().unwrap();
-                maximum = maximum.max(start.elapsed());
-                drop(guard);
-                count += 1;
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            (count, maximum)
-        });
         for pass in 0..3 {
+            let done = Arc::new(AtomicBool::new(false));
+            let observe_state = state.clone();
+            let observe_done = done.clone();
+            let (ready, started) = std::sync::mpsc::sync_channel(0);
+            let observer = std::thread::spawn(move || {
+                let mut maximum = std::time::Duration::ZERO;
+                let mut count = 0_u64;
+                ready.send(()).unwrap();
+                while !observe_done.load(Ordering::Acquire) {
+                    let start = std::time::Instant::now();
+                    let guard = observe_state.projection_lock.lock().unwrap();
+                    maximum = maximum.max(start.elapsed());
+                    drop(guard);
+                    count += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                (count, maximum)
+            });
+            started.recv().unwrap();
+            super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.set(0));
             let start = std::time::Instant::now();
-            let rows = SessionProjection::new(state.clone()).list().unwrap();
-            assert_eq!(rows.len(), 800);
-            eprintln!(
-                "800-row bound-worktree refresh pass {pass}: {:?}",
-                start.elapsed()
-            );
+            let projection = SessionProjection::new(state.clone());
+            let mut candidates = 0;
+            let outcome = if let Some(mode) = mode.as_deref() {
+                projection
+                    .prepare_projection_using(
+                        |cache, inputs| cache.analyze(inputs),
+                        mode.starts_with("full"),
+                        mode.ends_with("prepared"),
+                        || {},
+                        |n| candidates = n,
+                    )
+                    .map(|projection| projection.infos)
+            } else {
+                projection.list()
+            };
+            let elapsed = start.elapsed();
+            done.store(true, Ordering::Release);
+            let (count, maximum) = observer.join().unwrap();
+            assert_eq!(outcome.unwrap().len(), 800);
+            if let Some(mode) = mode.as_deref() {
+                #[cfg(unix)]
+                {
+                    let hold = super::COLD_BENCH_INITIAL_HOLD.with(|time| time.get());
+                    let reuses = super::cold_decode::testing::take_reuses();
+                    let authoritative_reads =
+                        super::REMEMBERED_SESSION_DISK_READS.with(|reads| reads.get());
+                    let fallback_decodes = authoritative_reads - reuses;
+                    let (extra_reads, raw_bytes, retained_bytes) =
+                        super::cold_decode::testing::take_reads();
+                    assert!(count > 0);
+                    eprintln!("COLD_DECODE_BENCH mode={mode} pass={pass} candidates={candidates} reuses={reuses} extra_reads={extra_reads} raw_bytes={raw_bytes} retained_bytes={retained_bytes} authoritative_reads={authoritative_reads} fallback_decodes={fallback_decodes} initial_hold_us={} total_us={} observer_count={count} observer_wait_us={}", hold.as_micros(), elapsed.as_micros(), maximum.as_micros());
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+            }
+            eprintln!("800-row bound-worktree refresh pass {pass}: {elapsed:?}");
+            eprintln!("input-fence observer pass {pass}: {count} acquisitions, maximum observed wait {maximum:?}");
         }
-        done.store(true, Ordering::Release);
-        let (count, maximum) = observer.join().unwrap();
-        eprintln!("input-fence observer: {count} acquisitions, maximum observed wait {maximum:?}");
     }
 
     #[test]
@@ -3645,6 +4736,65 @@ mod tests {
     }
 
     #[test]
+    fn git_context_cache_shares_a_concurrent_cold_scan() {
+        use super::GitContextCache;
+        use crate::git;
+        use std::path::Path;
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let cache = Arc::new(Mutex::new(GitContextCache::default()));
+        let cwd = Path::new("/tmp/shared-cold-worktree");
+        let now = Instant::now();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (duplicate_tx, duplicate_rx) = mpsc::channel();
+        let first_cache = cache.clone();
+        let first = std::thread::spawn(move || {
+            GitContextCache::get_or_detect_with_mutex(&first_cache, cwd, now, |_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                git::GitContext {
+                    branch: Some("shared".into()),
+                    ..git::GitContext::default()
+                }
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second_cache = cache.clone();
+        let second = std::thread::spawn(move || {
+            GitContextCache::get_or_detect_with_mutex(&second_cache, cwd, now, |_| {
+                duplicate_tx.send(()).unwrap();
+                git::GitContext::default()
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let joined = loop {
+            // Each caller holds one strong reference while awaiting this scan.
+            if cache
+                .lock()
+                .unwrap()
+                .in_flight
+                .get(cwd)
+                .is_some_and(|scan| scan.strong_count() == 2)
+            {
+                break true;
+            }
+            if Instant::now() >= deadline
+                || duplicate_rx.recv_timeout(Duration::from_millis(10))
+                    != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                break false;
+            }
+        };
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap().branch.as_deref(), Some("shared"));
+        let second_context = second.join().unwrap();
+        assert!(joined, "the second lookup did not join the paused scan");
+        assert_eq!(second_context.branch.as_deref(), Some("shared"));
+    }
+
+    #[test]
     fn git_context_cache_does_not_block_concurrent_readers_during_detect() {
         use super::GitContextCache;
         use crate::git;
@@ -3689,11 +4839,19 @@ mod tests {
         });
         assert_eq!(warm.branch.as_deref(), Some("main"));
 
-        // Clearing the cache while a scan is in flight must prevent stale insertion.
+        let unrelated = GitContextCache::get_or_detect_with_mutex(
+            &cache,
+            std::path::Path::new("/tmp/other-cold-repo"),
+            now,
+            |_| git::GitContext {
+                branch: Some("other-worktree".into()),
+                ..git::GitContext::default()
+            },
+        );
+        assert_eq!(unrelated.branch.as_deref(), Some("other-worktree"));
+
+        // The replacement must finish before the retired scan is released.
         cache.lock().unwrap().clear();
-        release_tx.send(()).unwrap();
-        let returned = worker.join().unwrap();
-        assert_eq!(returned.branch.as_deref(), Some("stale-before-clear"));
         let post_clear = GitContextCache::get_or_detect_with_mutex(&cache, &cold_path, now, |_| {
             git::GitContext {
                 branch: Some("fresh-after-clear".into()),
@@ -3701,6 +4859,9 @@ mod tests {
             }
         });
         assert_eq!(post_clear.branch.as_deref(), Some("fresh-after-clear"));
+        release_tx.send(()).unwrap();
+        let returned = worker.join().unwrap();
+        assert_eq!(returned.branch.as_deref(), Some("stale-before-clear"));
 
         // An older scan finishing after a newer scan must not overwrite the newer entry.
         let newer_time = now + std::time::Duration::from_millis(50);

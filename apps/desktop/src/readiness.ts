@@ -1,4 +1,5 @@
-import { isUnverifiedAdvice, requireSupportedAdvice, type AdviceMetadata } from './advice.ts';
+import { adviceIsSupported, isUnverifiedAdvice, requireSupportedAdvice, type AdviceMetadata } from './advice.ts';
+import type { ReadinessReference, WorkflowRecommendation } from './api.ts';
 // Renderer contract, independent of Electron and Rust types.
 export const conceptIds = ['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'] as const;
 export interface ReadinessRow {
@@ -85,6 +86,26 @@ export interface ReadinessSnapshot extends AdviceMetadata {
   completedAt: string;
   redacted: boolean;
   data: ReadinessData | null;
+}
+
+/** Use only the explicit, bounded provenance already published by the sidecar. */
+export function recommendationReadinessReference(recommendation: WorkflowRecommendation): ReadinessReference | undefined {
+  const reference = recommendation.assessment?.readinessReference;
+  if (!reference || !adviceIsSupported(recommendation) || recommendation.assessment?.accessRedacted
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference.snapshotId)
+    || !/^[0-9a-f]{64}$/.test(reference.rubricDigest)
+    || !Array.isArray(reference.conceptIds) || reference.conceptIds.length < 1 || reference.conceptIds.length > 3
+    || new Set(reference.conceptIds).size !== reference.conceptIds.length
+    || reference.conceptIds.some(id => !(conceptIds as readonly string[]).includes(id))) return undefined;
+  return reference;
+}
+
+export function readinessReferenceMatchesSnapshot(recommendation: WorkflowRecommendation, snapshot: ReadinessSnapshot): boolean {
+  const reference = recommendationReadinessReference(recommendation);
+  return Boolean(reference && adviceIsSupported(snapshot) && !snapshot.redacted
+    && snapshot.id === reference.snapshotId
+    && snapshot.data?.workspacePath === recommendation.workspaceId
+    && snapshot.data?.rubricDigest === reference.rubricDigest);
 }
 
 export interface ReadinessRun {
@@ -336,7 +357,22 @@ export function readinessFailureMessage(code:string|null|undefined):string {
   invalid_prose:'the model response failed assessment text validation. No score was saved.',
   invalid_rating:'the model returned inconsistent ratings or coverage. No score was saved.',
   inputs_changed:'the workspace or assessment inputs changed. Assess again once they are stable.',
+  guard_inputs_changed:'the assessment currentness check could not confirm unchanged workspace, settings or initial evidence. No new score was saved.',
+  guard_repository_inputs_changed:'the repository evidence could not be revalidated. No new score was saved.',
+  guard_observations_inputs_changed:'recent session observations changed or could not be revalidated. No new score was saved.',
+  guard_git_inputs_changed:'the Git identity changed. No new score was saved.',
+  guard_evaluation_inputs_changed:'the provider or assessment configuration could not be confirmed current. No new score was saved.',
+  guard_workspace_inputs_changed:'the workspace identity could not be confirmed current. No new score was saved.',
+  guard_identity_inputs_changed:'the assessment identity could not be revalidated. No new score was saved.',
+  preference_inputs_changed:'the selected evidence changed during collection. No new score was saved.',
+  git_inputs_changed:'the Git identity changed during evidence collection. No new score was saved.',
+  identity_inputs_changed:'the system could not refresh the assessment identity after reading evidence. No new score was saved.',
   evidence_unavailable:'the permitted repository evidence could not be read. Check access and exclusions.',
+  instruction_coverage_incomplete:'the governing instruction directory could not be completely inspected within the evidence collection limits.',
+  instruction_unavailable:'governing instructions could not be safely included in the selected evidence.',
+  access_denied:'selected repository evidence is excluded, ignored, or otherwise not permitted.',
+  sensitive_content:'selected repository evidence was rejected by the sensitive-content check. No new selected evidence was admitted.',
+  not_text:'selected repository evidence did not have a valid UTF-8 text prefix.',
   evidence_limit:'the selected evidence exceeded the assessment allowance. No score was saved.',
   prompt_limit:'the assessment context exceeded its size limit. No score was saved.',
   metadata_unavailable:'assessment history could not be read or saved. Check local storage access.',
@@ -356,7 +392,22 @@ export function readinessFailureRecovery(code: string | null | undefined): strin
   case 'provider_model': case 'provider_request': case 'provider_unsupported': return 'Review the model and coding tool configuration in Taskmaster settings before retrying.';
   case 'provider_timeout': case 'provider_unavailable': return 'Try again when the model provider is available and analysis is idle.';
   case 'inputs_changed': return 'Assess again once the workspace and settings are stable.';
+  case 'guard_inputs_changed': return 'Assess again once the workspace, settings and initial evidence are stable.';
+  case 'guard_repository_inputs_changed': return 'Check repository evidence access and wait for file changes to settle before retrying.';
+  case 'guard_observations_inputs_changed': return 'Retry when recent session activity has settled.';
+  case 'guard_git_inputs_changed': return 'Wait for Git and working-tree changes to settle before retrying.';
+  case 'guard_evaluation_inputs_changed': return 'Check Taskmaster provider, model and assessment settings before retrying.';
+  case 'guard_workspace_inputs_changed': return 'Retry once the intended workspace is connected and stable.';
+  case 'guard_identity_inputs_changed': return 'Retry when assessment inputs are stable.';
+  case 'preference_inputs_changed': return 'Wait for repository file changes to settle before retrying.';
+  case 'git_inputs_changed': return 'Wait for Git and working-tree changes to settle before retrying.';
+  case 'identity_inputs_changed': return 'Check repository access and retry when assessment inputs are stable.';
   case 'evidence_unavailable': return 'Check repository access and excluded paths before retrying.';
+  case 'instruction_coverage_incomplete': return 'Review instruction coverage and repository context scope before retrying.';
+  case 'instruction_unavailable': return 'Check that governing instructions are accessible and not excluded before retrying.';
+  case 'access_denied': return 'Review excluded or ignored paths and repository context permissions before retrying.';
+  case 'sensitive_content': return 'Review the permitted context for sensitive content. Keep the protection enabled and narrow context if needed.';
+  case 'not_text': return 'Check repository evidence text encoding and context scope before retrying.';
   case 'metadata_unavailable': return 'Check local storage access before retrying.';
   default: return 'Try Check agent readiness again when analysis is idle.';
  }

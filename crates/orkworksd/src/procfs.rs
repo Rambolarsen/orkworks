@@ -46,53 +46,62 @@ pub fn live_cwds(pids: &[u32]) -> HashMap<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+
+    struct FixtureChild(Child);
+
+    impl FixtureChild {
+        fn spawn(dir: &Path) -> Self {
+            Self(
+                sleep_command()
+                    .current_dir(dir)
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .expect("spawn short-lived child"),
+            )
+        }
+
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for FixtureChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn assert_cwd(resolved: Option<&String>, expected: &Path) {
+        let resolved = PathBuf::from(resolved.expect("live_cwds should resolve a running process"));
+        assert_eq!(
+            resolved.canonicalize().unwrap(),
+            expected.canonicalize().unwrap()
+        );
+    }
 
     #[test]
     fn live_cwd_resolves_a_running_child_process() {
-        let dir = std::env::temp_dir();
-        let mut child = Command::new(sleep_command())
-            .arg(sleep_arg())
-            .current_dir(&dir)
-            .spawn()
-            .expect("spawn short-lived child");
+        let dir = tempfile::tempdir().unwrap();
+        let child = FixtureChild::spawn(dir.path());
+        let resolved = live_cwds(&[child.id()]);
 
-        let resolved = live_cwds(&[child.id()]).remove(&child.id());
-
-        child.kill().ok();
-        child.wait().ok();
-
-        let resolved =
-            std::path::PathBuf::from(resolved.expect("live_cwds should resolve a running process"));
-        let expected = dir.canonicalize().unwrap_or(dir);
-        assert_eq!(resolved.canonicalize().unwrap_or(resolved), expected);
+        assert_cwd(resolved.get(&child.id()), dir.path());
     }
 
     #[test]
     fn live_cwds_resolves_multiple_pids_in_one_batched_scan() {
-        let dir_a = std::env::temp_dir();
-        let dir_b = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-        let mut child_a = Command::new(sleep_command())
-            .arg(sleep_arg())
-            .current_dir(&dir_a)
-            .spawn()
-            .expect("spawn short-lived child a");
-        let mut child_b = Command::new(sleep_command())
-            .arg(sleep_arg())
-            .current_dir(&dir_b)
-            .spawn()
-            .expect("spawn short-lived child b");
-
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let child_a = FixtureChild::spawn(dir_a.path());
+        let child_b = FixtureChild::spawn(dir_b.path());
         let resolved = live_cwds(&[child_a.id(), child_b.id()]);
 
-        child_a.kill().ok();
-        child_a.wait().ok();
-        child_b.kill().ok();
-        child_b.wait().ok();
-
         assert_eq!(resolved.len(), 2);
-        assert!(resolved.contains_key(&child_a.id()));
-        assert!(resolved.contains_key(&child_b.id()));
+        assert_cwd(resolved.get(&child_a.id()), dir_a.path());
+        assert_cwd(resolved.get(&child_b.id()), dir_b.path());
     }
 
     #[test]
@@ -102,19 +111,17 @@ mod tests {
 
     #[test]
     fn live_cwds_omits_a_pid_once_the_process_has_exited() {
-        let mut child = Command::new(sleep_command())
-            .arg(sleep_arg())
-            .spawn()
-            .expect("spawn short-lived child");
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = FixtureChild::spawn(dir.path());
         let pid = child.id();
-        child.kill().expect("kill child");
-        child.wait().expect("wait for child exit");
+        child.0.kill().expect("kill child");
+        child.0.wait().expect("wait for child exit");
 
         assert!(!live_cwds(&[pid]).contains_key(&pid));
     }
 
     #[cfg(unix)]
-    fn sleep_command() -> std::path::PathBuf {
+    fn sleep_command() -> Command {
         // Resolve the sleeper once, validating existence, and spawn it by
         // absolute path: a bare `sleep` would make the child exec search
         // PATH in the parent environ, which concurrently-running
@@ -132,7 +139,11 @@ mod tests {
         candidates.push("/usr/bin/sleep".into());
         let resolved = candidates.iter().find(|candidate| candidate.is_file());
         match resolved {
-            Some(resolved) => resolved.clone(),
+            Some(resolved) => {
+                let mut command = Command::new(resolved);
+                command.arg("5");
+                command
+            }
             None => panic!(
                 "no sleep binary found for procfs tests, searched: {:?}",
                 candidates
@@ -140,18 +151,25 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn sleep_arg() -> &'static str {
-        "5"
+    #[cfg(windows)]
+    fn sleep_command() -> Command {
+        // timeout.exe exits immediately with redirected stdin. Reuse this
+        // executable to keep the Windows child independent of console input.
+        let mut command = Command::new(std::env::current_exe().expect("locate test executable"));
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "procfs::tests::windows_cwd_fixture_child",
+            ])
+            .stdout(Stdio::null());
+        command
     }
 
     #[cfg(windows)]
-    fn sleep_command() -> &'static str {
-        "timeout"
-    }
-
-    #[cfg(windows)]
-    fn sleep_arg() -> &'static str {
-        "5"
+    #[test]
+    #[ignore = "spawned by the process working-directory tests"]
+    fn windows_cwd_fixture_child() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
     }
 }

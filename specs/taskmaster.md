@@ -38,7 +38,6 @@ A Peon may report:
 - tests passed
 - the session is waiting for review
 - a command failed repeatedly
-- the model is near its context limit
 - the session needs a product decision
 
 Without a coordination layer, the user must interpret every report, choose the next workflow step, select a harness/model, create the next session, and write the handoff prompt.
@@ -78,7 +77,7 @@ Taskmaster answers:
 - What should happen next across the workspace?
 - Does completed work need independent review or verification?
 - Should the next action use a cheap model or a strong model?
-- Should work continue in the existing session or move to a fresh session?
+- Does the next action require a separate session for independent review, verification, or an evidence-backed escalation?
 - Is a session blocked on the user, or can another agent perform the next pass first?
 - Can another session safely start in parallel?
 - Is the suggested action still relevant, or has it been superseded?
@@ -213,7 +212,11 @@ It should still involve the user immediately for:
 
 ## Scope for v1
 
-Taskmaster v1 is a recommendation engine with one-click, user-approved session transitions.
+Taskmaster v1 is a recommendation engine with user-approved ordinary-session
+transitions. For a proposed new ordinary session, preparing or inspecting a
+recommendation is not launch approval; the user reviews or edits the existing
+New session composer and explicitly chooses Start under the separately gated
+[#68](https://github.com/Rambolarsen/orkworks/issues/68) contract.
 
 It includes:
 
@@ -240,6 +243,7 @@ Taskmaster v1 does not:
 - perform arbitrary task decomposition
 - maintain a Jira-style task board
 - replace Peon session observation
+- manage the coding tool’s conversation context, compaction, or refresh, or recommend a replacement session merely because of conversation size, age, compaction, or suspected stale context
 - parse all raw terminal output independently of Peon
 - run an unrestricted autonomous multi-agent swarm
 - create or clean up Git worktrees outside the separately gated proposed ordinary-child orchestration extension
@@ -505,12 +509,8 @@ Initial recommendation types:
 
 - `start_review_session` — create an independent, read-only review pass
 - `start_verification_session` — run tests, checks, or evidence gathering without changing implementation
-- `retry_with_stronger_model` — retry failed or stuck work with a stronger model
 - `start_fix_session` — address findings from a review or verification session
 - `resume_source_session` — return findings to the original session for continued work
-- `start_fresh_handoff_session` — continue work in a new context when the existing session is exhausted or stale
-- `focus_session` — bring an existing session requiring user input to the foreground
-- `request_user_decision` — surface a question that should not be delegated
 - `wait_for_capacity` — postpone a model-specific action until capacity resets
 - `avoid_parallel_session` — warn against starting more work in a shared dirty workspace
 - `archive_completed_session` — suggest clearing completed runtime clutter after downstream work is complete
@@ -521,13 +521,65 @@ Recommendation types describe intent. The shared recommendation engine selects t
 
 ## Initial coordination rules
 
-The first implementation should be deterministic and testable.
+The first implementation should be deterministic and testable. The remaining
+Phase 2 ordinary advice scope under #66 is verification and independent
+review only. Findings/fix and readiness follow-up remain under #69 and its
+separate result contract. Existing direct attention handles live user
+blockers; automatic stronger-model retry advice is deferred.
+
+### Transition ownership (#66)
+
+The following transition rules are proposed **ordinary-session advice** under
+[#66](https://github.com/Rambolarsen/orkworks/issues/66), not a second
+orchestrator. They do not create obligations, execute work or give a session
+new authority. The [ordinary-child orchestration extension](#proposed-ordinary-child-orchestration-extension)
+is the sole owner of declared run tasks and dependency advancement.
+
+| Intent | Ordinary session advice | Approved orchestrator obligation |
+| --- | --- | --- |
+| Independent review | Recommend a read-only review of the current change when eligible evidence supports it and no current review satisfies the need. | The orchestrator schedules only the review task and subject declared by its exact approved plan; assignment evaluation remains separate from coordination success. |
+| Verification | Propose a verification pass when required current evidence is missing or insufficient. The user can verify in the source session rather than launch another. | Only declared verification tasks and their evidence/result obligations may satisfy plan dependencies; inadequate evidence cannot be treated as success. |
+| User decision | Existing direct Needs you attention and explicit focus of the exact session; no separate #66 recommendation producer. | Surface the run's mandatory user escalation through its existing plan/approval workflow; no ordinary recommendation resolves or bypasses it. |
+| Stronger-model escalation (deferred) | Show existing observed blockage; the user may choose a different model through normal controls. No automatic retry advice in #66. | Failure or blockage pauses launches. Any added/retried task or changed model requires the applicable new exact plan revision and its own approval; no ordinary retry or replacement. |
+| Review findings / fix | Propose source-session follow-up or a fresh fix session from current actionable findings, without submitting findings automatically. | A declared fix dependency may proceed only under the exact plan/result contract; undeclared remediation requires a new approved revision. |
+
+For subjects currently governed by a run or with unsettled run ownership,
+do not also propose an ordinary launch, resume, fix or retry for that work.
+Use the authoritative ownership and result bindings; a session label, branch,
+process exit, or inferred parent link is not ownership or completion proof.
+If ownership is unknown or conflicting, withhold an ordinary transition until
+it is resolved. Existing direct attention and read-only evidence remain
+available; this scope does not change their contracts. Run children remain
+eligible for ordinary management after the run according to its existing
+ownership and terminal-state rules.
+
+Responsibility follows the existing issues: #66 selects evidence-backed
+ordinary verification and independent-review intents; [#9](https://github.com/Rambolarsen/orkworks/issues/9)
+owns shared tool/model selection;
+[#67](https://github.com/Rambolarsen/orkworks/issues/67) owns applicable
+recommendation presentation; #68 owns editable preparation and explicit Start;
+[#69](https://github.com/Rambolarsen/orkworks/issues/69) owns review-result
+follow-up from the applicable current result and correction/invalidation
+contract in [#744](https://github.com/Rambolarsen/orkworks/issues/744).
+[#610](https://github.com/Rambolarsen/orkworks/issues/610) and
+[#738](https://github.com/Rambolarsen/orkworks/issues/738) own orchestration
+and its gated component contracts. Do not duplicate the result schema,
+selection engine, launch path or coordinator. The existing improve_workflow
+and cleanup producers and their type-specific approval effects remain
+unchanged.
+
+This scope mapping authorizes no runtime implementation. Each retained intent
+still needs a reviewed exact evidence/identity, confidence/unknown,
+eligibility, invalidation, explanation and finite chain/retry/deduplication
+contract before implementation. Ordinary advice requires per-action approval;
+a recommendation or readiness indication alone cannot advance a declared
+dependency, accept results or approve a merge.
 
 ### Independent review
 
 ```text
 WHEN an implementation session reports review-ready or completed work
-AND tests are not known to be failing
+AND applicable current verification evidence is sufficient (or verification is demonstrably not required)
 AND no independent review is active or completed for the current change
 THEN recommend start_review_session
 ```
@@ -542,45 +594,141 @@ AND tests were not run or evidence is insufficient
 THEN recommend start_verification_session
 ```
 
-A verification session may use a cheaper model unless the change is high risk.
+Verification advice takes precedence over implementation-review advice when
+required evidence is missing or insufficient. Known failing tests are failure
+evidence, not review readiness. A reported completion or absent test failure is
+not positive verification evidence. This rule concerns implementation review,
+not the separately scoped plan/spec review contract. If a new verification
+session is chosen, it may use a cheaper model unless the change is high risk.
 
-### Escalation after repeated failure
+#### First verification-advice slice (proposed qualification, #66)
 
-```text
-WHEN the same work has failed or become blocked repeatedly
-AND previous attempts used a low-cost model
-THEN recommend retry_with_stronger_model
-```
+Keep the first candidate to one read-only ordinary-session suggestion:
+**Verification needed** for a known required check explicitly reported not
+run on one current, attributed change subject. Its purpose is to let the
+user choose to verify in the existing source session, not to create a
+verification session by default. No generic task tracker, new report type,
+test-command discovery, arbitrary shell execution, background inference,
+automatic retry, new session launch or change to existing packet eligibility.
 
-The reason must identify the failed attempts and explain why escalation is justified.
+The candidate requires all of the following from existing, qualified sources:
+
+- An exact currently available ordinary source session and workspace, with
+  settled non-run ownership for that work; an explicit completion/readiness
+  report for the same change, not a process exit, idle state or summary prose.
+- A freshly validated current change subject bound to that source, including
+  the applicable repository/worktree and exact content/change identity.
+  A branch, HEAD alone or caller-supplied snapshot string is insufficient.
+- A specific applicable required verification check, its known requirement
+  provenance and a current, revision-bound explicit `not_run` observation.
+  Missing records, unknown applicability, known failed checks, conflicting or
+  stale evidence and unqualified source attribution do not qualify. The
+  proposal describes what was reported, not a proof that a check did not run.
+- No current equivalent verification advice or completion-packet detail for
+  the same subject/check, and no qualifying verification already in progress
+  or supplied for that exact subject. An unknown duplicate/active state
+  withholds the candidate rather than speculating.
+
+Use the existing Recommendations/Actions surface and its explicit source
+selection where eligible. Explain the subject, required check and why it is
+reported not run, citing current evidence. Inspection/focus alone neither
+runs the check nor submits instructions; users may continue manually. Any
+future editable separate-session launch stays under #68. A result does not
+automatically launch review or imply acceptance. Independent review
+recommendation remains a separately qualified #66 slice.
+
+Reuse the existing recommendation lifecycle rather than maintain a second
+ledger. The eventual reviewed identity must distinguish workspace, exact
+ordinary source, current change subject and applicable check; repeat reads
+of unchanged evidence permit at most one active suggestion. Dismissal
+suppresses unchanged evidence. Material source, ownership, subject, check
+requirement or result changes invalidate/supersede the suggestion before
+display or any later preparation; lack of source access withholds it.
+Do not reset an approval or create a new suggestion just because a poll
+ran, the conversation changed title, or time elapsed. This is a scope-level
+guard, not an approved key codec, persistence or launch workflow.
+
+| Qualification case | Expected read-only decision |
+| --- | --- |
+| Exact settled ordinary subject, explicit completion, known required check, current explicit not-run evidence, no equivalent/active verification | One explained verification suggestion. |
+| No exact subject, only summary/idle/exit, unknown applicability or missing evidence | No suggestion; evidence is insufficient. |
+| Known passed, failed, active, or conflicting verification evidence | No not-run suggestion; preserve the actual evidence/attention. |
+| Same evidence on repeated observation, dismissal, or an existing packet detail for that subject/check | No duplicate or resurfaced suggestion. |
+| New subject, stale result, ownership unresolved or run-owned | No stale ordinary suggestion or orchestrated action. |
+
+**Current source qualification: not established.** The implemented
+`CompletionPacket` can carry an explicit `NotRun` and supplied snapshot
+identity, but its attachment is restricted to an existing eligible
+`improve_workflow` recommendation, and its readiness does not prove current
+subject or required-check applicability. The existing Recommendations detail
+already exposes recorded verification and missing/conflicting evidence; do
+not create another card from that projection. The selected-session
+[Changes contract](session-git-changes.md) exposes worktree/branch changes
+without attributing authorship to a session. Current attention and summaries
+are not completion or verification receipts. The proposed ordinary
+plan-review source binding and one-shot Peon evaluation capture do not supply
+a qualified verification producer. No inspected source establishes all of
+the above joins for an ordinary implementation session.
+
+Do not implement or enable this candidate merely to fill the existing enum
+or rollout. Revisit #66 when an already supported source can be qualified
+against these cases without a new tracking subsystem. If that cannot be
+shown, leave the slice deferred; the current packet detail and manual
+verification remain available. Concrete evidence qualification, reviewed
+implementation plan and scoped approval remain required.
+
+### Deferred stronger-model escalation
+
+The historical `retry_with_stronger_model` rule is deferred outside #66.
+The audit found no qualified correlated same-task attempt history. Do not
+introduce a new attempt ledger, use repeated status polls as attempt evidence,
+or automatically recommend a retry/model change. Users can still choose a
+different coding tool or model; shared selection advice for the retained
+review and verification intents remains under #9. Revisit automatic
+escalation only if existing evidence can establish distinct failures of the
+same current work, actual tool/model identity and the reason escalation is
+justified, with a separately reviewed scope and approval contract. The
+orchestrator's declared-plan failure and new-revision rules are unchanged.
 
 ### Review findings
 
-```text
-WHEN a review session reports actionable findings
-THEN recommend resume_source_session or start_fix_session
-```
-
-Prefer resuming the source implementation session when it still has usable context and is available. Prefer a fresh fix session when the source session is ended, near its context limit, or unsuitable for the findings.
+The proposed #69 review-result follow-up remains deferred pending the
+[structured review result qualification](#structured-review-result). After
+qualification, current actionable findings may justify advising
+`resume_source_session` or `start_fix_session`. Prefer returning findings
+to the source when available and suitable; a separate fix session requires
+its own evidence and approval under #68. Conversation size, age or compaction
+is not a reason to replace it. No finding is sent automatically and no
+orchestration task is scheduled by ordinary advice.
 
 ### User-owned decisions
 
-```text
-WHEN a session is waiting on product intent, architecture approval, credentials, permissions, or a destructive action
-THEN recommend request_user_decision or focus_session
-```
+The existing direct **Needs you** attention and explicit session selection
+surface current live blockers. Do not create duplicate
+`request_user_decision` or `focus_session` recommendation producers under
+#66, infer a specific decision from a generic wait, or fabricate a live wait
+from a retained review result. Current conflicting review findings can still
+require the user's judgment through #69's evidence/result disposition; an
+orchestrator's mandatory escalation remains in its plan/approval workflow.
+Product and architecture decisions, credentials, permissions, destructive
+actions, merge approval and result acceptance remain user-owned. Taskmaster
+must not route these decisions to another coding agent as implementation work.
 
-Taskmaster must not route these decisions to another coding agent as though they were implementation work.
+### Conversation context
 
-### Context exhaustion
+The coding tool manages its own conversation history and context refresh. An
+ordinary session can take a new user-authorized task after the previous task
+is complete or explicitly handed off; users may still choose a new session.
+Taskmaster does not monitor context exhaustion or recommend a replacement
+session for context renewal. The historical
+`start_fresh_handoff_session` proposal is withdrawn under
+[#66](https://github.com/Rambolarsen/orkworks/issues/66) and was not implemented.
 
-```text
-WHEN a session is near its context limit
-AND meaningful work remains
-THEN recommend start_fresh_handoff_session
-```
-
-The handoff should include the source summary, current state, tests, files touched, unresolved questions, and next action.
+Independent review, verification and actionable findings can still justify
+the separately gated session-transition intents above, based on their own
+evidence and per-action approval. Repeated-failure escalation is deferred.
+Explicit dependency handoffs in an approved orchestration plan remain subject
+to the separate ordinary-child contract.
 
 ### Shared workspace risk
 
@@ -593,13 +741,12 @@ Taskmaster may explain that a separate worktree would reduce risk, but v1 does n
 
 ### Completion after review
 
-```text
-WHEN implementation and independent review are complete
-AND no unresolved findings remain
-THEN surface the work as ready for user acceptance
-```
-
-Taskmaster may say that the work is ready for the user. It must not mark the work accepted or merge it.
+A future qualified #69 result consumer may indicate readiness for user
+acceptance only when current independent review, the exact implementation
+subject and all applicable required verification evidence are established
+and no unresolved required findings or conflicts remain. A clean report
+alone is insufficient. This is read-only advice, not user acceptance or
+merge approval; no new readiness producer is enabled by this rule.
 
 ## Workflow-improvement recommendations
 
@@ -632,6 +779,52 @@ This projection does not add a second lifecycle system or change the existing
 single-active-context and explicit-approval rules. The authenticated
 `completion-packet` report only updates an existing recommendation; it cannot
 start a session, focus a terminal, edit files, mutate Git, or delegate work.
+
+#### Ordinary transition evidence audit (#66)
+
+The existing guided packet is a useful evidence vocabulary, not a new
+session-transition producer. In current source, `CompletionPacket` in
+`crates/orkworksd/src/taskmaster/completion.rs` validates the supplied
+workspace, source, snapshot, verification/review revisions, evidence
+fingerprint and derived readiness. The source-authenticated report
+(`SessionApplication::report_completion_packet`) only attaches or supersedes a
+packet on an eligible existing single-source `improve_workflow`
+recommendation; it rejects version-2/3 inert improvement references and
+cannot create an ordinary recommendation or a session. Preserve those
+constraints and existing packet readers.
+
+Reuse the existing concepts where independently qualified for the current
+ordinary subject; do not add a parallel completion ledger or promote a
+source-authenticated report into a verified command/reviewer receipt. A
+matching supplied snapshot/revision and digest establish internal
+consistency, not that the changed worktree still matches that snapshot.
+Packet revision and mutation idempotency protect packet lifecycle, not
+ordinary launch/retry chain limits or orchestration ownership.
+
+| Audited decision | Reusable evidence | Limitation / scope |
+| --- | --- | --- |
+| Verification | Attributed change subject, command, result, applicable revision, missing/conflicting evidence. | `verification_needed` conflates missing/not-run/failed verification, inconclusive attribution and conflicts; it does not prove tests are required or safe to run. Establish a current exact subject and distinguish the reason. A v1 packet has no explicit verification-not-required result. |
+| Independent review | `review_ready` reflects supplied passing verification and absent review for an attributed, internally consistent packet. | Require a current subject, qualifying applicable verification evidence (or independently established non-applicability), source readiness and no current active/satisfactory review. The packet alone does not authenticate the verification execution or supply the separate plan/spec-review preview binding. |
+| Findings / fix / user review | Review outcome and reviewer identity, applicable revision, `findings_need_fix`, `ready_for_user_review`. | V1 findings are binary, not exact actionable findings; the findings branch does not require independent reviewer identity. A source report of independence is not independently authenticated reviewer evidence. Reuse #69's applicable current result/correction contract under #744; preserve conflicting/unknown states. Readiness for user review is not acceptance. |
+| User decision (existing surface) | Current exact-session attention and optional live approval/question reason, not completion-packet readiness. | The direct Needs you surface already exists. A generic wait or summary cannot establish a concrete product/permission decision or grant authority; surface the known blocker without inferring its answer or starting another session. |
+| Stronger-model escalation (deferred) | Existing current failure/blockage observations, exact work identity and prior verified tool/model facts where available. | A packet has no correlated same-task attempt history. Repeated failures, actual model/cost identity, distinct attempts and current subject must be established; a workflow-friction report, summary, old completion or repeated status poll is not that evidence. Do not produce escalation advice in #66; revisit only with qualified existing evidence and separate approval. |
+
+The proposed ordinary advice consumer must remain conservative when current
+subject, source authority, ownership, evidence applicability or confidence is
+unknown, without changing the existing packet readiness projection. Do not
+infer either verified success or a specific action from a coarse readiness label. A material subject, result, source/ownership or
+proposed-action change invalidates a previously prepared transition; reuse
+the existing applicable revision/correction and explicit approval contracts
+rather than copying packet approval to a different action. In particular
+the separate orchestration dependency contract and #68 launch gate are
+unchanged.
+
+This audit narrows #66's remaining work: identify qualified current evidence
+for each intent, reuse the existing exact evidence vocabulary and reviewed
+bindings, and document only the missing intent-specific semantics. It does not
+approve a schema extension, packet eligibility change, automatic producer,
+launch route or runtime implementation. Finite transition/retry guards,
+precise evidence qualifications and scoped implementation review remain open.
 
 Recursive coordination is outside the proposed ordinary-child slice.
 Child-session orchestration remains deferred behind the
@@ -1086,7 +1279,11 @@ The review session should normally start in the source session's working directo
 
 ## Structured review result
 
-A review Peon should normalize review output into fields such as:
+The historical illustrative result vocabulary below is retained for proposed
+review qualification fixtures (including the focused Copilot plan-review
+proposal). It is not an implemented or approved generic Peon report schema.
+Do not add a competing review-result ledger or normalize arbitrary terminal
+text into verified findings for #69.
 
 ```json
 {
@@ -1105,7 +1302,7 @@ A review Peon should normalize review output into fields such as:
 }
 ```
 
-Valid review statuses:
+Illustrative review statuses:
 
 - `approved`
 - `approved_with_notes`
@@ -1114,6 +1311,53 @@ Valid review statuses:
 - `inconclusive`
 
 A review approval is an agent opinion. It does not equal user acceptance.
+
+### Ordinary review follow-up evidence audit (#69)
+
+[#69](https://github.com/Rambolarsen/orkworks/issues/69) consumes qualified
+current review results; it does not own a new result producer. Current
+sources do not establish the required ordinary implementation review join:
+
+| Source | What it establishes | Why not a #69 producer |
+| --- | --- | --- |
+| Guided `CompletionPacket` | Source-authenticated supplied subject/revision and binary review outcome, with packet lifecycle. Existing detail displays it. | No independently authenticated reviewer result, exact actionable findings or proof of current content; packet attachment remains restricted to eligible existing improvements. |
+| [Session Plan Review](session-plan-review.md) | Selected, validated plan/spec and explicitly approved fixed review-prompt delivery. | Delivery is not a completed attributable review result; plan/spec findings do not review an implementation change. The proposed saved-review/SDK attribution routes remain separately gated. |
+| [Git Changes](session-git-changes.md) | Read-only current worktree/branch comparison. | Not session/assignment authorship, review execution, or result identity. |
+| [#1899 review handoff preview](../docs/superpowers/specs/2026-11-19-review-handoff-binding-design.md) and native review qualification proposals | Proposed exact plan/source/attempt bindings, with their own bounded fixtures. | Inspection, launch inputs and synthetic/partial qualification are not current independent implementation-review results. |
+| [#744 assignment evaluation](../docs/superpowers/specs/2026-10-04-assignment-evaluation-design.md) | Reviewed exact-result, correction, conflict and quality/completeness vocabulary for approved assignments. | Its accepted component contracts do not activate a producer for ordinary sessions or transfer run-owned result/launch authority. |
+| [PR-gate control evidence](../docs/validation/pr-approval-evidence-qualification.md) | Observed forge facts for repository evidence-quality investigation. | Research/validation artifacts are not a production ordinary review result source and do not prove current session subject or actionable findings. |
+
+Before selecting #69 runtime work, qualify an already supported result source
+against one exact current ordinary implementation change and settled
+ownership, independently attributable completed review attempt, current
+result revision and applicable verification evidence. Actionable findings
+must identify the reviewed subject and the actual findings, not binary
+status, prose inference or a clean-but-unconfirmed result. Reuse applicable
+review result correction and invalidation semantics under #744 rather than
+create a new schema; an ordinary mapping must be reviewed on its own merits.
+
+| Qualification case | Read-only follow-up disposition |
+| --- | --- |
+| Current exact ordinary result with verified actionable findings | At most one explained current follow-up suggestion; user chooses source work or, separately under #68, an editable new session. |
+| Current independent clean result and all required evidence | Readiness for user inspection only; never acceptance or merge. |
+| Missing/ambiguous identity or applicability, stale/corrected or conflicting result, raw prose, source-only binary packet | Withhold unsupported follow-up/readiness; preserve known evidence and surface unresolved user judgment through result disposition when qualified. |
+| Repeated observation, equivalent existing detail, or dismissal of unchanged evidence | No duplicate suggestion or review/fix loop. |
+| Run-owned or unsettled ownership | No ordinary transition; only exact approved-plan result/obligation rules apply. |
+
+Material subject, result revision, evidence, ownership or proposed-action
+changes invalidate any prepared follow-up before display/preparation.
+Inspection and explicit session selection do not run checks, approve work or
+submit findings. Preserve existing packet/plan-review behavior and direct
+attention without a fabricated **Needs you** wait.
+
+**Current producer qualification: not established; defer Phase 5 ordinary
+automation.** Revisit only when a supported existing source qualifies
+without another review tracker. No new data producer, report schema,
+runtime route, launch, automatic review/fix chain or readiness producer is
+approved here. Precise result qualification, finite bounds, scoped
+implementation plan and approval remain required. Concentrate implementation
+on the separately gated orchestration contracts, not duplicate ordinary
+evaluation infrastructure.
 
 ## Recommendation contract
 
@@ -1244,7 +1488,7 @@ Additional scoring inputs for workflow transitions:
 - risk level
 - independence from source model/harness
 - prior attempts and failures
-- context-window suitability
+- suitability for the proposed task's bounded input, not the source conversation's size or age
 - capacity and reset time
 - cost tier
 - active-session load
@@ -1304,6 +1548,14 @@ model limits and baseline comparison. Opening either never starts inference.
 Partial/redacted/unavailable states never invent an overall score. An explicit
 readiness source link opens its referenced saved assessment; ordinary polling
 does not reset a manually selected report.
+If the selected report becomes unavailable, do not substitute another report.
+Readiness area links (#2762) use only an accessible recommendation's existing
+exact saved snapshot ID, rubric digest and cited capability IDs in the current
+workspace. Counts describe the loaded lifecycle view, not all recommendations
+or a completeness or verification claim. Opening a linked card is read-only
+and uses existing card expansion, navigation and workspace fences. No link is
+inferred from an area rating, prose or missing evidence; no projected score
+increase or causal claim follows from a recommendation.
 
 The recommendation list owns the main reading space, with its existing origin
 filters and explicit actions. **Recommendation maintenance** contains **Check
@@ -1312,6 +1564,221 @@ recommendation backlog** (existing **Run audit**), **Refresh list** and
 does not apply cleanup. Preserve explicit Fix with AI and cleanup approval,
 report provenance, workspace isolation, keyboard focus and responsive fixed-shell
 navigation. The presentation adds no model calls, session starts or authority.
+
+For scanning a large inbox, each supported recommendation has a compact
+summary with title, impact, confidence, current status and reported benefit
+where applicable. Warnings, unsupported intent, packet readiness and pending
+or failed actions remain visible without expanding. Expand one card explicitly
+to read its existing detail, evidence and action controls; neither expansion
+nor a saved source link approves work. Keep expansion scoped to the current
+workspace generation in memory across list refresh and shell navigation, and
+expand the exact card for an explicit recommendation link. Preserve keyboard
+focus through same-list refresh and never restore presentation across a
+workspace transition. Ordinary shell navigation retains its existing focus
+contract.
+
+Expanded evidence presentation (#2764) reports counts of currently returned
+observation reports, repository snapshots and Brain guidance references
+separately. Counts are not verification or completeness claims. An empty or
+redacted source is not evidence of repository discovery. Rollup family
+details remain lazy, exact-ID reads; a failed/unsupported family is
+unavailable and retryable. Revalidate expanded family and predecessor detail
+after each accepted guarded inbox read, even when the parent bytes are
+unchanged; hide old detail while access is unknown. Source-session controls
+require an exact currently known session and perform only explicit selection;
+saved readiness links retain their existing identity and access guards.
+Before approval, distinguish the confirmation and handoff, investigation,
+packet and cleanup effects from viewing evidence. For dismissal lineage,
+report predecessor status and recorded watermark time when available. Describe
+either existing exact-family resurfacing condition only when its witness
+survives in retained evidence; absent or capped witnesses mean the qualifying
+detail is unknown. A replacement link alone establishes no additional cause
+or outcome. Preserve the existing producer and approval contracts.
+
+For inbox organization (#2761), the renderer projects problem areas from the
+existing structured metadata only. Target surfaces map to agent instructions
+(`instructions`), skills and workflow (`skill`), verification and testing
+(`test`), configuration and tooling (`tooling`), or context and documentation
+(`documentation`). Cited `missing_context` and `verification_gap` observation
+kinds add their matching areas. Cleanup maps to backlog maintenance. Unknown or
+unsupported metadata without a recognized mapping is Other / unknown. Do not
+interpret free-text problem names, titles, proposed changes, or new model
+claims as classifications; these are presentation labels, not validated causes.
+
+Filter by area in conjunction with the existing origin and visible lifecycle
+rules. Counts reflect matching cards within the selected origin, before
+focused or blocking exceptions; a card with several areas matches each and
+the Multiple areas filter. Optional grouping lists each visible card exactly
+once, under its single area or Multiple areas; retain original order within
+groups. Keep linked and blocking cards visible outside either filter. Clear
+filters restores all origins and areas, and existing navigation to analysis or
+cleanup results clears the area filter. Workspace transitions discard the
+presentation state. No new stored fields, inference, or action authority.
+
+The lifecycle inbox (#2760, owner accepted 2026-12-02) separates **To review**
+(proposed), **In progress** (accepted/executing), **Needs attention** (failed),
+and **History** (completed/dismissed/superseded/expired). Rolled-up member
+records remain internal, accessible only through existing exact-ID links.
+The existing actionable projection for Actions is unchanged. Each selected
+view and its four unfiltered accessible-record totals comes from one existing
+currentness/access-guarded read. History loads the latest 50 accessible
+terminal records by reported update time, with stable ID ties and invalid
+times last; a loaded/total notice identifies older retained entries rather
+than silently implying a complete history. Origin and area filters apply to
+loaded cards. Linked/blocking exceptions remain visible without changing
+totals. Unknown or failed reads are unavailable, not empty. Recorded
+accepted/executing status is not proof of a running session or verified
+completion; an explicit handling-session link requires the exact current
+session identity.
+
+Use the privileged advice-protocol-3 GET
+`/taskmaster/recommendation-inbox/:view` with the closed selectors
+`to-review`, `in-progress`, `needs-attention`, and `history`. Keep the
+existing workspace/backend fences, unverified advice warning, response
+ceiling, and exact-ID detail route. Older sidecars retain the actionable
+list; history and other views are unavailable rather than invented.
+Selection, refresh and inspection grant no action, inference or new
+retention authority. See the
+[accepted lifecycle inbox plan](../docs/superpowers/plans/2026-12-02-recommendation-lifecycle-inbox.md).
+
+Completed-outcome presentation (#2763, existing-record slice) distinguishes a
+recorded lifecycle completion from verification and measured effectiveness.
+For completed workflow recommendations, the store's completion transition
+sets the record update time and retains the authenticated target-session
+identity. Display the reported time (unknown if unavailable) and only an
+exact currently known handling-session link. The optional report text belongs
+to the selected session's retained Activity checkpoint; it is not part of
+the recommendation payload. Viewing an outcome adds no session-history read.
+Record the advice's unverified marker separately from completion verification.
+Packet check and independent review results are labeled for their applicable
+captured snapshot only, not as proof about subsequent completed work. Completed
+cards present this guarded evidence instead of the pending-action packet
+readiness. The packet must match the recommendation's workspace and sole source,
+captured snapshot, revision and recorded approval/completion binding before
+displaying applicable evidence. Missing, ambiguous, conflicting, mismatched or
+redacted packet evidence remains unknown or unavailable. A completed cleanup records an approved graph transaction;
+the retained audit describes the originally flagged proposals, not individual
+applied/skipped outcomes. No completion record establishes later effectiveness.
+Use the existing compatible saved-readiness comparison independently, without
+attributing its delta to a recommendation.
+
+The owner approved a positive-only **Retained evidence dated after recorded
+completion** comparison (#2763). On an ordinary exact-family workflow successor,
+reuse the existing guarded direct-predecessor read. Only a completed, supported,
+non-redacted predecessor in the same workspace and canonical dedupe family is
+eligible. Exclude rollup, assessment, cleanup, and unsupported or unverified
+records. Both retained observation arrays must have valid unique identity and
+sequence values. Count only retained successor observations with a new ID and
+sequence above the completed predecessor's maximum retained sequence, and a
+valid recorded timestamp strictly later than the recorded completion time.
+Equal or invalid dates do not qualify. Show the count and dates, explicitly
+limited to the successor's retained evidence; this is a comparison of recorded
+timestamps, not evidence of when friction occurred or measured effectiveness.
+If the comparison is not established, say **Later evidence not established
+from this retained record**, not zero recurrence, success or failure. Missing,
+redacted, stale and unavailable predecessor reads retain their existing guards.
+This dated-evidence slice grants no forward history search, new API/schema,
+retention change, observation window, extra inference, or action.
+
+For the best-next presentation (#2759), rank only matching base records of the
+settled, guarded **To review** view, not linked, blocking, or action-result
+exceptions. Eligible records are supported, unexpired proposed workflow
+improvements with a recognized analysis/observation origin, medium or high
+reported priority and confidence, and at least one retained observation report
+or repository snapshot. Exclude redacted records, rolled-up members, cleanup,
+sensitive proposed-change targets, and completion-packet decisions. Brain
+references or benefit prose alone do not qualify. Rank high priority ahead of
+medium, then high confidence ahead of medium; among otherwise tied observation
+proposals only, prefer the greatest positive recorded recurrence supported by
+distinct retained observation IDs. No arbitrary ID/date tie-break: if a tie
+remains, there is no highlight. Explain the recorded impact, confidence, cited
+source counts, and recurrence tie-break when used, not a computed benefit or
+verification score. Suppress the highlight during pending/unavailable reads,
+workspace/view changes, actionable-only fallback, and an explicit blocking
+recommendation. Keep existing cards, filters, safety warnings, and action
+boundaries unchanged. **Review details** expands and focuses the exact visible
+card without initiating any approval, session, or analysis.
+
+For compact Taskmaster status (#2765), show discovery, workflow review,
+readiness and dedicated improvement investigation as distinct compact mode
+summaries; keep existing saved reports and history under explicit disclosure.
+Use the existing workspace-guarded run, readiness, and improvement reads; the
+existing discovery-status refresh may also read current effective settings and
+provider/knowledge availability. Do not start inference or add a polling
+cadence. Only claim setup reasons returned for the same workspace; background
+discovery disabled does not prohibit manual assessment. Show checking/unknown,
+unavailable, queued/running, cached/last-run, failure and recorded no-proposal
+states without filling missing data or inferring causes from an empty inbox.
+Preserve saved readiness scores as labeled estimates, not current verification;
+no history or score is not asserted while the first read is pending or fails.
+An empty settled inbox identifies partial evidence and known setup or run
+outcomes, with existing settings, refresh, or report controls as appropriate.
+Known missing prerequisites disable assessment admissions, while unknown
+availability leaves the existing authoritative admission gates responsible.
+Reviewing a blocking recommendation expands and focuses only its exact visible
+current card. Maintenance remains secondary; no new approval or action route.
+
+### Conditional post-completion follow-up pilot (#2763)
+
+The owner approved the restricted observation-continuity design in
+[the issue decision](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7403663668).
+This authorizes implementation and synthetic qualification of the following
+storage prerequisite, not activation of a feedback projection. The existing
+dated-evidence comparison and independent readiness comparison are unchanged.
+
+- Qualify one active ordinary JSON observation-storage domain on Linux/macOS.
+  Bind it to the physically pinned metadata root, exact held workspace lease
+  and observation directory. One authoritative sequence/cache domain owns
+  all admitted observation effects and coherent reads. Preflight is not
+  adoption; independent opens must not coexist as admitted authorities.
+  Retire authority and invalidate its feedback lifetime before replacement,
+  settle admitted operations outside application guards, and fence delayed
+  writers. Preserve existing SQL exclusion, runtime and deletion fences.
+- Qualified file effects and reads remain relative to the pinned directory
+  using checked non-following operations, including recovery, the counter,
+  append/rewrite, trim and deletion. Validate current root, directory and
+  lease at capture and publication. Legitimate atomic counter replacement
+  is not a domain change. A known trustworthy starting issued counter and
+  coherent accepted-record state are required. An uncertain recovery,
+  identity change, missing/malformed/regressed/unexpected counter, overflow,
+  ambiguous I/O or authority change permanently invalidates the lifetime's
+  feedback receipts. Preserve ordinary observation formats, retention and
+  recovery; never manufacture continuity from retained maxima or resume
+  a retired feedback lifetime. External editors ignoring the lease are not
+  supported; changes restored between checks cannot be guaranteed detectable.
+- Only the first successful authorized completion, after its required metadata
+  event, may request a conservative post-success start W (issued u64 counter).
+  Capture failure or uncertainty means unavailable, without changing completion
+  or its time; retries never backfill or replace W. No waiting under app or
+  terminal guards. Bind any future receipt to exact completion, canonical
+  family, workspace and owner lifetime; publish only after exact completion,
+  authority, privacy and access are rechecked. No cross-restart/reopen, SQL,
+  Windows, durable receipt or renderer capability/counter exposure.
+- Future pilot limits: 128 distinct memory-only receipts per installation,
+  first 256 issued slots after W. Eviction is unknown; receipt expiry requires
+  a separate owner decision before receipt implementation. At the same
+  synchronization boundary as allocation, read H and bounded relevant retained
+  accepted evidence for (W, min(H, W+256)] with checked arithmetic. A
+  window remains incomplete until H reaches W+256; elapsed time closes
+  nothing. No counter derived from retained maximum.
+- Count only unique eligible accepted IDs and sequence slots matching the
+  existing ordinary exact family, canonical fingerprint and target surface.
+  Exclude cleanup, rollup, assessment/repository-only, unsupported, ambiguous
+  and redacted evidence; preserve current eligibility/confidence, deletion
+  and access rules, invalidate affected receipts on privacy/deletion changes.
+  Gaps, trimming and caps prevent complete coverage, not necessarily a
+  continuous, accessible positive lower bound labeled retained matching
+  reports. Only a closed window with all 256 distinct eligible accepted
+  slots present can establish zero matching retained reports. No proof of
+  underlying friction, report occurrence time, effectiveness or causation.
+  No new raw evidence/history grant, inference, retention or action authority.
+
+A failed qualification leaves feedback unavailable. See
+[ADR 0130](../docs/adr/0130-ordinary-observation-continuity.md),
+[implementation and qualification plan](../docs/superpowers/plans/2026-12-04-ordinary-observation-continuity.md)
+and [qualification evidence](../docs/validation/completion-watermark-continuity.md).
+Completion capture/publication, bounded privacy/access projection and expiry
+remain separately gated; no new API or receipt implementation in this slice.
 
 ### Assessment contract
 
@@ -1464,7 +1931,7 @@ Proposed HTTP endpoints:
 
 - `GET /taskmaster/recommendations` — list recommendations for the active workspace
 - `GET /taskmaster/recommendations/:id` — get one recommendation
-- `POST /taskmaster/recommendations/:id/accept` — approve and execute the proposed action
+- `POST /taskmaster/recommendations/:id/accept` — perform the type-specific approved action; the proposed ordinary new-session Start contract remains separately gated
 - `POST /taskmaster/audit/recommendations` — run one recommendation-audit pass and return the proposed `cleanup` card, or `null` when every proposed card is healthy (see "Recommendation audit" below)
 - `POST /taskmaster/recommendations/:id/complete` — authenticated target-agent completion report
 - `POST /taskmaster/recommendations/:id/dismiss` — dismiss with an optional reason
@@ -1483,7 +1950,7 @@ Workflow observations reach Taskmaster through a session-scoped sidecar route ra
 
 - `POST /sessions/:id/workflow-observations` — authenticated, harness-neutral explicit workflow-observation report (see `specs/orkworks-mvp.md`)
 
-`improve_workflow` recommendations use `GET /taskmaster/recommendations` (list), `POST /taskmaster/recommendations/:id/dismiss`, and `POST /taskmaster/recommendations/:id/accept` from the API above — `refresh` has no effect for this passive variant, since Taskmaster's five-second correlation debounce drives its own reevaluation. Unlike the general `accept` contract below (which starts a session), `improve_workflow`'s `accept` takes a caller-supplied `sessionId` identifying the user's currently active session and submits a generated fix prompt into it through the same mechanism as a live keystroke — it starts no session. `cleanup` cards use the same accept route from the desktop panel's `Run cleanup` action with an empty body (no `sessionId`); see "Recommendation audit" above for the type-dispatched contract and the atomic bulk dismissal.
+`improve_workflow` recommendations use `GET /taskmaster/recommendations` (list), `POST /taskmaster/recommendations/:id/dismiss`, and `POST /taskmaster/recommendations/:id/accept` from the API above — `refresh` has no effect for this passive variant, since Taskmaster's five-second correlation debounce drives its own reevaluation. Unlike the proposed ordinary new-session handoff, `improve_workflow`'s `accept` takes a caller-supplied `sessionId` identifying the user's currently active session and submits a generated fix prompt into it through the same mechanism as a live keystroke — it starts no session. `cleanup` cards use the same accept route from the desktop panel's `Run cleanup` action with an empty body (no `sessionId`); see "Recommendation audit" above for the type-dispatched contract and the atomic bulk dismissal.
 
 The `complete` action is separate from user acceptance: the agent uses its
 current session's `ORKWORKS_REPORT_TOKEN` and supplies only an optional bounded
@@ -1491,7 +1958,10 @@ summary. The sidecar resolves the token to the session, verifies the
 recommendation target and `accepted` status, and transitions it to
 `completed`.
 
-Accepting a recommendation that starts a session should use the existing session creation path. The created session records:
+Under the proposed #68 contract, a recommendation for a new ordinary session
+prepares the existing composer; only an explicit, revalidated Start launches
+it. The eventual created session records the following linkage, which is not
+orchestration ownership or launch authority:
 
 - `parentSessionId`
 - `sourceRecommendationId`
@@ -1624,11 +2094,12 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ### Phase 2 — Deterministic evaluator
 
+- ordinary-session intent ownership and evidence gates under [#66](#transition-ownership-66); no orchestrated dependency scheduling
 - metadata/event triggers
 - independent-review rule
 - verification rule
-- user-decision rule
-- stronger-model escalation rule
+- reuse direct Needs you attention for live user blockers; no new user-decision producer
+- stronger-model retry advice deferred; no new attempt-history subsystem
 - loop guards
 
 ### Phase 3 — Desktop recommendation surface
@@ -1641,18 +2112,18 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ### Phase 4 — Approved session launch
 
-- one-click accept
-- edit prompt/model before launch
-- start through existing session creation path
+- prepare the existing New session composer from eligible ordinary advice (#68)
+- review/edit prompt, coding tool and model before launch
+- explicit Start through the existing session creation path, with fresh validation; inspection/acceptance alone does not launch work
 - link child session to recommendation chain
 - lifecycle updates
 
-### Phase 5 — Review and fix chains
+### Phase 5 — Review and fix chains (deferred ordinary follow-up, #69)
 
-- structured review result
-- resume-source and start-fix recommendations
-- completion/supersession handling
-- ready-for-user-acceptance state
+- qualify an existing exact current review result; no second result producer
+- only after qualification, propose resume-source/start-fix and completion/supersession handling
+- readiness for user inspection only, with all applicable evidence and no unresolved findings
+- preserve explicit approval and separately gated orchestration obligations
 
 ### Phase 6 — Optional model enrichment
 
@@ -1663,17 +2134,17 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ## Acceptance criteria
 
-- [ ] A Peon transition to review-ready state can produce one `start_review_session` recommendation.
+- [ ] An eligible ordinary Peon transition to review-ready state can produce one `start_review_session` recommendation for the current change with sufficient applicable verification evidence; missing evidence instead permits verification advice. No competing ordinary transition is proposed for run-owned work.
 - [ ] The recommendation explains which session evidence triggered it.
 - [ ] A healthy review-capable harness/model is suggested using shared recommendation scoring.
-- [ ] No session starts until the user explicitly accepts the recommendation.
+- [ ] Proposed ordinary recommendation inspection or preparation launches nothing; the user must explicitly choose Start after reviewing the prepared session and current eligibility.
 - [ ] The user can edit the prompt and change the model before starting.
 - [ ] The review session is linked to the source session, recommendation, chain, and coordination role.
 - [ ] The same unchanged evidence does not create duplicate recommendations.
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
-- [ ] Review findings can produce a fix or resume-source recommendation.
-- [ ] A completed review with no unresolved findings surfaces work as ready for user acceptance, not automatically accepted.
-- [ ] Product decisions, credentials, destructive actions, and merge approval are always routed to the user.
+- [ ] After separate #69 result-source qualification, current actionable findings can produce a fix or source-session follow-up recommendation without automatic execution.
+- [ ] After separate #69 result-source qualification, a current independent completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
+- [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation. No duplicate user-decision or automatic stronger-model-retry producer in Phase 2.
 - [ ] Chain depth and review-count limits prevent indefinite session spawning.
 - [ ] Capacity changes can supersede or rerank a proposed recommendation.
 - [ ] Taskmaster never writes terminal input, modifies source files, or performs Git workflow actions directly, except through the user-confirmed `improve_workflow` `accept` action, which submits a generated prompt into the user's own active session (never a session Taskmaster chose or started) and never edits files itself.
@@ -1745,3 +2216,11 @@ in direct response to the implementation approval question for PR #2024.
 This is the first bounded slice only; semantic-quality and same-window incident
 counting remain outside its acceptance. Source implementation and verification
 are tracked in #1077; published installers require normal release/update.
+
+### Readiness prose authority (accepted #2905)
+
+The [readiness v6 contract](repository-agent-readiness.md#accepted-inert-readiness-prose-2905)
+keeps bounded generated explanations as untrusted display text, not execution
+authority or further recommendation instructions. Recommendation focus uses typed
+ratings, identifiers and signed criteria; fresh evidence remains required. No new
+handoff, action, provider or evidence authority is introduced.

@@ -1,7 +1,26 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  normalizeAppearanceSettings,
+  type AppearanceMode,
+  type AppearancePaletteId,
+  type AppearanceSettings,
+  type ResolvedAppearance,
+  type ResolvedTheme,
+} from "./appearance.ts";
 import { peonSelectionMatchesAppliedState, type PeonAppliedState, type PeonSelection, type ProviderId, type ProviderCapacityState, type ProviderSettings, type ProviderSettingsEntry } from "./providerTypes.ts";
+
+export {
+  DEFAULT_APPEARANCE_SETTINGS,
+  normalizeAppearanceSettings,
+  type AppearanceMode,
+  type AppearancePaletteId,
+  type AppearanceSettings,
+  type ResolvedAppearance,
+  type ResolvedTheme,
+};
 
 export interface RetentionSettings {
   version: 2;
@@ -20,6 +39,7 @@ export interface AppSettings {
   version: 1;
   apmExecutablePath?: string | null;
   desktopSessionNotifications?: boolean;
+  appearance: AppearanceSettings;
   hotkeys: HotkeySettings;
   retention: RetentionSettings;
   debug: DebugSettings;
@@ -149,6 +169,7 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 export const DEFAULT_SETTINGS: AppSettings = {
   version: 1,
   apmExecutablePath: null,
+  appearance: { ...DEFAULT_APPEARANCE_SETTINGS },
   hotkeys: { ...DEFAULT_HOTKEYS },
   retention: { ...DEFAULT_RETENTION },
   debug: { ...DEFAULT_DEBUG_SETTINGS },
@@ -247,6 +268,7 @@ function normalizeSettingsWithDefinitions(
     ...(desktopSessionNotifications === true ? { desktopSessionNotifications: true } : {}),
     version: 1,
     apmExecutablePath: typeof parsed.apmExecutablePath === "string" && parsed.apmExecutablePath.length <= 4096 && !/[\x00-\x1f]/.test(parsed.apmExecutablePath) && isAbsolute(parsed.apmExecutablePath) ? parsed.apmExecutablePath : null,
+    appearance: normalizeAppearanceSettings(parsed.appearance),
     hotkeys: normalizeHotkeys(parsed.hotkeys),
     retention: normalizeRetention(parsed.retention),
     debug: normalizeDebugSettings(parsed.debug),
@@ -608,19 +630,22 @@ export function writeSettings(userDataPath: string, settings: AppSettings): void
         providerDefinitionsForStoredSettings(settings.providers),
       ), null, 2)}\n`,
     );
-    try {
-      renameSync(temporary, target);
-    } catch (error) {
-      // Windows refuses to rename over an existing file. Copying over the
-      // target avoids deleting the live settings file or sharing a backup
-      // path between concurrent writers; Unix keeps the atomic rename path.
-      const code = error && typeof error === "object" && "code" in error
-        ? (error as { code?: string }).code
-        : undefined;
-      if (process.platform !== "win32" || !["EEXIST", "EPERM", "EBUSY"].includes(code ?? "")) throw error;
-      copyFileSync(target, `${target}.backup`);
-      copyFileSync(temporary, target);
-      rmSync(`${target}.backup`, { force: true });
+    // Windows may briefly reject replacement while another process holds
+    // the file. Retry the atomic rename, never copy over the live record
+    // or share a backup pathname with concurrent writers.
+    const deadline = performance.now() + 500;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        renameSync(temporary, target);
+        break;
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error
+          ? (error as NodeJS.ErrnoException).code : undefined;
+        const remaining = deadline - performance.now();
+        if (process.platform !== "win32" || attempt >= 50 || remaining <= 0
+          || !["EEXIST", "EPERM", "EBUSY"].includes(code ?? "")) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10, remaining));
+      }
     }
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
@@ -757,6 +782,7 @@ function defaultSettings(): AppSettings {
   return {
     version: 1,
     apmExecutablePath: null,
+    appearance: { ...DEFAULT_APPEARANCE_SETTINGS },
     hotkeys: { ...DEFAULT_HOTKEYS },
     retention: { ...DEFAULT_RETENTION },
     debug: { ...DEFAULT_DEBUG_SETTINGS },

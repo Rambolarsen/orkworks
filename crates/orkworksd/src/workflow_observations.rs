@@ -42,6 +42,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+// Source-only retained-slot selection; no owner or feedback caller yet.
+mod window;
+#[cfg(test)]
+mod window_tests;
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -397,6 +402,8 @@ static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct WorkflowObservationStore {
     instance_id: u64,
     owner: Arc<operation::Owner>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    registration: operation::Registration,
     dir: Arc<PathBuf>,
     #[cfg(unix)]
     cleanup_anchor: Arc<std::io::Result<deletion::Anchor>>,
@@ -411,13 +418,41 @@ impl WorkflowObservationStore {
     /// the given workspace metadata root, rebuilding idempotency state and
     /// the sequence counter from whatever is durably retained on disk.
     pub(crate) fn open(root: PathBuf) -> Result<Self, StoreError> {
-        let owner = operation::for_root(&operation::root_key(&root)?)?;
+        let initial = operation::for_root(&operation::root_key(&root)?)?;
+        let owner = initial.owner.clone();
         let _operation = owner.legacy()?;
         operation::legacy_preflight(&root)?;
         let dir = root.join("workflow-observations");
         fs::create_dir_all(&dir)?;
+        // A missing child may have been created during this open. Enroll the
+        // actual directory before parsing/repair, while the original permit
+        // and initial physical root registration are still held.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = operation::for_root(&operation::root_key(&root)?)?.finish_legacy()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !Arc::ptr_eq(&owner, &registration.owner) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "observation owner changed during open",
+            )
+            .into());
+        }
         #[cfg(unix)]
         let cleanup_anchor = Arc::new(deletion::Anchor::open(&root));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = {
+            // Legacy alias paths may intentionally lack the no-follow cleanup
+            // anchor. Recheck the canonical pair without granting cleanup;
+            // if even this proof fails, retain an unresolved lifetime before
+            // tolerant pathname parsing or recovery.
+            let observed = match cleanup_anchor.as_ref() {
+                Ok(anchor) => anchor.physical_identity(),
+                Err(_) => operation::root_key(&root)
+                    .and_then(|canonical| deletion::Anchor::open(&canonical))
+                    .and_then(|anchor| anchor.physical_identity()),
+            };
+            registration.verify_legacy_anchor(observed)?
+        };
 
         let mut session_cache: HashMap<String, SessionCache> = HashMap::new();
         let mut diagnostics: HashMap<String, Vec<ObservationDiagnostic>> = HashMap::new();
@@ -519,6 +554,8 @@ impl WorkflowObservationStore {
         Ok(Self {
             instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             owner,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            registration,
             dir: Arc::new(dir),
             #[cfg(unix)]
             cleanup_anchor,
@@ -2920,6 +2957,83 @@ mod tests {
         }
     }
 
+    // A compatibility control only: the real legacy store, with its original
+    // publication semantics, can operate under the existing Windows pins.
+    // This does not qualify an exclusive observation-authority lifetime.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_pinned_namespace_preserves_legacy_observation_file_effects() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = crate::workspace_runtime::WorkspaceLease::acquire(root.path()).unwrap();
+        let store = open_store(root.path());
+        let _root_pins =
+            crate::workspace_runtime::pin_metadata_root(root.path(), Some(&lease)).unwrap();
+        let _directory_pin = crate::windows_fs::Anchor::open(store.dir.as_ref()).unwrap();
+
+        let t0 = Utc::now();
+        let first = record_fingerprint_hit(&store, "session-1", t0, 0);
+        let middle = record_fingerprint_hit(&store, "session-1", t0, 10);
+        let middle2 = record_fingerprint_hit(&store, "session-1", t0, 20);
+        store.test_set_clock(t0 + chrono::Duration::minutes(25));
+        let capture = store.capture_writer("session-1".into(), "synthetic-creation".into());
+        let mut records = capture
+            .record_batch(
+                &FileClaim::new(),
+                1,
+                vec![(
+                    0,
+                    ObservationCandidate {
+                        kind: ObservationKind::Obstacle,
+                        description: "model detection".into(),
+                        evidence: "synthetic latest evidence".into(),
+                        problem_area: None,
+                        reported_impact: Impact::Medium,
+                        confidence: Some(0.8),
+                    },
+                )],
+            )
+            .unwrap();
+        let (_, result) = records.pop().unwrap();
+        let RecordOutcome::Accepted(latest) = result.unwrap() else {
+            panic!("expected an accepted synthetic observation");
+        };
+        assert_eq!(latest.sequence, 4);
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        assert_eq!(store.workspace_observations().unwrap().len(), 4);
+
+        let removed = store
+            .trim_redundant_occurrences(t0 + chrono::Duration::minutes(30), &HashSet::new())
+            .unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&middle));
+        assert!(removed.contains(&middle2));
+        let remaining = store.workspace_observations().unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, first.as_str()), (4, latest.id.as_str())]
+        );
+
+        store.delete_session_observations("session-1").unwrap();
+        assert!(store.workspace_observations().unwrap().is_empty());
+        assert!(!store.segment_path("session-1").exists());
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        let next = record_fingerprint_hit(&store, "session-2", t0, 35);
+        assert_eq!(
+            store
+                .workspace_observations()
+                .unwrap()
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(5, next.as_str())]
+        );
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "5");
+        assert_eq!(store.inner.lock().unwrap().last_issued_sequence, 5);
+    }
+
     #[test]
     fn trim_keeps_first_and_latest_and_drops_close_gap_rehashes() {
         let dir = tempfile::tempdir().unwrap();
@@ -3406,4 +3520,15 @@ pub(crate) mod sql_origin;
 mod owner_tests;
 
 mod operation;
-pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner, SqlWriter};
+pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod ordinary_io_tests;
+
+// Source-only adapter until physical registry and exclusive domain adoption are qualified.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod ordinary_io;
+
+// Strict reconstruction is staged independently of ordinary tolerant recovery.
+mod ordinary_reconstruction;

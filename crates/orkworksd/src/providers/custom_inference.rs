@@ -176,6 +176,7 @@ impl PreparedCustomInference {
 
     /// The caller keeps its dispatch guard through spawn and child setup, then
     /// releases it before the runner waits for process output.
+    #[cfg(test)]
     pub(crate) fn run_with_spawn_and_prepare(
         self,
         spawn: impl FnOnce(
@@ -209,6 +210,7 @@ impl PreparedCustomInference {
             self.timeout_secs,
             true,
             control,
+            None,
             spawn,
         )?;
         let result = match outcome {

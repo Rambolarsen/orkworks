@@ -1,3 +1,4 @@
+import { pythonCommand } from './python-command.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -14,7 +15,7 @@ function reseal(p){for(const c of p.cases){const r=c.rejection;r.value.digest=di
  if(c.completion){c.completion.value.body.request.trigger.rejection.digest=r.value.digest;c.completion.value.digest=digest(c.completion.value.body);c.completion.value.receipt.decisionDigest=c.completion.value.digest;}
  c.measurements=[r,...(c.completion?[c.completion]:[])].map(measureScopeRow);}}
 test('Python regenerates exact UTF-8 LF bytes without JavaScript',()=>{const d=mkdtempSync(join(tmpdir(),'scope-rejection-'));
- try{const out=join(d,'p.json'),r=spawnSync('python3',[fileURLToPath(new URL('generate-research-scope-rejection.py',import.meta.url)),'--output',out],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(out),raw());}finally{rmSync(d,{recursive:true,force:true});}});
+ try{const out=join(d,'p.json'),r=spawnSync(pythonCommand,[fileURLToPath(new URL('generate-research-scope-rejection.py',import.meta.url)),'--output',out],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);assert.deepEqual(readFileSync(out),raw());}finally{rmSync(d,{recursive:true,force:true});}});
 test('finite packet validates both alternatives and independent measurements',()=>{const p=packet();assert.equal(p.cases.length,2);assert.deepEqual(validateScopeRejection(p),p.cases.map(c=>c.measurements));});
 test('literal contract completes only the eligible original current plan',()=>{const p=packet();validateScopeRejection(p);const [yes,no]=p.cases;
  assert.equal(yes.after.currentPlan.value.body.status,'complete');assert.equal(yes.after.currentPlan.value.body.planVersion,3);

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -7,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  entryPoints: [new URL("../src/components/SessionDetailPanel.tsx", import.meta.url).pathname],
+  entryPoints: [fileURLToPath(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
 });
 const component = { exports: {} };

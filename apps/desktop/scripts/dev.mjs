@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import { createServer } from "vite";
 import { resolve } from "path";
-import { createViteServerOptions, electronSpawnConfig } from "./devConfig.mjs";
+import { createViteServerOptions, electronDevExitDiagnostic, electronSpawnConfig } from "./devConfig.mjs";
 
 import { prepareMacDevBundle } from "./macDevBundle.mjs";
 
@@ -21,7 +21,13 @@ async function main() {
   const electron = spawn(electronConfig.command, electronConfig.args, electronConfig.options);
 
   electron.on("exit", (code) => {
+    const diagnostic = electronDevExitDiagnostic(code);
     server.close();
+    if (diagnostic) {
+      // Windows console writes may complete asynchronously.
+      process.stderr.write(diagnostic + "\n", () => process.exit(code));
+      return;
+    }
     process.exit(code ?? 0);
   });
 }

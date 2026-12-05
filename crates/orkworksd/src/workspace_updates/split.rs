@@ -123,7 +123,7 @@ struct Display {
     enrichment: HashMap<String, Arc<Value>>,
     recommendations: u64,
     captured_request: Option<u64>,
-    captured_enrichment: u64,
+    captured_generation: (u64, u64),
     last_output_change: Option<tokio::time::Instant>,
 }
 fn key(prepared: &StreamProjection, id: &str, epoch: u64) -> String {
@@ -135,20 +135,33 @@ fn key(prepared: &StreamProjection, id: &str, epoch: u64) -> String {
     );
     hex::encode(Sha256::digest(input.as_bytes()))
 }
-fn status_rows(prepared: &StreamProjection, epoch: u64) -> Vec<Value> {
-    prepared
-        .infos
-        .iter()
-        .map(|info| {
-            let mut row = serde_json::to_value(info).expect("session serializes");
-            for field in FIELDS {
-                row.as_object_mut().unwrap().remove(*field);
-            }
-            row["enrichmentRevision"] = json!(key(prepared, &info.id, epoch));
-            row
-        })
-        .collect()
+#[cfg(test)]
+thread_local! {
+    static STATUS_SERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+fn status_row(
+    info: &crate::session_types::SessionInfo,
+    prepared: &StreamProjection,
+    epoch: u64,
+) -> Value {
+    #[cfg(test)]
+    STATUS_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
+    let mut row = serde_json::to_value(info).expect("session serializes");
+    for field in FIELDS {
+        row.as_object_mut().unwrap().remove(*field);
+    }
+    row["enrichmentRevision"] = json!(key(prepared, &info.id, epoch));
+    row
+}
+
+struct ArchivedStatusRow {
+    info: crate::session_types::SessionInfo,
+    location: Option<Option<LocationInputs>>,
+    plan: Option<Option<crate::metadata::PlanReference>>,
+    epoch: u64,
+    row: Arc<Value>,
+}
+
 fn pending(row: &Value) -> Arc<Value> {
     Arc::new(json!({"id":row["id"], "revision":row["enrichmentRevision"],
         "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
@@ -158,8 +171,8 @@ fn pending_entry(entry: &Value) -> Arc<Value> {
         "data":{"cwd":""}, "state":"pending", "checkedAt":null}))
 }
 impl Display {
-    fn admits_snapshot(&self, required_status: u64, current_enrichment: u64) -> bool {
-        self.captured_enrichment == current_enrichment
+    fn admits_snapshot(&self, required_status: u64, current_generation: (u64, u64)) -> bool {
+        self.captured_generation == current_generation
             && self
                 .captured_request
                 .is_some_and(|revision| revision >= required_status)
@@ -172,23 +185,59 @@ impl Display {
     }
 
     // Membership comes only from the current status capture, never a late scan.
-    fn status(&mut self, prepared: &StreamProjection, epoch: u64) -> bool {
-        let next_raw = status_rows(prepared, epoch);
+    fn status(
+        &mut self,
+        prepared: &StreamProjection,
+        epoch: u64,
+        archived_status: &mut HashMap<String, ArchivedStatusRow>,
+    ) -> bool {
         let previous: HashMap<_, _> = self
             .status
             .iter()
             .map(|row| (row["id"].as_str().unwrap(), row))
             .collect();
-        let next: Vec<Arc<Value>> = next_raw
-            .into_iter()
-            .map(|row| {
-                let id = row["id"].as_str().unwrap();
-                if let Some(old) = previous.get(id) {
-                    if old.as_ref() == &row {
-                        return Arc::clone(old);
+        // Rebuild membership from the authorized capture. Old archives that
+        // were restored or removed cannot persist in the publisher cache.
+        let mut previous_archives = std::mem::take(archived_status);
+        archived_status.reserve(previous_archives.len());
+        let next: Vec<_> = prepared
+            .infos
+            .iter()
+            .map(|info| {
+                let archived = info.organization.session_state
+                    == Some(crate::session_archive::SessionState::Archived);
+                let location = prepared.locations.get(&info.id);
+                let plan = prepared.plans.get(&info.id);
+                if archived {
+                    if let Some(cached) = previous_archives.remove(&info.id).filter(|cached| {
+                        cached.info == *info
+                            && cached.epoch == epoch
+                            && cached.location.as_ref() == location
+                            && cached.plan.as_ref() == plan
+                    }) {
+                        let row = Arc::clone(&cached.row);
+                        archived_status.insert(info.id.clone(), cached);
+                        return row;
                     }
                 }
-                Arc::new(row)
+                let row = status_row(info, prepared, epoch);
+                let row = match previous.get(info.id.as_str()) {
+                    Some(old) if old.as_ref() == &row => Arc::clone(old),
+                    _ => Arc::new(row),
+                };
+                if archived {
+                    archived_status.insert(
+                        info.id.clone(),
+                        ArchivedStatusRow {
+                            info: info.clone(),
+                            location: location.cloned(),
+                            plan: plan.cloned(),
+                            epoch,
+                            row: Arc::clone(&row),
+                        },
+                    );
+                }
+                row
             })
             .collect();
         if next.iter().any(|row| {
@@ -295,6 +344,17 @@ fn subscribe_shared(
     workspace: String,
     root: PathBuf,
 ) -> Option<(Owner, u64, watch::Receiver<Option<Arc<Display>>>)> {
+    subscribe_shared_with_watcher(state, workspace, root, watch_metadata)
+}
+
+fn subscribe_shared_with_watcher(
+    state: Arc<AppState>,
+    workspace: String,
+    root: PathBuf,
+    watch: impl Fn(&Path, &Path, UpdateHub) -> notify::Result<notify::RecommendedWatcher>
+        + Send
+        + 'static,
+) -> Option<(Owner, u64, watch::Receiver<Option<Arc<Display>>>)> {
     let mut shared = state.updates.shared.lock().unwrap();
     if let Some(existing) = shared.as_ref().filter(|entry| {
         entry.owner.workspace == workspace
@@ -335,7 +395,13 @@ fn subscribe_shared(
         sender: sender.clone(),
         status_requests,
     });
-    tokio::spawn(publish(state.clone(), owner.clone(), sender, requests));
+    tokio::spawn(publish(
+        state.clone(),
+        owner.clone(),
+        sender,
+        requests,
+        watch,
+    ));
     Some((owner, 1, receiver))
 }
 
@@ -344,20 +410,22 @@ async fn publish(
     owner: Owner,
     sender: watch::Sender<Option<Arc<Display>>>,
     mut requests: watch::Receiver<u64>,
+    watch: impl Fn(&Path, &Path, UpdateHub) -> notify::Result<notify::RecommendedWatcher>,
 ) {
     let mut revisions = state.updates.subscribe();
     let global = crate::taskmaster::assessment_access::runtime_for(&state)
         .root_path()
         .to_owned();
-    let mut watcher = watch_metadata(&owner.root, &global, state.updates.clone()).ok();
+    let mut watcher = watch(&owner.root, &global, state.updates.clone()).ok();
     let mut consumed = *revisions.borrow_and_update();
     let mut display = Display::default();
+    let mut archived_status = HashMap::new();
     let mut consumed_request = *requests.borrow_and_update();
     let mut status: Option<Job> = None;
-    let mut status_epoch = consumed.enrichment;
+    let mut status_generation = consumed.inspection_generation();
     let mut status_request = consumed_request;
     let mut inspection: Option<Job> = None;
-    let mut inspection_epoch = consumed.enrichment;
+    let mut inspection_generation = consumed.inspection_generation();
     let mut inspection_started = now_millis();
     let mut next_status = tokio::time::Instant::now();
     let mut last_inspection = tokio::time::Instant::now();
@@ -382,6 +450,11 @@ async fn publish(
             publish_dirty = true;
         }
         let requested = *requests.borrow_and_update();
+        if current.session_inputs != consumed.session_inputs {
+            // Capture changed row keys before launching a new inspection;
+            // the status diff will mark only mismatched rows pending.
+            next_status = tokio::time::Instant::now();
+        }
         if current.sessions != consumed.sessions || requested != consumed_request {
             status_dirty = true;
         }
@@ -393,7 +466,7 @@ async fn publish(
             reconcile = now + Duration::from_secs(30);
         }
         if reconcile_due || current.watcher != consumed.watcher {
-            watcher = watch_metadata(&owner.root, &global, state.updates.clone()).ok();
+            watcher = watch(&owner.root, &global, state.updates.clone()).ok();
         }
         if reconcile_due || current.recommendations != consumed.recommendations {
             // Keep the published revision independent so a missed watcher
@@ -407,7 +480,7 @@ async fn publish(
             publish_dirty = false;
         }
         if status.is_none() && status_dirty && now >= next_status {
-            status_epoch = current.enrichment;
+            status_generation = current.inspection_generation();
             status_request = requested;
             status = Some(launch(&state, false));
             status_dirty = false;
@@ -415,11 +488,13 @@ async fn publish(
         }
         let next_inspection = inspection_deadline(last_inspection, display.last_output_change, now);
         // Publish the initial complete status capture before starting Git work.
-        let can_inspect = display.captured_request.is_some() && inspection.is_none();
+        let can_inspect = display.captured_request.is_some()
+            && display.captured_generation.1 == current.session_inputs
+            && inspection.is_none();
         if can_inspect && (inspection_dirty || now >= next_inspection) {
             inspection = Some(launch(&state, true));
             inspection_dirty = false;
-            inspection_epoch = current.enrichment;
+            inspection_generation = current.inspection_generation();
             inspection_started = now_millis();
             last_inspection = now;
         }
@@ -429,7 +504,7 @@ async fn publish(
         } else {
             reconcile
         };
-        let inspect_deadline = if display.captured_request.is_some() && inspection.is_none() {
+        let inspect_deadline = if can_inspect && inspection.is_none() {
             next_inspection
         } else {
             reconcile
@@ -453,8 +528,8 @@ async fn publish(
                     let valid = {
                         let _fence = validate_state.projection_lock.lock().unwrap();
                         validate_owner.current(&validate_state)
-                            && status_epoch == validate_state.updates.revisions.borrow().enrichment
                             && LocationInputs::matches_captured(&validate_state, &prepared.locations)
+                            && status_generation == validate_state.updates.revisions.borrow().inspection_generation()
                     };
                     (valid, prepared)
                 })
@@ -467,9 +542,9 @@ async fn publish(
                 if !valid {
                     status_dirty = true; continue;
                 }
-                inspection_dirty |= display.status(&prepared, status_epoch);
+                inspection_dirty |= display.status(&prepared, status_generation.0, &mut archived_status);
                 display.captured_request = Some(status_request);
-                display.captured_enrichment = status_epoch;
+                display.captured_generation = status_generation;
                 publish_dirty = true;
             },
             result = async { inspection.as_mut().unwrap().await }, if inspection.is_some() => {
@@ -483,12 +558,12 @@ async fn publish(
                             let valid = {
                                 let _fence = validate_state.projection_lock.lock().unwrap();
                                 validate_owner.current(&validate_state)
-                                    && validate_state.updates.revisions.borrow().enrichment
-                                        == inspection_epoch
                                     && LocationInputs::matches_captured(
                                         &validate_state,
                                         &prepared.locations,
                                     )
+                                    && inspection_generation
+                                        == validate_state.updates.revisions.borrow().inspection_generation()
                             };
                             (valid, prepared)
                         })
@@ -500,7 +575,7 @@ async fn publish(
                         if !owner.current(&state) { break; }
                         if valid {
                             consecutive_stale_inspections = 0;
-                            display.inspect(&prepared, inspection_epoch, inspection_started);
+                            display.inspect(&prepared, inspection_generation.0, inspection_started);
                             publish_dirty = true;
                         } else {
                             inspection_dirty = true;
@@ -559,12 +634,12 @@ pub(super) async fn run(
         }
         let next = updates.borrow_and_update().clone();
         if let Some(next) = next.filter(|next| {
-            if baseline.is_some() {
-                return true;
-            }
             let revisions = *state.updates.revisions.borrow();
+            if baseline.is_some() {
+                return next.captured_generation.1 == revisions.session_inputs;
+            }
             revisions.workspace == owner.generation
-                && next.admits_snapshot(required_status, revisions.enrichment)
+                && next.admits_snapshot(required_status, revisions.inspection_generation())
                 && (status_first || next.enrichment_checked())
         }) {
             let mut messages = Vec::new();
@@ -738,10 +813,19 @@ mod tests {
     #[tokio::test]
     async fn periodic_reconciliation_invalidates_recommendations_without_a_watcher_event() {
         let (dir, state, metadata) = fixture_with_layout(0, 1);
-        let (_, required, mut rx) = subscribe_shared(
+        let watch_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts = watch_attempts.clone();
+        // Simulate the unavailable native watcher explicitly. A real FSEvents
+        // subscription may deliver queued fixture setup notifications after
+        // the initial snapshot, even though the test performs no new writes.
+        let (_, required, mut rx) = subscribe_shared_with_watcher(
             state.clone(),
             dir.path().to_string_lossy().into_owned(),
             metadata.root_path(),
+            move |_, _, _| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(notify::Error::generic("fixture watcher unavailable"))
+            },
         )
         .unwrap();
         let initial = display_where(&mut rx, |display| {
@@ -749,6 +833,7 @@ mod tests {
         })
         .await;
         let producer_revision = state.updates.revisions.borrow().recommendations;
+        assert_eq!(watch_attempts.load(Ordering::SeqCst), 1);
 
         // Arm the publisher on real time, then advance its existing quiet
         // workspace deadline without making any metadata changes.
@@ -766,6 +851,7 @@ mod tests {
         })
         .await
         .expect("periodic reconciliation should invalidate recommendations");
+        assert_eq!(watch_attempts.load(Ordering::SeqCst), 2);
         assert_eq!(
             state.updates.revisions.borrow().recommendations,
             producer_revision
@@ -783,15 +869,22 @@ mod tests {
         let (_dir, state, _) = fixture();
         let mut display = Display::default();
         display.captured_request = Some(1);
-        let captured = state.updates.revisions.borrow().enrichment;
-        display.captured_enrichment = captured;
+        let captured = state.updates.revisions.borrow().inspection_generation();
+        display.captured_generation = captured;
         assert!(display.admits_snapshot(1, captured));
         state.updates.output_changed();
-        assert!(display.admits_snapshot(1, state.updates.revisions.borrow().enrichment));
+        assert!(
+            display.admits_snapshot(1, state.updates.revisions.borrow().inspection_generation())
+        );
         assert!(!display.admits_snapshot(2, captured));
 
+        state.updates.session_inputs_changed();
+        let scoped = state.updates.revisions.borrow().inspection_generation();
+        assert_eq!(scoped.0, captured.0);
+        assert!(!display.admits_snapshot(1, scoped));
+
         state.updates.sessions_changed();
-        let superseding = state.updates.revisions.borrow().enrichment;
+        let superseding = state.updates.revisions.borrow().inspection_generation();
         assert!(!display.admits_snapshot(1, superseding));
     }
 
@@ -816,17 +909,77 @@ mod tests {
             .unwrap();
         prepared.infos[0].last_output_at = Some("2026-11-19T10:00:00Z".into());
         let mut display = Display::default();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(
             display.last_output_change.is_none(),
             "history is not activity"
         );
         prepared.infos[0].label = "Changed metadata".into();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(display.last_output_change.is_none());
         prepared.infos[0].last_output_at = Some("2026-11-19T10:00:02Z".into());
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         assert!(display.last_output_change.is_some());
+    }
+
+    #[test]
+    fn unchanged_archived_status_skips_serialization_but_changed_inputs_refresh_the_row() {
+        use crate::{
+            metadata::{PlanReference, PlanSource},
+            session_archive::SessionState,
+        };
+
+        let (_dir, state, _) = fixture();
+        let mut prepared = crate::session_projection::SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap();
+        prepared.infos.truncate(1);
+        prepared.infos[0].organization.session_state = Some(SessionState::Archived);
+        let id = prepared.infos[0].id.clone();
+        let mut display = Display::default();
+        let mut archived_status = HashMap::new();
+        display.status(&prepared, 0, &mut archived_status);
+        let first = display.status[0].clone();
+
+        STATUS_SERIALIZATIONS.with(|count| count.set(0));
+        display.status(&prepared, 0, &mut archived_status);
+        assert_eq!(STATUS_SERIALIZATIONS.with(|count| count.get()), 0);
+        assert!(Arc::ptr_eq(&first, &display.status[0]));
+
+        prepared.infos[0].label = "Renamed archive".into();
+        display.status(&prepared, 0, &mut archived_status);
+        assert_eq!(display.status[0]["label"], "Renamed archive");
+        assert_eq!(
+            display.status[0]["enrichmentRevision"],
+            first["enrichmentRevision"]
+        );
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        prepared.plans.insert(
+            id.clone(),
+            Some(PlanReference {
+                worktree_root: None,
+                relative_path: "plans/new.md".into(),
+                source: PlanSource::UserSelected,
+            }),
+        );
+        assert!(display.status(&prepared, 0, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+        assert_eq!(display.enrichment[&id]["state"], "pending");
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        assert!(prepared.locations.remove(&id).is_some());
+        assert!(display.status(&prepared, 0, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+
+        let old_revision = display.status[0]["enrichmentRevision"].clone();
+        assert!(display.status(&prepared, 1, &mut archived_status));
+        assert_ne!(display.status[0]["enrichmentRevision"], old_revision);
+
+        prepared.infos.clear();
+        display.status(&prepared, 1, &mut archived_status);
+        assert!(display.status.is_empty());
+        assert!(archived_status.is_empty());
     }
 
     // Keep virtual time fixed while blocking filesystem captures complete. A
@@ -1005,7 +1158,8 @@ mod tests {
     async fn adaptive_reconnect_uses_new_owner_while_old_inspection_is_blocked() {
         use futures_util::StreamExt;
 
-        let (dir, state, _) = fixture();
+        let (dir, mut state, _) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let (replacement_dir, replacement, metadata) = fixture();
         let mut record = metadata
             .try_read_revisioned_session("row-0")
@@ -1032,6 +1186,25 @@ mod tests {
         })
         .await
         .unwrap();
+
+        // Establish the old owner's independent recommendation event before
+        // replacing it. A valid frame sent before replacement may otherwise
+        // still be queued when the client begins checking for unavailable.
+        state.updates.recommendations_changed();
+        let invalidation: Value = serde_json::from_str(
+            tokio::time::timeout(Duration::from_secs(8), old.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .to_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invalidation["type"], "recommendations-invalidated");
+        assert_eq!(invalidation["generation"], 0);
+        assert_eq!(invalidation["base"], 0);
+        assert_eq!(invalidation["sequence"], 1);
 
         *state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
         state
@@ -1070,7 +1243,8 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_captures_status_without_invalidating_shared_enrichment() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let workspace = dir.path().display().to_string();
         tokio::time::pause();
         let (_, _, mut first) =
@@ -1108,7 +1282,8 @@ mod tests {
 
     #[tokio::test]
     async fn subscribers_share_inspection_and_persisted_output_only_updates_status() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let root = metadata.root_path();
         tokio::time::pause();
         let (_, _, mut first) = subscribe_shared(
@@ -1534,7 +1709,7 @@ mod tests {
             .stream_projection(true)
             .unwrap();
         let mut display = Display::default();
-        display.status(&prepared, 0);
+        display.status(&prepared, 0, &mut HashMap::new());
         display.inspect(&prepared, 0, 100);
         assert_eq!(
             display.rows(5_100)[0]["enrichment"],
@@ -1545,7 +1720,7 @@ mod tests {
             .unwrap();
         status.infos.remove(0);
         status.infos[0].label = "Newer".into();
-        display.status(&status, 1);
+        display.status(&status, 1, &mut HashMap::new());
         display.inspect(&prepared, 0, 200);
         assert_eq!(display.status.len(), 31);
         assert_eq!(display.status[0]["label"], "Newer");
@@ -1676,13 +1851,13 @@ mod tests {
             plans: HashMap::new(),
         };
         let mut display = Display::default();
-        display.status(&prepared, 1);
+        display.status(&prepared, 1, &mut HashMap::new());
         let first_snapshot = display.clone();
         assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
 
         // Updating only row-rich must reuse the Arc for unchanged row-sparse.
         prepared.infos[1].label = "Rich Updated".into();
-        display.status(&prepared, 1);
+        display.status(&prepared, 1, &mut HashMap::new());
         assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
         assert!(!Arc::ptr_eq(&first_snapshot.status[1], &display.status[1]));
 
