@@ -616,7 +616,7 @@ fn run_suggestion(
     }
 }
 
-fn refresh_after_evidence(c: &mut Capture) -> Result<(), String> {
+fn refresh_after_evidence(c: &mut Capture) -> Result<(), &'static str> {
     let refreshed = identity(
         &c.path,
         c.instance,
@@ -624,10 +624,11 @@ fn refresh_after_evidence(c: &mut Capture) -> Result<(), String> {
         &c.rubric,
         &c.repository,
         &c.observations,
-    )?;
+    )
+    .map_err(|_| "evidence_identity_inputs_changed")?;
     // Collection may add permitted facts, never rebind admission Git identity.
     if refreshed.git != c.identity.git {
-        return Err("Git identity changed during readiness evidence collection".into());
+        return Err("evidence_git_inputs_changed");
     }
     c.identity = refreshed;
     Ok(())
@@ -648,16 +649,17 @@ fn evidence_follow_up_failure(error: &str) -> &'static str {
         }
         "Assessment evidence contains sensitive data" => "evidence_sensitive_content",
         "Assessment evidence is not text" => "evidence_not_text",
-        "Evidence changed during preference admission" => "evidence_inputs_changed",
+        "Evidence changed during preference admission" => "evidence_preference_inputs_changed",
         _ => "evidence_evidence_unavailable",
     }
 }
 
 fn execution_failure(stage: &str, error: &str) -> String {
-    let cause = if error == "Readiness inputs changed" {
-        "inputs_changed"
-    } else {
-        "metadata_unavailable"
+    // Keep the existing `_inputs_changed` suffix used by both terminal owners.
+    let cause = match (stage, error) {
+        ("evidence", "Readiness inputs changed") => "guard_inputs_changed",
+        (_, "Readiness inputs changed") => "inputs_changed",
+        _ => "metadata_unavailable",
     };
     format!("{stage}_{cause}")
 }
@@ -702,7 +704,7 @@ fn execute(
         &serde_json::to_string(&json!({"version":2,"preferredFileIds":ids}))
             .map_err(|_| "evidence_invalid_response")?,
     );
-    refresh_after_evidence(&mut c).map_err(|_| "evidence_inputs_changed")?;
+    refresh_after_evidence(&mut c)?;
     guarded(state, runtime, &c, || {
         run.phase = Some(Phase::ScoringReadiness);
         run.input_identity = Some(c.identity.clone());
@@ -975,7 +977,7 @@ mod tests {
             ("Assessment evidence is not text", "evidence_not_text"),
             (
                 "Evidence changed during preference admission",
-                "evidence_inputs_changed",
+                "evidence_preference_inputs_changed",
             ),
             (
                 "Assessment evidence cannot be safely opened",
@@ -2567,8 +2569,81 @@ mod integration_tests {
         let store = ReadinessStore::new(&f.workspace_root());
         let run = terminal_run(&store).await;
         assert_eq!(run.state, RunState::Interrupted);
-        assert_eq!(run.error_code.as_deref(), Some("evidence_inputs_changed"));
+        assert_eq!(
+            run.error_code.as_deref(),
+            Some("evidence_guard_inputs_changed")
+        );
+        assert_eq!(store.run().unwrap().unwrap().error_code, run.error_code);
         assert!(store.history().unwrap().snapshots.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evidence_interruption_preserves_prior_snapshot_and_combined_parent() {
+        let (f, runtime) = setup();
+        let root = f.workspace_root();
+        let store = ReadinessStore::new(&root);
+        assert_eq!(
+            schedule_with_runtime(f.state.clone(), runtime.clone()).outcome,
+            "scheduled"
+        );
+        assert_eq!(terminal_run(&store).await.state, RunState::Succeeded);
+        for _ in 0..3000 {
+            if runtime.try_analysis_lease().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let prior = store.history().unwrap().snapshots;
+        assert_eq!(prior.len(), 1);
+        let dispatched = f.dir.path().join("provider-dispatched");
+        let release = f.dir.path().join("provider-dispatched.release");
+        std::fs::remove_file(&dispatched).unwrap();
+        std::fs::remove_file(&release).unwrap();
+        assert_eq!(
+            schedule_mode(f.state.clone(), runtime, true).outcome,
+            "scheduled"
+        );
+        for _ in 0..3000 {
+            if dispatched.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(dispatched.exists());
+        let workspace = f
+            .state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+        std::fs::write(workspace.join("README.md"), "Changed repository evidence").unwrap();
+        std::fs::write(release, "go").unwrap();
+        let parent = combined_terminal(&root).await;
+        assert_eq!(parent.state, RunState::Interrupted);
+        assert_eq!(parent.reason_code.as_deref(), Some("inputs_changed"));
+        let run = terminal_run(&store).await;
+        assert_eq!(run.state, RunState::Interrupted);
+        assert_eq!(
+            run.error_code.as_deref(),
+            Some("evidence_guard_inputs_changed")
+        );
+        assert_eq!(store.history().unwrap().snapshots, prior);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_identity_refresh_reports_fixed_unavailable_category() {
+        use std::os::unix::ffi::OsStringExt;
+        let (f, runtime) = setup();
+        let mut captured = capture(&f.state, &runtime).unwrap();
+        captured.path.push(std::ffi::OsString::from_vec(vec![0xff]));
+        assert_eq!(
+            refresh_after_evidence(&mut captured).unwrap_err(),
+            "evidence_identity_inputs_changed"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2825,7 +2900,10 @@ mod integration_tests {
             &[],
         )
         .unwrap();
-        assert!(refresh_after_evidence(&mut captured).is_err());
+        assert_eq!(
+            refresh_after_evidence(&mut captured).unwrap_err(),
+            "evidence_git_inputs_changed"
+        );
     }
 }
 

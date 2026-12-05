@@ -58,9 +58,9 @@ test('unknown readiness error codes never become displayed provider text',async 
  const view=await fixture(t,initial);assert.doesNotMatch(displayedText(view.render()),/private-account-secret/);
 });
 
-for(const [code,expected] of [['evidence_inputs_changed',/inputs changed/i],['publication_metadata_unavailable',/history could not be read or saved/i],['assessment_failed',/try check agent readiness again/i]]){
+for(const [code,expected] of [['evidence_inputs_changed',/inputs changed/i],['evidence_guard_inputs_changed',/currentness check/i],['evidence_preference_inputs_changed',/selected evidence changed/i],['evidence_git_inputs_changed',/Git identity changed/i],['evidence_identity_inputs_changed',/could not refresh the assessment identity/i],['publication_metadata_unavailable',/history could not be read or saved/i],['assessment_failed',/try check agent readiness again/i]]){
  test(`readiness describes ${code} without exposing the code`,async t=>{
-  const initial=status();initial.run={id:'failed',state:code==='evidence_inputs_changed'?'interrupted':'failed',phase:null,startedAt:'2026-10-25T00:00:00Z',completedAt:'2026-10-25T00:01:00Z',errorCode:code};
+  const initial=status();initial.run={id:'failed',state:code.endsWith('_inputs_changed')?'interrupted':'failed',phase:null,startedAt:'2026-10-25T00:00:00Z',completedAt:'2026-10-25T00:01:00Z',errorCode:code};
   const view=await fixture(t,initial);const text=displayedText(view.render());assert.match(text,expected);assert.doesNotMatch(text,new RegExp(code));
  });
 }
