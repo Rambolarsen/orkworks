@@ -2331,47 +2331,49 @@ impl SessionApplication {
                 .and_then(|sessions| sessions.get(id))
                 .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
         });
-        if let Some(workspace) = workspace_guard.as_ref() {
-            let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
-                summary_cleared = workspace
-                    .metadata
-                    .clear_summary_at_position(metadata, expected_summary);
-                if label_worthy
-                    && (is_placeholder_label(&metadata.label, id)
-                        || metadata.label_from_initial_prompt)
-                    && metadata.label_source.accepts_peon()
-                {
-                    metadata.label = label_line.to_string();
-                    metadata.label_source = metadata::LabelSource::TerminalInput;
-                    metadata.label_from_initial_prompt = false;
-                    metadata.label_context_refined = false;
-                    seeded_label = true;
-                }
-                metadata.last_user_input = Some(label_line.to_string());
-                Ok(Some(WriteScope {
-                    summary: summary_cleared,
-                    ..WriteScope::NONE
-                }))
-            });
-            let Ok(Some(saved)) = saved else {
-                return false;
-            };
-            if seeded_label || summary_cleared {
-                if let Some(handle) = summary_sessions
-                    .get_or_insert_with(|| self.state.sessions.lock().unwrap())
-                    .get_mut(id)
-                {
-                    if seeded_label {
-                        handle.info.label = saved.metadata.label.clone();
-                    }
-                    if summary_cleared {
-                        crate::runtime::observed_status::mirror_current_summary(
-                            &mut handle.info,
-                            &saved.metadata,
-                        );
-                    }
-                }
+        let Some(workspace) = workspace_guard.as_ref() else {
+            return false;
+        };
+        let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
+            summary_cleared = workspace
+                .metadata
+                .clear_summary_at_position(metadata, expected_summary);
+            if label_worthy
+                && (is_placeholder_label(&metadata.label, id) || metadata.label_from_initial_prompt)
+                && metadata.label_source.accepts_peon()
+            {
+                metadata.label = label_line.to_string();
+                metadata.label_source = metadata::LabelSource::TerminalInput;
+                metadata.label_from_initial_prompt = false;
+                metadata.label_context_refined = false;
+                seeded_label = true;
             }
+            metadata.last_user_input = Some(label_line.to_string());
+            Ok(Some(WriteScope {
+                summary: summary_cleared,
+                ..WriteScope::NONE
+            }))
+        });
+        let Ok(Some(saved)) = saved else {
+            return false;
+        };
+        if !seeded_label && !summary_cleared {
+            return false;
+        }
+        let Some(handle) = summary_sessions
+            .get_or_insert_with(|| self.state.sessions.lock().unwrap())
+            .get_mut(id)
+        else {
+            return seeded_label;
+        };
+        if seeded_label {
+            handle.info.label = saved.metadata.label.clone();
+        }
+        if summary_cleared {
+            crate::runtime::observed_status::mirror_current_summary(
+                &mut handle.info,
+                &saved.metadata,
+            );
         }
         seeded_label
     }
@@ -17528,6 +17530,117 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .unwrap();
         assert_eq!(stored.label, "add retry logic");
         assert_eq!(stored.last_user_input.as_deref(), Some("replace topic"));
+    }
+
+    #[test]
+    fn record_user_input_topic_clears_summary_without_queueing_label_refinement() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "input-topic-summary-only";
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Existing topic",
+            root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.lifecycle = "alive".into();
+        meta.lifecycle_phase = "active".into();
+        meta.label_source = metadata::LabelSource::TerminalInput;
+        meta.summary = Some("Prior activity".into());
+        meta.provenance.summary_source = Some("peon".into());
+        meta.provenance.summary_confidence = Some(0.8);
+        meta.provenance.summary_observed_at = Some("2026-12-05T00:00:00Z".into());
+        let position = {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            store.write_session(&meta);
+            store.capture_summary_write_position(id).unwrap().unwrap()
+        };
+        let mut handle = attention_test_handle(id, root.path());
+        handle.info.lifecycle = "alive".into();
+        handle.info.lifecycle_phase = "active".into();
+        handle.info.label = meta.label.clone();
+        crate::runtime::observed_status::mirror_current_summary(&mut handle.info, &meta);
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+
+        assert!(
+            !SessionApplication::new(state.clone()).record_user_input_topic(
+                id,
+                "follow up",
+                true,
+                Some(&position)
+            )
+        );
+        let stored = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(id)
+            .unwrap();
+        assert_eq!(stored.last_user_input.as_deref(), Some("follow up"));
+        assert_eq!(stored.label, "Existing topic");
+        assert!(stored.summary.is_none());
+        assert!(stored.provenance.summary_source.is_none());
+        assert!(stored.provenance.summary_confidence.is_none());
+        assert!(stored.provenance.summary_observed_at.is_none());
+        let sessions = state.sessions.lock().unwrap();
+        let info = &sessions[id].info;
+        assert_eq!(info.label, "Existing topic");
+        assert!(info.summary.is_none());
+        assert!(info.provenance.summary_source.is_none());
+        assert!(info.provenance.summary_confidence.is_none());
+        assert!(info.provenance.summary_observed_at.is_none());
+    }
+
+    #[test]
+    fn record_user_input_topic_seed_without_live_handle_still_requests_refinement() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "input-topic-offline-seed";
+        let placeholder = crate::session_types::placeholder_label(id);
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            &placeholder,
+            root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        meta.label_source = metadata::LabelSource::Placeholder;
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+
+        assert!(
+            SessionApplication::new(state.clone()).record_user_input_topic(
+                id,
+                "describe work",
+                true,
+                None
+            )
+        );
+        let stored = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(id)
+            .unwrap();
+        assert_eq!(stored.label, "describe work");
+        assert_eq!(stored.last_user_input.as_deref(), Some("describe work"));
+        assert!(!state.sessions.lock().unwrap().contains_key(id));
     }
 
     #[test]
