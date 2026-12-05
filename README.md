@@ -325,8 +325,8 @@ opencode /Users/froomiebot/workspace/orkworks
 | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | YAGNI-minimalist ruleset |
 | [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills) | Rust coding rules for work under `crates/` |
 
-Claude Mem is deferred from the default workspace manifest pending compatible
-APM integrity and data-policy qualification; see the [APM guide](docs/agents/apm.md#claude-mem).
+Claude Mem has been retired from the default workspace manifest; it is not an
+OrkWorks dependency. See the [APM guide](docs/agents/apm.md#claude-mem).
 
 ## MCP servers
 
