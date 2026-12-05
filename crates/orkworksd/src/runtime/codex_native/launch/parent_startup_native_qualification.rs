@@ -1,9 +1,10 @@
 //! Ignored macOS arm64 native qualification. Exact one-use packet required.
 //! This module is absent from production and does not run in the default suite.
 use super::{
-    parent_startup_transport::OwnedParentStartupTransport, process_group_exists, OwnedProcess,
+    parent_startup_transport::OwnedParentStartupTransport, process_group_exists, NativeError,
+    OwnedProcess,
 };
-use crate::taskmaster::codex_parent_startup_native_fixture;
+use crate::taskmaster::{codex_parent_startup_native_fixture, CodexParentStartup};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -292,6 +293,52 @@ fn check_raw_metadata(root: &Path, binary: &Path) -> Result<()> {
     Ok(())
 }
 
+fn native_initialize_reason(error: NativeError) -> &'static str {
+    match error {
+        NativeError::Disconnected => "native-initialize-disconnected",
+        NativeError::Authentication => "native-initialize-authentication",
+        NativeError::Shape => "native-initialize-shape",
+        NativeError::UnsupportedRequest => "native-initialize-unsupported-request",
+        NativeError::Limit => "native-initialize-limit",
+        NativeError::Timeout => "native-initialize-timeout",
+        NativeError::Stale => "native-initialize-stale",
+        NativeError::Root => "native-initialize-root",
+        NativeError::Unavailable => "native-initialize-unavailable",
+    }
+}
+
+async fn run_startup_transport(
+    mut transport: OwnedParentStartupTransport<'_>,
+    codex_home: &str,
+    transaction: CodexParentStartup,
+) -> Result<()> {
+    transport
+        .initialize_for_qualification(codex_home)
+        .await
+        .map_err(native_initialize_reason)?;
+    let matched = transport
+        .exchange_for_qualification(transaction)
+        .await
+        .map_err(|_| "native-startup")?;
+    if matched.classification() != "unverified-parent-startup-match-only" {
+        return Err("native-classification");
+    }
+    Ok(())
+}
+
+fn write_receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Result<&'static str> {
+    let outcome = if result.is_ok() && obs.roots_removed {
+        "observed-unverified-startup"
+    } else {
+        "stopped-unverified"
+    };
+    let receipt = fixed_bytes(
+        &json!({"outcome":outcome,"reason":result.err(),"nativeAttempted":obs.attempted,"nativeSpawned":obs.spawned,"groupGone":obs.group_gone,"providerConnections":obs.provider_connections,"rawRootsRemoved":obs.roots_removed,"turnsRequested":0,"childLaunchesRequested":0}),
+    );
+    create_new(&dir.join("receipt.json"), &receipt)?;
+    Ok(outcome)
+}
+
 async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Result<()> {
     let home = root.join("home");
     let codex = root.join("codex-home");
@@ -332,20 +379,14 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
         .and_then(|c| libc::pid_t::try_from(c.id()).ok())
         .ok_or("native-owner")?;
     let startup = async {
-        let mut transport =
+        let transport =
             OwnedParentStartupTransport::take(&mut owner).map_err(|_| "native-pipes")?;
-        transport
-            .initialize_for_qualification(codex.to_str().ok_or("private-root")?)
-            .await
-            .map_err(|_| "native-initialize")?;
-        let matched = transport
-            .exchange_for_qualification(transaction)
-            .await
-            .map_err(|_| "native-startup")?;
-        if matched.classification() != "unverified-parent-startup-match-only" {
-            return Err("native-classification");
-        }
-        Ok(())
+        run_startup_transport(
+            transport,
+            codex.to_str().ok_or("private-root")?,
+            transaction,
+        )
+        .await
     };
     let result: Result<()> = tokio::select! {
         biased;
@@ -396,16 +437,178 @@ async fn run_batch(dir: &Path, root: std::io::Result<tempfile::TempDir>) -> Resu
         }
         Err(_) => Err("private-root"),
     };
-    let outcome = if result.is_ok() && obs.roots_removed {
-        "observed-unverified-startup"
-    } else {
-        "stopped-unverified"
+    write_receipt(dir, result, &obs)
+}
+
+const INIT_FAILURE_PEER: &str = r#"
+import json, os, sys, time
+mode = sys.argv[1]
+if mode == 'unavailable':
+    gate = sys.argv[2]
+    while os.path.exists(gate):
+        time.sleep(0.01)
+    sys.exit(0)
+line = sys.stdin.readline()
+if not line:
+    sys.exit(0)
+if mode == 'disconnect':
+    sys.exit(0)
+if mode == 'shape':
+    sys.stderr.write('SECRET_STDERR_CANARY\n')
+    sys.stderr.flush()
+    sys.stdout.write(json.dumps({'id': 1, 'error': {'code': -32600, 'message': 'SECRET_WIRE_FRAME_CANARY'}}) + '\n')
+    sys.stdout.flush()
+    sys.stdin.read()
+    sys.exit(0)
+if mode == 'limit':
+    sys.stdout.write('x' * 1048577 + '\n')
+    sys.stdout.flush()
+    sys.stdin.read()
+    sys.exit(0)
+if mode == 'timeout':
+    sys.stdin.read()
+    sys.exit(0)
+"#;
+
+fn spawn_init_failure_peer(args: &[&str]) -> OwnedProcess {
+    let mut command = Command::new("python3");
+    command
+        .args(["-I", "-B", "-c", INIT_FAILURE_PEER])
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    OwnedProcess::spawn(command).unwrap()
+}
+
+#[test]
+fn native_parent_initialize_reason_maps_every_native_error_discriminant() {
+    let cases = [
+        (NativeError::Disconnected, "native-initialize-disconnected"),
+        (
+            NativeError::Authentication,
+            "native-initialize-authentication",
+        ),
+        (NativeError::Shape, "native-initialize-shape"),
+        (
+            NativeError::UnsupportedRequest,
+            "native-initialize-unsupported-request",
+        ),
+        (NativeError::Limit, "native-initialize-limit"),
+        (NativeError::Timeout, "native-initialize-timeout"),
+        (NativeError::Stale, "native-initialize-stale"),
+        (NativeError::Root, "native-initialize-root"),
+        (NativeError::Unavailable, "native-initialize-unavailable"),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for (error, expected) in cases {
+        let actual = native_initialize_reason(error);
+        assert_eq!(actual, expected);
+        assert_ne!(actual, "native-initialize");
+        assert!(seen.insert(actual), "duplicate reason {actual}");
+    }
+    assert_eq!(seen.len(), cases.len());
+}
+
+#[tokio::test]
+async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
+    for (mode, expected_reason) in [
+        ("disconnect", "native-initialize-disconnected"),
+        ("shape", "native-initialize-shape"),
+        ("limit", "native-initialize-limit"),
+        ("timeout", "native-initialize-timeout"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = spawn_init_failure_peer(&[mode]);
+        let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+        let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
+        let result = run_startup_transport(transport, "/fixture/home", transaction).await;
+        owner.shutdown().await;
+        let obs = Observation {
+            attempted: true,
+            spawned: true,
+            group_gone: true,
+            provider_connections: 0,
+            roots_removed: true,
+        };
+        let outcome = write_receipt(dir.path(), result, &obs).unwrap();
+        assert_eq!(outcome, "stopped-unverified", "{mode}");
+        let raw = bounded_read(&dir.path().join("receipt.json")).unwrap();
+        let text = std::str::from_utf8(&raw).unwrap();
+        assert!(!text.contains("SECRET_WIRE_FRAME_CANARY"), "{mode}");
+        assert!(!text.contains("SECRET_STDERR_CANARY"), "{mode}");
+        let receipt: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(
+            receipt,
+            json!({
+                "outcome": "stopped-unverified",
+                "reason": expected_reason,
+                "nativeAttempted": true,
+                "nativeSpawned": true,
+                "groupGone": true,
+                "providerConnections": 0,
+                "rawRootsRemoved": true,
+                "turnsRequested": 0,
+                "childLaunchesRequested": 0
+            }),
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("exit-gate");
+    fs::write(&gate, b"hold").unwrap();
+    let mut owner = spawn_init_failure_peer(&["unavailable", gate.to_str().unwrap()]);
+    let pid = owner.child.as_ref().unwrap().id().to_string();
+    let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+    fs::remove_file(&gate).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut exited = false;
+    while tokio::time::Instant::now() < deadline {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+            exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(exited, "peer must exit before initialize send");
+    let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
+    let result = run_startup_transport(transport, "/fixture/home", transaction).await;
+    owner.shutdown().await;
+    let obs = Observation {
+        attempted: true,
+        spawned: true,
+        group_gone: true,
+        provider_connections: 0,
+        roots_removed: true,
     };
-    let receipt = fixed_bytes(
-        &json!({"outcome":outcome,"reason":result.err(),"nativeAttempted":obs.attempted,"nativeSpawned":obs.spawned,"groupGone":obs.group_gone,"providerConnections":obs.provider_connections,"rawRootsRemoved":obs.roots_removed,"turnsRequested":0,"childLaunchesRequested":0}),
+    let outcome = write_receipt(dir.path(), result, &obs).unwrap();
+    assert_eq!(outcome, "stopped-unverified");
+    let receipt: Value =
+        serde_json::from_slice(&bounded_read(&dir.path().join("receipt.json")).unwrap()).unwrap();
+    assert_eq!(
+        receipt,
+        json!({
+            "outcome": "stopped-unverified",
+            "reason": "native-initialize-unavailable",
+            "nativeAttempted": true,
+            "nativeSpawned": true,
+            "groupGone": true,
+            "providerConnections": 0,
+            "rawRootsRemoved": true,
+            "turnsRequested": 0,
+            "childLaunchesRequested": 0
+        })
     );
-    create_new(&dir.join("receipt.json"), &receipt)?;
-    Ok(outcome)
 }
 
 #[tokio::test]
