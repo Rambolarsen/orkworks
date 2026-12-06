@@ -111,6 +111,7 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
       setStatus(result);
       setDraft(result.settings);
       setSaved(true);
+      window.dispatchEvent?.(new Event("orkworks:taskmaster-settings-saved"));
     } catch (reason) {
       setError(String(reason));
     } finally {

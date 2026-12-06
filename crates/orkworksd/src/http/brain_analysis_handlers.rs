@@ -69,7 +69,7 @@ pub(crate) async fn cancel(
     }
     match tokio::task::spawn_blocking(move || {
         match super::taskmaster_settings_handlers::workspace_path(&state) {
-            Some(path) => state.brain_analysis.cancel(&path),
+            Some(path) => state.brain_analysis.cancel(&state, &path),
             None => BrainAnalysisCancelResponse {
                 cancelled: false,
                 run_id: None,

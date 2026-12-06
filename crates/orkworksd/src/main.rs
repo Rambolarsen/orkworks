@@ -377,6 +377,13 @@ async fn run_sidecar() {
         result = async { axum::serve(listener, app).await } => { result.unwrap(); }
         _ = sidecar_shutdown_signal() => {}
     }
+    let retiring_workspace = state.workspace.lock().ok().and_then(|mut ws| ws.take());
+    if let Some(ws) = retiring_workspace {
+        state
+            .brain_analysis
+            .cancel_and_drain(&ws.path, ws.workflow_observations.instance_id());
+        drop(ws);
+    }
     probe_process::shutdown().await;
 }
 

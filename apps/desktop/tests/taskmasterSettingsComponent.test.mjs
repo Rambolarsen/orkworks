@@ -58,12 +58,14 @@ async function fixture(t, {
   let discovery = 0, modelRefresh = 0, runStatusCalls = 0, inferenceTrustCalls = 0;
   const refreshProviders = [];
   const saves = [];
+  const dispatchedEvents = [];
   const previousWindow = globalThis.window;
   globalThis.window = {
     setInterval: () => 1,
     clearInterval: () => {},
     addEventListener: () => {},
     removeEventListener: () => {},
+    dispatchEvent: (event) => { dispatchedEvents.push(event.type); return true; },
     orkworks: {
       getTaskmasterSettings: async () => structuredClone(status),
       getAdviceRunStatus: async () => { runStatusCalls++; return { protocolVersion: 3, workspacePath, activeAttempt: null, latestOutcome: null }; },
@@ -108,6 +110,7 @@ async function fixture(t, {
     render,
     settle,
     saves,
+    dispatchedEvents,
     discovery: () => discovery,
     modelRefresh: () => modelRefresh,
     refreshProviders: () => refreshProviders,
@@ -370,4 +373,16 @@ test("a manually entered display name stays literal and is identified as unverif
   nodes(view.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
   await view.settle();
   assert.equal(view.saves[0].selection.model, "GPT-6.1-Sol");
+});
+
+test("saving recommendation settings dispatches orkworks:taskmaster-settings-saved on window", async (t) => {
+  const view = await fixture(t, { provider: "codex", model: "gpt-5.4" });
+  view.render(); await view.settle();
+  assert.deepEqual(view.dispatchedEvents, []);
+
+  nodes(view.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+
+  assert.equal(view.saves.length, 1);
+  assert.deepEqual(view.dispatchedEvents, ["orkworks:taskmaster-settings-saved"]);
 });

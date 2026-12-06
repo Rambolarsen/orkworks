@@ -1241,6 +1241,18 @@ function RecommendationsPanel({
     void refreshRecommendationsRef.current({ afterPending: false });
   }, [hasWorkspace, taskmasterReady, workspacePath, source.scope, source.revision, refreshBrainStatus]);
 
+  // Refresh Brain availability when Taskmaster recommendation settings are saved
+  useEffect(() => {
+    if (!hasWorkspace || !taskmasterReady || !workspacePath) return;
+    const onSettingsSaved = () => {
+      void refreshBrainStatus(true);
+    };
+    window.addEventListener?.("orkworks:taskmaster-settings-saved", onSettingsSaved);
+    return () => {
+      window.removeEventListener?.("orkworks:taskmaster-settings-saved", onSettingsSaved);
+    };
+  }, [hasWorkspace, taskmasterReady, workspacePath, refreshBrainStatus]);
+
   // Fast polling while a Brain analysis run is active
   const isRunning = brainStatus?.run?.state === "running" || startingRun;
 

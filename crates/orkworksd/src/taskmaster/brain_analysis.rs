@@ -22,6 +22,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const BACKGROUND_COOLDOWN_MINUTES: i64 = 60;
 const EMBEDDED_BRAIN_PAGE_BUDGET_BYTES: usize = 150 * 1024;
 const MAX_PROMPT_OBSERVATIONS: usize = 10;
@@ -102,16 +103,26 @@ struct ActiveRunControl {
 
 struct ActiveRun {
     run: BrainAnalysisRunRecord,
+    workspace_path: PathBuf,
+    workspace_instance_id: u64,
     metadata_root: PathBuf,
     control: Mutex<ActiveRunControl>,
     cancel_tx: tokio::sync::watch::Sender<bool>,
+    finished: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl ActiveRun {
-    fn new(run: BrainAnalysisRunRecord, metadata_root: PathBuf) -> Self {
+    fn new(
+        run: BrainAnalysisRunRecord,
+        workspace_path: PathBuf,
+        workspace_instance_id: u64,
+        metadata_root: PathBuf,
+    ) -> Self {
         let (cancel_tx, _) = tokio::sync::watch::channel(false);
         Self {
             run,
+            workspace_path,
+            workspace_instance_id,
             metadata_root,
             control: Mutex::new(ActiveRunControl {
                 cancelled: false,
@@ -121,6 +132,7 @@ impl ActiveRun {
                 process_job: None,
             }),
             cancel_tx,
+            finished: (Mutex::new(false), std::sync::Condvar::new()),
         }
     }
 
@@ -134,6 +146,60 @@ impl ActiveRun {
             .map(|guard| guard.cancelled)
             .unwrap_or(true)
     }
+
+    fn mark_finished(&self) {
+        let (lock, cvar) = &self.finished;
+        let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *done = true;
+        cvar.notify_all();
+    }
+
+    fn wait_finished(&self, timeout: Duration) {
+        let (lock, cvar) = &self.finished;
+        let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = std::time::Instant::now() + timeout;
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (guard, result) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+    }
+}
+
+fn terminate_active_run_locked(
+    control: &mut ActiveRunControl,
+    cancel_tx: &tokio::sync::watch::Sender<bool>,
+) {
+    control.cancelled = true;
+    control.finalized = true;
+    let pid = control.child_pid;
+    #[cfg(windows)]
+    let process_job = control.process_job.take();
+    cancel_tx.send_replace(true);
+    #[cfg(windows)]
+    if let Some(job) = process_job {
+        let _ = job.terminate();
+    }
+    if let Some(pid) = pid {
+        terminate_process_group(pid);
+    }
+}
+
+fn workspace_matches(
+    workspace: Option<&crate::WorkspaceState>,
+    expected_path: &Path,
+    expected_instance_id: u64,
+) -> bool {
+    workspace.is_some_and(|ws| {
+        ws.path == expected_path && ws.workflow_observations.instance_id() == expected_instance_id
+    })
 }
 
 struct ResolvedConfig {
@@ -146,6 +212,7 @@ struct WorkspaceCapture {
     workspace_key: String,
     workspace_path: PathBuf,
     workspace_id: String,
+    workspace_instance_id: u64,
     metadata_root: PathBuf,
     recommendation_store: super::store::RecommendationStore,
     observations: Vec<WorkflowObservation>,
@@ -188,8 +255,14 @@ struct PreparedCliInvocation {
 }
 
 #[derive(Default)]
+struct RunRegistry {
+    active: HashMap<String, Arc<ActiveRun>>,
+    in_flight: Vec<Arc<ActiveRun>>,
+}
+
+#[derive(Default)]
 pub(crate) struct BrainAnalysisManager {
-    active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
+    runs: Mutex<RunRegistry>,
     observed_background_inputs: Mutex<HashMap<String, ObservedBackgroundInput>>,
     #[cfg(test)]
     test_knowledge_key: Mutex<Option<String>>,
@@ -260,6 +333,7 @@ impl BrainAnalysisManager {
                         workspace_key(&workspace.path),
                         workspace.path.display().to_string(),
                         workspace.metadata.root_path(),
+                        workspace.workflow_observations.instance_id(),
                     )
                 })
             })
@@ -285,15 +359,17 @@ impl BrainAnalysisManager {
         };
 
         let (workspace_path, stored, active_run) = match workspace_info {
-            Some((key, display_path, metadata_root)) => {
+            Some((key, display_path, metadata_root, instance_id)) => {
                 let stored = BrainAnalysisStore::open(&metadata_root)
                     .load()
                     .unwrap_or_default();
-                let active = self
-                    .active_runs
-                    .lock()
-                    .ok()
-                    .and_then(|runs| runs.get(&key).map(|entry| entry.run.clone()));
+                let active = self.runs.lock().ok().and_then(|registry| {
+                    registry
+                        .active
+                        .get(&key)
+                        .filter(|entry| entry.workspace_instance_id == instance_id)
+                        .map(|entry| entry.run.clone())
+                });
                 (Some(display_path), stored, active)
             }
             None => (None, BrainAnalysisFile::default(), None),
@@ -467,16 +543,20 @@ impl BrainAnalysisManager {
         }
     }
 
-    pub(crate) fn cancel(&self, workspace_path: &Path) -> BrainAnalysisCancelResponse {
+    pub(crate) fn cancel(
+        &self,
+        state: &AppState,
+        workspace_path: &Path,
+    ) -> BrainAnalysisCancelResponse {
         let key = workspace_key(workspace_path);
         let active = {
-            let Ok(mut runs) = self.active_runs.lock() else {
+            let Ok(mut registry) = self.runs.lock() else {
                 return BrainAnalysisCancelResponse {
                     cancelled: false,
                     run_id: None,
                 };
             };
-            runs.remove(&key)
+            registry.active.remove(&key)
         };
         let Some(active) = active else {
             return BrainAnalysisCancelResponse {
@@ -495,36 +575,72 @@ impl BrainAnalysisManager {
                 run_id: None,
             };
         }
-        control.cancelled = true;
-        control.finalized = true;
-        let pid = control.child_pid;
-        #[cfg(windows)]
-        let process_job = control.process_job.take();
-        active.cancel_tx.send_replace(true);
-        #[cfg(windows)]
-        if let Some(job) = process_job {
-            let _ = job.terminate();
-        }
-        if let Some(pid) = pid {
-            terminate_process_group(pid);
-        }
+        terminate_active_run_locked(&mut control, &active.cancel_tx);
 
-        let cancelled_run = BrainAnalysisRunRecord {
-            state: BrainAnalysisRunState::Cancelled,
-            completed_at: Some(now_iso()),
-            error: None,
-            snapshot_id: None,
-            ..active.run.clone()
-        };
-        if let Err(error) = BrainAnalysisStore::open(&active.metadata_root).save_run(cancelled_run)
-        {
-            tracing::warn!(error = %error, "failed to persist cancelled Brain analysis run");
+        if let Ok(workspace_guard) = state.workspace.lock() {
+            if workspace_matches(
+                workspace_guard.as_ref(),
+                &active.workspace_path,
+                active.workspace_instance_id,
+            ) {
+                let cancelled_run = BrainAnalysisRunRecord {
+                    state: BrainAnalysisRunState::Cancelled,
+                    completed_at: Some(now_iso()),
+                    error: None,
+                    snapshot_id: None,
+                    ..active.run.clone()
+                };
+                if let Err(error) =
+                    BrainAnalysisStore::open(&active.metadata_root).save_run(cancelled_run)
+                {
+                    tracing::warn!(error = %error, "failed to persist cancelled Brain analysis run");
+                }
+            }
         }
         drop(control);
 
         BrainAnalysisCancelResponse {
             cancelled: true,
             run_id: Some(active.run.id.clone()),
+        }
+    }
+
+    pub(crate) fn cancel_and_drain(&self, workspace_path: &Path, instance_id: u64) {
+        let key = workspace_key(workspace_path);
+        let matching_runs: Vec<Arc<ActiveRun>> = {
+            let Ok(mut registry) = self.runs.lock() else {
+                return;
+            };
+            if registry
+                .active
+                .get(&key)
+                .is_some_and(|entry| entry.workspace_instance_id == instance_id)
+            {
+                registry.active.remove(&key);
+            }
+            registry
+                .in_flight
+                .iter()
+                .filter(|entry| {
+                    workspace_key(&entry.workspace_path) == key
+                        && entry.workspace_instance_id == instance_id
+                })
+                .cloned()
+                .collect()
+        };
+
+        for active in &matching_runs {
+            let mut control = active
+                .control
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !control.cancelled {
+                terminate_active_run_locked(&mut control, &active.cancel_tx);
+            }
+        }
+
+        for active in &matching_runs {
+            active.wait_finished(DRAIN_TIMEOUT);
         }
     }
 
@@ -582,19 +698,46 @@ impl BrainAnalysisManager {
         };
         let active = Arc::new(ActiveRun::new(
             run_record.clone(),
+            workspace.workspace_path.clone(),
+            workspace.workspace_instance_id,
             workspace.metadata_root.clone(),
         ));
 
         {
-            let Ok(mut runs) = self.active_runs.lock() else {
+            let Ok(mut registry) = self.runs.lock() else {
                 return blocked(unavailable("Brain analysis runner lock unavailable"));
             };
-            if let Some(existing) = runs.get(&workspace.workspace_key) {
+            if let Some(existing) = registry.active.get(&workspace.workspace_key) {
                 return blocked(BrainAnalysisAdmission {
                     outcome: "already_running".into(),
                     run_id: Some(existing.run.id.clone()),
                     reason: Some("Brain analysis is already running for this workspace".into()),
                 });
+            }
+            if let Some(draining) = registry.in_flight.iter().find(|entry| {
+                workspace_key(&entry.workspace_path) == workspace.workspace_key
+                    && entry.workspace_instance_id != workspace.workspace_instance_id
+            }) {
+                return blocked(BrainAnalysisAdmission {
+                    outcome: "already_running".into(),
+                    run_id: Some(draining.run.id.clone()),
+                    reason: Some(
+                        "Previous Brain analysis for this workspace is shutting down".into(),
+                    ),
+                });
+            }
+
+            let Ok(workspace_guard) = state.workspace.lock() else {
+                return blocked(unavailable("Workspace state unavailable"));
+            };
+            if !workspace_matches(
+                workspace_guard.as_ref(),
+                &workspace.workspace_path,
+                workspace.workspace_instance_id,
+            ) {
+                return blocked(unavailable(
+                    "Workspace changed before Brain analysis started",
+                ));
             }
 
             if !is_manual {
@@ -645,7 +788,11 @@ impl BrainAnalysisManager {
                 )));
             }
 
-            runs.insert(workspace.workspace_key.clone(), active.clone());
+            registry
+                .active
+                .insert(workspace.workspace_key.clone(), active.clone());
+            registry.in_flight.push(active.clone());
+            drop(workspace_guard);
         }
 
         let latched_head = git_head.clone();
@@ -674,14 +821,19 @@ impl BrainAnalysisManager {
     }
 
     fn release_active_run(&self, workspace_key: &str, active: &Arc<ActiveRun>) {
-        if let Ok(mut runs) = self.active_runs.lock() {
-            if runs
+        if let Ok(mut registry) = self.runs.lock() {
+            if registry
+                .active
                 .get(workspace_key)
                 .is_some_and(|existing| Arc::ptr_eq(existing, active))
             {
-                runs.remove(workspace_key);
+                registry.active.remove(workspace_key);
             }
+            registry
+                .in_flight
+                .retain(|existing| !Arc::ptr_eq(existing, active));
         }
+        active.mark_finished();
     }
 }
 
@@ -760,7 +912,7 @@ async fn run_brain_analysis_task(
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            persist_failed_run(&active, error);
+            persist_failed_run(&state, &active, error);
             return;
         }
     };
@@ -774,6 +926,7 @@ async fn run_brain_analysis_task(
         CliOutcome::Cancelled => return,
         CliOutcome::TimedOut => {
             persist_failed_run(
+                &state,
                 &active,
                 format!(
                     "Brain analysis timed out after {}s",
@@ -783,7 +936,7 @@ async fn run_brain_analysis_task(
             return;
         }
         CliOutcome::Failed(error) => {
-            persist_failed_run(&active, error);
+            persist_failed_run(&state, &active, error);
             return;
         }
         CliOutcome::Completed {
@@ -793,7 +946,7 @@ async fn run_brain_analysis_task(
         } => {
             if exit_code != Some(0) {
                 let reason = classify_cli_failure(config.profile, &stderr, &stdout, exit_code);
-                persist_failed_run(&active, reason);
+                persist_failed_run(&state, &active, reason);
                 return;
             }
             stdout
@@ -808,7 +961,7 @@ async fn run_brain_analysis_task(
     let raw_json = match raw_json {
         Ok(json) => json,
         Err(error) => {
-            persist_failed_run(&active, error);
+            persist_failed_run(&state, &active, error);
             return;
         }
     };
@@ -816,13 +969,17 @@ async fn run_brain_analysis_task(
     let (output, coverage, overall_score) = match validate_and_score(&raw_json, &rubric) {
         Ok(scored) => scored,
         Err(error) => {
-            persist_failed_run(&active, format!("Invalid Brain analysis output: {error}"));
+            persist_failed_run(
+                &state,
+                &active,
+                format!("Invalid Brain analysis output: {error}"),
+            );
             return;
         }
     };
 
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
-    let completion_error = {
+    let published = {
         let mut control = active
             .control
             .lock()
@@ -830,7 +987,19 @@ async fn run_brain_analysis_task(
         if control.cancelled || control.finalized {
             return;
         }
-        match super::publish_brain_analysis_recommendations(
+        let Ok(workspace_guard) = state.workspace.lock() else {
+            control.finalized = true;
+            return;
+        };
+        if !workspace_matches(
+            workspace_guard.as_ref(),
+            &workspace.workspace_path,
+            workspace.workspace_instance_id,
+        ) {
+            control.finalized = true;
+            return;
+        }
+        let completion_error = match super::publish_brain_analysis_recommendations(
             &workspace.recommendation_store,
             &workspace.workspace_id,
             &snapshot_id,
@@ -873,18 +1042,21 @@ async fn run_brain_analysis_task(
                 }
             }
             Err(error) => Some(format!("Failed to publish Brain recommendations: {error}")),
+        };
+        if let Some(error) = completion_error {
+            persist_failed_run_locked(&active, &mut control, workspace_guard.as_ref(), error);
+            false
+        } else {
+            true
         }
     };
 
-    if let Some(error) = completion_error {
-        persist_failed_run(&active, error);
-        return;
+    if published {
+        state.updates.recommendations_changed();
     }
-
-    state.updates.recommendations_changed();
 }
 
-fn persist_failed_run(active: &ActiveRun, error: String) {
+fn persist_failed_run(state: &AppState, active: &ActiveRun, error: String) {
     let mut control = active
         .control
         .lock()
@@ -892,7 +1064,27 @@ fn persist_failed_run(active: &ActiveRun, error: String) {
     if control.cancelled || control.finalized {
         return;
     }
+    let Ok(workspace_guard) = state.workspace.lock() else {
+        control.finalized = true;
+        return;
+    };
+    persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
+}
+
+fn persist_failed_run_locked(
+    active: &ActiveRun,
+    control: &mut ActiveRunControl,
+    current_workspace: Option<&crate::WorkspaceState>,
+    error: String,
+) {
     control.finalized = true;
+    if !workspace_matches(
+        current_workspace,
+        &active.workspace_path,
+        active.workspace_instance_id,
+    ) {
+        return;
+    }
     let failed_run = BrainAnalysisRunRecord {
         state: BrainAnalysisRunState::Failed,
         completed_at: Some(now_iso()),
@@ -1299,6 +1491,7 @@ fn capture_workspace(state: &AppState) -> Option<WorkspaceCapture> {
         workspace_key: workspace_key(&workspace.path),
         workspace_path: workspace.path.clone(),
         workspace_id: workspace.path.display().to_string(),
+        workspace_instance_id: workspace.workflow_observations.instance_id(),
         metadata_root: workspace.metadata.root_path(),
         recommendation_store: workspace.recommendation_store.clone(),
         observations,
@@ -2594,7 +2787,7 @@ mod tests {
         };
 
         let cancel_started = Instant::now();
-        let cancel_resp = state.brain_analysis.cancel(&workspace);
+        let cancel_resp = state.brain_analysis.cancel(&state, &workspace);
         assert!(cancel_resp.cancelled);
         assert_eq!(cancel_resp.run_id.as_deref(), Some(run_id.as_str()));
 
@@ -2953,7 +3146,7 @@ mod tests {
         assert_eq!(second.outcome, "already_running");
         assert_eq!(second.run_id.as_deref(), Some(first_id.as_str()));
 
-        let cancelled = state.brain_analysis.cancel(&workspace);
+        let cancelled = state.brain_analysis.cancel(&state, &workspace);
         assert!(cancelled.cancelled);
 
         // Simulate a stale `Running` record persisted from a crashed process (no active in-memory run).
@@ -3027,8 +3220,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("repo");
         fs::create_dir_all(&workspace).unwrap();
-        let metadata_root = dir.path().join("meta");
-        fs::create_dir_all(&metadata_root).unwrap();
+        let state = test_state(&workspace);
+        let (metadata_root, instance_id) = {
+            let guard = state.workspace.lock().unwrap();
+            let ws = guard.as_ref().unwrap();
+            (
+                ws.metadata.root_path(),
+                ws.workflow_observations.instance_id(),
+            )
+        };
 
         let run = BrainAnalysisRunRecord {
             id: "brain-run-race-test".into(),
@@ -3042,19 +3242,26 @@ mod tests {
             error: None,
             snapshot_id: None,
         };
-        let active = Arc::new(ActiveRun::new(run.clone(), metadata_root.clone()));
+        let active = Arc::new(ActiveRun::new(
+            run.clone(),
+            workspace.clone(),
+            instance_id,
+            metadata_root.clone(),
+        ));
         let manager = BrainAnalysisManager::new();
         BrainAnalysisStore::open(&metadata_root)
             .save_run(run)
             .unwrap();
-        manager
-            .active_runs
-            .lock()
-            .unwrap()
-            .insert(workspace_key(&workspace), active.clone());
+        {
+            let mut registry = manager.runs.lock().unwrap();
+            registry
+                .active
+                .insert(workspace_key(&workspace), active.clone());
+            registry.in_flight.push(active.clone());
+        }
 
         // Cancel BEFORE execute_cli_invocation subscribes / polls the watch channel.
-        let resp = manager.cancel(&workspace);
+        let resp = manager.cancel(&state, &workspace);
         assert!(resp.cancelled);
         assert_eq!(resp.run_id.as_deref(), Some("brain-run-race-test"));
 
@@ -3071,11 +3278,88 @@ mod tests {
         );
 
         // Late failure persistence after cancel must not overwrite Cancelled on disk.
-        persist_failed_run(&active, "late failure".into());
+        persist_failed_run(&state, &active, "late failure".into());
         let stored = BrainAnalysisStore::open(&metadata_root).load().unwrap();
         assert_eq!(
             stored.current_run.unwrap().state,
             BrainAnalysisRunState::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_workspace_instance_skips_late_failed_and_cancelled_disk_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_a = dir.path().join("repo-a");
+        let workspace_b = dir.path().join("repo-b");
+        fs::create_dir_all(&workspace_a).unwrap();
+        fs::create_dir_all(&workspace_b).unwrap();
+
+        let state = test_state(&workspace_a);
+        let (metadata_root_a, instance_a) = {
+            let guard = state.workspace.lock().unwrap();
+            let ws = guard.as_ref().unwrap();
+            (
+                ws.metadata.root_path(),
+                ws.workflow_observations.instance_id(),
+            )
+        };
+
+        let run = BrainAnalysisRunRecord {
+            id: "brain-run-stale-instance".into(),
+            state: BrainAnalysisRunState::Running,
+            is_manual: true,
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: None,
+            started_at: now_iso(),
+            completed_at: None,
+            error: None,
+            snapshot_id: None,
+        };
+        BrainAnalysisStore::open(&metadata_root_a)
+            .save_run(run.clone())
+            .unwrap();
+
+        // Retire workspace A by replacing state.workspace with workspace B.
+        let replacement = test_state(&workspace_b);
+        *state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
+
+        // 1. Late persist_failed_run for retired workspace A must skip writing to A.
+        let active_fail = Arc::new(ActiveRun::new(
+            run.clone(),
+            workspace_a.clone(),
+            instance_a,
+            metadata_root_a.clone(),
+        ));
+        persist_failed_run(&state, &active_fail, "late error after switch".into());
+        let after_fail = BrainAnalysisStore::open(&metadata_root_a).load().unwrap();
+        assert_eq!(
+            after_fail.current_run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Running,
+            "persist_failed_run must not write to a retired workspace"
+        );
+
+        // 2. Late cancel() for retired workspace A must skip writing Cancelled to A.
+        let active_cancel = Arc::new(ActiveRun::new(
+            run,
+            workspace_a.clone(),
+            instance_a,
+            metadata_root_a.clone(),
+        ));
+        {
+            let mut registry = state.brain_analysis.runs.lock().unwrap();
+            registry
+                .active
+                .insert(workspace_key(&workspace_a), active_cancel.clone());
+            registry.in_flight.push(active_cancel);
+        }
+        let resp = state.brain_analysis.cancel(&state, &workspace_a);
+        assert!(resp.cancelled);
+        let after_cancel = BrainAnalysisStore::open(&metadata_root_a).load().unwrap();
+        assert_eq!(
+            after_cancel.current_run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Running,
+            "cancel() must not write Cancelled to a retired workspace"
         );
     }
 
@@ -3358,6 +3642,126 @@ mod tests {
         assert_eq!(
             second.latest_snapshot.as_ref().unwrap().bundle_version,
             "brain-5"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn switching_workspace_cancels_in_flight_brain_analysis_and_prevents_late_writes_to_retired_workspace(
+    ) {
+        let home_dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::FakeHome::set(home_dir.path());
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_a = dir.path().join("repo-a");
+        let workspace_b = dir.path().join("repo-b");
+        fs::create_dir_all(&workspace_a).unwrap();
+        fs::create_dir_all(&workspace_b).unwrap();
+        let workspace_a = fs::canonicalize(&workspace_a).unwrap();
+        let workspace_b = fs::canonicalize(&workspace_b).unwrap();
+        init_git_repo(&workspace_a);
+        init_git_repo(&workspace_b);
+
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let output_json = valid_analysis_json(
+            &[Some(3); 14],
+            "Late recommendation must never write to retired workspace A",
+        );
+        let payload_file = dir.path().join("switch-payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let pid_file = dir.path().join("switch-child.pid");
+        let started_marker = dir.path().join("switch-started");
+        let release_gate = dir.path().join("switch-release");
+        let stub = dir.path().join("gated-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\necho $$ > '{}'\ntouch '{}'\ncat > /dev/null\nwhile [ ! -f '{}' ]; do sleep 0.02; done\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            pid_file.display(),
+            started_marker.display(),
+            release_gate.display(),
+            payload_file.display(),
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = crate::test_support::test_app_state_with_workspace(&workspace_a);
+        *state.workspace.lock().unwrap() = None;
+        state
+            .brain_analysis
+            .set_test_knowledge_key(Some(TEST_PUBLIC_KEY.into()));
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        // Open workspace A through SessionApplication so it acquires a real WorkspaceLease.
+        let open_a_state = state.clone();
+        let open_a_path = workspace_a.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::session_application::SessionApplication::new(open_a_state)
+                .open_workspace(open_a_path)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        let global_dir_a = crate::workspace_runtime::orkworks_global_dir(&workspace_a).unwrap();
+
+        // Start a Brain analysis run on workspace A.
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let child_pid: libc::pid_t = loop {
+            if started_marker.exists() {
+                if let Ok(text) = fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+                        break pid;
+                    }
+                }
+            }
+            assert!(Instant::now() < wait_deadline, "stub CLI never started");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        // Switch away to workspace B while workspace A's Brain analysis is still running.
+        let switch_state = state.clone();
+        let switch_path = workspace_b.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::session_application::SessionApplication::new(switch_state)
+                .open_workspace(switch_path)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        // Workspace A's lease must now be released, and its Brain analysis child process
+        // must ALREADY be terminated and drained before the lease was dropped.
+        let _reacquired_lease_a = crate::workspace_runtime::WorkspaceLease::acquire(&global_dir_a)
+            .expect("workspace A lease must be released after switching to workspace B");
+
+        assert!(
+            unsafe { libc::kill(child_pid, 0) } != 0,
+            "switching away from workspace A must cancel and drain its in-flight Brain analysis child (pid {child_pid}) before releasing its lease"
+        );
+
+        // Even if the gate file appears later, zero late snapshot or recommendation writes
+        // may land in retired workspace A.
+        fs::write(&release_gate, "go\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let stored_a = BrainAnalysisStore::open(&global_dir_a).load().unwrap();
+        assert!(
+            stored_a.snapshots.is_empty(),
+            "retired workspace A must receive zero late Brain analysis snapshots after switch, found {}",
+            stored_a.snapshots.len()
+        );
+        let recs_a = crate::taskmaster::store::RecommendationStore::open(global_dir_a.clone())
+            .unwrap()
+            .list()
+            .unwrap();
+        assert!(
+            recs_a.is_empty(),
+            "retired workspace A must receive zero late Brain recommendations after switch, found {}",
+            recs_a.len()
         );
     }
 }

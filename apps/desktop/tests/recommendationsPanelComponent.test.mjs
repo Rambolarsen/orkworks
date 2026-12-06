@@ -273,6 +273,7 @@ async function mountPanel(t, options = {}) {
 
   const intervals = new Map();
   let nextIntervalId = 1;
+  const eventListeners = new Map();
 
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
@@ -285,6 +286,19 @@ async function mountPanel(t, options = {}) {
     },
     clearInterval(id) {
       intervals.delete(id);
+    },
+    addEventListener(type, listener) {
+      if (!eventListeners.has(type)) eventListeners.set(type, new Set());
+      eventListeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) {
+      eventListeners.get(type)?.delete(listener);
+    },
+    dispatchEvent(event) {
+      for (const listener of [...(eventListeners.get(event.type) ?? [])]) {
+        listener(event);
+      }
+      return true;
     },
     orkworks: {
       getBackendUrl: async () => "http://127.0.0.1:4321",
@@ -514,12 +528,22 @@ async function mountPanel(t, options = {}) {
   };
 
   const tree = await settle();
+  const unmount = () => {
+    for (const slot of instances.values()) {
+      for (const cleanup of slot.cleanups) {
+        if (typeof cleanup === "function") cleanup();
+      }
+      slot.cleanups.length = 0;
+    }
+  };
   return {
     tree,
     render,
     settle,
+    unmount,
     calls,
     intervals,
+    eventListeners,
     setBrainStatus(next) { brainStatus = next; },
     setToReview(next) { toReviewItems = next; },
     setInProgress(next) { inProgressItems = next; },
@@ -1328,4 +1352,74 @@ test("reopening History after recommendations refresh on Analysis refetches fres
   const reopenedText = text(view.render());
   assert.match(reopenedText, /Old active brain card/, "newly superseded card must appear in History");
   assert.match(reopenedText, /Earlier completed card/);
+});
+
+test("saving recommendation settings refreshes Brain availability without remounting and enables Analyze repo", async (t) => {
+  const unconfiguredStatus = {
+    workspacePath: "/workspace",
+    configured: false,
+    provider: null,
+    model: null,
+    reasoningEffort: null,
+    backgroundEnabled: false,
+    unavailableReason: "Select Codex or Claude Code in Settings → Recommendations",
+    bundleVersion: "brain-5",
+    run: null,
+    latestSnapshot: null,
+    previousSnapshot: null,
+    snapshots: [],
+  };
+  const configuredStatus = {
+    workspacePath: "/workspace",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "medium",
+    backgroundEnabled: false,
+    unavailableReason: null,
+    bundleVersion: "brain-5",
+    run: null,
+    latestSnapshot: null,
+    previousSnapshot: null,
+    snapshots: [],
+  };
+
+  const view = await mountPanel(t, {
+    brainStatus: unconfiguredStatus,
+    toReview: [],
+  });
+
+  // Initially Analyze repo is disabled because no provider is configured.
+  const initialAnalyzeBtn = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Analyze repo");
+  assert.ok(initialAnalyzeBtn, "expected Analyze repo button");
+  assert.equal(initialAnalyzeBtn.props.disabled, true, "Analyze repo must start disabled when unconfigured");
+  assert.equal(view.calls.getBrainAnalysis, 1);
+
+  // User saves Codex in SettingsModal while RecommendationsPanel remains mounted behind it.
+  view.setBrainStatus(configuredStatus);
+  globalThis.window.dispatchEvent(new Event("orkworks:taskmaster-settings-saved"));
+  await view.settle();
+
+  assert.equal(
+    view.calls.getBrainAnalysis,
+    2,
+    "dispatching orkworks:taskmaster-settings-saved must re-fetch getBrainAnalysis",
+  );
+  const refreshedAnalyzeBtn = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Analyze repo");
+  assert.ok(refreshedAnalyzeBtn, "expected Analyze repo button after refresh");
+  assert.equal(
+    Boolean(refreshedAnalyzeBtn.props.disabled),
+    false,
+    "Analyze repo must become enabled after recommendation settings are saved",
+  );
+
+  // Unmounting must clean up the window listener so later events do not trigger refreshes.
+  view.unmount();
+  globalThis.window.dispatchEvent(new Event("orkworks:taskmaster-settings-saved"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    view.calls.getBrainAnalysis,
+    2,
+    "unmounted RecommendationsPanel must not listen for orkworks:taskmaster-settings-saved",
+  );
 });
