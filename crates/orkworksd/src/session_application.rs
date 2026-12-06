@@ -6981,16 +6981,18 @@ struct PreparedResumeLaunch {
     managed_worktree_root: Option<String>,
 }
 
+struct CodexResumePreflight {
+    expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
+    root_path: std::path::PathBuf,
+    native_session_id: String,
+}
+
 enum ResumePreparation {
     Ready {
         expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
-        prepared: PreparedResumeLaunch,
+        prepared: Box<PreparedResumeLaunch>,
     },
-    NeedsCodexPreflight {
-        expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
-        root_path: std::path::PathBuf,
-        native_session_id: String,
-    },
+    NeedsCodexPreflight(CodexResumePreflight),
 }
 
 fn check_resume_lifecycle_state(
@@ -7150,180 +7152,152 @@ async fn wait_after_resume_native_probe(id: &str) {
     }
 }
 
-async fn resume_session_workflow(
-    state: Arc<AppState>,
+fn plan_resume_preparation(
+    state: &Arc<AppState>,
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
-    terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
-) -> Result<SessionInfo, crate::session_application::SessionError> {
-    let id = id.to_string();
-    let now = iso_now();
-    let registry = state
-        .harness_catalog
-        .read()
-        .expect("harness catalog lock poisoned")
-        .clone();
-    let preparation = {
-        let ws_guard = state.workspace.lock().unwrap();
-        let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
-        let meta = ws
-            .metadata
-            .read_session(&id)
-            .ok_or(SessionError::NotFound)?;
-        let expected_generation = check_resume_lifecycle_state(&state, ws, &id, &meta)?;
-        let codex_native_id = meta
-            .resume
-            .as_ref()
-            .filter(|_| {
-                meta.harness == "codex"
-                    && matches!(
-                        requested_strategy,
-                        None | Some(harness::ResumeStrategy::Exact)
-                    )
-            })
-            .and_then(|resume| {
-                crate::resume_diagnostics::valid_native_session_id(
-                    resume.harness_session_id.as_deref(),
+) -> Result<ResumePreparation, SessionError> {
+    let ws_guard = state.workspace.lock().unwrap();
+    let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
+    let meta = ws.metadata.read_session(id).ok_or(SessionError::NotFound)?;
+    let expected_generation = check_resume_lifecycle_state(state, ws, id, &meta)?;
+    let codex_native_id = meta
+        .resume
+        .as_ref()
+        .filter(|_| {
+            meta.harness == "codex"
+                && matches!(
+                    requested_strategy,
+                    None | Some(harness::ResumeStrategy::Exact)
                 )
-            })
-            .map(str::to_string);
-        if let Some(native_session_id) = codex_native_id {
-            ResumePreparation::NeedsCodexPreflight {
+        })
+        .and_then(|resume| {
+            crate::resume_diagnostics::valid_native_session_id(resume.harness_session_id.as_deref())
+        })
+        .map(str::to_string);
+    if let Some(native_session_id) = codex_native_id {
+        return Ok(ResumePreparation::NeedsCodexPreflight(
+            CodexResumePreflight {
                 expected_generation,
                 root_path: ws.metadata.root_path(),
                 native_session_id,
-            }
-        } else {
-            ResumePreparation::Ready {
-                expected_generation,
-                prepared: prepare_resume_launch(
-                    ws,
-                    &registry,
-                    meta,
-                    requested_strategy.clone(),
-                    None,
-                )?,
-            }
-        }
-    };
-    let (
+            },
+        ));
+    }
+    Ok(ResumePreparation::Ready {
         expected_generation,
-        PreparedResumeLaunch {
+        prepared: Box::new(prepare_resume_launch(
+            ws,
+            registry,
             meta,
-            command,
-            strategy,
-            capacity_check_pending,
-            active_work_hook,
-            resume_root,
-            managed_worktree_root,
-        },
-    ) = match preparation {
-        ResumePreparation::Ready {
-            expected_generation,
-            prepared,
-        } => (expected_generation, prepared),
-        ResumePreparation::NeedsCodexPreflight {
-            expected_generation,
-            root_path,
-            native_session_id,
-        } => {
-            let probe_id = native_session_id.clone();
-            let has_saved_session = tokio::task::spawn_blocking(move || {
-                crate::codex_session_store::has_saved_session(&probe_id)
-            })
-            .await
-            .map_err(|_| SessionError::Internal("application operation failed"))?;
-            #[cfg(test)]
-            wait_after_resume_native_probe(&id).await;
-            let ws_guard = state.workspace.lock().unwrap();
-            let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
-            let meta = ws
-                .metadata
-                .read_session(&id)
-                .ok_or(SessionError::NotFound)?;
-            if ws.metadata.root_path() != root_path
-                || meta.harness != "codex"
-                || meta
-                    .resume
-                    .as_ref()
-                    .and_then(|resume| resume.harness_session_id.as_deref())
-                    != Some(native_session_id.as_str())
-            {
-                return Err(SessionError::ConflictWithMessage(
-                    crate::resume_diagnostics::REASON_SESSION_CHANGED,
-                ));
-            }
-            let rechecked_generation = check_resume_lifecycle_state(&state, ws, &id, &meta)?;
-            if rechecked_generation != expected_generation {
-                return Err(SessionError::ConflictWithMessage(
-                    crate::resume_diagnostics::REASON_SESSION_CHANGED,
-                ));
-            }
-            let prepared = prepare_resume_launch(
-                ws,
-                &registry,
-                meta,
-                requested_strategy,
-                Some(has_saved_session),
-            )?;
-            (expected_generation, prepared)
-        }
-    };
+            requested_strategy,
+            None,
+        )?),
+    })
+}
 
-    if meta.harness == "opencode" && strategy == harness::ResumeStrategy::Exact {
-        let native_id = meta
+async fn complete_codex_resume_preflight(
+    state: &Arc<AppState>,
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
+    id: &str,
+    requested_strategy: Option<harness::ResumeStrategy>,
+    preflight: CodexResumePreflight,
+) -> Result<PreparedResumeLaunch, SessionError> {
+    let probe_id = preflight.native_session_id.clone();
+    let has_saved_session = tokio::task::spawn_blocking(move || {
+        crate::codex_session_store::has_saved_session(&probe_id)
+    })
+    .await
+    .map_err(|_| SessionError::Internal("application operation failed"))?;
+    #[cfg(test)]
+    wait_after_resume_native_probe(id).await;
+    let ws_guard = state.workspace.lock().unwrap();
+    let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
+    let meta = ws.metadata.read_session(id).ok_or(SessionError::NotFound)?;
+    if ws.metadata.root_path() != preflight.root_path
+        || meta.harness != "codex"
+        || meta
             .resume
             .as_ref()
-            .and_then(|r| r.harness_session_id.as_deref())
-            .ok_or(SessionError::BadRequest(
-                "OpenCode session has no captured native ID",
-            ))?;
-        crate::opencode_session_store::verify_exact(&command, native_id)
-            .await
-            .map_err(SessionError::BadRequest)?;
-        // The bounded external probe may yield; never adopt another workspace,
-        // record, directory or native binding after it completes.
-        let workspace = state.workspace.lock().unwrap();
-        let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
-        let current = ws
-            .metadata
-            .read_session(&id)
-            .ok_or(SessionError::ConflictWithMessage(
-                crate::resume_diagnostics::REASON_SESSION_CHANGED,
-            ))?;
-        if ws.metadata.root_path() != resume_root
-            || current.created_at != meta.created_at
-            || current.harness != meta.harness
-            || current.cwd != meta.cwd
-            || current.resume != meta.resume
-        {
-            return Err(SessionError::ConflictWithMessage(
-                crate::resume_diagnostics::REASON_SESSION_CHANGED,
-            ));
-        }
-    }
-
-    // A non-exact resume starts a fresh native conversation binding, just as a
-    // new launch does. Retain the previous metadata only for admission rollback.
-    let mut resumed_memory = meta.resume.clone();
-    if let Some(memory) = resumed_memory
-        .as_mut()
-        .filter(|_| strategy != harness::ResumeStrategy::Exact)
+            .and_then(|resume| resume.harness_session_id.as_deref())
+            != Some(preflight.native_session_id.as_str())
     {
-        memory.harness_session_id = None;
-        memory.last_seen_at = None;
+        return Err(SessionError::ConflictWithMessage(
+            crate::resume_diagnostics::REASON_SESSION_CHANGED,
+        ));
     }
-    let resume_native_session_id = resumed_memory
-        .as_ref()
-        .and_then(|resume| resume.harness_session_id.clone());
+    let rechecked_generation = check_resume_lifecycle_state(state, ws, id, &meta)?;
+    if rechecked_generation != preflight.expected_generation {
+        return Err(SessionError::ConflictWithMessage(
+            crate::resume_diagnostics::REASON_SESSION_CHANGED,
+        ));
+    }
+    prepare_resume_launch(
+        ws,
+        registry,
+        meta,
+        requested_strategy,
+        Some(has_saved_session),
+    )
+}
 
-    let (kill_tx, _kill_rx) = tokio::sync::watch::channel(false);
-    let info = SessionInfo {
+async fn verify_opencode_exact_resume(
+    state: &Arc<AppState>,
+    id: &str,
+    prepared: &PreparedResumeLaunch,
+) -> Result<(), SessionError> {
+    if prepared.meta.harness != "opencode" || prepared.strategy != harness::ResumeStrategy::Exact {
+        return Ok(());
+    }
+    let native_id = prepared
+        .meta
+        .resume
+        .as_ref()
+        .and_then(|r| r.harness_session_id.as_deref())
+        .ok_or(SessionError::BadRequest(
+            "OpenCode session has no captured native ID",
+        ))?;
+    crate::opencode_session_store::verify_exact(&prepared.command, native_id)
+        .await
+        .map_err(SessionError::BadRequest)?;
+    // The bounded external probe may yield; never adopt another workspace,
+    // record, directory or native binding after it completes.
+    let workspace = state.workspace.lock().unwrap();
+    let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+    let current = ws
+        .metadata
+        .read_session(id)
+        .ok_or(SessionError::ConflictWithMessage(
+            crate::resume_diagnostics::REASON_SESSION_CHANGED,
+        ))?;
+    if ws.metadata.root_path() != prepared.resume_root
+        || current.created_at != prepared.meta.created_at
+        || current.harness != prepared.meta.harness
+        || current.cwd != prepared.meta.cwd
+        || current.resume != prepared.meta.resume
+    {
+        return Err(SessionError::ConflictWithMessage(
+            crate::resume_diagnostics::REASON_SESSION_CHANGED,
+        ));
+    }
+    Ok(())
+}
+
+fn build_resumed_session_info(
+    id: &str,
+    now: &str,
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
+    prepared: &PreparedResumeLaunch,
+    resumed_memory: &Option<harness::ResumeMemory>,
+) -> SessionInfo {
+    let meta = &prepared.meta;
+    SessionInfo {
         worktree_binding: meta.worktree_binding.clone(),
         git_context_source: None,
         organization: Default::default(),
         provenance: Default::default(),
-        id: id.clone(),
+        id: id.to_string(),
         label: meta.label.clone(),
         harness_id: (!meta.harness.is_empty()).then(|| meta.harness.clone()),
         model_provider_id: meta.provider_id.clone(),
@@ -7339,9 +7313,9 @@ async fn resume_session_workflow(
         connectivity: Some(connectivity_for_status("creating").into()),
         terminal_outcome: terminal_outcome_for_status("creating"),
         startup_failure: None,
-        cwd: command.cwd.clone(),
+        cwd: prepared.command.cwd.clone(),
         created_at: meta.created_at.clone(),
-        last_activity_at: Some(now.clone()),
+        last_activity_at: Some(now.to_string()),
         last_output_at: None,
         // The frozen final state belongs to the previous run; a resumed session
         // is live again and must not resurface it as attention.
@@ -7357,7 +7331,7 @@ async fn resume_session_workflow(
         failed_test: None,
         capacity_hints: None,
         at_usage_limit: None,
-        capacity_check_pending: capacity_check_pending.then_some(true),
+        capacity_check_pending: prepared.capacity_check_pending.then_some(true),
         usage_limit_reset_hint: None,
         usage_limit_inherited: None,
         usage_limit_latched_at: None,
@@ -7375,7 +7349,7 @@ async fn resume_session_workflow(
         peon_last_inference: None,
         peon_diagnostics: None,
         memory_state: MemoryState::Live,
-        resume_strategy: strategy.clone(),
+        resume_strategy: prepared.strategy.clone(),
         resume: resumed_memory.clone(),
         resume_options: crate::resume_diagnostics::derive_assessment(
             &crate::resume_diagnostics::ResumeContext::for_launch(
@@ -7398,34 +7372,45 @@ async fn resume_session_workflow(
         provider: meta.provider_label.clone(),
         provider_model: meta.provider_model.clone(),
         provider_state: meta.provider_state.clone(),
-    };
+    }
+}
 
+fn build_resumed_session_runtime(
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
+    prepared: &PreparedResumeLaunch,
+    resume_native_session_id: Option<&String>,
+    terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
+) -> (
+    crate::runtime::session_runtime::SessionRuntime,
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+) {
     let (mut runtime, control_rx) = crate::runtime::session_runtime::SessionRuntime::live(
         crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
         crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
     );
-    runtime.managed_worktree_root = managed_worktree_root.clone();
+    runtime.managed_worktree_root = prepared.managed_worktree_root.clone();
     runtime.terminal_color = crate::runtime::terminal_color::resolve_launch(
         terminal_color,
-        Some(meta.harness.as_str()),
-        &command,
+        Some(prepared.meta.harness.as_str()),
+        &prepared.command,
     );
     if let (Some(native_id), Some(harness)) = (
-        resume_native_session_id.as_ref(),
-        registry.get(&meta.harness),
+        resume_native_session_id,
+        registry.get(&prepared.meta.harness),
     ) {
         let enabled = harness
-            .integration_launch_enabled(Some(&resume_root))
+            .integration_launch_enabled(Some(&prepared.resume_root))
             .unwrap_or(false);
+        let model = (!prepared.meta.model.is_empty()).then_some(prepared.meta.model.as_str());
         runtime.terminal_status_request =
             crate::runtime::terminal_status_launch::LaunchRequest::new(
                 harness,
-                &command,
-                (!meta.model.is_empty()).then_some(meta.model.as_str()),
+                &prepared.command,
+                model,
                 Some(native_id),
                 None,
             );
-        if managed_worktree_root.is_none() {
+        if prepared.managed_worktree_root.is_none() {
             runtime.worktree_instruction_request =
                 crate::runtime::worktree_instructions::LaunchRequest::new(
                     harness,
@@ -7433,97 +7418,107 @@ async fn resume_session_workflow(
                         native_id.clone(),
                     ),
                     enabled,
-                    &command,
-                    (!meta.model.is_empty()).then_some(meta.model.as_str()),
+                    &prepared.command,
+                    model,
                 );
         }
     }
-    let output_tx = runtime.output_tx.clone();
+    (runtime, control_rx)
+}
 
-    let replacement = SessionHandle {
-        info: info.clone(),
-        active_work_hook,
-        kill_tx: kill_tx.clone(),
-        output_buffer: peon::RingBuffer::new(state.peon.config.max_lines),
-        scan_buf: String::new(),
-        pending_work_signal: None,
-        runtime,
-        terminal_attached: false,
-        resume_in_progress: false,
-        capacity: crate::capacity_state::CapacityState::pending(capacity_check_pending),
+fn persist_resumed_session_metadata(
+    state: &Arc<AppState>,
+    id: &str,
+    now: &str,
+    prepared: &PreparedResumeLaunch,
+    info: &SessionInfo,
+    admission: &mut ResumeAdmission,
+) -> Result<(), SessionError> {
+    let ws_guard = state.workspace.lock().unwrap();
+    let Some(ref ws) = *ws_guard else {
+        return Ok(());
     };
-    let mut admission = try_install_claimed_resume_handle(
-        &state,
-        &id,
-        replacement,
-        meta.lifecycle_phase == "ended",
-        expected_generation,
-    )
-    .map_err(|()| SessionError::Conflict)?;
+    admission.arm_rollback(
+        ws.path.clone(),
+        prepared.meta.clone(),
+        ws.metadata.read_terminal_size(id),
+    );
+    // Drop any recorded terminal-size sidecar from the prior run before the
+    // resumed runtime starts. If the daemon exits before the resumed run
+    // reaches another terminal-status transition there is no in-memory
+    // handle to overwrite the size, so leaving the prior grid in place
+    // would replay the new run's output against a stale grid. Clearing
+    // falls back to documented fit-to-container replay for that case.
+    ws.metadata.clear_terminal_size(id);
+    ws.metadata
+        .mutate_session(id, WriteScope::ATTENTION, |stored_meta| {
+            stored_meta.status = "creating".to_string();
+            stored_meta.lifecycle_phase = "creating".to_string();
+            stored_meta.lifecycle = "creating".to_string();
+            stored_meta.attention = None;
+            stored_meta.pending_terminal_status = None;
+            stored_meta.ending_observed_status_snapshot = None;
+            stored_meta.final_observed_status_snapshot = None;
+            stored_meta.observed_status = None;
+            // Agent attention from the previous Antigravity run and any
+            // manual live status override from the previous run cannot
+            // own the empty status of the replacement runtime.
+            if (stored_meta.harness == "antigravity" && stored_meta.attention_source() == "agent")
+                || stored_meta.attention_source() == "user"
+            {
+                stored_meta.needs_user_input = None;
+                stored_meta.detected_question = None;
+                stored_meta.suggested_options = None;
+                stored_meta.provenance.attention_source = Some("unknown".into());
+                stored_meta.provenance.attention_origin = Some("process".into());
+                stored_meta.provenance.attention_confidence = None;
+            }
+            stored_meta.connectivity = connectivity_for_status("creating").to_string();
+            stored_meta.terminal_outcome = None;
+            stored_meta.startup_failure = None;
+            stored_meta.last_activity = now.to_string();
+            stored_meta.resume = info.resume.clone();
+            stored_meta.resume_options = info.resume_options.clone();
+            if prepared.strategy != harness::ResumeStrategy::Exact {
+                stored_meta.harness_session_id_source = None;
+                stored_meta.harness_session_id_confidence = None;
+                stored_meta.harness_session_id_captured_at = None;
+            }
+            stored_meta.resumed_from = prepared.meta.resumed_from.clone();
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|_| SessionError::Internal("resume metadata write failed"))
+}
+
+struct ResumedRuntimeLaunch {
+    state: Arc<AppState>,
+    id: String,
+    harness_id: String,
+    command: harness::CommandSpec,
+    resume_native_session_id: Option<String>,
+    managed_worktree_root: Option<String>,
+    control_rx: tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    output_tx: tokio::sync::broadcast::Sender<crate::runtime::session_runtime::RuntimeEvent>,
+    kill_tx: tokio::sync::watch::Sender<bool>,
+    admission: ResumeAdmission,
+}
+
+async fn launch_resumed_runtime(launch: ResumedRuntimeLaunch) -> Result<(), SessionError> {
+    let ResumedRuntimeLaunch {
+        state: startup_state,
+        id: startup_id,
+        harness_id: startup_harness_id,
+        command,
+        resume_native_session_id,
+        managed_worktree_root: startup_managed_root,
+        control_rx,
+        output_tx,
+        kill_tx,
+        admission,
+    } = launch;
     let run_generation = admission.generation();
-
-    {
-        let ws_guard = state.workspace.lock().unwrap();
-        if let Some(ref ws) = *ws_guard {
-            admission.arm_rollback(
-                ws.path.clone(),
-                meta.clone(),
-                ws.metadata.read_terminal_size(&id),
-            );
-            // Drop any recorded terminal-size sidecar from the prior run before the
-            // resumed runtime starts. If the daemon exits before the resumed run
-            // reaches another terminal-status transition there is no in-memory
-            // handle to overwrite the size, so leaving the prior grid in place
-            // would replay the new run's output against a stale grid. Clearing
-            // falls back to documented fit-to-container replay for that case.
-            ws.metadata.clear_terminal_size(&id);
-            ws.metadata
-                .mutate_session(&id, WriteScope::ATTENTION, |stored_meta| {
-                    stored_meta.status = "creating".to_string();
-                    stored_meta.lifecycle_phase = "creating".to_string();
-                    stored_meta.lifecycle = "creating".to_string();
-                    stored_meta.attention = None;
-                    stored_meta.pending_terminal_status = None;
-                    stored_meta.ending_observed_status_snapshot = None;
-                    stored_meta.final_observed_status_snapshot = None;
-                    stored_meta.observed_status = None;
-                    // Agent attention from the previous Antigravity run and any
-                    // manual live status override from the previous run cannot
-                    // own the empty status of the replacement runtime.
-                    if (stored_meta.harness == "antigravity"
-                        && stored_meta.attention_source() == "agent")
-                        || stored_meta.attention_source() == "user"
-                    {
-                        stored_meta.needs_user_input = None;
-                        stored_meta.detected_question = None;
-                        stored_meta.suggested_options = None;
-                        stored_meta.provenance.attention_source = Some("unknown".into());
-                        stored_meta.provenance.attention_origin = Some("process".into());
-                        stored_meta.provenance.attention_confidence = None;
-                    }
-                    stored_meta.connectivity = connectivity_for_status("creating").to_string();
-                    stored_meta.terminal_outcome = None;
-                    stored_meta.startup_failure = None;
-                    stored_meta.last_activity = now.clone();
-                    stored_meta.resume = resumed_memory.clone();
-                    stored_meta.resume_options = info.resume_options.clone();
-                    if strategy != harness::ResumeStrategy::Exact {
-                        stored_meta.harness_session_id_source = None;
-                        stored_meta.harness_session_id_confidence = None;
-                        stored_meta.harness_session_id_captured_at = None;
-                    }
-                    stored_meta.resumed_from = meta.resumed_from.clone();
-                    Ok(())
-                })
-                .map_err(|_| SessionError::Internal("resume metadata write failed"))?;
-        }
-    }
-
-    let startup_state = state.clone();
-    let startup_id = id.clone();
-    let startup_harness_id = meta.harness.clone();
     let startup_executable = command.program.clone();
-    let startup_managed_root = managed_worktree_root.clone();
     let runtime_future = crate::runtime::session_runtime::start_session_runtime(
         startup_state.clone(),
         startup_id.clone(),
@@ -7579,9 +7574,107 @@ async fn resume_session_workflow(
         }
     });
     match startup_task.await {
-        Ok(result) => result?,
-        Err(_) => return Err(SessionError::Internal("application operation failed")),
+        Ok(result) => result,
+        Err(_) => Err(SessionError::Internal("application operation failed")),
     }
+}
+
+async fn resume_session_workflow(
+    state: Arc<AppState>,
+    id: &str,
+    requested_strategy: Option<harness::ResumeStrategy>,
+    terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
+) -> Result<SessionInfo, crate::session_application::SessionError> {
+    let id = id.to_string();
+    let now = iso_now();
+    let registry = state
+        .harness_catalog
+        .read()
+        .expect("harness catalog lock poisoned")
+        .clone();
+    let (expected_generation, prepared) =
+        match plan_resume_preparation(&state, &registry, &id, requested_strategy.clone())? {
+            ResumePreparation::Ready {
+                expected_generation,
+                prepared,
+            } => (expected_generation, *prepared),
+            ResumePreparation::NeedsCodexPreflight(preflight) => {
+                let expected_generation = preflight.expected_generation;
+                let prepared = complete_codex_resume_preflight(
+                    &state,
+                    &registry,
+                    &id,
+                    requested_strategy,
+                    preflight,
+                )
+                .await?;
+                (expected_generation, prepared)
+            }
+        };
+
+    verify_opencode_exact_resume(&state, &id, &prepared).await?;
+
+    // A non-exact resume starts a fresh native conversation binding, just as a
+    // new launch does. Retain the previous metadata only for admission rollback.
+    let mut resumed_memory = prepared.meta.resume.clone();
+    if let Some(memory) = resumed_memory
+        .as_mut()
+        .filter(|_| prepared.strategy != harness::ResumeStrategy::Exact)
+    {
+        memory.harness_session_id = None;
+        memory.last_seen_at = None;
+    }
+    let resume_native_session_id = resumed_memory
+        .as_ref()
+        .and_then(|resume| resume.harness_session_id.clone());
+
+    let (kill_tx, _kill_rx) = tokio::sync::watch::channel(false);
+    let info = build_resumed_session_info(&id, &now, &registry, &prepared, &resumed_memory);
+    let (runtime, control_rx) = build_resumed_session_runtime(
+        &registry,
+        &prepared,
+        resume_native_session_id.as_ref(),
+        terminal_color,
+    );
+    let output_tx = runtime.output_tx.clone();
+
+    let replacement = SessionHandle {
+        info: info.clone(),
+        active_work_hook: prepared.active_work_hook,
+        kill_tx: kill_tx.clone(),
+        output_buffer: peon::RingBuffer::new(state.peon.config.max_lines),
+        scan_buf: String::new(),
+        pending_work_signal: None,
+        runtime,
+        terminal_attached: false,
+        resume_in_progress: false,
+        capacity: crate::capacity_state::CapacityState::pending(prepared.capacity_check_pending),
+    };
+    let mut admission = try_install_claimed_resume_handle(
+        &state,
+        &id,
+        replacement,
+        prepared.meta.lifecycle_phase == "ended",
+        expected_generation,
+    )
+    .map_err(|()| SessionError::Conflict)?;
+
+    persist_resumed_session_metadata(&state, &id, &now, &prepared, &info, &mut admission)?;
+
+    launch_resumed_runtime(ResumedRuntimeLaunch {
+        state: state.clone(),
+        id: id.clone(),
+        harness_id: prepared.meta.harness,
+        command: prepared.command,
+        resume_native_session_id,
+        managed_worktree_root: prepared.managed_worktree_root,
+        control_rx,
+        output_tx,
+        kill_tx,
+        admission,
+    })
+    .await?;
+
     let mut info = state
         .sessions
         .lock()
@@ -7592,23 +7685,20 @@ async fn resume_session_workflow(
     crate::session_projection::SessionProjection::new(state.clone())
         .project_organization(std::slice::from_mut(&mut info));
 
-    {
-        let ws_guard = state.workspace.lock().unwrap();
-        if let Some(ref ws) = *ws_guard {
-            ws.metadata.append_event(
-                &id,
-                &metadata::Event {
-                    event_type: "session.resumed".into(),
-                    timestamp: now,
-                    status: "running".into(),
-                    observed_status: None,
-                    confidence: None,
-                    summary: None,
-                    source: None,
-                    recommendation_id: None,
-                },
-            );
-        }
+    if let Some(ref ws) = *state.workspace.lock().unwrap() {
+        ws.metadata.append_event(
+            &id,
+            &metadata::Event {
+                event_type: "session.resumed".into(),
+                timestamp: now,
+                status: "running".into(),
+                observed_status: None,
+                confidence: None,
+                summary: None,
+                source: None,
+                recommendation_id: None,
+            },
+        );
     }
 
     Ok(info)
