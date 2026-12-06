@@ -115,7 +115,13 @@ test("picker failures keep the switch diagnostic and Retry above the shell", () 
 test("workspace picker exposes connecting progress above the shell", () => {
   const start = appSource.indexOf('<div className="workspace-picker-screen">');
   const end = appSource.indexOf('</section>', start);
-  assert.match(appSource.slice(start, end), /role="status"[^>]*>\{backendStatus\}/);
+  const picker = appSource.slice(start, end);
+  assert.match(picker, /<WorkspacePickerConnecting\s+pendingWorkspacePath=\{pendingWorkspacePath\}\s*\/>/);
+  assert.match(picker, /role="status"/);
+  assert.match(appSource, /shouldShowWorkspacePickerConnecting\(backendStatus, workspaceSwitchDiagnostic\)/);
+  assert.match(appSource, /nextPendingWorkspacePath\(current, event\.state\)/);
+  const connectingSource = readFileSync(new URL("../src/components/WorkspacePickerConnecting.tsx", import.meta.url), "utf8");
+  assert.match(connectingSource, /role="status"\s+aria-live="polite"/);
 });
 
 test("active workspace history warnings remain visible above hidden sidebar controls", () => {

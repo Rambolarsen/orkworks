@@ -52,6 +52,8 @@ import type { CreateSessionOptions } from "./harnessTypes";
 import type { ActiveHarnessSaveResult, BackendLifecycleEvent, InitialWorkspaceSnapshot, IntegrationKey, WorkspaceHistoryDiagnostic } from "./orkworksWindow";
 import type { UpdateStatus } from "./orkworksWindow";
 import { shouldEnableSessionPolling, type BackendStatus } from "./backendPollingGate";
+import { nextPendingWorkspacePath, shouldShowWorkspacePickerConnecting } from "./workspacePickerState";
+import { WorkspacePickerConnecting } from "./components/WorkspacePickerConnecting";
 import { probeBackendHealth } from "./backendHealthProbe";
 import { createBackendRetryGuard } from "./backendRetryGuard";
 import { createWorkspaceSessionController } from "./workspaceSessionController";
@@ -92,6 +94,7 @@ function App() {
   const [workspace, setWorkspaceState] = useState<WorkspaceInfo | null>(null);
   const [workspaceHistoryDiagnostic, setWorkspaceHistoryDiagnostic] = useState<WorkspaceHistoryDiagnostic | null>(null);
   const [workspaceSwitchDiagnostic, setWorkspaceSwitchDiagnostic] = useState<string | null>(null);
+  const [pendingWorkspacePath, setPendingWorkspacePath] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -188,6 +191,7 @@ function App() {
       event.state,
       event.state === "ready" ? event.workspace : undefined,
     );
+    setPendingWorkspacePath((current) => nextPendingWorkspacePath(current, event.state));
     if (event.state === "ready") {
       setIsSwitchingWorkspace(false);
       setWorkspaceSwitchDiagnostic(null);
@@ -240,6 +244,7 @@ function App() {
         // newer retry that is still in flight or already succeeded — see #356.
         if (!backendRetryGuardRef.current.isCurrent(token)) return;
         if (!result.ok) {
+          setPendingWorkspacePath(null);
           setWorkspaceSwitchDiagnostic(result.failure.message);
           setBackendStatus(result.state);
         }
@@ -249,12 +254,14 @@ function App() {
         // the only retry failure that maps to unreachable.
         if (backendRetryGuardRef.current.isCurrent(token)) {
           setBackendStatus("unreachable");
+          setPendingWorkspacePath(null);
         }
       });
   }, []);
 
   const handleBackendUnavailable = useCallback(() => {
     shellNavigationController.fenceRuntime({ backendConnected: false });
+    setPendingWorkspacePath(null);
     setBackendStatus("unreachable");
   }, [shellNavigationController]);
 
@@ -302,7 +309,10 @@ function App() {
       fetch: (url) => fetch(url),
       delay: (ms) => new Promise((r) => setTimeout(r, ms)),
     }).then((result) => {
-      if (!cancelled) setBackendStatus(result);
+      if (!cancelled) {
+        setPendingWorkspacePath(null);
+        setBackendStatus(result);
+      }
     });
 
     return () => {
@@ -410,6 +420,7 @@ function App() {
     // against the new sidecar's not-yet-set workspace, reproducing the
     // startup 409 via a switch instead. isSwitchingWorkspace covers that
     // whole window regardless of outcome (confirmed, cancelled, or failed).
+    setPendingWorkspacePath(null);
     setIsSwitchingWorkspace(true);
     try {
       // Adoption is owned by the backend-lifecycle "ready" handler: main
@@ -426,10 +437,14 @@ function App() {
   }, []);
 
   const handleOpenRememberedWorkspace = useCallback(async (path: string) => {
+    setPendingWorkspacePath(path);
+    setWorkspaceSwitchDiagnostic(null);
     setIsSwitchingWorkspace(true);
     try {
-      await window.orkworks.openRememberedWorkspace(path);
+      const opened = await window.orkworks.openRememberedWorkspace(path);
+      if (!opened) setPendingWorkspacePath(null);
     } catch {
+      setPendingWorkspacePath(null);
       pushToast("error", "Couldn't open workspace.");
     } finally {
       setIsSwitchingWorkspace(false);
@@ -759,6 +774,7 @@ function App() {
   </div>;
 
   const showWorkspacePicker = !workspace && shellNavigation.inspector !== "skills";
+  const showPickerConnecting = shouldShowWorkspacePickerConnecting(backendStatus, workspaceSwitchDiagnostic);
   const focusWorkspacePicker = useCallback((picker: HTMLElement | null) => {
     picker?.focus({ preventScroll: true });
   }, []);
@@ -779,34 +795,59 @@ function App() {
       </div>
       {showWorkspacePicker && (
         <div className="workspace-picker-screen">
-          <section className="workspace-picker-card" aria-label="Workspace picker" tabIndex={-1} ref={focusWorkspacePicker}>
-            {backendStatus !== "picker" && <p role="status">{backendStatus}</p>}
-            {workspaceHistoryDiagnostic && (
-              <span role="alert" title={workspaceHistoryDiagnostic.message}>
-                Workspace history unavailable
-              </span>
+          <section
+            className={showPickerConnecting ? "workspace-picker-card workspace-picker-card--connecting" : "workspace-picker-card"}
+            aria-label="Workspace picker"
+            tabIndex={-1}
+            ref={focusWorkspacePicker}
+          >
+            {showPickerConnecting ? (
+              <WorkspacePickerConnecting pendingWorkspacePath={pendingWorkspacePath} />
+            ) : (
+              <>
+                {backendStatus !== "picker" && (
+                  <p className="workspace-picker-status-note" role="status" aria-live="polite">
+                    {backendStatus}
+                  </p>
+                )}
+                {(workspaceHistoryDiagnostic || workspaceSwitchDiagnostic) && (
+                  <div className="workspace-picker-alerts">
+                    {workspaceHistoryDiagnostic && (
+                      <div
+                        className="workspace-picker-alert workspace-picker-alert--warn"
+                        role="alert"
+                        title={workspaceHistoryDiagnostic.message}
+                      >
+                        <span className="workspace-picker-alert-text">Workspace history unavailable</span>
+                      </div>
+                    )}
+                    {workspaceSwitchDiagnostic && (
+                      <div
+                        className="workspace-picker-alert workspace-picker-alert--error"
+                        role="alert"
+                        title={workspaceSwitchDiagnostic}
+                      >
+                        <span className="workspace-picker-alert-text">Workspace switch needs attention</span>
+                        <button
+                          className="ui-button ui-button--sm ui-button--secondary workspace-picker-alert-action"
+                          type="button"
+                          onClick={handleRetryBackend}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <WorkspaceHistoryList
+                  currentWorkspacePath={null}
+                  isSwitching={isSwitchingWorkspace}
+                  onOpenPath={handleOpenRememberedWorkspace}
+                  onOpenOtherFolder={handleOpenWorkspace}
+                  onError={handleWorkspaceHistoryError}
+                />
+              </>
             )}
-            {workspaceSwitchDiagnostic && (
-              <span role="alert" title={workspaceSwitchDiagnostic}>
-                Workspace switch needs attention
-              </span>
-            )}
-            {workspaceSwitchDiagnostic && (
-              <button
-                className="titlebar-open-button"
-                type="button"
-                onClick={handleRetryBackend}
-              >
-                Retry
-              </button>
-            )}
-            <WorkspaceHistoryList
-              currentWorkspacePath={null}
-              isSwitching={isSwitchingWorkspace}
-              onOpenPath={handleOpenRememberedWorkspace}
-              onOpenOtherFolder={handleOpenWorkspace}
-              onError={handleWorkspaceHistoryError}
-            />
           </section>
         </div>
       )}
