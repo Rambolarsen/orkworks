@@ -9,7 +9,31 @@ use std::{
 pub(crate) const BODY_LIMIT: usize = 28 * 1024 * 1024;
 const PER_FILE: usize = 5 * 1024 * 1024;
 const TOTAL: usize = 20 * 1024 * 1024;
-const MAX_IMAGES: usize = 8;
+pub(crate) const MAX_IMAGES: usize = 8;
+pub(crate) const MAX_SESSION_IMAGES: usize = 64;
+pub(crate) const MAX_SESSION_IMAGE_BYTES: u64 = 100 * 1024 * 1024;
+pub(crate) const LIVE_IMAGE_PREFIX: &str = "live-";
+
+pub(crate) fn is_canonical_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
+}
+
+pub(crate) fn is_valid_bundle_image_name(name: &std::ffi::OsStr) -> bool {
+    let Some((stem, extension)) = name.to_str().and_then(|name| name.split_once('.')) else {
+        return false;
+    };
+    if !matches!(extension, "png" | "jpg" | "webp") {
+        return false;
+    }
+    if stem.len() == 1
+        && stem.as_bytes()[0].is_ascii_digit()
+        && usize::from(stem.as_bytes()[0] - b'0') < MAX_IMAGES
+    {
+        return true;
+    }
+    stem.strip_prefix(LIVE_IMAGE_PREFIX)
+        .is_some_and(is_canonical_session_id)
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ImageInput {
@@ -530,20 +554,48 @@ async fn supported_image_harnesses<T>(
     .collect()
 }
 
+#[derive(Default, Deserialize)]
+pub(crate) struct CapabilityQuery {
+    #[serde(default)]
+    pub(crate) scope: Option<String>,
+}
+
+pub(crate) fn live_attach_supported(metadata_root: Option<&Path>) -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        metadata_root.is_some_and(storage::supports_windows_images)
+    }
+    #[cfg(unix)]
+    {
+        let _ = metadata_root;
+        true
+    }
+    #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
+    {
+        let _ = metadata_root;
+        false
+    }
+}
+
 pub(crate) async fn capabilities(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::AppState>>,
+    axum::extract::Query(query): axum::extract::Query<CapabilityQuery>,
 ) -> axum::Json<serde_json::Value> {
-    let registry = state
-        .harness_catalog
-        .read()
-        .expect("harness catalog lock poisoned")
-        .clone();
     let metadata_root = state
         .workspace
         .lock()
         .unwrap()
         .as_ref()
         .map(|workspace| workspace.metadata.root_path());
+    let live_attach = live_attach_supported(metadata_root.as_deref());
+    if query.scope.as_deref() == Some("live") {
+        return axum::Json(serde_json::json!({"version":1, "liveAttach":live_attach}));
+    }
+    let registry = state
+        .harness_catalog
+        .read()
+        .expect("harness catalog lock poisoned")
+        .clone();
     let supported = supported_image_harnesses(
         delivery_for_harness(registry.get("codex"), metadata_root.as_deref()),
         delivery_for_harness(registry.get("antigravity"), metadata_root.as_deref()),
@@ -551,7 +603,9 @@ pub(crate) async fn capabilities(
         delivery_for_harness(registry.get("opencode"), metadata_root.as_deref()),
     )
     .await;
-    axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
+    axum::Json(
+        serde_json::json!({"version":1, "supportedHarnesses":supported, "liveAttach":live_attach}),
+    )
 }
 
 fn effective_image_prompt(prompt: &str) -> &str {
@@ -1194,7 +1248,11 @@ mod tests {
         };
 
         configure(None);
-        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        let axum::Json(discovered) = capabilities(
+            axum::extract::State(state.clone()),
+            axum::extract::Query(CapabilityQuery::default()),
+        )
+        .await;
         assert!(discovered["supportedHarnesses"]
             .as_array()
             .unwrap()
@@ -1203,7 +1261,11 @@ mod tests {
 
         for extra_args in [vec!["run".into()], vec!["--auto".into()]] {
             configure(Some(extra_args));
-            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            let axum::Json(discovered) = capabilities(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(CapabilityQuery::default()),
+            )
+            .await;
             assert!(!discovered["supportedHarnesses"]
                 .as_array()
                 .unwrap()
@@ -1392,7 +1454,11 @@ mod tests {
         };
 
         configure(None, None);
-        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        let axum::Json(discovered) = capabilities(
+            axum::extract::State(state.clone()),
+            axum::extract::Query(CapabilityQuery::default()),
+        )
+        .await;
         assert!(discovered["supportedHarnesses"]
             .as_array()
             .unwrap()
@@ -1404,7 +1470,11 @@ mod tests {
             (None, Some("prefix/".into())),
         ] {
             configure(extra_args, prefix);
-            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            let axum::Json(discovered) = capabilities(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(CapabilityQuery::default()),
+            )
+            .await;
             assert!(!discovered["supportedHarnesses"]
                 .as_array()
                 .unwrap()
@@ -1492,7 +1562,11 @@ mod tests {
         };
 
         configure(None, None);
-        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        let axum::Json(discovered) = capabilities(
+            axum::extract::State(state.clone()),
+            axum::extract::Query(CapabilityQuery::default()),
+        )
+        .await;
         assert!(discovered["supportedHarnesses"]
             .as_array()
             .unwrap()
@@ -1505,7 +1579,11 @@ mod tests {
             (None, Some("prefix/".into())),
         ] {
             configure(extra_args, prefix);
-            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            let axum::Json(discovered) = capabilities(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(CapabilityQuery::default()),
+            )
+            .await;
             assert!(!discovered["supportedHarnesses"]
                 .as_array()
                 .unwrap()
@@ -2300,7 +2378,11 @@ mod tests {
             let state = crate::test_support::test_app_state_with_workspace(root.path());
             windows_qualification::configure_executable(&state, harness, executable.clone());
 
-            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            let axum::Json(discovered) = capabilities(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(CapabilityQuery::default()),
+            )
+            .await;
             assert!(discovered["supportedHarnesses"]
                 .as_array()
                 .unwrap()
@@ -2321,7 +2403,11 @@ mod tests {
             assert!(
                 matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
             );
-            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            let axum::Json(discovered) = capabilities(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(CapabilityQuery::default()),
+            )
+            .await;
             assert!(!discovered["supportedHarnesses"]
                 .as_array()
                 .unwrap()
@@ -2584,5 +2670,239 @@ mod tests {
             passed,
             "One or more expected fixture outcomes were not observed"
         );
+    }
+
+    #[test]
+    fn bundle_image_name_validator_enforces_locked_grammar() {
+        use std::ffi::OsStr;
+        for valid in [
+            "0.png",
+            "7.webp",
+            "3.jpg",
+            "live-11111111-1111-4111-8111-111111111111.png",
+            "live-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.jpg",
+            "live-00000000-0000-0000-0000-000000000000.webp",
+        ] {
+            assert!(
+                is_valid_bundle_image_name(OsStr::new(valid)),
+                "expected valid bundle leaf: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            "owner.json",
+            "8.png",
+            "10.png",
+            "0.gif",
+            "0.PNG",
+            "live-.png",
+            "live-not-a-uuid.png",
+            "live-AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE.png",
+            "live-11111111-1111-4111-8111-111111111111.gif",
+            "../0.png",
+            "live-11111111-1111-4111-8111-111111111111.png.extra",
+        ] {
+            assert!(
+                !is_valid_bundle_image_name(OsStr::new(invalid)),
+                "expected invalid bundle leaf: {invalid}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_creates_appends_enforces_caps_rejects_tampered_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+
+        // 1. Creates bundle when absent (with 0700 dir, 0600 files, owner.json, live-<uuid>.png).
+        let created = ImageBundle::append(
+            dir.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"first".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap();
+        assert_eq!(created.len(), 1);
+        assert!(is_valid_bundle_image_name(created[0].file_name().unwrap()));
+        assert!(created[0]
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(LIVE_IMAGE_PREFIX));
+        assert_eq!(std::fs::read(&created[0]).unwrap(), b"first");
+        let bundle_dir = dir.path().join("session-images").join(id);
+        assert_eq!(
+            std::fs::metadata(&bundle_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&created[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // 2. Appends to existing bundle and preserves prior image.
+        let appended = ImageBundle::append(
+            dir.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"second".to_vec(),
+                extension: "jpg",
+            }],
+        )
+        .unwrap();
+        assert_eq!(appended.len(), 1);
+        assert_ne!(created[0], appended[0]);
+        assert_eq!(std::fs::read(&created[0]).unwrap(), b"first");
+        assert_eq!(std::fs::read(&appended[0]).unwrap(), b"second");
+
+        // 3. Rejects unexpected entry in bundle without deleting prior files.
+        let stray = bundle_dir.join("stray.txt");
+        std::fs::write(&stray, b"stray").unwrap();
+        let stray_err = ImageBundle::append(
+            dir.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"third".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(stray_err.kind(), std::io::ErrorKind::InvalidData);
+        std::fs::remove_file(&stray).unwrap();
+
+        // 4. Enforces 64-image cumulative cap without deleting existing files.
+        for _ in 0..7 {
+            let batch = (0..8)
+                .map(|_| ValidatedImage {
+                    bytes: b"x".to_vec(),
+                    extension: "png",
+                })
+                .collect();
+            ImageBundle::append(dir.path(), id, batch).unwrap();
+        }
+        // Now at 2 + 56 = 58; add 6 to reach exactly 64.
+        let batch_six = (0..6)
+            .map(|_| ValidatedImage {
+                bytes: b"y".to_vec(),
+                extension: "webp",
+            })
+            .collect();
+        ImageBundle::append(dir.path(), id, batch_six).unwrap();
+        // 65th must fail with InvalidInput.
+        let cap_err = ImageBundle::append(
+            dir.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"overflow".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(cap_err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(std::fs::read(&created[0]).unwrap() == b"first");
+
+        // 5. Existing prepare_cleanup removes all 64 live images + owner.json + bundle dir.
+        let cleanup = prepare_cleanup(dir.path(), id).unwrap().unwrap();
+        cleanup.remove().unwrap();
+        drop(cleanup);
+        assert!(!bundle_dir.exists());
+
+        // 6. Appending onto an initial-image bundle created via publish preserves 0.png
+        //    (use a fresh tempdir so publish's non-blocking lock never contends with prior cleanup).
+        let dir2 = tempfile::tempdir().unwrap();
+        let bundle_dir2 = dir2.path().join("session-images").join(id);
+        let mut initial = ImageBundle::publish(
+            dir2.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"initial".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap();
+        initial.accept();
+        drop(initial);
+        let live_after_initial = ImageBundle::append(
+            dir2.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"live".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(bundle_dir2.join("0.png")).unwrap(),
+            b"initial"
+        );
+        assert_eq!(std::fs::read(&live_after_initial[0]).unwrap(), b"live");
+
+        // 7. Rejects tampered owner.json without writing new files.
+        std::fs::write(
+            bundle_dir2.join("owner.json"),
+            br#"{"owner":"foreign","session":"11111111-1111-4111-8111-111111111111"}"#,
+        )
+        .unwrap();
+        let tamper_err = ImageBundle::append(
+            dir2.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"nope".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(tamper_err.kind(), std::io::ErrorKind::InvalidData);
+
+        // 8. Enforces the 100 MiB cumulative byte cap cleanly without altering prior files.
+        let dir3 = tempfile::tempdir().unwrap();
+        let five_mib = vec![0u8; 5 * 1024 * 1024];
+        for _ in 0..5 {
+            let batch = (0..4)
+                .map(|_| ValidatedImage {
+                    bytes: five_mib.clone(),
+                    extension: "png",
+                })
+                .collect();
+            ImageBundle::append(dir3.path(), id, batch).unwrap();
+        }
+        // Now at 20 files = exactly 100 MiB; adding 1 more byte must fail with InvalidInput.
+        let byte_cap_err = ImageBundle::append(
+            dir3.path(),
+            id,
+            vec![ValidatedImage {
+                bytes: b"1".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(byte_cap_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn capabilities_live_scope_reports_live_attach_without_harness_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let axum::Json(payload) = capabilities(
+            axum::extract::State(state),
+            axum::extract::Query(CapabilityQuery {
+                scope: Some("live".into()),
+            }),
+        )
+        .await;
+        assert_eq!(payload["version"], 1);
+        assert!(payload["liveAttach"].is_boolean());
+        assert!(
+            payload.get("supportedHarnesses").is_none(),
+            "live scope must skip harness capability probes"
+        );
+        #[cfg(unix)]
+        assert_eq!(payload["liveAttach"], true);
     }
 }

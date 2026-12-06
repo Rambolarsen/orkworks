@@ -134,6 +134,22 @@ mod unix {
             fs2::FileExt::try_lock_exclusive(&file)?;
             Ok(file)
         }
+        fn lock_bounded(&self) -> std::io::Result<File> {
+            let file = self.file(OsStr::new(".lock"), libc::O_RDWR | libc::O_CREAT)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            loop {
+                match fs2::FileExt::try_lock_exclusive(&file) {
+                    Ok(()) => return Ok(file),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         fn remove(&self, name: &OsStr) -> std::io::Result<()> {
             let child = match self.child(name, false) {
                 Ok(child) => child,
@@ -233,6 +249,165 @@ mod unix {
             bundle.name = OsString::from(id);
             bundle.root.file.sync_all()?;
             Ok(bundle)
+        }
+        pub(crate) fn append(
+            root: &Path,
+            id: &str,
+            images: Vec<ValidatedImage>,
+        ) -> std::io::Result<Vec<PathBuf>> {
+            if !super::super::is_canonical_session_id(id) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Invalid image bundle owner",
+                ));
+            }
+            if images.is_empty() || images.len() > super::super::MAX_IMAGES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Attach between one and eight images.",
+                ));
+            }
+            let new_bytes: u64 = images.iter().map(|image| image.bytes.len() as u64).sum();
+            let root = Directory::root(root)?;
+            let lock = root.lock_bounded()?;
+            match root.child(OsStr::new(id), false) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let stage = OsString::from(format!(".staging-{}", uuid::Uuid::new_v4()));
+                    let directory = root.child(&stage, true)?;
+                    let mut bundle = Self {
+                        root,
+                        name: stage,
+                        paths: Vec::with_capacity(images.len()),
+                        accepted: false,
+                        _lock: lock,
+                    };
+                    let mut manifest = directory.file(
+                        OsStr::new("owner.json"),
+                        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                    )?;
+                    serde_json::to_writer(
+                        &mut manifest,
+                        &Manifest {
+                            owner: "orkworks-image-context-v1".into(),
+                            session: id.into(),
+                        },
+                    )?;
+                    manifest.sync_all()?;
+                    for image in &images {
+                        let name = format!(
+                            "{}{}.{}",
+                            super::super::LIVE_IMAGE_PREFIX,
+                            uuid::Uuid::new_v4(),
+                            image.extension
+                        );
+                        let mut file = directory.file(
+                            OsStr::new(&name),
+                            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                        )?;
+                        file.write_all(&image.bytes)?;
+                        file.sync_all()?;
+                        bundle.paths.push(bundle.root.path.join(id).join(name));
+                    }
+                    directory.file.sync_all()?;
+                    let from = component(&bundle.name)?;
+                    let to = component(OsStr::new(id))?;
+                    if unsafe {
+                        libc::renameat(
+                            bundle.root.file.as_raw_fd(),
+                            from.as_ptr(),
+                            bundle.root.file.as_raw_fd(),
+                            to.as_ptr(),
+                        )
+                    } < 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    bundle.name = OsString::from(id);
+                    bundle.root.file.sync_all()?;
+                    bundle.accept();
+                    Ok(bundle.paths.clone())
+                }
+                Err(error) => Err(error),
+                Ok(directory) => {
+                    let _lock = lock;
+                    let marker = directory.file(OsStr::new("owner.json"), libc::O_RDONLY)?;
+                    if marker.metadata()?.len() > 1024 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Invalid image ownership manifest",
+                        ));
+                    }
+                    let manifest: Manifest =
+                        serde_json::from_reader(marker.take(1025)).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Invalid image ownership manifest",
+                            )
+                        })?;
+                    if manifest.owner != "orkworks-image-context-v1" || manifest.session != id {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Image bundle belongs to a different session",
+                        ));
+                    }
+                    let mut existing_count = 0usize;
+                    let mut existing_bytes = 0u64;
+                    for entry in directory.names()? {
+                        if entry == "owner.json" {
+                            continue;
+                        }
+                        if !super::super::is_valid_bundle_image_name(&entry) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Unexpected entry in private image bundle",
+                            ));
+                        }
+                        let file = directory.file(&entry, libc::O_RDONLY)?;
+                        existing_count += 1;
+                        existing_bytes = existing_bytes.saturating_add(file.metadata()?.len());
+                    }
+                    if existing_count + images.len() > super::super::MAX_SESSION_IMAGES
+                        || existing_bytes.saturating_add(new_bytes)
+                            > super::super::MAX_SESSION_IMAGE_BYTES
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Session image limit reached (at most 64 images and 100 MiB per session).",
+                        ));
+                    }
+                    let mut created: Vec<OsString> = Vec::with_capacity(images.len());
+                    let mut paths: Vec<PathBuf> = Vec::with_capacity(images.len());
+                    let write_result: std::io::Result<()> = (|| {
+                        for image in &images {
+                            let name = format!(
+                                "{}{}.{}",
+                                super::super::LIVE_IMAGE_PREFIX,
+                                uuid::Uuid::new_v4(),
+                                image.extension
+                            );
+                            let os_name = OsString::from(&name);
+                            let mut file = directory
+                                .file(&os_name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+                            created.push(os_name);
+                            file.write_all(&image.bytes)?;
+                            file.sync_all()?;
+                            paths.push(root.path.join(id).join(name));
+                        }
+                        directory.file.sync_all()
+                    })();
+                    if let Err(error) = write_result {
+                        for entry in &created {
+                            if let Ok(name) = component(entry) {
+                                unsafe {
+                                    libc::unlinkat(directory.file.as_raw_fd(), name.as_ptr(), 0);
+                                }
+                            }
+                        }
+                        return Err(error);
+                    }
+                    Ok(paths)
+                }
+            }
         }
         pub(crate) fn paths(&self) -> &[PathBuf] {
             &self.paths
@@ -338,6 +513,16 @@ pub(crate) struct ImageBundle;
 impl ImageBundle {
     pub(crate) fn publish(_: &Path, _: &str, _: Vec<ValidatedImage>) -> std::io::Result<Self> {
         Err(std::io::Error::other(
+            "Private image storage is not qualified on this platform",
+        ))
+    }
+    pub(crate) fn append(
+        _: &Path,
+        _: &str,
+        _: Vec<ValidatedImage>,
+    ) -> std::io::Result<Vec<PathBuf>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
             "Private image storage is not qualified on this platform",
         ))
     }

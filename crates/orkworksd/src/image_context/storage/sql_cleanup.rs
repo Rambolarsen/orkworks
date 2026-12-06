@@ -289,7 +289,7 @@ fn names_bounded(file: &File) -> io::Result<Vec<OsString>> {
         if name == b"." || name == b".." {
             continue;
         }
-        if names.len() == super::super::MAX_IMAGES + 1 {
+        if names.len() == super::super::MAX_SESSION_IMAGES + 1 {
             return Err(invalid("image bundle exceeds accepted entry bound"));
         }
         names.push(OsString::from_vec(name.to_vec()));
@@ -447,7 +447,7 @@ mod tests {
             return;
         }
         let (root, lease, path, cleanup) = fixture();
-        for i in 0..8 {
+        for i in 0..crate::image_context::MAX_SESSION_IMAGES {
             std::fs::write(path.join(format!("extra-{i}")), b"extra").unwrap();
         }
         let (result, guard) = cleanup.remove();
@@ -455,7 +455,7 @@ mod tests {
         drop(guard);
         assert_eq!(std::fs::read(path.join("0.png")).unwrap(), b"payload");
         assert!(path.join("owner.json").exists());
-        for i in 0..8 {
+        for i in 0..crate::image_context::MAX_SESSION_IMAGES {
             std::fs::remove_file(path.join(format!("extra-{i}"))).unwrap();
         }
         std::fs::create_dir(path.join("nested")).unwrap();
@@ -630,5 +630,25 @@ mod tests {
             }]
         )
         .is_ok());
+    }
+    #[test]
+    fn sql_image_owner_removes_more_than_eight_live_attached_images() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = WorkspaceLease::acquire(root.path()).unwrap();
+        publish(root.path(), ID);
+        for _ in 0..2 {
+            let batch = (0..6)
+                .map(|_| ValidatedImage {
+                    bytes: b"live".to_vec(),
+                    extension: "png",
+                })
+                .collect();
+            ImageBundle::append(root.path(), ID, batch).unwrap();
+        }
+        let bundle = root.path().join("session-images").join(ID);
+        assert!(bundle.exists());
+        let (result, _guard) = bind_sql_cleanup(root.path(), ID, &lease).unwrap().remove();
+        result.unwrap();
+        assert!(!bundle.exists());
     }
 }

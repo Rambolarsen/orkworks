@@ -59,11 +59,21 @@ for (const lifecycle of [undefined, "creating", "alive", "stopping"]) {
       const view = TerminalPanel({ ...props, session: { id: "live", lifecycle, status } });
       assert.equal(view.type, children["./CenterPanel"]);
       assert.deepEqual(view.props, {
-        ...props, sessionId: "live", starting: status === "creating",
+        ...props, sessionId: "live", workspaceIdentity: null, starting: status === "creating",
       });
     });
   }
 }
+
+test("live session forwards workspaceIdentity to CenterPanel", () => {
+  const view = TerminalPanel({
+    ...props,
+    workspaceIdentity: "/Users/alice/repo",
+    session: { id: "live", lifecycle: "alive", status: "running" },
+  });
+  assert.equal(view.type, children["./CenterPanel"]);
+  assert.equal(view.props.workspaceIdentity, "/Users/alice/repo");
+});
 
 test("archived session with stale alive metadata selects read-only history", () => {
   const view = TerminalPanel({...props, session:{id:"saved",sessionState:"archived",lifecycle:"alive",status:"running"}});

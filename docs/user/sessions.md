@@ -89,6 +89,12 @@ Paste a screenshot, drop image files onto the highlighted composer, or choose
 5 MiB each and 20 MiB total. The composer shows the attached count and total
 size. An image-only start asks the agent to describe them.
 Unsupported coding tools retain the draft and explain why Start is disabled.
+In current source builds, already-running terminal sessions across all coding
+tools and shells also accept dragged local files (pasting quoted local paths
+without pressing Enter) and pasted clipboard images (`Cmd+V`, `Ctrl+Shift+V`,
+or Paste, saved privately per session up to 64 images / 100 MiB and cleaned up
+on Forget; Windows clipboard image persistence requires fixed local NTFS).
+Normal text paste and macOS `Ctrl+V` passthrough stay unchanged.
 Published installers may not include image attachments yet.
 
 

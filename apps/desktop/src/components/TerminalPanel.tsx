@@ -10,12 +10,13 @@ import StartupBugReportComposer from "./StartupBugReportComposer";
 interface TerminalPanelProps {
   backendStatus: string;
   session: SessionInfo | null;
+  workspaceIdentity?: string | null;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function TerminalPanel({ backendStatus, session, onBackendUnavailable, onRetryBackend, onSelectPlan }: TerminalPanelProps) {
+function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUnavailable, onRetryBackend, onSelectPlan }: TerminalPanelProps) {
   if (!session) {
     return <EmptyState message="Select a session to open its terminal." />;
   }
@@ -25,6 +26,7 @@ function TerminalPanel({ backendStatus, session, onBackendUnavailable, onRetryBa
     <CenterPanel
       backendStatus={backendStatus}
       sessionId={session.id}
+      workspaceIdentity={workspaceIdentity ?? null}
       starting={isSessionStarting(session)}
       onBackendUnavailable={onBackendUnavailable}
       onRetryBackend={onRetryBackend}

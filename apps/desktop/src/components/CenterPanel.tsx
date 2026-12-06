@@ -5,30 +5,167 @@ import { computeTerminalInteractivity } from "../terminalPresentation";
 import { attachTerminalAfterBackendReady } from "../terminalAttach";
 import { createTerminalPlanLinkProvider } from "../terminalLinks";
 import { copyTerminalSelection, pasteIntoTerminal } from "../terminalClipboard";
+import {
+  canDeliverLivePaste,
+  classifyTerminalDrop,
+  classifyTerminalPaste,
+  encodeLiveImages,
+  formatTerminalPaths,
+} from "../terminalDropAndPaste";
 import EmptyState from "./EmptyState";
 import TerminalContextMenu, { type TerminalMenuAnchor } from "./TerminalContextMenu";
 
 interface CenterPanelProps {
   backendStatus: string;
   sessionId: string | null;
+  workspaceIdentity?: string | null;
   starting: boolean;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const startingRef = useRef(starting);
   startingRef.current = starting;
+  const workspaceIdentityRef = useRef<string | null>(workspaceIdentity);
+  workspaceIdentityRef.current = workspaceIdentity;
   const onSelectPlanRef = useRef(onSelectPlan);
   onSelectPlanRef.current = onSelectPlan;
+  const mountedRef = useRef(true);
+  const imageAttachBusyRef = useRef(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [contextMenu, setContextMenu] = useState<TerminalMenuAnchor | null>(null);
+  const [fileDragDepth, setFileDragDepth] = useState(0);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+
+  const clearAttachmentNotice = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    if (mountedRef.current) setAttachmentNotice(null);
+  }, []);
+
+  const showAttachmentNotice = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    if (noticeTimerRef.current !== null) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    setAttachmentNotice(message);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      if (mountedRef.current) setAttachmentNotice(null);
+    }, 6000);
+  }, []);
 
   useEffect(() => {
     setContextMenu(null);
-  }, [sessionId, backendStatus]);
+    setFileDragDepth(0);
+    clearAttachmentNotice();
+  }, [sessionId, backendStatus, workspaceIdentity, clearAttachmentNotice]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const resetDrag = () => setFileDragDepth(0);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("blur", resetDrag);
+      if (noticeTimerRef.current !== null) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const getInteractiveHandle = useCallback(() => {
+    const active = activeIdRef.current;
+    if (!active || startingRef.current) return undefined;
+    const handle = getTerminal(active);
+    if (!handle || handle.disposed || handle.ended || handle.unavailable || handle.terminal.options.disableStdin) {
+      return undefined;
+    }
+    return handle;
+  }, []);
+
+  const pasteFormattedPaths = useCallback((paths: readonly string[]) => {
+    const handle = getInteractiveHandle();
+    if (!handle) return;
+    try {
+      const formatted = formatTerminalPaths(paths, window.orkworks?.platform ?? "linux");
+      clearAttachmentNotice();
+      handle.terminal.focus();
+      handle.terminal.paste(formatted);
+    } catch (error) {
+      showAttachmentNotice(error instanceof Error ? error.message : "Could not insert file path.");
+    }
+  }, [clearAttachmentNotice, getInteractiveHandle, showAttachmentNotice]);
+
+  const attachLiveImageFiles = useCallback(async (files: readonly File[]) => {
+    const initialHandle = getInteractiveHandle();
+    const capturedSessionId = activeIdRef.current;
+    const capturedWorkspaceIdentity = workspaceIdentityRef.current;
+    if (!initialHandle || !capturedSessionId) return;
+    if (!capturedWorkspaceIdentity) {
+      showAttachmentNotice("Open a workspace before pasting images.");
+      return;
+    }
+    if (typeof window.orkworks?.attachLiveSessionImages !== "function") {
+      showAttachmentNotice("Live terminal image attachments are unavailable.");
+      return;
+    }
+    if (imageAttachBusyRef.current) {
+      showAttachmentNotice("Still saving the previous image. Paste again when it finishes.");
+      return;
+    }
+    imageAttachBusyRef.current = true;
+    clearAttachmentNotice();
+    try {
+      const encoded = await encodeLiveImages(files);
+      const backendUrl = await window.orkworks.getBackendUrl();
+      const result = await window.orkworks.attachLiveSessionImages(backendUrl, {
+        workspacePath: capturedWorkspaceIdentity,
+        sessionId: capturedSessionId,
+        images: encoded,
+      });
+      // Post-await fence: never paste into an unmounted, hidden, switched, or ended terminal.
+      const current = getTerminal(capturedSessionId);
+      const allowed = current !== undefined && canDeliverLivePaste({
+        mounted: mountedRef.current,
+        activeSessionId: activeIdRef.current,
+        capturedSessionId,
+        activeWorkspaceIdentity: workspaceIdentityRef.current,
+        capturedWorkspaceIdentity,
+        starting: startingRef.current,
+        sameHandle: current === initialHandle,
+        disposed: current.disposed,
+        ended: current.ended,
+        unavailable: current.unavailable,
+        disableStdin: Boolean(current.terminal.options.disableStdin),
+        wrapperConnected: current.wrapper.isConnected,
+        wrapperVisible: current.wrapper.style.display !== "none" && current.wrapper.style.visibility !== "hidden",
+      });
+      if (!allowed) {
+        return;
+      }
+      const formatted = formatTerminalPaths(result.paths, window.orkworks?.platform ?? "linux");
+      current.terminal.focus();
+      current.terminal.paste(formatted);
+    } catch (error) {
+      if (
+        mountedRef.current
+        && activeIdRef.current === capturedSessionId
+        && workspaceIdentityRef.current === capturedWorkspaceIdentity
+      ) {
+        showAttachmentNotice(error instanceof Error ? error.message : "Could not attach image.");
+      }
+    } finally {
+      imageAttachBusyRef.current = false;
+    }
+  }, [clearAttachmentNotice, getInteractiveHandle, showAttachmentNotice]);
 
   const dismissContextMenu = useCallback(() => {
     setContextMenu(null);
@@ -125,7 +262,12 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
     return () => {
       cancelled = true;
       planLinks?.dispose();
-      if (attachedHandle) hideTerminal(attachedHandle);
+      if (attachedHandle) {
+        hideTerminal(attachedHandle);
+        if (activeIdRef.current === attachedHandle.id) {
+          activeIdRef.current = null;
+        }
+      }
     };
   }, [backendStatus, sessionId, attachTerminal, onBackendUnavailable]);
 
@@ -175,10 +317,50 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
 
   const terminalHandle = sessionId ? getTerminal(sessionId) : undefined;
   const ended = terminalHandle ? terminalHandle.ended || terminalHandle.unavailable : false;
+  const interactive = Boolean(terminalHandle && !terminalHandle.disposed && !ended && !starting && !terminalHandle.terminal.options.disableStdin);
+  const resolveFilePath = (file: File) => (
+    typeof window.orkworks?.getPathForFile === "function" ? window.orkworks.getPathForFile(file) : ""
+  );
 
   return (
     <div
       className="terminal-shell"
+      data-terminal-drop-active={fileDragDepth > 0 && interactive ? "true" : undefined}
+      onDragEnter={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          setFileDragDepth((depth) => depth + 1);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        const related = event.relatedTarget as Node | null;
+        if (!related || !event.currentTarget.contains(related)) {
+          setFileDragDepth(0);
+        } else {
+          setFileDragDepth((depth) => Math.max(0, depth - 1));
+        }
+      }}
+      onDragEnd={() => setFileDragDepth(0)}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = getInteractiveHandle() ? "copy" : "none";
+        }
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setFileDragDepth(0);
+        if (!getInteractiveHandle()) return;
+        const dropped = classifyTerminalDrop(Array.from(event.dataTransfer.files), resolveFilePath);
+        if (dropped.kind === "local-paths") {
+          pasteFormattedPaths(dropped.paths);
+        } else if (dropped.kind === "image-files") {
+          void attachLiveImageFiles(dropped.files);
+        } else {
+          showAttachmentNotice(dropped.message);
+        }
+      }}
       onClick={() => {
         if (contextMenu) return;
         const active = activeIdRef.current;
@@ -188,6 +370,19 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
       <div
         ref={containerRef}
         className={`terminal-container${ended ? " terminal-container--ended" : ""}`}
+        onPasteCapture={(event) => {
+          const classified = classifyTerminalPaste(event.clipboardData, resolveFilePath);
+          if (classified.kind === "passthrough") return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.nativeEvent.stopPropagation();
+          if (!getInteractiveHandle()) return;
+          if (classified.kind === "local-paths") {
+            pasteFormattedPaths(classified.paths);
+          } else {
+            void attachLiveImageFiles(classified.files);
+          }
+        }}
         onContextMenuCapture={(event) => {
           const active = activeIdRef.current;
           const handle = active ? getTerminal(active) : undefined;
@@ -238,6 +433,28 @@ function CenterPanel({ backendStatus, sessionId, starting, onBackendUnavailable,
             dismissContextMenu();
           }}
         />
+      )}
+      {attachmentNotice && (
+        <div
+          className="terminal-attachment-notice"
+          role="status"
+          aria-live="polite"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span>{attachmentNotice}</span>
+          <button
+            type="button"
+            className="terminal-attachment-notice-dismiss"
+            aria-label="Dismiss notice"
+            onClick={() => {
+              clearAttachmentNotice();
+              const active = activeIdRef.current;
+              if (active) getTerminal(active)?.terminal.focus();
+            }}
+          >
+            ×
+          </button>
+        </div>
       )}
       {starting && !ended && (
         <div className="terminal-starting-overlay" role="status" aria-live="polite">

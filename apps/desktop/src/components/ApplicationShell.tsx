@@ -954,6 +954,7 @@ export default function ApplicationShell(props: Props) {
             );
           })()}
           <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={backendStatus} session={session}
+            workspaceIdentity={isSwitchingWorkspace ? null : (workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null)}
             onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
               documentInvokerSessionId.current = null;
               return review.onSelectPlan?.(id, path) ?? Promise.reject(new Error("Document selection is unavailable."));

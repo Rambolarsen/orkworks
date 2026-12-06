@@ -17,7 +17,12 @@ import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "child_process";
 import { stat } from "node:fs/promises";
 import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
-import { normalizeImageCreation, submitImageSession } from "./sessionImages";
+import {
+  normalizeImageCreation,
+  normalizeLiveImageAttachment,
+  submitImageSession,
+  submitLiveSessionImages,
+} from "./sessionImages";
 import {
   normalizeManagedWorktreeCreation,
   normalizeRemoveManagedWorktree,
@@ -667,6 +672,25 @@ app.whenReady().then(async () => {
     const request = normalizeImageCreation(value);
     return runtime.runReady(
       ({ port, token, signal }) => submitImageSession(port, token, request, signal),
+      {
+        expectedWorkspaceIdentity: request.expectedWorkspacePath,
+        expectedBackendUrl: typeof expectedBackendUrl === "string" ? expectedBackendUrl : "",
+      },
+    );
+  });
+
+  ipcMain.handle("attach-live-session-images", async (event, expectedBackendUrl: unknown, value: unknown) => {
+    if (
+      !mainWindow
+      || mainWindow.isDestroyed()
+      || event.sender !== mainWindow.webContents
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+    ) {
+      throw new Error("Unauthorized image attachment request.");
+    }
+    const request = normalizeLiveImageAttachment(value);
+    return runtime.runReady(
+      ({ port, token, signal }) => submitLiveSessionImages(port, token, request, signal),
       {
         expectedWorkspaceIdentity: request.expectedWorkspacePath,
         expectedBackendUrl: typeof expectedBackendUrl === "string" ? expectedBackendUrl : "",

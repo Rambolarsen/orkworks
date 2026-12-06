@@ -1344,6 +1344,49 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   min-height: 0;
 }
 
+.terminal-shell[data-terminal-drop-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px dashed var(--accent-focus);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.terminal-attachment-notice {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(460px, calc(100% - 2 * var(--space-4)));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-modal);
+}
+
+.terminal-attachment-notice-dismiss {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: var(--text-md);
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.terminal-attachment-notice-dismiss:hover {
+  color: var(--text-primary);
+}
+
 .terminal-starting-overlay {
   position: absolute;
   inset: 0;

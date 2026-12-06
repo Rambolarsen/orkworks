@@ -107,6 +107,30 @@ impl Root {
         Ok(lock)
     }
 
+    fn lock_bounded(&self) -> io::Result<File> {
+        let name = OsStr::new(".lock");
+        let lock = match private_child(&self.directory, name, false, WRITE, &self.acl, true) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                private_child(&self.directory, name, false, WRITE, &self.acl, false)?
+            }
+            result => result?,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
+            match fs2::FileExt::try_lock_exclusive(&lock) {
+                Ok(()) => return Ok(lock),
+                Err(error)
+                    if (error.kind() == io::ErrorKind::WouldBlock
+                        || error.raw_os_error() == Some(33))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn bundle(&self, name: &OsStr, create: bool) -> io::Result<File> {
         private_child(
             &self.directory,
@@ -180,13 +204,7 @@ fn parse_manifest(file: &File) -> io::Result<Manifest> {
 }
 
 fn image_name(name: &OsStr) -> bool {
-    let Some((slot, extension)) = name.to_str().and_then(|name| name.split_once('.')) else {
-        return false;
-    };
-    slot.len() == 1
-        && slot.as_bytes()[0].is_ascii_digit()
-        && usize::from(slot.as_bytes()[0] - b'0') < super::super::MAX_IMAGES
-        && matches!(extension, "png" | "jpg" | "webp")
+    super::super::is_valid_bundle_image_name(name)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -318,8 +336,12 @@ fn remove_bundle(
         if let (Some(marker), Some(manifest)) = (marker, manifest) {
             // Verify every leaf before removing any of them. The manifest stays
             // present until the final leaf is gone and the receipt is flushed.
+            let entries = names(handle)?;
+            if entries.len() > super::super::MAX_SESSION_IMAGES + 1 {
+                return Err(invalid("Image bundle exceeds accepted entry bound"));
+            }
             let mut files = Vec::new();
-            for entry in names(handle)? {
+            for entry in entries {
                 if entry == MANIFEST {
                     continue;
                 }
@@ -485,6 +507,174 @@ impl ImageBundle {
         rename(directory, OsStr::new(id))?;
         bundle.name = id.into();
         Ok(bundle)
+    }
+
+    pub(crate) fn append(
+        root: &Path,
+        id: &str,
+        images: Vec<ValidatedImage>,
+    ) -> io::Result<Vec<PathBuf>> {
+        if !super::super::is_canonical_session_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid image bundle owner",
+            ));
+        }
+        if images.is_empty() || images.len() > super::super::MAX_IMAGES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Attach between one and eight images.",
+            ));
+        }
+        if !supports_windows_images(root) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Private image storage on Windows requires fixed local NTFS.",
+            ));
+        }
+        let new_bytes: u64 = images.iter().map(|image| image.bytes.len() as u64).sum();
+        let store = Root::open(root, true)?;
+        let lock = store.lock_bounded()?;
+        let existing = optional_child(store.bundle(OsStr::new(id), false))?;
+        match existing {
+            None => {
+                let stage = format!("{STAGE_PREFIX}{}", uuid::Uuid::new_v4());
+                let directory = store.bundle(OsStr::new(&stage), true)?;
+                let marker_result = (|| {
+                    let mut marker = private_child(
+                        &directory,
+                        OsStr::new(MANIFEST),
+                        false,
+                        WRITE | DELETE,
+                        &store.acl,
+                        true,
+                    )?;
+                    let result = serde_json::to_writer(
+                        &mut marker,
+                        &Manifest {
+                            owner: MANIFEST_OWNER.into(),
+                            session: id.into(),
+                        },
+                    )
+                    .map_err(io::Error::from)
+                    .and_then(|()| marker.sync_all());
+                    if result.is_err() {
+                        rollback_stage_entry(&marker, &store.acl, false);
+                    }
+                    result
+                })();
+                if let Err(error) = marker_result {
+                    rollback_stage_entry(&directory, &store.acl, true);
+                    return Err(error);
+                }
+                let mut bundle = Self {
+                    directory: Some(directory),
+                    name: stage,
+                    session: id.into(),
+                    accepted: false,
+                    root: store,
+                    paths: Vec::with_capacity(images.len()),
+                    _lock: lock,
+                };
+                let directory = bundle.directory.as_ref().expect("new bundle directory");
+                for image in &images {
+                    let name = format!(
+                        "{}{}.{}",
+                        super::super::LIVE_IMAGE_PREFIX,
+                        uuid::Uuid::new_v4(),
+                        image.extension
+                    );
+                    let mut file = private_child(
+                        directory,
+                        OsStr::new(&name),
+                        false,
+                        WRITE,
+                        &bundle.root.acl,
+                        true,
+                    )?;
+                    file.write_all(&image.bytes)?;
+                    file.sync_all()?;
+                    bundle.paths.push(root.join(DIRECTORY).join(id).join(name));
+                }
+                rename(directory, OsStr::new(id))?;
+                bundle.name = id.into();
+                bundle.accept();
+                Ok(bundle.paths.clone())
+            }
+            Some(directory) => {
+                let _lock = lock;
+                let marker = private_child(
+                    &directory,
+                    OsStr::new(MANIFEST),
+                    false,
+                    READ,
+                    &store.acl,
+                    false,
+                )?;
+                let manifest = parse_manifest(&marker)?;
+                if manifest.session != id {
+                    return Err(invalid("Image bundle belongs to a different session"));
+                }
+                let entries = names(&directory)?;
+                if entries.len() > super::super::MAX_SESSION_IMAGES + 1 {
+                    return Err(invalid("Image bundle exceeds accepted entry bound"));
+                }
+                let mut existing_count = 0usize;
+                let mut existing_bytes = 0u64;
+                for entry in entries {
+                    if entry == MANIFEST {
+                        continue;
+                    }
+                    if !image_name(&entry) {
+                        return Err(invalid("Unexpected entry in private image bundle"));
+                    }
+                    let file = private_child(&directory, &entry, false, READ, &store.acl, false)?;
+                    existing_count += 1;
+                    existing_bytes = existing_bytes.saturating_add(file.metadata()?.len());
+                }
+                if existing_count + images.len() > super::super::MAX_SESSION_IMAGES
+                    || existing_bytes.saturating_add(new_bytes)
+                        > super::super::MAX_SESSION_IMAGE_BYTES
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Session image limit reached (at most 64 images and 100 MiB per session).",
+                    ));
+                }
+                let mut created: Vec<File> = Vec::with_capacity(images.len());
+                let mut paths: Vec<PathBuf> = Vec::with_capacity(images.len());
+                let write_result: io::Result<()> = (|| {
+                    for image in &images {
+                        let name = format!(
+                            "{}{}.{}",
+                            super::super::LIVE_IMAGE_PREFIX,
+                            uuid::Uuid::new_v4(),
+                            image.extension
+                        );
+                        let mut file = private_child(
+                            &directory,
+                            OsStr::new(&name),
+                            false,
+                            WRITE | DELETE,
+                            &store.acl,
+                            true,
+                        )?;
+                        let write_ok = file.write_all(&image.bytes).and_then(|()| file.sync_all());
+                        created.push(file);
+                        write_ok?;
+                        paths.push(root.join(DIRECTORY).join(id).join(name));
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = write_result {
+                    for file in &created {
+                        let _ = mark_remove(file);
+                    }
+                    return Err(error);
+                }
+                Ok(paths)
+            }
+        }
     }
 
     pub(crate) fn paths(&self) -> &[PathBuf] {
@@ -1179,5 +1369,71 @@ mod tests {
         assert!(retained.is_file());
         assert_eq!(fs::read(committed).unwrap(), fixture()[0].bytes);
         assert_eq!(metadata.read_session(COMMITTED).unwrap().id, COMMITTED);
+    }
+
+    #[test]
+    fn append_creates_appends_enforces_caps_and_cleans_up_more_than_eight_live_images() {
+        let root = tempfile::tempdir().unwrap();
+        let created = ImageBundle::append(
+            root.path(),
+            SESSION,
+            vec![ValidatedImage {
+                bytes: b"first".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap();
+        assert_eq!(created.len(), 1);
+        assert!(image_name(created[0].file_name().unwrap()));
+        assert_eq!(fs::read(&created[0]).unwrap(), b"first");
+
+        // Append more than MAX_IMAGES (8) to reach 64 total, verifying 65th fails cleanly.
+        for _ in 0..7 {
+            let batch = (0..8)
+                .map(|_| ValidatedImage {
+                    bytes: b"live".to_vec(),
+                    extension: "png",
+                })
+                .collect();
+            ImageBundle::append(root.path(), SESSION, batch).unwrap();
+        }
+        let batch_seven = (0..7)
+            .map(|_| ValidatedImage {
+                bytes: b"tail".to_vec(),
+                extension: "webp",
+            })
+            .collect();
+        ImageBundle::append(root.path(), SESSION, batch_seven).unwrap();
+        let cap_err = ImageBundle::append(
+            root.path(),
+            SESSION,
+            vec![ValidatedImage {
+                bytes: b"overflow".to_vec(),
+                extension: "png",
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(cap_err.kind(), io::ErrorKind::InvalidInput);
+
+        // Stray non-grammar entry is refused without modifying existing images.
+        let bundle_dir = root.path().join(DIRECTORY).join(SESSION);
+        let stray = bundle_dir.join("stray.txt");
+        fs::write(&stray, b"stray").unwrap();
+        assert!(ImageBundle::append(
+            root.path(),
+            SESSION,
+            vec![ValidatedImage {
+                bytes: b"nope".to_vec(),
+                extension: "png",
+            }],
+        )
+        .is_err());
+        fs::remove_file(&stray).unwrap();
+
+        // Cleanup removes all 64 live-attached images + manifest + directory.
+        let cleanup = prepare_cleanup(root.path(), SESSION).unwrap().unwrap();
+        cleanup.remove().unwrap();
+        drop(cleanup);
+        assert!(!bundle_dir.exists());
     }
 }
