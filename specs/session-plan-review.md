@@ -435,3 +435,197 @@ runtime or authorize implementation.
   attribution is unavailable unless trusted original evidence resolves it.
 - [ ] A legacy delivery event alone preserves the handoff audit and yields no
   attributed saved review.
+
+
+## Proposed Antigravity CLI native artifact preview
+
+Status: proposed for owner review; not runtime-authorized.
+[#3043](https://github.com/Rambolarsen/orkworks/issues/3043) tracks the
+owner's missing native design document. The
+[host evidence](../docs/validation/antigravity-artifact-evidence.md) records
+the observed pair and an important later identity mismatch. This extension
+does not supersede branch-shared documents or extend their file roots.
+
+### User outcome and source selection
+
+Within the selected live Antigravity CLI session's **Design & plan**
+disclosure, show a separate **Antigravity artifacts · This session** group.
+Load the group on demand while inspecting that session, not by enumerating
+artifacts for every session or as background discovery. List eligible native
+user-facing Markdown artifacts with sanitized filenames, independent of
+whether Git branch documents are missing or present. Selecting an item is
+the explicit request to preview that exact native artifact beside the terminal;
+allow promotion to the existing central read-only Review surface. Do not
+classify artifacts as design or implementation from filename, summary,
+feedback flag, or prose. The observed native format does not carry a
+qualified kind. The existing ordered branch slots and their pins, shared
+counts, Use latest, reset, terminal link and workspace review behavior remain
+unchanged. A native selection never becomes a branch slot or `planPath`.
+
+An unavailable native source, unsupported version/platform, ambiguous root,
+empty qualified list, or stale item gets an appropriate notice. Suggest the
+CLI's own artifact panel when OrkWorks cannot verify an artifact; never send
+the command on the user's behalf. No native independent-review request,
+feedback submission, approval, execution, permission, attention, identity,
+or Git/worktree mutation follows from reading. No new general-purpose file
+browser, home-directory link handling, transcript reader, or artifact
+write/copy/retention service. Existing terminal-link support remains scoped to
+its accepted workspace paths in this increment.
+
+### Admission: exact selected live root
+
+Require a qualified root-confirmation source for the built-in Antigravity CLI
+on a specifically qualified version/host profile. Before inspection, the
+sidecar must independently establish the exact top-level conversation UUID
+for the selected OrkWorks session and current runtime generation. Bind the
+proof to the workspace owner/adoption and reported native artifact directory;
+the directory must agree with the fixed native CLI data-root derivation.
+An authenticated current-generation hook ID or `resume.harnessSessionId`
+alone is insufficient: current evidence shows identity replacement with no
+retained old UUID, and documented hooks name the active conversation, not a
+qualified root. Do not infer ownership from cwd/workspace match, first event,
+confidence, timestamps, label, terminal text, file existence, or a private
+path reported by an agent. Child/peer proof must fail even with the same
+workspace and inherited environment. A qualified source must prove root
+membership rather than merely relabel a mutable captured value.
+
+Use run-local, revocable proof only for this initial live preview. No
+durable receipt or change to resume identity semantics is authorized by this
+proposal. Exact resume is eligible only when that new runtime independently
+re-establishes its root; ambiguous resumes, ended/archived sessions,
+unsupported custom executable overrides, and sessions with missing root
+proof are unavailable. Reset or root change revokes prior selections until
+fresh qualified evidence arrives. Worktree switches within an already
+verified native root do not convert its artifacts to Git-scoped documents.
+Revalidate selected session, owner, generation and root proof before and after
+every list/read. Never launch or resume a tool to obtain missing proof.
+
+Source qualification and owner approval of its concrete producer/authority
+contract precede implementation. Do not use broad capture, mutate existing
+resume or attention data, or add a new persisted identity scheme merely to
+make this feature work.
+
+### Native namespace and read admission
+
+Derive the only supported root from the sidecar's trusted OS user-home
+resolution: `.gemini/antigravity-cli/brain/<canonical-uuid>/`. Do not accept
+home/root overrides, paths from renderer requests, environment from the
+selected PTY, neighboring native conversations, or compatibility roots from
+the Antigravity IDE/App. The qualified native artifact-directory field is
+corroboration, not a filesystem selector. UUID and filenames are validated
+single components; reject path separators, dot components, control characters,
+ambiguous encodings, and unsafe platform aliases. Do not recursively descend
+or enumerate the parent brain directory. Exclude all hidden/system/generated,
+upload, scratch, and other child directories and non-Markdown leaves.
+
+The initial eligible format is a top-level regular `.md` file with the exact
+adjacent regular `<name>.md.metadata.json` record verified as a user-facing
+artifact in a qualified native version. Require a bounded valid JSON record,
+boolean `userFacing: true`, and a qualified record shape; reject unexpected,
+ambiguous or malformed evidence rather than guessing. Other fields,
+including `requestFeedback`, are not authority and do not reach the renderer.
+If a platform cannot safely qualify this format, show unavailable. Do not
+use arbitrary content, titles, or other metadata to widen eligibility.
+
+Retain the trusted home anchor and verified directory identities. Use
+handle-relative, no-follow, regular-file opens and final identity checks on
+each supported platform: reject symlinked or reparse descendants, nested
+escapes, linked or non-regular leaves (including hard links or unverifiable
+link counts), and replaced roots or files. Do not canonicalize a user path
+and then open it by unchecked name. Use existing anchored-read primitives
+where their platform qualification covers this boundary; extend only with
+separately reviewed defensive checks. No external Git filters, process calls,
+or read of native log/transcript storage.
+
+List only bounded directory entry names and adjacent metadata, not Markdown
+bodies: at most 128 immediate entries, 32 eligible pairs, 16 KiB per metadata
+record, 256 KiB total metadata reads, two seconds cooperative operation budget.
+Return a limit notice rather than a partial authoritative list. A selected
+Markdown read is bounded to 1 MiB UTF-8 from the exact file; enforce the same
+operation deadline, size and stable identity before returning. No automatic
+body caching or background artifact reading; an explicit refresh may reread
+the exact current selected item, not another document. Reject changed
+metadata/file identity or root proof during read. The read returns an immutable
+snapshot of those exact bytes, with content digest; a later explicit refresh
+must obtain a fresh selection for a changed item. Close/clear a stale reader
+on session, generation or owner change; never show it as another session's
+document.
+
+### Read-only application contract
+
+Use the existing authenticated Electron-main/sidecar boundary, but keep
+native list and content operations distinct from Git document selection and
+review actions. Renderer list requests select only the OrkWorks session;
+content requests also specify an opaque selection ID obtained from its
+qualified list. No path, root UUID, branch, or native file name is accepted
+from the renderer as a selector. Return sanitized display filename and
+opaque ID, or bounded Markdown only after explicit selection. Bind the
+selection to the owner/adoption, session and runtime generation, exact
+verified conversation/root directory identity, eligible file name, metadata
+digest and file identity/stamp. Treat the ID as a snapshot selector, not an
+authorization grant; all read-admission checks still apply. Perform bounded
+native I/O outside the global projection and terminal-input fences, with a
+final owner/generation admission check before publishing results. A changed
+list selection requires a new explicit selection. Keep the Markdown renderer's
+existing safe rendering and external-link restrictions; relative native
+links cannot authorize additional local reads. Never disclose raw native
+paths, metadata text, native conversation IDs, transcripts or credentials.
+No native document content enters Peon, Taskmaster, provider dispatch,
+session storage or Git document records.
+
+### Conditional delivery and verification
+
+1. **Qualification, not activation.** Record the version-pinned owner/root
+   evidence described in the validation receipt; an owner-started bounded
+   native fixture must distinguish root, child, peer, reset, and resumed
+   identities, and establish the artifact shape against the native panel.
+   If no root-authoritative signal is qualified, stop with unavailable.
+2. **Design approval.** With the owner, approve the concrete root proof
+   producer, release/rollback and platform qualification, and this read-only
+   UX/access contract. Record the decision in the applicable ADR, plan the
+   exact Rust owner, typed authenticated endpoints, Electron IPC boundary and
+   selected-inspector integration. No executable implementation plan is
+   authorized until the root source is resolved. Risk review: known
+   cross-component interfaces/dependencies (3), shared reader/inspector
+   blast radius (3), no new durable state (1), disable/revert rollback (1),
+   root provenance and host support unresolved (Unknown); score incomplete.
+3. **Source implementation after approval.** Test first using synthetic exact
+   root/child/peer fixtures, bounded no-follow local reader and selected-row
+   generation/adoption gates. Use a dedicated native artifact read boundary,
+   no changes to branch store or generic plan resolver. Exercise authenticated
+   list/read through Electron main and the actual preview/Review surfaces;
+   leave native activation disabled where source or platform evidence is
+   missing.
+4. **Qualification and activation.** Verify an owner-started selected live
+   conversation with native design and plan, including unchanged branch and
+   a missing Git spec; cross-check native panel membership, manual preview,
+   stale reader clearing, and no terminal/approval/dispatch effects.
+   Complete repo verification, current diff review, CI and owner-approved
+   activation. Source and installed product evidence remain distinct.
+
+Conditional plan review: **Investigate**. The observed identity mismatch and
+absence of qualified root authority are material blockers. The list/read
+scope, ownership, bounds, failure handling, and UI acceptance checks are
+defined; root producer and platform qualification are still missing. Review
+and approve those decisions before the executable implementation plan.
+
+### Acceptance criteria
+
+- [ ] Approved root proof distinguishes selected top-level native conversation
+  from child, peer, delayed, replaced, reset, and ambiguous-resume identities;
+  current hook confidence or a printed native path alone cannot open a file.
+- [ ] A known eligible pair in the verified live root appears separately, and
+  explicit selection opens the exact bounded Markdown without changing Git
+  branch, branch slots, pins, resume, attention, or other sessions.
+- [ ] Missing or unsupported/malformed metadata, links/escapes, foreign homes
+  or conversations, non-regular/oversized data, exhausted bounds, stale IDs or
+  owner/runtime changes reject safely. No unauthorized body reads, partial
+  authoritative list, paths, transcripts or secrets are exposed.
+- [ ] Native preview has no independent-review, pin, reset, execution or
+  feedback authority; branch and legacy workspace document behavior is
+  unchanged. Empty/unsupported/ended states are honest and never trigger a
+  native process. A tested disable/rollback returns to existing behavior.
+- [ ] Evidence gates [#1996](https://github.com/Rambolarsen/orkworks/issues/1996)
+  and [#1347](https://github.com/Rambolarsen/orkworks/issues/1347) remain
+  independent; this proposal does not change those integration or worktree
+  location authorities.
