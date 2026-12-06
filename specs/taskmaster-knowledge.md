@@ -632,3 +632,20 @@ signed guidance, six-call/eight-minute budget, lease and action authority remain
 Implementation approval grants no provider calls, activation, release or
 retroactive qualification credit. A fresh independent paired comparison remains
 required after implementation under separate finite authorization.
+
+## Accepted simplified read-only Brain analysis (#3045, 2026-12-06)
+
+The owner approved the [simplified Brain analysis design](../docs/superpowers/specs/2026-12-06-simplified-brain-analysis-design.md)
+and [ADR 0133](../docs/adr/0133-simplified-read-only-brain-analysis.md) on 2026-12-06.
+This staged clean-slate replacement supersedes the four overlapping Brain analysis
+modes above (background/manual discovery, repository-led workflow assessment,
+static 14-concept readiness scoring, and dormant improvement investigation) as the
+active Brain analysis experience while keeping Peon's deterministic session
+observations (`improve_workflow:v1:`), signed Brain bundle verification
+(`knowledge.rs` and `readiness_rubric.rs`), and `#2174` privacy authority controls
+intact:
+
+- **Single read-only CLI Brain analysis flow:** Invoke Codex (`codex exec --sandbox read-only -C <workspace> --ephemeral --json --output-schema`) or Claude Code (`claude -p --tools Read,Glob,Grep --permission-mode dontAsk --output-format json --json-schema --no-session-persistence` with workspace `cwd`) reusing `providers/native_inference.rs` executable resolution and existing CLI logins. Each run inspects the repository read-only against the signed 14-concept Brain rubric and verified Brain guidance and returns a score plus 1–5 concrete improvement recommendations in one pass. Ollama is excluded from Brain repo analysis.
+- **Assessed-concept scoring and resilience:** Compute `overallScore = round(100 * sum(maturity) / (coverage * 4))` whenever `coverage > 0` (`null` only when `coverage == 0`) so partial coverage displays an honest score alongside `coverage/14 areas` instead of blanking to `Partial`. Do not abort runs on mid-run file/Git/observation changes, support prompt cancellation, and validate output structurally (bounds, schema, safe repo-relative `evidencePaths`) without `InertAdvice` English keyword bans.
+- **Unified `Fix with AI` and Observations split:** Publish Brain recommendations under `brain:v2:<concept>:<slug>` as ordinary `improve_workflow` cards using the same editable `FixWithAiDialog` / `build_fix_prompt` handoff as Peon Observations. Keep Recommendations split cleanly into `Analysis`, `Observations`, and `History`.
+- **Minimal Settings and opt-in background runs:** Reduce Settings → Recommendations to a global `backgroundBrainAnalysis` toggle (default `false` so existing installs never silently start background CLI scans on upgrade; hardcoded 60-minute cooldown, 4 runs/day app-wide, skip when Git `HEAD` and bundle version are unchanged) plus Codex/Claude provider, model, and reasoning effort. Relocate `PrivacyAuthoritySettings` (`#2174`) to Settings → Model providers. Disable legacy background proactive discovery in Phase 1; delete legacy Brain pipelines in Phase 2 after real-repo validation.
