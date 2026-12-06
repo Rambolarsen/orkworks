@@ -713,3 +713,6 @@ pub(super) use new_store::{NewStoreRoot, ZeroProof};
 pub(super) use new_store::{
     AFTER_NEW_DIRECTORY, AFTER_ZERO_FILE_SYNC, AFTER_ZERO_PUBLICATION, BEFORE_NEW_DIRECTORY,
 };
+
+#[cfg(test)]
+pub(super) use segment::DELETION_SYNC_HOOK;

@@ -1125,3 +1125,107 @@ policy remain unchanged. Anchored maintenance/deletion/recovery, application
 adoption/retirement, coherent window/capture/publication, receipts and
 expiry remain gated. Windows qualification, SQL activation, new access and
 pilot activation remain excluded. Keep #2763 open.
+
+## Source-only owner-bound retention and durable deletion - 2026-12-06
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7453259477),
+merged base `bafacc13f7f32f18983b88a15269a3a311914e74`.
+The exclusive-zero slice [#3040](https://github.com/Rambolarsen/orkworks/pull/3040)
+merged after explicit owner authorization of its medium in-session review
+substitute; all 20 applicable hosted checks passed. Its
+[Linux Rust job](https://github.com/Rambolarsen/orkworks/actions/runs/47618130678/job/145982907832)
+passed 4,163 bulk tests (zero failed, 32 ignored), with all 19 new exclusive
+initialization controls individually verified in the actual log.
+
+The source-only bound maintenance seam holds the original domain admission
+before locking its unique inner state, across all file effects, settlement,
+and final currentness checks. Shared ordinary trim planning and per-session
+recomputation/intersection preserve the existing Peon fingerprint/time rule,
+the first/latest/protected IDs, live retry tombstones, serialization and
+idempotency behavior. The plan is maintenance intent only, not a read grant
+or continuity proof; the bound planner checks the issued counter before and
+after and cooperatively checks its deadline per session. Applying a plan
+bounds its requested IDs to one segment, checks the original current counter,
+and strictly compares the prepared target's retained observations/tombstones
+and presence to the cache (the same preparation as accepted writes). No-op
+decisions also require the exact witness; no stale plan can override current
+protection or retention rules. The native rewrite uses the original prepared
+stamp and exact verified replacement bytes, with no counter advance.
+Legacy production callers retain their existing behavior.
+
+Bound deletion revokes the session's permits before preparation and forgets
+its cache, retry entries and diagnostics only after durable settlement.
+A valid but physically impossible exact filename is a no-unlink cleanup as
+in ordinary durable deletion: reject an unexpected cache entry, revoke and
+sync the original child/root and recheck impossibility/currentness. Invalid
+identities and oversized trim intents are nonpoisoning input refusals. For
+a possible component, verify the exact prepared stamp or known absence,
+retain the original root descriptor before attempting the original-directory
+unlink, compare original regular-file identity and post-unlink link count,
+attempt both original directory and root syncs even if either fails after
+possible unlink, and verify final absence without adopting a new operand.
+For each mutation or no-op, verify final unchanged issued counter and
+updated prepared witness under the guard before returning success. On any
+uncertainty discard the qualified inner state; restored files/counter never
+rehabilitate it. No counter reuse, rollback guarantee, legacy fallback or
+new deletion authority is granted. POSIX effects are qualified under managed
+owner exclusion, not against arbitrary external namespace edits.
+
+Local macOS arm64 TDD RED for missing maintenance methods/hooks
+(E0425/E0432/E0599); initial 14 controls passed. Independent source review
+confirmed ordinary-policy sharing, exact preparation, lock/revocation and
+settlement ordering with no required findings. Test-evidence review
+strengthened the root-replacement control to verify the actual child/root
+sync descriptors' dev/inode and clarified the already-expired plan control.
+Final independent re-review clear; no native review gate claimed.
+
+The expanded observation suite passed 247 tests, zero failed, including 19
+new controls before the test-evidence clarification. Final exact-source
+focused run also passed all 247, including all 19 new controls. The tests
+verify byte-identical ordinary trim parity, stale-plan current protection,
+tombstone retry and structural gap, deletion revocation/forget and retry as
+a new slot, untouched other segment and counter, absent vs present empty
+segments and no-op, invalid/impossible component and intent limits,
+already-expired planning, leaf/directory/root/counter change before and
+after effects, recreated leaf refusal, each injected sync failure with both
+attempts and revocation, exact original sync descriptor identities, busy
+retirement, concurrent accepted record and trim, and zero no-op maintenance
+followed by first issuance. All use synthetic temporary stores.
+
+To accommodate tight local disk space, only the owned task's generated
+Rust target was cleaned; final exact-source verification disables debug
+symbols and incremental build artifacts (unoptimized/debug assertions and
+test selection unchanged). Hosted Linux uses normal repository CI settings.
+
+```sh
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested shared store module SHA-256:
+`0df93010a8750a3651134b85003cb8a78b15e2555f9a8bcf1f09e1229aba20fa`;
+registry:
+`9eb35f401230d0bdc0c87e89f80705ecad6b4f7d96ae225a5e4168fdccf833a2`;
+owner-bound maintenance:
+`2de125a6f425e79200bc1b916ca7bd9ef1e37fd921727a7084deb5bcfe8deac3`;
+native segment:
+`6e88a6aea9f60df2168bf37bc7445dc15755d3449cd61744f3891ca342e1f6af`;
+synthetic controls:
+`fa6de05a535642ed6269d6dad4d36434060182733221a8ab9554057144b87cfe`.
+
+Full local `bash scripts/verify-repo.sh` with the same artifact settings
+exited 0: prerequisites, formatting, policy graph and Rust build; 4,213 bulk
+Rust tests passed (zero failed, 34 ignored), plus isolated/integration
+controls; 59 reporter tests, desktop type/native checks, 2,121 desktop
+tests passed (five skipped); desktop and docs builds, docs 1 + 2,798 passed,
+diff and currency checks. Public-doc currency warning reviewed: no
+production caller or released behavior changed. Other-worktree warnings
+left untouched.
+
+Disposition: source-only anchored trim and deletion evidence, not a production
+continuity grant. Linux fixture execution and applicable current-diff review
+remain gates. Tolerant recovery/adoption, application retirement and
+coherent window/capture/publication, receipts and expiry remain gated. No
+Windows qualification, SQL activation, new access, format/retention change
+or pilot activation. Keep #2763 open.

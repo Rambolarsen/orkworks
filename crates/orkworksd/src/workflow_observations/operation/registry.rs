@@ -582,12 +582,54 @@ impl BoundAdmission {
         self.io.supports_segment(session)
     }
 
-    pub(super) fn prepare_segment(
+    /// Compare the exact prepared target with the authoritative cache before
+    /// either a cache-dependent no-op or a mutation. Time-dependent retry
+    /// reconstruction is not a new baseline for the live retry map.
+    pub(super) fn prepare_matching_segment(
+        &self,
+        inner: &StoreInner,
+        session: &str,
+        now: DateTime<Utc>,
+        deadline: std::time::Instant,
+    ) -> io::Result<ordinary_io::PreparedSegment> {
+        let witness = self.io.prepare_segment(session, deadline)?;
+        match (witness.raw(), inner.session_cache.get(session)) {
+            (None, None) => {}
+            (Some(raw), Some(cached)) => {
+                let counter = inner.last_issued_sequence.to_string();
+                let reconstructed = ordinary_reconstruction::reconstruct(
+                    Some(counter.as_bytes()),
+                    [(session, raw)],
+                    now,
+                    deadline,
+                )?;
+                let actual = &reconstructed.session_cache[session];
+                if actual.observations != cached.observations
+                    || actual.tombstones != cached.tombstones
+                {
+                    return Err(domain_conflict());
+                }
+            }
+            _ => return Err(domain_conflict()),
+        }
+        self.io.verify_prepared(&witness, deadline)?;
+        Ok(witness)
+    }
+
+    pub(super) fn remove_prepared(
+        &self,
+        witness: &mut ordinary_io::PreparedSegment,
+        deadline: std::time::Instant,
+    ) -> io::Result<()> {
+        self.io.remove_prepared(witness, deadline)
+    }
+
+    pub(super) fn settle_impossible_segment(
         &self,
         session: &str,
         deadline: std::time::Instant,
-    ) -> io::Result<ordinary_io::PreparedSegment> {
-        self.io.prepare_segment(session, deadline)
+    ) -> io::Result<()> {
+        self.io.settle_impossible_segment(session, deadline)
     }
 
     pub(super) fn reserve_record_counter(

@@ -159,3 +159,10 @@ use write::{AFTER_RECORD_COUNTER, AFTER_RECORD_SEGMENT};
 
 #[cfg(test)]
 mod new_store_tests;
+
+#[cfg(test)]
+mod maintenance_tests;
+
+mod maintenance;
+#[cfg(test)]
+use maintenance::{AFTER_MAINTENANCE_EFFECT, AFTER_MAINTENANCE_PREPARE};
