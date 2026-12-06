@@ -1233,37 +1233,67 @@ async fn execute_cli_invocation(
         }
     }
 
-    let stdin_task = child.stdin.take().map(|mut stdin| {
+    let mut stdin_task = child.stdin.take().map(|mut stdin| {
         tokio::spawn(async move {
             let _ = stdin.write_all(prompt.as_bytes()).await;
             let _ = stdin.shutdown().await;
         })
     });
-    let stdout_task = child
+    let mut stdout_task = child
         .stdout
         .take()
         .map(|stdout| tokio::spawn(read_bounded_stream(stdout, MAX_CLI_STDOUT_BYTES)));
-    let stderr_task = child
+    let mut stderr_task = child
         .stderr
         .take()
         .map(|stderr| tokio::spawn(read_bounded_stream(stderr, MAX_CLI_STDERR_BYTES)));
 
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut cancel_rx = active.subscribe_cancel();
-    let wait_outcome = tokio::select! {
-        status = child.wait() => Ok(status),
-        _ = cancel_rx.wait_for(|&cancelled| cancelled) => Err(true),
-        _ = tokio::time::sleep(timeout) => Err(false),
+    let outcome = {
+        let wait_and_drain = async {
+            let status = child
+                .wait()
+                .await
+                .map_err(|error| format!("Failed waiting for Brain analysis CLI: {error}"))?;
+            if let Some(handle) = stdin_task.as_mut() {
+                let _ = handle.await;
+                stdin_task = None;
+            }
+            let stdout = match stdout_task.as_mut() {
+                Some(handle) => {
+                    let result = handle.await;
+                    stdout_task = None;
+                    match result {
+                        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Ok(Err(error)) => return Err(error),
+                        Err(_) => return Err("Failed to read CLI stdout".into()),
+                    }
+                }
+                None => String::new(),
+            };
+            let stderr = match stderr_task.as_mut() {
+                Some(handle) => {
+                    let result = handle.await;
+                    stderr_task = None;
+                    match result {
+                        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Ok(Err(_)) | Err(_) => String::new(),
+                    }
+                }
+                None => String::new(),
+            };
+            Ok((status, stdout, stderr))
+        };
+
+        tokio::select! {
+            result = wait_and_drain => Ok(result),
+            _ = cancel_rx.wait_for(|&cancelled| cancelled) => Err(true),
+            _ = tokio::time::sleep_until(deadline) => Err(false),
+        }
     };
 
-    if let Ok(mut control) = active.control.lock() {
-        control.child_pid = None;
-        #[cfg(windows)]
-        {
-            control.process_job = None;
-        }
-    }
-
-    match wait_outcome {
+    match outcome {
         Err(is_cancel) => {
             kill_and_reap_child(
                 &mut child,
@@ -1272,15 +1302,8 @@ async fn execute_cli_invocation(
                 Some(process_job.as_ref()),
             )
             .await;
-            if let Some(handle) = stdin_task {
-                handle.abort();
-            }
-            if let Some(handle) = stdout_task {
-                handle.abort();
-            }
-            if let Some(handle) = stderr_task {
-                handle.abort();
-            }
+            clear_active_process_ownership(active);
+            abort_cli_stream_tasks(stdin_task, stdout_task, stderr_task).await;
             if is_cancel || active.is_cancelled() {
                 CliOutcome::Cancelled
             } else {
@@ -1295,36 +1318,58 @@ async fn execute_cli_invocation(
                 Some(process_job.as_ref()),
             )
             .await;
-            CliOutcome::Failed(format!("Failed waiting for Brain analysis CLI: {error}"))
-        }
-        Ok(Ok(status)) => {
-            if let Some(handle) = stdin_task {
-                let _ = handle.await;
-            }
-            let stdout = match stdout_task {
-                Some(handle) => match handle.await {
-                    Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Ok(Err(error)) => return CliOutcome::Failed(error),
-                    Err(_) => return CliOutcome::Failed("Failed to read CLI stdout".into()),
-                },
-                None => String::new(),
-            };
-            let stderr = match stderr_task {
-                Some(handle) => match handle.await {
-                    Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Ok(Err(_)) | Err(_) => String::new(),
-                },
-                None => String::new(),
-            };
+            clear_active_process_ownership(active);
+            abort_cli_stream_tasks(stdin_task, stdout_task, stderr_task).await;
             if active.is_cancelled() {
-                return CliOutcome::Cancelled;
-            }
-            CliOutcome::Completed {
-                exit_code: status.code(),
-                stdout,
-                stderr,
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::Failed(error)
             }
         }
+        Ok(Ok((status, stdout, stderr))) => {
+            let cancelled = clear_active_process_ownership(active);
+            if cancelled {
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::Completed {
+                    exit_code: status.code(),
+                    stdout,
+                    stderr,
+                }
+            }
+        }
+    }
+}
+
+fn clear_active_process_ownership(active: &ActiveRun) -> bool {
+    let mut control = active
+        .control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    control.child_pid = None;
+    #[cfg(windows)]
+    {
+        control.process_job = None;
+    }
+    control.cancelled
+}
+
+async fn abort_cli_stream_tasks(
+    stdin_task: Option<tokio::task::JoinHandle<()>>,
+    stdout_task: Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+    stderr_task: Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+) {
+    if let Some(handle) = stdin_task {
+        handle.abort();
+        let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
+    }
+    if let Some(handle) = stdout_task {
+        handle.abort();
+        let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
+    }
+    if let Some(handle) = stderr_task {
+        handle.abort();
+        let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
     }
 }
 
@@ -1340,8 +1385,10 @@ async fn kill_and_reap_child(
     if let Some(pid) = pid {
         terminate_process_group(pid);
     }
-    let _ = child.kill().await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    if child.id().is_some() {
+        let _ = child.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
 }
 
 fn terminate_process_group(pid: u32) {
@@ -3762,6 +3809,198 @@ mod tests {
             recs_a.is_empty(),
             "retired workspace A must receive zero late Brain recommendations after switch, found {}",
             recs_a.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn descendant_holding_stdout_open_times_out_and_is_terminated() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let descendant_pid_tmp = dir.path().join("descendant.pid.tmp");
+        let descendant_pid_file = dir.path().join("descendant.pid");
+        let stub = dir.path().join("leaky-descendant-timeout-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\nsleep 30 &\nprintf '%s\\n' \"$!\" > '{}' && mv '{}' '{}'\necho 'partial stdout before exit'\nexit 0\n",
+            descendant_pid_tmp.display(),
+            descendant_pid_tmp.display(),
+            descendant_pid_file.display(),
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+        state
+            .brain_analysis
+            .set_test_timeout(Some(Duration::from_millis(350)));
+
+        let started = Instant::now();
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let descendant_pid: libc::pid_t = loop {
+            if let Ok(text) = fs::read_to_string(&descendant_pid_file) {
+                if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+                    break pid;
+                }
+            }
+            assert!(
+                Instant::now() < wait_deadline,
+                "descendant pid was never recorded"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(5)).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "timeout must bound stdout draining when a descendant holds the pipe open"
+        );
+        let run = status.run.expect("run record should exist");
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(run
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("timed out"));
+
+        let kill_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < kill_deadline {
+            if unsafe { libc::kill(descendant_pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            unsafe { libc::kill(descendant_pid, 0) } != 0,
+            "descendant pid {descendant_pid} holding stdout open must be terminated on timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn descendant_holding_stdout_open_cancels_cleanly_and_is_terminated() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let main_pid_tmp = dir.path().join("main.pid.tmp");
+        let main_pid_file = dir.path().join("main.pid");
+        let descendant_pid_tmp = dir.path().join("descendant.pid.tmp");
+        let descendant_pid_file = dir.path().join("descendant.pid");
+        let stub = dir.path().join("leaky-descendant-cancel-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\nprintf '%s\\n' \"$$\" > '{}' && mv '{}' '{}'\nsleep 30 &\nprintf '%s\\n' \"$!\" > '{}' && mv '{}' '{}'\necho 'partial stdout before exit'\nexit 0\n",
+            main_pid_tmp.display(),
+            main_pid_tmp.display(),
+            main_pid_file.display(),
+            descendant_pid_tmp.display(),
+            descendant_pid_tmp.display(),
+            descendant_pid_file.display(),
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+        let run_id = admission.run_id.unwrap();
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let (main_pid, descendant_pid): (libc::pid_t, libc::pid_t) = loop {
+            if let (Ok(main_text), Ok(desc_text)) = (
+                fs::read_to_string(&main_pid_file),
+                fs::read_to_string(&descendant_pid_file),
+            ) {
+                if let (Ok(mpid), Ok(dpid)) = (
+                    main_text.trim().parse::<libc::pid_t>(),
+                    desc_text.trim().parse::<libc::pid_t>(),
+                ) {
+                    break (mpid, dpid);
+                }
+            }
+            assert!(
+                Instant::now() < wait_deadline,
+                "main/descendant pids were never recorded"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        // Wait until the main CLI process has exited and been reaped, leaving only the
+        // descendant holding stdout open during the stream-draining phase.
+        let exit_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < exit_deadline {
+            if unsafe { libc::kill(main_pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            unsafe { libc::kill(main_pid, 0) } != 0,
+            "main CLI pid {main_pid} should have exited"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let workspace_instance_id = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .workflow_observations
+            .instance_id();
+
+        let cancel_started = Instant::now();
+        let cancel_resp = state.brain_analysis.cancel(&state, &workspace);
+        assert!(cancel_resp.cancelled);
+        assert_eq!(cancel_resp.run_id.as_deref(), Some(run_id.as_str()));
+
+        // cancel_and_drain must also finish promptly instead of leaving an in-flight task behind.
+        let drain_state = state.clone();
+        let drain_workspace = workspace.clone();
+        tokio::task::spawn_blocking(move || {
+            drain_state
+                .brain_analysis
+                .cancel_and_drain(&drain_workspace, workspace_instance_id);
+        })
+        .await
+        .unwrap();
+        assert!(
+            cancel_started.elapsed() < Duration::from_secs(3),
+            "cancelling during descendant stdout drain must settle promptly"
+        );
+
+        let kill_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < kill_deadline {
+            if unsafe { libc::kill(descendant_pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            unsafe { libc::kill(descendant_pid, 0) } != 0,
+            "descendant pid {descendant_pid} holding stdout open must be terminated on cancel"
+        );
+
+        let status = state.brain_analysis.status(&state, &runtime_root);
+        assert_eq!(
+            status.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Cancelled
         );
     }
 }
