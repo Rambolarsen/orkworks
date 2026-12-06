@@ -285,6 +285,37 @@ pub(crate) struct WorkspaceSnapshot {
         std::collections::BTreeSet<crate::harness::integration::IntegrationKey>,
 }
 
+struct NormalizedWorkspaceMemory {
+    last_active_session_id: Option<String>,
+    active_harness_ids: Vec<String>,
+    active_harness_revision: u64,
+    integration_cleanup_keys:
+        std::collections::BTreeSet<crate::harness::integration::IntegrationKey>,
+}
+
+type WorkspaceIdentitySnapshot = (
+    Arc<metadata::session_reader::SessionReader>,
+    Option<Arc<WorkspaceLease>>,
+);
+
+fn workspace_state_unchanged(
+    before: &Option<WorkspaceIdentitySnapshot>,
+    current: Option<&WorkspaceState>,
+) -> bool {
+    match (before, current) {
+        (None, None) => true,
+        (Some((reader, lease)), Some(ws)) => {
+            Arc::ptr_eq(reader, &ws.metadata.session_reader())
+                && match (lease, &ws.lease) {
+                    (None, None) => true,
+                    (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
 pub(crate) struct OutputRecencyTarget {
     pub(crate) id: String,
     pub(crate) generation: crate::runtime::session_runtime::RuntimeGeneration,
@@ -3855,332 +3886,13 @@ impl SessionApplication {
         );
         let mut had_side_effect = false;
         let mut workspace_adopted = false;
-        let result = (|| -> Result<WorkspaceSnapshot, SessionError> {
-            // Retired resources outlive projection admission on success and errors.
-            let before;
-            let revocation;
-            let retired;
-            // Harness snapshot publication and all preparation share the same fence
-            // as catalog mutations. The HTTP boundary delegates this single owner.
-            let projection = self.state.projection_lock.lock().map_err(|error| {
-                tracing::error!(%error, "workspace update blocked by poisoned projection lock");
-                SessionError::Internal("application operation failed")
-            })?;
-            let path = identity.canonical_path().to_path_buf();
-            let global_dir =
-                orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
-
-            let existing_lease = self
-                .state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|workspace| workspace.path == path)
-                .and_then(|workspace| workspace.lease.clone());
-            identity.revalidate().map_err(|_| {
-                SessionError::BadRequest("workspace identity changed before adoption")
-            })?;
-            let workspace_lease = match existing_lease {
-                Some(lease) => lease,
-                None => {
-                    let lease = Arc::new(WorkspaceLease::acquire(&global_dir).map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::WouldBlock {
-                            SessionError::Conflict
-                        } else {
-                            tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
-                            SessionError::Internal("failed to acquire workspace sidecar lease")
-                        }
-                    })?);
-                    identity.revalidate().map_err(|_| {
-                        SessionError::BadRequest("workspace identity changed before adoption")
-                    })?;
-                    lease
-                }
-            };
-            identity.revalidate().map_err(|_| {
-                SessionError::BadRequest("workspace identity changed before adoption")
-            })?;
-
-            for dir in &["sessions", "events", "capacity", "skills"] {
-                if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
-                    tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
-                }
-            }
-            crate::workspace_runtime::write_origin_file_if_absent(&global_dir, &path);
-
-            let store = self
-                .state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|ws| {
-                    ws.path == path
-                        && ws.metadata.root_path() == global_dir
-                        && ws
-                            .lease
-                            .as_ref()
-                            .is_some_and(|lease| Arc::ptr_eq(lease, &workspace_lease))
-                })
-                .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
-                .unwrap_or_else(|| metadata::MetadataStore::new(&global_dir));
-            // A same-workspace reopen must not bypass an admitted memory edit.
-            // Acquire before normalization reads, without waiting under projection.
-            let memory_edit = store
-                .edit_workspace_memory()
-                .map_err(workspace_memory_error)?;
-            had_side_effect = true;
-            migration::migrate_if_needed(&path, &global_dir);
-            let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
-                tracing::error!(
-                    ?error,
-                    "failed to load harness configuration while opening workspace"
-                );
-                SessionError::Internal("failed to load harness configuration")
-            })?;
+        let result = self.open_workspace_guarded(
+            identity,
+            &mut had_side_effect,
+            &mut workspace_adopted,
             #[cfg(test)]
-            if let Some(observe) = after_harness_snapshot {
-                observe();
-            }
-            *self
-                .state
-                .harness_catalog
-                .write()
-                .expect("harness catalog lock poisoned") = harness_snapshot.registry.clone();
-            self.state.providers.reconcile_harness_provider_settings();
-            let mut memory = memory_edit
-                .read()
-                .map_err(workspace_memory_error)?
-                .unwrap_or_default();
-            let mut normalized_active_harness_ids = Vec::new();
-            let mut seen_active_harness_ids = std::collections::HashSet::new();
-            let mut integration_cleanup_keys = std::collections::BTreeSet::new();
-            for harness in memory
-                .active_harness_ids
-                .iter()
-                .filter_map(|id| harness_snapshot.registry.get(id))
-            {
-                let definition = &harness.definition;
-                if !definition.retired && seen_active_harness_ids.insert(definition.id.as_str()) {
-                    normalized_active_harness_ids.push(definition.id.clone());
-                    continue;
-                }
-                integration_cleanup_keys.extend(
-                    definition
-                        .integration
-                        .as_ref()
-                        .map(crate::harness::integration::integration_key),
-                );
-            }
-            if memory.active_harness_ids != normalized_active_harness_ids {
-                memory.active_harness_ids = normalized_active_harness_ids;
-                memory.active_harness_revision = memory.active_harness_revision.saturating_add(1);
-                memory_edit.write(&memory).map_err(workspace_memory_error)?;
-            }
-            let last_active_session_id = memory.last_active_session_id;
-            let active_harness_ids = memory.active_harness_ids;
-            let active_harness_revision = memory.active_harness_revision;
-            drop(memory_edit);
-
-            // Ordinary store open may recover/rewrite graph files. Keep its existing
-            // writer fence during preflight, then release it BEFORE evaluation
-            // close. Refresh the cached workflow store at final adoption:
-            // writers may accept observations while the evaluation cutoff waits.
-            let preparing_workspace = self.state.workspace.lock().unwrap();
-            crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-            .map_err(|error| {
-                tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
-                SessionError::Internal("failed to open workflow observation store")
-            })?;
-            let recommendation_store = crate::taskmaster::store::RecommendationStore::open(
-                global_dir.clone(),
-            )
-            .map_err(|error| {
-                tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
-                SessionError::Internal("failed to open recommendation store")
-            })?;
-            let retained_session_ids = store
-                .read_all_sessions()
-                .into_iter()
-                .map(|session| session.id)
-                .collect::<std::collections::HashSet<_>>();
-            recommendation_store.scrub_orphans(&retained_session_ids).map_err(|error| {
-                tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
-                SessionError::Internal("failed to scrub orphaned recommendations")
-            })?;
-            drop(preparing_workspace);
-            (before, revocation) = {
-                let workspace = self.state.workspace.lock().unwrap();
-                (
-                    workspace
-                        .as_ref()
-                        .map(|ws| (ws.metadata.session_reader(), ws.lease.clone())),
-                    workspace
-                        .as_ref()
-                        .and_then(|ws| ws.evaluation_revocation.clone()),
-                )
-            };
-            if let Some(handle) = &revocation {
-                handle.close();
-            }
-            let mut workspace = self.state.workspace.lock().unwrap();
-            let unchanged = match (&before, workspace.as_ref()) {
-                (None, None) => true,
-                (Some((reader, lease)), Some(ws)) => {
-                    Arc::ptr_eq(reader, &ws.metadata.session_reader())
-                        && match (lease, &ws.lease) {
-                            (None, None) => true,
-                            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
-                            _ => false,
-                        }
-                }
-                _ => false,
-            };
-            if !unchanged {
-                return Err(SessionError::Conflict);
-            }
-            // The preflight snapshot predates the lock-free evaluation close. Open
-            // again under the writer fence so accepted observations, idempotency
-            // entries and sequence counters cannot be lost at the exchange.
-            let workflow_observations =
-                crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
-                    .map_err(|error| {
-                        tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
-                        SessionError::Internal("failed to open workflow observation store")
-                    })?;
-            retired = workspace.replace(WorkspaceState {
-                adopted_identity: Some(Arc::new(identity)),
-                evaluation_revocation: None,
-                path: path.clone(),
-                metadata: store,
-                workflow_observations,
-                recommendation_store,
-                lease: Some(workspace_lease),
-            });
-            workspace_adopted = true;
-            self.state
-                .git_context_cache
-                .lock()
-                .expect("Git context cache lock poisoned")
-                .clear();
-            // Keep Level-0 fence lock discipline: `capture_token` already
-            // fences this workspace adoption; do not acquire `fence` under
-            // `projection_lock` + `workspace.lock()`.
-            self.state.bump_harness_probe_generation_under_lock();
-
-            {
-                let workspace = workspace.as_ref().expect("workspace was just adopted");
-                let now = iso_now();
-                let reader = workspace.metadata.session_reader();
-                let live_ids: std::collections::HashSet<String> = self
-                    .state
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .iter_mut()
-                    .filter_map(|(id, handle)| {
-                        handle.runtime.rebind_output_recency_store(&reader);
-                        handle.info.has_live_runtime().then(|| id.clone())
-                    })
-                    .collect();
-                for session in workspace.metadata.read_all_sessions() {
-                    if matches!(session.status.as_str(), "running" | "creating")
-                        && !live_ids.contains(&session.id)
-                    {
-                        let _ = workspace.metadata.mutate_session_optional(
-                            &session.id,
-                            WriteScope::ATTENTION,
-                            |current| {
-                                if !matches!(current.status.as_str(), "running" | "creating") {
-                                    return Ok(false);
-                                }
-                                *current =
-                                    metadata::reconcile_orphaned_session(current.clone(), &now);
-                                Ok(true)
-                            },
-                        );
-                    }
-                }
-                let protected_deliveries =
-                    recommendation_deliveries_in_flight_for_workspace(&workspace.path);
-                workspace.recommendation_store.recover_orphaned_executions(
-                    &live_ids,
-                    &protected_deliveries,
-                    now,
-                ).map_err(|error| {
-                    tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
-                    SessionError::Internal("failed to recover orphaned recommendation executions")
-                })?;
-            }
-
-            drop(workspace);
-            {
-                let runtime = crate::taskmaster::assessment_access::runtime_for(&self.state);
-                let reconciliation = runtime.with_workspace_settings(&path, |settings| {
-                    crate::taskmaster::assessment_access::reconcile_metadata(&global_dir, settings)
-                });
-                if !matches!(reconciliation, Ok(Ok(()))) {
-                    tracing::warn!("Assessment access reconciliation is unavailable; assessment consumers remain fenced");
-                }
-                match runtime.try_analysis_lease() {
-                    Ok(Some(lease)) => {
-                        if let Err(error) = runtime.recover_workspace_run(&path, &lease) {
-                            tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
-                        }
-                        if crate::taskmaster::assessment::recover_workspace_record_under_lease(
-                            &self.state,
-                            runtime.root_path(),
-                            &global_dir,
-                            &lease,
-                        )
-                        .is_err()
-                        {
-                            tracing::warn!("Assessment publication recovery is unavailable; pending consumers remain fenced");
-                        }
-                    }
-                    Ok(None) => tracing::debug!(
-                        "Taskmaster analysis is active; defer assessment and run-status recovery"
-                    ),
-                    Err(_) => tracing::warn!("Taskmaster recovery lease is unavailable"),
-                }
-            }
-            crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
-
-            {
-                let workspace = self.state.workspace.lock().unwrap();
-                if let Some(ws) = workspace.as_ref() {
-                    let recover = || {
-                        let root = ws.metadata.root_path();
-                        #[cfg(all(windows, target_arch = "x86_64"))]
-                        let _namespace = crate::workspace_runtime::pin_metadata_root(
-                            &root,
-                            ws.lease.as_deref(),
-                        )?;
-                        crate::image_context::recover(&root, &ws.metadata)
-                    };
-                    if let Err(error) = recover() {
-                        tracing::warn!(%error, "Image context recovery deferred");
-                    }
-                }
-            }
-            // Preserve the former HTTP admission fence through ordinary recovery,
-            // then drop projection admission and retired workspace leases before
-            // the bounded git scan subprocess runs.
-            drop(projection);
-            drop(retired);
-            let git_context = git::detect(&path);
-            Ok(WorkspaceSnapshot {
-                canonical_path: path.display().to_string(),
-                repo_root: git_context.repo_root,
-                branch: git_context.branch,
-                dirty: Some(git_context.dirty),
-                last_active_session_id,
-                active_harness_ids,
-                active_harness_revision,
-                integration_cleanup_keys,
-            })
-        })();
+            after_harness_snapshot,
+        );
         match &result {
             Ok(_) => capture_token.commit_workspace_adopted(),
             Err(_) if workspace_adopted => capture_token.mark_uncertain_after_workspace_adopted(
@@ -4192,6 +3904,388 @@ impl SessionApplication {
             Err(_) => capture_token.abort_before_effect(),
         }
         result
+    }
+
+    fn open_workspace_guarded(
+        &self,
+        identity: WorkspaceIdentity,
+        had_side_effect: &mut bool,
+        workspace_adopted: &mut bool,
+        #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
+    ) -> Result<WorkspaceSnapshot, SessionError> {
+        // Retired resources outlive projection admission on success and errors.
+        let before;
+        let revocation;
+        let retired;
+        // Harness snapshot publication and all preparation share the same fence
+        // as catalog mutations. The HTTP boundary delegates this single owner.
+        let projection = self.state.projection_lock.lock().map_err(|error| {
+            tracing::error!(%error, "workspace update blocked by poisoned projection lock");
+            SessionError::Internal("application operation failed")
+        })?;
+        let path = identity.canonical_path().to_path_buf();
+        let global_dir =
+            orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
+
+        let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
+        let store = self.prepare_workspace_metadata_store(&path, &global_dir, &workspace_lease);
+        let normalized = self.normalize_workspace_harnesses(
+            &path,
+            &global_dir,
+            &store,
+            had_side_effect,
+            #[cfg(test)]
+            after_harness_snapshot,
+        )?;
+        let recommendation_store = self.preflight_workspace_stores(&global_dir, &store)?;
+
+        (before, revocation) = {
+            let workspace = self.state.workspace.lock().unwrap();
+            (
+                workspace
+                    .as_ref()
+                    .map(|ws| (ws.metadata.session_reader(), ws.lease.clone())),
+                workspace
+                    .as_ref()
+                    .and_then(|ws| ws.evaluation_revocation.clone()),
+            )
+        };
+        if let Some(handle) = &revocation {
+            handle.close();
+        }
+        let mut workspace = self.state.workspace.lock().unwrap();
+        if !workspace_state_unchanged(&before, workspace.as_ref()) {
+            return Err(SessionError::Conflict);
+        }
+        // The preflight snapshot predates the lock-free evaluation close. Open
+        // again under the writer fence so accepted observations, idempotency
+        // entries and sequence counters cannot be lost at the exchange.
+        let workflow_observations =
+            crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+                .map_err(|error| {
+                    tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
+                    SessionError::Internal("failed to open workflow observation store")
+                })?;
+        retired = workspace.replace(WorkspaceState {
+            adopted_identity: Some(Arc::new(identity)),
+            evaluation_revocation: None,
+            path: path.clone(),
+            metadata: store,
+            workflow_observations,
+            recommendation_store,
+            lease: Some(workspace_lease),
+        });
+        *workspace_adopted = true;
+        self.state
+            .git_context_cache
+            .lock()
+            .expect("Git context cache lock poisoned")
+            .clear();
+        // Keep Level-0 fence lock discipline: `capture_token` already
+        // fences this workspace adoption; do not acquire `fence` under
+        // `projection_lock` + `workspace.lock()`.
+        self.state.bump_harness_probe_generation_under_lock();
+
+        self.reconcile_adopted_workspace_orphans(
+            workspace.as_ref().expect("workspace was just adopted"),
+            &global_dir,
+        )?;
+        drop(workspace);
+
+        self.recover_workspace_taskmaster(&path, &global_dir);
+        crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
+        self.recover_workspace_image_context();
+
+        // Preserve the former HTTP admission fence through ordinary recovery,
+        // then drop projection admission and retired workspace leases before
+        // the bounded git scan subprocess runs.
+        drop(projection);
+        drop(retired);
+        let git_context = git::detect(&path);
+        Ok(WorkspaceSnapshot {
+            canonical_path: path.display().to_string(),
+            repo_root: git_context.repo_root,
+            branch: git_context.branch,
+            dirty: Some(git_context.dirty),
+            last_active_session_id: normalized.last_active_session_id,
+            active_harness_ids: normalized.active_harness_ids,
+            active_harness_revision: normalized.active_harness_revision,
+            integration_cleanup_keys: normalized.integration_cleanup_keys,
+        })
+    }
+
+    fn acquire_workspace_lease(
+        &self,
+        identity: &WorkspaceIdentity,
+        path: &Path,
+        global_dir: &Path,
+    ) -> Result<Arc<WorkspaceLease>, SessionError> {
+        let existing_lease = self
+            .state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|workspace| workspace.path == path)
+            .and_then(|workspace| workspace.lease.clone());
+        identity
+            .revalidate()
+            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
+        let workspace_lease = match existing_lease {
+            Some(lease) => lease,
+            None => {
+                let lease = Arc::new(WorkspaceLease::acquire(global_dir).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::WouldBlock {
+                        SessionError::Conflict
+                    } else {
+                        tracing::error!(path = %path.display(), %error, "failed to acquire workspace sidecar lease");
+                        SessionError::Internal("failed to acquire workspace sidecar lease")
+                    }
+                })?);
+                identity.revalidate().map_err(|_| {
+                    SessionError::BadRequest("workspace identity changed before adoption")
+                })?;
+                lease
+            }
+        };
+        identity
+            .revalidate()
+            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
+        Ok(workspace_lease)
+    }
+
+    fn prepare_workspace_metadata_store(
+        &self,
+        path: &Path,
+        global_dir: &Path,
+        workspace_lease: &Arc<WorkspaceLease>,
+    ) -> metadata::MetadataStore {
+        for dir in &["sessions", "events", "capacity", "skills"] {
+            if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
+                tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
+            }
+        }
+        crate::workspace_runtime::write_origin_file_if_absent(global_dir, path);
+
+        self.state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|ws| {
+                ws.path == path
+                    && ws.metadata.root_path() == global_dir
+                    && ws
+                        .lease
+                        .as_ref()
+                        .is_some_and(|lease| Arc::ptr_eq(lease, workspace_lease))
+            })
+            .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
+            .unwrap_or_else(|| metadata::MetadataStore::new(global_dir))
+    }
+
+    fn normalize_workspace_harnesses(
+        &self,
+        path: &Path,
+        global_dir: &Path,
+        store: &metadata::MetadataStore,
+        had_side_effect: &mut bool,
+        #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
+    ) -> Result<NormalizedWorkspaceMemory, SessionError> {
+        // A same-workspace reopen must not bypass an admitted memory edit.
+        // Acquire before normalization reads, without waiting under projection.
+        let memory_edit = store
+            .edit_workspace_memory()
+            .map_err(workspace_memory_error)?;
+        *had_side_effect = true;
+        migration::migrate_if_needed(path, global_dir);
+        let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
+            tracing::error!(
+                ?error,
+                "failed to load harness configuration while opening workspace"
+            );
+            SessionError::Internal("failed to load harness configuration")
+        })?;
+        #[cfg(test)]
+        if let Some(observe) = after_harness_snapshot {
+            observe();
+        }
+        *self
+            .state
+            .harness_catalog
+            .write()
+            .expect("harness catalog lock poisoned") = harness_snapshot.registry.clone();
+        self.state.providers.reconcile_harness_provider_settings();
+        let mut memory = memory_edit
+            .read()
+            .map_err(workspace_memory_error)?
+            .unwrap_or_default();
+        let mut normalized_active_harness_ids = Vec::new();
+        let mut seen_active_harness_ids = std::collections::HashSet::new();
+        let mut integration_cleanup_keys = std::collections::BTreeSet::new();
+        for harness in memory
+            .active_harness_ids
+            .iter()
+            .filter_map(|id| harness_snapshot.registry.get(id))
+        {
+            let definition = &harness.definition;
+            if !definition.retired && seen_active_harness_ids.insert(definition.id.as_str()) {
+                normalized_active_harness_ids.push(definition.id.clone());
+                continue;
+            }
+            integration_cleanup_keys.extend(
+                definition
+                    .integration
+                    .as_ref()
+                    .map(crate::harness::integration::integration_key),
+            );
+        }
+        if memory.active_harness_ids != normalized_active_harness_ids {
+            memory.active_harness_ids = normalized_active_harness_ids;
+            memory.active_harness_revision = memory.active_harness_revision.saturating_add(1);
+            memory_edit.write(&memory).map_err(workspace_memory_error)?;
+        }
+        Ok(NormalizedWorkspaceMemory {
+            last_active_session_id: memory.last_active_session_id,
+            active_harness_ids: memory.active_harness_ids,
+            active_harness_revision: memory.active_harness_revision,
+            integration_cleanup_keys,
+        })
+    }
+
+    fn preflight_workspace_stores(
+        &self,
+        global_dir: &Path,
+        store: &metadata::MetadataStore,
+    ) -> Result<crate::taskmaster::store::RecommendationStore, SessionError> {
+        // Ordinary store open may recover/rewrite graph files. Keep its existing
+        // writer fence during preflight, then release it BEFORE evaluation
+        // close. Refresh the cached workflow store at final adoption:
+        // writers may accept observations while the evaluation cutoff waits.
+        let _preparing_workspace = self.state.workspace.lock().unwrap();
+        crate::workflow_observations::WorkflowObservationStore::open(global_dir.to_path_buf())
+            .map_err(|error| {
+                tracing::error!(path = %global_dir.display(), %error, "failed to open workflow observation store");
+                SessionError::Internal("failed to open workflow observation store")
+            })?;
+        let recommendation_store =
+            crate::taskmaster::store::RecommendationStore::open(global_dir.to_path_buf()).map_err(
+                |error| {
+                    tracing::error!(path = %global_dir.display(), %error, "failed to open recommendation store");
+                    SessionError::Internal("failed to open recommendation store")
+                },
+            )?;
+        let retained_session_ids = store
+            .read_all_sessions()
+            .into_iter()
+            .map(|session| session.id)
+            .collect::<std::collections::HashSet<_>>();
+        recommendation_store
+            .scrub_orphans(&retained_session_ids)
+            .map_err(|error| {
+                tracing::warn!(path = %global_dir.display(), %error, "failed to scrub orphaned recommendations");
+                SessionError::Internal("failed to scrub orphaned recommendations")
+            })?;
+        Ok(recommendation_store)
+    }
+
+    fn reconcile_adopted_workspace_orphans(
+        &self,
+        workspace: &WorkspaceState,
+        global_dir: &Path,
+    ) -> Result<(), SessionError> {
+        let now = iso_now();
+        let reader = workspace.metadata.session_reader();
+        let live_ids: std::collections::HashSet<String> = self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .filter_map(|(id, handle)| {
+                handle.runtime.rebind_output_recency_store(&reader);
+                handle.info.has_live_runtime().then(|| id.clone())
+            })
+            .collect();
+        for session in workspace.metadata.read_all_sessions() {
+            if matches!(session.status.as_str(), "running" | "creating")
+                && !live_ids.contains(&session.id)
+            {
+                let _ = workspace.metadata.mutate_session_optional(
+                    &session.id,
+                    WriteScope::ATTENTION,
+                    |current| {
+                        if !matches!(current.status.as_str(), "running" | "creating") {
+                            return Ok(false);
+                        }
+                        *current = metadata::reconcile_orphaned_session(current.clone(), &now);
+                        Ok(true)
+                    },
+                );
+            }
+        }
+        let protected_deliveries =
+            recommendation_deliveries_in_flight_for_workspace(&workspace.path);
+        workspace
+            .recommendation_store
+            .recover_orphaned_executions(&live_ids, &protected_deliveries, now)
+            .map(|_| ())
+            .map_err(|error| {
+                tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
+                SessionError::Internal("failed to recover orphaned recommendation executions")
+            })
+    }
+
+    fn recover_workspace_taskmaster(&self, path: &Path, global_dir: &Path) {
+        let runtime = crate::taskmaster::assessment_access::runtime_for(&self.state);
+        let reconciliation = runtime.with_workspace_settings(path, |settings| {
+            crate::taskmaster::assessment_access::reconcile_metadata(global_dir, settings)
+        });
+        if !matches!(reconciliation, Ok(Ok(()))) {
+            tracing::warn!(
+                "Assessment access reconciliation is unavailable; assessment consumers remain fenced"
+            );
+        }
+        match runtime.try_analysis_lease() {
+            Ok(Some(lease)) => {
+                if let Err(error) = runtime.recover_workspace_run(path, &lease) {
+                    tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
+                }
+                if crate::taskmaster::assessment::recover_workspace_record_under_lease(
+                    &self.state,
+                    runtime.root_path(),
+                    global_dir,
+                    &lease,
+                )
+                .is_err()
+                {
+                    tracing::warn!(
+                        "Assessment publication recovery is unavailable; pending consumers remain fenced"
+                    );
+                }
+            }
+            Ok(None) => tracing::debug!(
+                "Taskmaster analysis is active; defer assessment and run-status recovery"
+            ),
+            Err(_) => tracing::warn!("Taskmaster recovery lease is unavailable"),
+        }
+    }
+
+    fn recover_workspace_image_context(&self) {
+        let workspace = self.state.workspace.lock().unwrap();
+        let Some(ws) = workspace.as_ref() else {
+            return;
+        };
+        let recover = || {
+            let root = ws.metadata.root_path();
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let _namespace =
+                crate::workspace_runtime::pin_metadata_root(&root, ws.lease.as_deref())?;
+            crate::image_context::recover(&root, &ws.metadata)
+        };
+        if let Err(error) = recover() {
+            tracing::warn!(%error, "Image context recovery deferred");
+        }
     }
 
     pub(crate) async fn create_session(
