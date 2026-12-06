@@ -18,6 +18,7 @@ pub(crate) const DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY: u32 = 4;
 const BRAIN_ANALYSIS_FORMAT_VERSION: u8 = 1;
 const BRAIN_ANALYSIS_FILENAME: &str = "brain-analysis.json";
 const BACKGROUND_USAGE_FILENAME: &str = "brain-analysis-usage.json";
+const BACKGROUND_USAGE_LOCK_FILENAME: &str = "brain-analysis-usage.lock";
 
 const MAX_RAW_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_STORE_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -525,6 +526,17 @@ struct BackgroundUsageFile {
     count: u32,
 }
 
+struct UsageLockGuard {
+    file: fs::File,
+    _mem: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for UsageLockGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
 pub(crate) struct BackgroundUsageStore {
     root: PathBuf,
 }
@@ -540,7 +552,28 @@ impl BackgroundUsageStore {
         self.root.join(BACKGROUND_USAGE_FILENAME)
     }
 
-    pub(crate) fn count_for_day(&self, today_utc: &str) -> Result<u32, String> {
+    fn lock_path(&self) -> PathBuf {
+        self.root.join(BACKGROUND_USAGE_LOCK_FILENAME)
+    }
+
+    fn acquire_lock(&self) -> Result<UsageLockGuard, String> {
+        let mem = USAGE_WRITE_LOCK
+            .lock()
+            .map_err(|_| "background usage store lock unavailable")?;
+        fs::create_dir_all(&self.root)
+            .map_err(|error| format!("failed to create usage directory: {error}"))?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(self.lock_path())
+            .map_err(|error| format!("failed to open background usage lock: {error}"))?;
+        fs2::FileExt::lock_exclusive(&file)
+            .map_err(|error| format!("failed to lock background usage file: {error}"))?;
+        Ok(UsageLockGuard { file, _mem: mem })
+    }
+
+    fn count_for_day_unlocked(&self, today_utc: &str) -> Result<u32, String> {
         let state = read_json_optional::<BackgroundUsageFile>(&self.path(), MAX_USAGE_FILE_BYTES)?
             .unwrap_or_default();
         if state.day_utc == today_utc {
@@ -550,6 +583,13 @@ impl BackgroundUsageStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn count_for_day(&self, today_utc: &str) -> Result<u32, String> {
+        let _guard = self.acquire_lock()?;
+        self.count_for_day_unlocked(today_utc)
+    }
+
+    #[cfg(test)]
     pub(crate) fn can_run_background(
         &self,
         today_utc: &str,
@@ -558,11 +598,46 @@ impl BackgroundUsageStore {
         Ok(self.count_for_day(today_utc)? < max_per_day)
     }
 
+    /// Atomically checks the daily cap and reserves one background run slot across
+    /// both threads and concurrent OrkWorks sidecar processes.
+    pub(crate) fn try_reserve_background_run(
+        &self,
+        today_utc: &str,
+        max_per_day: u32,
+    ) -> Result<bool, String> {
+        let _guard = self.acquire_lock()?;
+        let current = self.count_for_day_unlocked(today_utc)?;
+        if current >= max_per_day {
+            return Ok(false);
+        }
+        let updated = BackgroundUsageFile {
+            day_utc: today_utc.to_string(),
+            count: current.saturating_add(1),
+        };
+        write_json_atomic(&self.root, &self.path(), &updated, MAX_USAGE_FILE_BYTES)?;
+        Ok(true)
+    }
+
+    /// Releases a previously reserved background run slot if run admission fails
+    /// before launching the CLI task.
+    pub(crate) fn release_background_run(&self, today_utc: &str) -> Result<(), String> {
+        let _guard = self.acquire_lock()?;
+        let current = self.count_for_day_unlocked(today_utc)?;
+        if current == 0 {
+            return Ok(());
+        }
+        let updated = BackgroundUsageFile {
+            day_utc: today_utc.to_string(),
+            count: current - 1,
+        };
+        write_json_atomic(&self.root, &self.path(), &updated, MAX_USAGE_FILE_BYTES)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_background_run(&self, today_utc: &str) -> Result<u32, String> {
-        let _guard = USAGE_WRITE_LOCK
-            .lock()
-            .map_err(|_| "background usage store lock unavailable")?;
-        let next = self.count_for_day(today_utc)?.saturating_add(1);
+        let _guard = self.acquire_lock()?;
+        let next = self.count_for_day_unlocked(today_utc)?.saturating_add(1);
         let updated = BackgroundUsageFile {
             day_utc: today_utc.to_string(),
             count: next,
@@ -1001,5 +1076,77 @@ mod tests {
         assert!(usage.can_run_background("2026-12-07", 4).unwrap());
         assert_eq!(usage.record_background_run("2026-12-07").unwrap(), 1);
         assert!(usage.can_run_background("2026-12-07", 4).unwrap());
+    }
+
+    #[test]
+    fn background_usage_store_atomic_reserve_enforces_cap_under_contention_and_file_lock() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // 1. High concurrency across 12 threads racing for 4 slots must admit strictly 4.
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::with_capacity(12);
+        for _ in 0..12 {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                BackgroundUsageStore::open(&root)
+                    .try_reserve_background_run("2026-12-06", 4)
+                    .unwrap()
+            }));
+        }
+        let admitted: usize = handles
+            .into_iter()
+            .map(|h| usize::from(h.join().unwrap()))
+            .sum();
+        assert_eq!(
+            admitted, 4,
+            "atomic reservation must never exceed daily cap under contention"
+        );
+        let usage = BackgroundUsageStore::open(&root);
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 4);
+        assert!(!usage.try_reserve_background_run("2026-12-06", 4).unwrap());
+
+        // 2. Release rolls back one slot cleanly so a subsequent reservation succeeds.
+        usage.release_background_run("2026-12-06").unwrap();
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 3);
+        assert!(usage.try_reserve_background_run("2026-12-06", 4).unwrap());
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 4);
+
+        // 3. Cross-process file lock on brain-analysis-usage.lock serializes access.
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(root.join(BACKGROUND_USAGE_LOCK_FILENAME))
+            .unwrap();
+        fs2::FileExt::lock_exclusive(&lock_file).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root_for_waiter = root.clone();
+        let waiter = std::thread::spawn(move || {
+            let reserved = BackgroundUsageStore::open(&root_for_waiter)
+                .try_reserve_background_run("2026-12-07", 4)
+                .unwrap();
+            let _ = tx.send(reserved);
+        });
+
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(80))
+                .is_err(),
+            "try_reserve_background_run must wait for the cross-process file lock"
+        );
+        fs2::FileExt::unlock(&lock_file).unwrap();
+        drop(lock_file);
+
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            true
+        );
+        waiter.join().unwrap();
+        assert_eq!(usage.count_for_day("2026-12-07").unwrap(), 1);
     }
 }

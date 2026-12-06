@@ -1,6 +1,6 @@
 //! Own a suspended process tree before allowing configured code to run.
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::process::Child;
 use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -58,12 +58,23 @@ impl ProcessJob {
         child: &Child,
         before_resume: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
+        self.attach_and_resume_raw(child.as_raw_handle(), child.id(), before_resume)
+    }
+
+    /// Attach a suspended process handle/ID to this job, run the ownership gate,
+    /// and resume its initial thread.
+    pub(crate) fn attach_and_resume_raw(
+        &self,
+        process_handle: RawHandle,
+        process_id: u32,
+        before_resume: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
         }
         // SAFETY: both handles are live and owned, and child was spawned suspended.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process_handle) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // Rust Child exposes the process handle, but not its initial thread.
@@ -82,7 +93,7 @@ impl ProcessJob {
         // SAFETY: entry is writable with the required dwSize, and the snapshot is live.
         let mut found = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) };
         while found != 0 {
-            if entry.th32OwnerProcessID == child.id() {
+            if entry.th32OwnerProcessID == process_id {
                 // SAFETY: use only the thread belonging to our still-owned suspended child.
                 let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
                 if thread.is_null() {

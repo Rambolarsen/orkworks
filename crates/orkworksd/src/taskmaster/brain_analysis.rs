@@ -66,9 +66,21 @@ pub(crate) struct BrainAnalysisAdmission {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct ObservedBackgroundInput {
+    git_head: Option<String>,
+    bundle_version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundTriggerOutcome {
-    Started { git_head: Option<String> },
-    UpToDate { git_head: Option<String> },
+    Started {
+        git_head: Option<String>,
+        bundle_version: String,
+    },
+    UpToDate {
+        git_head: Option<String>,
+        bundle_version: String,
+    },
     Blocked,
 }
 
@@ -84,6 +96,8 @@ struct ActiveRunControl {
     cancelled: bool,
     finalized: bool,
     child_pid: Option<u32>,
+    #[cfg(windows)]
+    process_job: Option<Arc<crate::process_job::ProcessJob>>,
 }
 
 struct ActiveRun {
@@ -103,6 +117,8 @@ impl ActiveRun {
                 cancelled: false,
                 finalized: false,
                 child_pid: None,
+                #[cfg(windows)]
+                process_job: None,
             }),
             cancel_tx,
         }
@@ -174,7 +190,7 @@ struct PreparedCliInvocation {
 #[derive(Default)]
 pub(crate) struct BrainAnalysisManager {
     active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
-    observed_git_heads: Mutex<HashMap<String, Option<String>>>,
+    observed_background_inputs: Mutex<HashMap<String, ObservedBackgroundInput>>,
     #[cfg(test)]
     test_knowledge_key: Mutex<Option<String>>,
     #[cfg(test)]
@@ -358,10 +374,22 @@ impl BrainAnalysisManager {
         };
         let key = workspace_key(&workspace_path);
         match self.maybe_trigger_background(state, runtime_root) {
-            BackgroundTriggerOutcome::Started { git_head }
-            | BackgroundTriggerOutcome::UpToDate { git_head } => {
-                if let Ok(mut observed) = self.observed_git_heads.lock() {
-                    observed.insert(key, git_head);
+            BackgroundTriggerOutcome::Started {
+                git_head,
+                bundle_version,
+            }
+            | BackgroundTriggerOutcome::UpToDate {
+                git_head,
+                bundle_version,
+            } => {
+                if let Ok(mut observed) = self.observed_background_inputs.lock() {
+                    observed.insert(
+                        key,
+                        ObservedBackgroundInput {
+                            git_head,
+                            bundle_version: Some(bundle_version),
+                        },
+                    );
                 }
             }
             BackgroundTriggerOutcome::Blocked => {}
@@ -388,10 +416,16 @@ impl BrainAnalysisManager {
             return false;
         };
         let key = workspace_key(&workspace_path);
-        let current_head = read_git_head(&workspace_path);
-        let already_latched = match self.observed_git_heads.lock() {
+        let current_input = ObservedBackgroundInput {
+            git_head: read_git_head(&workspace_path),
+            bundle_version: runtime
+                .verified_brain_knowledge()
+                .ok()
+                .map(|verified| verified.bundle().version.clone()),
+        };
+        let already_latched = match self.observed_background_inputs.lock() {
             Ok(observed) => {
-                matches!(observed.get(&key), Some(previous) if previous == &current_head)
+                matches!(observed.get(&key), Some(previous) if previous == &current_input)
             }
             Err(_) => return false,
         };
@@ -399,15 +433,33 @@ impl BrainAnalysisManager {
             return false;
         }
         match self.maybe_trigger_background(state, runtime_root) {
-            BackgroundTriggerOutcome::Started { git_head } => {
-                if let Ok(mut observed) = self.observed_git_heads.lock() {
-                    observed.insert(key, git_head);
+            BackgroundTriggerOutcome::Started {
+                git_head,
+                bundle_version,
+            } => {
+                if let Ok(mut observed) = self.observed_background_inputs.lock() {
+                    observed.insert(
+                        key,
+                        ObservedBackgroundInput {
+                            git_head,
+                            bundle_version: Some(bundle_version),
+                        },
+                    );
                 }
                 true
             }
-            BackgroundTriggerOutcome::UpToDate { git_head } => {
-                if let Ok(mut observed) = self.observed_git_heads.lock() {
-                    observed.insert(key, git_head);
+            BackgroundTriggerOutcome::UpToDate {
+                git_head,
+                bundle_version,
+            } => {
+                if let Ok(mut observed) = self.observed_background_inputs.lock() {
+                    observed.insert(
+                        key,
+                        ObservedBackgroundInput {
+                            git_head,
+                            bundle_version: Some(bundle_version),
+                        },
+                    );
                 }
                 false
             }
@@ -446,7 +498,13 @@ impl BrainAnalysisManager {
         control.cancelled = true;
         control.finalized = true;
         let pid = control.child_pid;
+        #[cfg(windows)]
+        let process_job = control.process_job.take();
         active.cancel_tx.send_replace(true);
+        #[cfg(windows)]
+        if let Some(job) = process_job {
+            let _ = job.terminate();
+        }
         if let Some(pid) = pid {
             terminate_process_group(pid);
         }
@@ -541,50 +599,57 @@ impl BrainAnalysisManager {
 
             if !is_manual {
                 let stored = store.load().unwrap_or_default();
-                if let Err(rejection) = evaluate_background_guardrails(
+                if let Err(rejection) = evaluate_workspace_background_guardrails(
                     &stored,
-                    &runtime_root,
-                    &today_utc,
                     git_head.as_deref(),
                     &bundle.version,
                 ) {
                     return match rejection {
                         BackgroundGuardrailRejection::Unchanged(reason) => (
                             unavailable(reason),
-                            BackgroundTriggerOutcome::UpToDate { git_head },
+                            BackgroundTriggerOutcome::UpToDate {
+                                git_head,
+                                bundle_version: bundle.version,
+                            },
                         ),
-                        BackgroundGuardrailRejection::Cooldown(reason)
-                        | BackgroundGuardrailRejection::DailyCap(reason) => {
+                        BackgroundGuardrailRejection::Cooldown(reason) => {
                             blocked(unavailable(reason))
                         }
                     };
                 }
+
+                match BackgroundUsageStore::open(&runtime_root)
+                    .try_reserve_background_run(&today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return blocked(unavailable(
+                            "Daily background Brain analysis limit reached",
+                        ));
+                    }
+                    Err(error) => {
+                        return blocked(unavailable(format!(
+                            "Background usage budget unavailable: {error}"
+                        )));
+                    }
+                }
             }
 
             if let Err(error) = store.save_run(run_record) {
+                if !is_manual {
+                    let _ = BackgroundUsageStore::open(&runtime_root)
+                        .release_background_run(&today_utc);
+                }
                 return blocked(unavailable(format!(
                     "Failed to persist Brain analysis run: {error}"
                 )));
-            }
-
-            if !is_manual {
-                if let Err(error) =
-                    BackgroundUsageStore::open(&runtime_root).record_background_run(&today_utc)
-                {
-                    persist_failed_run(
-                        &active,
-                        format!("Failed to record background Brain analysis budget: {error}"),
-                    );
-                    return blocked(unavailable(format!(
-                        "Failed to record background Brain analysis budget: {error}"
-                    )));
-                }
             }
 
             runs.insert(workspace.workspace_key.clone(), active.clone());
         }
 
         let latched_head = git_head.clone();
+        let latched_bundle_version = bundle.version.clone();
         let timeout = self.timeout();
         let task_state = state.clone();
         tokio::spawn(async move {
@@ -603,6 +668,7 @@ impl BrainAnalysisManager {
             },
             BackgroundTriggerOutcome::Started {
                 git_head: latched_head,
+                bundle_version: latched_bundle_version,
             },
         )
     }
@@ -874,6 +940,18 @@ async fn execute_cli_invocation(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    let process_job = {
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        match crate::process_job::ProcessJob::new() {
+            Ok(job) => Arc::new(job),
+            Err(error) => {
+                return CliOutcome::Failed(format!(
+                    "Failed to create Windows process job for Brain analysis CLI: {error}"
+                ));
+            }
+        }
+    };
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -883,21 +961,84 @@ async fn execute_cli_invocation(
     };
 
     let pid = child.id();
-    let cancelled_during_spawn = {
-        let mut control = active
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if control.cancelled {
-            true
-        } else {
-            control.child_pid = pid;
-            false
+    #[cfg(windows)]
+    {
+        enum AttachOutcome {
+            Attached,
+            Cancelled,
+            Failed(String),
         }
-    };
-    if cancelled_during_spawn {
-        kill_and_reap_child(&mut child, pid).await;
-        return CliOutcome::Cancelled;
+        let attach_outcome = match (child.raw_handle(), pid) {
+            (None, _) => AttachOutcome::Failed(
+                "Brain analysis CLI process handle unavailable before job attachment".into(),
+            ),
+            (_, None) => AttachOutcome::Failed(
+                "Brain analysis CLI process ID unavailable before job attachment".into(),
+            ),
+            (Some(raw_handle), Some(process_id)) => {
+                let mut cancelled_during_spawn = false;
+                let attach_result =
+                    process_job.attach_and_resume_raw(raw_handle, process_id, || {
+                        let mut control = active
+                            .control
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if control.cancelled {
+                            cancelled_during_spawn = true;
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "Brain analysis cancelled during launch",
+                            ));
+                        }
+                        control.child_pid = pid;
+                        control.process_job = Some(process_job.clone());
+                        Ok(())
+                    });
+                if cancelled_during_spawn {
+                    AttachOutcome::Cancelled
+                } else if let Err(error) = attach_result {
+                    if let Ok(mut control) = active.control.lock() {
+                        control.child_pid = None;
+                        control.process_job = None;
+                    }
+                    AttachOutcome::Failed(format!(
+                        "Failed to attach Brain analysis CLI to Windows process job: {error}"
+                    ))
+                } else {
+                    AttachOutcome::Attached
+                }
+            }
+        };
+        match attach_outcome {
+            AttachOutcome::Attached => {}
+            AttachOutcome::Cancelled => {
+                kill_and_reap_child(&mut child, pid, Some(process_job.as_ref())).await;
+                return CliOutcome::Cancelled;
+            }
+            AttachOutcome::Failed(message) => {
+                kill_and_reap_child(&mut child, pid, Some(process_job.as_ref())).await;
+                return CliOutcome::Failed(message);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let cancelled_during_spawn = {
+            let mut control = active
+                .control
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if control.cancelled {
+                true
+            } else {
+                control.child_pid = pid;
+                false
+            }
+        };
+        if cancelled_during_spawn {
+            kill_and_reap_child(&mut child, pid).await;
+            return CliOutcome::Cancelled;
+        }
     }
 
     let stdin_task = child.stdin.take().map(|mut stdin| {
@@ -924,11 +1065,21 @@ async fn execute_cli_invocation(
 
     if let Ok(mut control) = active.control.lock() {
         control.child_pid = None;
+        #[cfg(windows)]
+        {
+            control.process_job = None;
+        }
     }
 
     match wait_outcome {
         Err(is_cancel) => {
-            kill_and_reap_child(&mut child, pid).await;
+            kill_and_reap_child(
+                &mut child,
+                pid,
+                #[cfg(windows)]
+                Some(process_job.as_ref()),
+            )
+            .await;
             if let Some(handle) = stdin_task {
                 handle.abort();
             }
@@ -945,7 +1096,13 @@ async fn execute_cli_invocation(
             }
         }
         Ok(Err(error)) => {
-            kill_and_reap_child(&mut child, pid).await;
+            kill_and_reap_child(
+                &mut child,
+                pid,
+                #[cfg(windows)]
+                Some(process_job.as_ref()),
+            )
+            .await;
             CliOutcome::Failed(format!("Failed waiting for Brain analysis CLI: {error}"))
         }
         Ok(Ok(status)) => {
@@ -979,7 +1136,15 @@ async fn execute_cli_invocation(
     }
 }
 
-async fn kill_and_reap_child(child: &mut tokio::process::Child, pid: Option<u32>) {
+async fn kill_and_reap_child(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    #[cfg(windows)] process_job: Option<&crate::process_job::ProcessJob>,
+) {
+    #[cfg(windows)]
+    if let Some(job) = process_job {
+        let _ = job.terminate();
+    }
     if let Some(pid) = pid {
         terminate_process_group(pid);
     }
@@ -1029,7 +1194,6 @@ async fn read_bounded_stream<R: AsyncRead + Unpin>(
 
 enum BackgroundGuardrailRejection {
     Cooldown(String),
-    DailyCap(String),
     Unchanged(String),
 }
 
@@ -1037,7 +1201,7 @@ impl BackgroundGuardrailRejection {
     #[cfg(test)]
     fn into_message(self) -> String {
         match self {
-            Self::Cooldown(msg) | Self::DailyCap(msg) | Self::Unchanged(msg) => msg,
+            Self::Cooldown(msg) | Self::Unchanged(msg) => msg,
         }
     }
 }
@@ -1050,20 +1214,20 @@ fn check_background_guardrails(
     current_git_head: Option<&str>,
     current_bundle_version: &str,
 ) -> Result<(), String> {
-    evaluate_background_guardrails(
-        stored,
-        runtime_root,
-        today_utc,
-        current_git_head,
-        current_bundle_version,
-    )
-    .map_err(BackgroundGuardrailRejection::into_message)
+    evaluate_workspace_background_guardrails(stored, current_git_head, current_bundle_version)
+        .map_err(BackgroundGuardrailRejection::into_message)?;
+    let usage = BackgroundUsageStore::open(runtime_root);
+    let can_run = usage
+        .can_run_background(today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
+        .map_err(|error| format!("Background usage budget unavailable: {error}"))?;
+    if !can_run {
+        return Err("Daily background Brain analysis limit reached".into());
+    }
+    Ok(())
 }
 
-fn evaluate_background_guardrails(
+fn evaluate_workspace_background_guardrails(
     stored: &BrainAnalysisFile,
-    runtime_root: &Path,
-    today_utc: &str,
     current_git_head: Option<&str>,
     current_bundle_version: &str,
 ) -> Result<(), BackgroundGuardrailRejection> {
@@ -1086,20 +1250,6 @@ fn evaluate_background_guardrails(
                 "Workspace background Brain analysis cooldown is active".into(),
             ));
         }
-    }
-
-    let usage = BackgroundUsageStore::open(runtime_root);
-    let can_run = usage
-        .can_run_background(today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
-        .map_err(|error| {
-            BackgroundGuardrailRejection::DailyCap(format!(
-                "Background usage budget unavailable: {error}"
-            ))
-        })?;
-    if !can_run {
-        return Err(BackgroundGuardrailRejection::DailyCap(
-            "Daily background Brain analysis limit reached".into(),
-        ));
     }
 
     Ok(())
@@ -3100,6 +3250,114 @@ mod tests {
         assert_eq!(
             second.latest_snapshot.as_ref().unwrap().git_head.as_deref(),
             Some(second_head.as_str())
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bundle_upgrade_at_same_head_triggers_on_observe_workspace_git_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+
+        let output_json = valid_analysis_json(&[Some(3); 14], "Bundle upgrade background analysis");
+        let payload_file = dir.path().join("bundle-upgrade-payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let stub = dir.path().join("bundle-upgrade-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-4", 1);
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        // Initial workspace selection runs and latches (head, brain-4).
+        state
+            .brain_analysis
+            .notify_workspace_selected(state.clone(), runtime_root.clone());
+        let first = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            first.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            first.latest_snapshot.as_ref().unwrap().bundle_version,
+            "brain-4"
+        );
+        let first_run_id = first.run.as_ref().unwrap().id.clone();
+
+        // Expire the 60-minute cooldown without making any new Git commit.
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let store = BrainAnalysisStore::open(&metadata_root);
+        let old_ts = (chrono::Utc::now() - chrono::Duration::minutes(65))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut file = store.load().unwrap();
+        if let Some(run) = file.current_run.as_mut() {
+            run.started_at = old_ts.clone();
+            run.completed_at = Some(old_ts.clone());
+        }
+        for snap in &mut file.snapshots {
+            snap.started_at = old_ts.clone();
+            snap.completed_at = old_ts.clone();
+        }
+        fs::write(store.path(), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+
+        // Same HEAD + same bundle must stay latched and NOT re-trigger.
+        assert!(
+            !state
+                .brain_analysis
+                .observe_workspace_git_head(state.clone(), runtime_root.clone()),
+            "unchanged HEAD and unchanged bundle version must not re-trigger"
+        );
+
+        // Activate newer signed bundle (brain-5) at the SAME HEAD.
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-5", 2);
+        let triggered = state
+            .brain_analysis
+            .observe_workspace_git_head(state.clone(), runtime_root.clone());
+        assert!(
+            triggered,
+            "activating a newer Brain bundle version at the same HEAD must trigger observe_workspace_git_head"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let second =
+            loop {
+                let status = state.brain_analysis.status(&state, &runtime_root);
+                if status.run.as_ref().is_some_and(|r| {
+                    r.id != first_run_id && r.state != BrainAnalysisRunState::Running
+                }) {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected post-bundle-upgrade background run to complete"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+        assert_eq!(
+            second.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            second.latest_snapshot.as_ref().unwrap().git_head.as_deref(),
+            Some(head.as_str())
+        );
+        assert_eq!(
+            second.latest_snapshot.as_ref().unwrap().bundle_version,
+            "brain-5"
         );
     }
 }

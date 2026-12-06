@@ -1251,3 +1251,81 @@ test("App.css guards disabled header button hover and scopes recommendation-summ
     "expected .recommendation-card .recommendation-summary selector to outrank .recommendation-card p",
   );
 });
+
+test("reopening History after recommendations refresh on Analysis refetches fresh superseded records", async (t) => {
+  const initialActive = makeBrainRecommendation({
+    id: "rec-brain-old",
+    title: "Old active brain card",
+    status: "proposed",
+  });
+  const initialHistory = makeBrainRecommendation({
+    id: "rec-hist-initial",
+    title: "Earlier completed card",
+    status: "completed",
+  });
+  const view = await mountPanel(t, {
+    toReview: [initialActive],
+    history: [initialHistory],
+  });
+
+  // 1. Open History once and verify initial history item is loaded.
+  const historyTabBtn = () =>
+    nodes(view.render()).find(
+      (n) => n.type === "button" && n.props.role === "tab" && text(n).includes("History"),
+    );
+  const analysisTabBtn = () =>
+    nodes(view.render()).find(
+      (n) => n.type === "button" && n.props.role === "tab" && text(n).includes("Analysis"),
+    );
+
+  historyTabBtn().props.onClick();
+  await view.settle();
+  assert.equal(view.calls.inboxViews.filter((v) => v === "history").length, 1);
+  assert.match(text(view.render()), /Earlier completed card/);
+
+  // 2. Switch back to Analysis.
+  analysisTabBtn().props.onClick();
+  await view.settle();
+
+  // 3. Simulate a Brain run / revision update superseding the old card while on Analysis.
+  const replacementActive = makeBrainRecommendation({
+    id: "rec-brain-new",
+    title: "Fresh replacement brain card",
+    status: "proposed",
+  });
+  const supersededCard = makeBrainRecommendation({
+    id: "rec-brain-old",
+    title: "Old active brain card",
+    status: "superseded",
+  });
+  view.setToReview([replacementActive]);
+  view.setHistory([supersededCard, initialHistory]);
+  view.render({
+    recommendationSource: {
+      scope: "/workspace:0",
+      revision: 2,
+      status: "ready",
+      refreshing: false,
+      items: [replacementActive],
+      response: { recommendations: [replacementActive], diagnostics: [] },
+      refresh: async () => ({ recommendations: [replacementActive], diagnostics: [] }),
+    },
+  });
+  await view.settle();
+
+  // Should not have fetched history while still on Analysis, but History badge reflects new total.
+  assert.equal(view.calls.inboxViews.filter((v) => v === "history").length, 1);
+  assert.match(text(view.render()), /Fresh replacement brain card/);
+
+  // 4. Reopen History: must invalidate prior cache and fetch the updated history list.
+  historyTabBtn().props.onClick();
+  await view.settle();
+  assert.equal(
+    view.calls.inboxViews.filter((v) => v === "history").length,
+    2,
+    "reopening History after a refresh on Analysis must re-fetch the history inbox",
+  );
+  const reopenedText = text(view.render());
+  assert.match(reopenedText, /Old active brain card/, "newly superseded card must appear in History");
+  assert.match(reopenedText, /Earlier completed card/);
+});

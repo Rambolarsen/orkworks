@@ -1130,9 +1130,12 @@ function RecommendationsPanel({
           setHistoryRecommendations(combinedHistory);
           setHistoryWindow(fetchedHistoryWindow ?? null);
           setHistoryLoaded(true);
-        } else if (terminalFocusedDetail) {
-          const focusedItem = terminalFocusedDetail;
-          setHistoryRecommendations((current) => mergeUniqueById([focusedItem, ...current]));
+        } else {
+          setHistoryLoaded(false);
+          if (terminalFocusedDetail) {
+            const focusedItem = terminalFocusedDetail;
+            setHistoryRecommendations((current) => mergeUniqueById([focusedItem, ...current]));
+          }
         }
         if (nextHistoryTotal !== null) {
           setHistoryTotal(nextHistoryTotal);
@@ -1410,7 +1413,11 @@ function RecommendationsPanel({
 
   const tabLoaded = activeTab === "history" ? (historyLoaded || legacyInbox) : listLoaded;
 
-  const historyBadgeCount = legacyInbox ? historyRecommendations.length : Math.max(historyTotal, historyRecommendations.length);
+  const historyBadgeCount = legacyInbox
+    ? historyRecommendations.length
+    : historyLoaded
+      ? Math.max(historyTotal, historyRecommendations.length)
+      : historyTotal;
 
   function renderCard(recommendation: WorkflowRecommendation) {
     return (
