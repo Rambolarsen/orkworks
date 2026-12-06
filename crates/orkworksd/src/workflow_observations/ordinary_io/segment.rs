@@ -129,3 +129,80 @@ impl OrdinaryIo {
         self.verify_prepared(witness, deadline)
     }
 }
+
+impl OrdinaryIo {
+    /// Durable deletion uses only the exact prepared leaf or the proved
+    /// absence. Sync the original child and root even if unlink settlement
+    /// reports an error, and never re-baseline any replacement operand.
+    pub(in crate::workflow_observations) fn remove_prepared(
+        &self,
+        witness: &mut PreparedSegment,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.verify_prepared(witness, deadline)?;
+        let root = self.anchor.checked_current_root(&self.root, &self.lease)?;
+        let dir = &witness.dir;
+        let name = &witness.name;
+        let removal = if let Some(expected) = witness.prior {
+            let original = open_at(dir, name, libc::O_RDONLY)?;
+            self.reject_sql_markers(deadline)?;
+            remove_expected(dir, name, &original, expected)
+        } else {
+            Ok(())
+        };
+        // A failed post-unlink check can follow an actual effect. Attempt
+        // both durability syncs before returning uncertainty.
+        let settled = settle_removal(dir, &root);
+        removal?;
+        settled?;
+        witness.prior = None;
+        witness.raw = None;
+        self.verify_prepared(witness, deadline)
+    }
+
+    /// Match the durable ordinary cleanup contract for a valid session ID
+    /// whose exact filename cannot exist on this directory. Never truncate
+    /// the component or try to unlink an alias.
+    pub(in crate::workflow_observations) fn settle_impossible_segment(
+        &self,
+        session: &str,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.reject_sql_markers(deadline)?;
+        let root = self.anchor.checked_current_root(&self.root, &self.lease)?;
+        let dir = self.directory()?;
+        let name = Entry::Segment(session).name()?;
+        let verify_absence = || {
+            if name.to_bytes().len() <= component_limit(&dir)? {
+                return Err(invalid("observation filename may exist"));
+            }
+            self.reject_sql_markers(deadline)
+        };
+        verify_absence()?;
+        settle_removal(&dir, &root)?;
+        verify_absence()
+    }
+}
+
+fn settle_removal(dir: &File, root: &File) -> io::Result<()> {
+    let sync = |file: &File, _root: bool| {
+        #[cfg(test)]
+        DELETION_SYNC_HOOK.with(|hook| {
+            if let Some(callback) = hook.borrow_mut().as_mut() {
+                callback(file, _root)?;
+            }
+            Ok::<(), io::Error>(())
+        })?;
+        file.sync_all()
+    };
+    let child = sync(dir, false);
+    let parent = sync(root, true);
+    child?;
+    parent
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::workflow_observations) static DELETION_SYNC_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&File, bool) -> io::Result<()>>>> =
+        std::cell::RefCell::new(None);
+}

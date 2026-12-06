@@ -80,26 +80,9 @@ impl BoundRecordEffects<'_> {
 
 impl RecordEffects for BoundRecordEffects<'_> {
     fn prepare(&mut self, inner: &StoreInner, session: &str, now: DateTime<Utc>) -> io::Result<()> {
-        let witness = self.admission.prepare_segment(session, self.deadline)?;
-        match (witness.raw(), inner.session_cache.get(session)) {
-            (None, None) => {}
-            (Some(raw), Some(cached)) => {
-                let counter = inner.last_issued_sequence.to_string();
-                let reconstructed = ordinary_reconstruction::reconstruct(
-                    Some(counter.as_bytes()),
-                    [(session, raw)],
-                    now,
-                    self.deadline,
-                )?;
-                let actual = &reconstructed.session_cache[session];
-                if actual.observations != cached.observations
-                    || actual.tombstones != cached.tombstones
-                {
-                    return Err(unavailable());
-                }
-            }
-            _ => return Err(unavailable()),
-        }
+        let witness =
+            self.admission
+                .prepare_matching_segment(inner, session, now, self.deadline)?;
         self.prepared = Some(witness);
         self.verify_prepared()
     }

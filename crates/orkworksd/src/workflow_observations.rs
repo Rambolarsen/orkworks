@@ -743,32 +743,11 @@ impl WorkflowObservationStore {
     ) -> Result<Vec<RedundantTrimPlan>, StoreError> {
         let _operation = self.owner.legacy()?;
         let inner = self.inner.lock().unwrap();
-        if inner.degraded {
-            return Ok(Vec::new());
-        }
-        let spam_cutoff = chrono::Duration::seconds(SPAM_WINDOW_SECS);
-        let mut plans: Vec<RedundantTrimPlan> = Vec::new();
-
-        for (session_id, cache) in inner.session_cache.iter() {
-            let drop_indices =
-                session_drop_indices(&cache.observations, protected_ids, spam_cutoff);
-            if drop_indices.is_empty() {
-                continue;
-            }
-            let drop_ids = cache
-                .observations
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| drop_indices.contains(index))
-                .map(|(_, stored)| stored.observation.id.clone())
-                .collect();
-            plans.push(RedundantTrimPlan {
-                session_id: session_id.clone(),
-                drop_ids,
-            });
-        }
-
-        Ok(plans)
+        Ok(plan_redundant_trims_cache(
+            &inner,
+            protected_ids,
+            || Ok(()),
+        )?)
     }
 
     /// Applying half of the anti-spam trim: rewrites one session segment.
@@ -791,73 +770,16 @@ impl WorkflowObservationStore {
         if inner.degraded {
             return Ok(Vec::new());
         }
-        let spam_cutoff = chrono::Duration::seconds(SPAM_WINDOW_SECS);
         let Some(cache) = inner.session_cache.get_mut(session_id) else {
             return Ok(Vec::new());
         };
-        let planned: HashSet<&str> = drop_ids.iter().map(String::as_str).collect();
-        let recomputed = session_drop_indices(&cache.observations, protected_ids, spam_cutoff);
-        let drop_indices: HashSet<usize> = cache
-            .observations
-            .iter()
-            .enumerate()
-            .filter(|(index, stored)| {
-                recomputed.contains(index) && planned.contains(stored.observation.id.as_str())
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if drop_indices.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut tombs: Vec<Tombstone> = cache
-            .tombstones
-            .iter()
-            .cloned()
-            .filter(|t| within_window(now, &t.accepted_at))
-            .collect();
-        for index in &drop_indices {
-            let evicted = &cache.observations[*index];
-            maybe_tombstone(&mut tombs, evicted.clone(), now);
-        }
-        if tombs.len() > MAX_TOMBSTONES {
-            tombs.sort_by_key(|t| t.sequence);
-            let excess = tombs.len() - MAX_TOMBSTONES;
-            tombs.drain(0..excess);
-        }
-        tombs.sort_by_key(|t| t.sequence);
-
-        let kept: Vec<StoredObservation> = cache
-            .observations
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !drop_indices.contains(index))
-            .map(|(_, stored)| stored.clone())
-            .collect();
-
-        let mut buf: Vec<u8> = Vec::new();
-        for t in &tombs {
-            let json = serialize_tombstone_line(t).map_err(std::io::Error::other)?;
-            buf.extend_from_slice(json.as_bytes());
-            buf.push(b'\n');
-        }
-        for o in &kept {
-            let json = serialize_observation_line(o).map_err(std::io::Error::other)?;
-            buf.extend_from_slice(json.as_bytes());
-            buf.push(b'\n');
-        }
-        durable_write(&self.segment_path(session_id), &buf)?;
-
-        let removed: Vec<String> = cache
-            .observations
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| drop_indices.contains(index))
-            .map(|(_, stored)| stored.observation.id.clone())
-            .collect();
-        cache.observations = kept;
-        cache.tombstones = tombs;
-        Ok(removed)
+        Ok(apply_trim_cache(
+            cache,
+            drop_ids,
+            protected_ids,
+            now,
+            |bytes| durable_write(&self.segment_path(session_id), bytes),
+        )?)
     }
 
     pub(crate) fn next_evaluation_generation(&self) -> u64 {
@@ -917,6 +839,116 @@ impl WorkflowObservationStore {
             SegmentWrite::Replace(bytes) => durable_write(&path, bytes),
         })
     }
+}
+
+/// Shared trim intent computation; the bound caller adds a cooperative
+/// deadline check, without changing the ordinary retention decisions.
+fn plan_redundant_trims_cache(
+    inner: &StoreInner,
+    protected_ids: &HashSet<String>,
+    check: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<Vec<RedundantTrimPlan>> {
+    if inner.degraded {
+        return Ok(Vec::new());
+    }
+    let spam_cutoff = chrono::Duration::seconds(SPAM_WINDOW_SECS);
+    let mut plans: Vec<RedundantTrimPlan> = Vec::new();
+
+    for (session_id, cache) in inner.session_cache.iter() {
+        check()?;
+        let drop_indices = session_drop_indices(&cache.observations, protected_ids, spam_cutoff);
+        if drop_indices.is_empty() {
+            continue;
+        }
+        let drop_ids = cache
+            .observations
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| drop_indices.contains(index))
+            .map(|(_, stored)| stored.observation.id.clone())
+            .collect();
+        plans.push(RedundantTrimPlan {
+            session_id: session_id.clone(),
+            drop_ids,
+        });
+    }
+
+    check()?;
+    Ok(plans)
+}
+
+/// Shared stale-plan intersection, tombstones and byte representation.
+fn apply_trim_cache(
+    cache: &mut SessionCache,
+    drop_ids: &[String],
+    protected_ids: &HashSet<String>,
+    now: DateTime<Utc>,
+    persist: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<Vec<String>> {
+    let spam_cutoff = chrono::Duration::seconds(SPAM_WINDOW_SECS);
+    let planned: HashSet<&str> = drop_ids.iter().map(String::as_str).collect();
+    let recomputed = session_drop_indices(&cache.observations, protected_ids, spam_cutoff);
+    let drop_indices: HashSet<usize> = cache
+        .observations
+        .iter()
+        .enumerate()
+        .filter(|(index, stored)| {
+            recomputed.contains(index) && planned.contains(stored.observation.id.as_str())
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if drop_indices.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut tombs: Vec<Tombstone> = cache
+        .tombstones
+        .iter()
+        .cloned()
+        .filter(|t| within_window(now, &t.accepted_at))
+        .collect();
+    for index in &drop_indices {
+        let evicted = &cache.observations[*index];
+        maybe_tombstone(&mut tombs, evicted.clone(), now);
+    }
+    if tombs.len() > MAX_TOMBSTONES {
+        tombs.sort_by_key(|t| t.sequence);
+        let excess = tombs.len() - MAX_TOMBSTONES;
+        tombs.drain(0..excess);
+    }
+    tombs.sort_by_key(|t| t.sequence);
+
+    let kept: Vec<StoredObservation> = cache
+        .observations
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !drop_indices.contains(index))
+        .map(|(_, stored)| stored.clone())
+        .collect();
+
+    let mut buf: Vec<u8> = Vec::new();
+    for t in &tombs {
+        let json = serialize_tombstone_line(t).map_err(std::io::Error::other)?;
+        buf.extend_from_slice(json.as_bytes());
+        buf.push(b'\n');
+    }
+    for o in &kept {
+        let json = serialize_observation_line(o).map_err(std::io::Error::other)?;
+        buf.extend_from_slice(json.as_bytes());
+        buf.push(b'\n');
+    }
+    persist(&buf)?;
+
+    let removed: Vec<String> = cache
+        .observations
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| drop_indices.contains(index))
+        .map(|(_, stored)| stored.observation.id.clone())
+        .collect();
+    cache.observations = kept;
+    cache.tombstones = tombs;
+    Ok(removed)
 }
 
 trait RecordEffects {
