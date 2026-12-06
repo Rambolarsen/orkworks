@@ -3338,6 +3338,39 @@ impl SessionApplication {
         self.revoke_prompt_authority_snapshot(snapshot)
     }
 
+    fn session_matches_harness(handle: &SessionHandle, harness_id: &str) -> bool {
+        handle.info.harness_id.as_deref() == Some(harness_id)
+            || handle.info.harness.as_deref() == Some(harness_id)
+    }
+
+    fn revoke_session_prompt_authority_locked(
+        workspace: &WorkspaceState,
+        session_id: &str,
+        generation: &str,
+        handle: &mut SessionHandle,
+    ) -> bool {
+        let authority = crate::runtime::prompt_authority::registry();
+        let active = authority.is_active(session_id);
+        let preserve_user_tuple = workspace
+            .metadata
+            .read_session(session_id)
+            .is_some_and(|metadata| metadata.attention_source() == "user");
+        authority.revoke(session_id, generation);
+        if !active || preserve_user_tuple {
+            return false;
+        }
+        let clear_result = workspace.metadata.clear_prompt_authority_tuple(session_id);
+        let persistence_failed = !matches!(
+            clear_result,
+            metadata::AttentionMergeResult::Accepted | metadata::AttentionMergeResult::Ignored
+        );
+        if persistence_failed {
+            handle.runtime.prompt_tuple_clear_pending = true;
+        }
+        crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
+        persistence_failed
+    }
+
     pub(crate) fn snapshot_prompt_authority_for_harness(
         &self,
         harness_id: &str,
@@ -3346,10 +3379,7 @@ impl SessionApplication {
         let sessions = self.state.sessions.lock().unwrap();
         let targets = sessions
             .iter()
-            .filter(|(_, handle)| {
-                handle.info.harness_id.as_deref() == Some(harness_id)
-                    || handle.info.harness.as_deref() == Some(harness_id)
-            })
+            .filter(|(_, handle)| Self::session_matches_harness(handle, harness_id))
             .filter_map(|(session_id, _)| {
                 crate::runtime::prompt_authority::registry()
                     .generation_for_launch(session_id)
@@ -3378,10 +3408,10 @@ impl SessionApplication {
         let mut persistence_failed = false;
         let mut retry_ids = Vec::new();
         for (session_id, harness_id, generation) in snapshot.targets {
-            let Some(handle) = sessions.get_mut(&session_id).filter(|handle| {
-                handle.info.harness_id.as_deref() == Some(harness_id.as_str())
-                    || handle.info.harness.as_deref() == Some(harness_id.as_str())
-            }) else {
+            let Some(handle) = sessions
+                .get_mut(&session_id)
+                .filter(|handle| Self::session_matches_harness(handle, &harness_id))
+            else {
                 continue;
             };
             if !crate::runtime::prompt_authority::registry().generation_matches(
@@ -3391,24 +3421,14 @@ impl SessionApplication {
             ) {
                 continue;
             }
-            let active = crate::runtime::prompt_authority::registry().is_active(&session_id);
-            let preserve_user_tuple = workspace
-                .metadata
-                .read_session(&session_id)
-                .is_some_and(|metadata| metadata.attention_source() == "user");
-            crate::runtime::prompt_authority::registry().revoke(&session_id, &generation);
-            if active && !preserve_user_tuple {
-                let clear_result = workspace.metadata.clear_prompt_authority_tuple(&session_id);
-                if !matches!(
-                    clear_result,
-                    metadata::AttentionMergeResult::Accepted
-                        | metadata::AttentionMergeResult::Ignored
-                ) {
-                    handle.runtime.prompt_tuple_clear_pending = true;
-                    persistence_failed = true;
-                    retry_ids.push(session_id.clone());
-                }
-                crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
+            if Self::revoke_session_prompt_authority_locked(
+                workspace,
+                &session_id,
+                &generation,
+                handle,
+            ) {
+                persistence_failed = true;
+                retry_ids.push(session_id);
             }
         }
         drop(sessions);
@@ -5311,6 +5331,137 @@ impl SessionApplication {
             .map(|_| ())
     }
 
+    fn resolve_active_harness_ids(
+        registry: &harness::registry::ResolvedHarnessRegistry,
+        active_harness_ids: &[String],
+    ) -> Result<Vec<String>, SessionError> {
+        let mut resolved = Vec::with_capacity(active_harness_ids.len());
+        for id in active_harness_ids {
+            match registry.get(id) {
+                Some(harness) if harness.definition.retired => {
+                    return Err(SessionError::BadRequest(
+                        "The selected coding tool is retired and cannot be enabled.",
+                    ));
+                }
+                Some(harness) => resolved.push(harness.definition.id.clone()),
+                None => {
+                    return Err(SessionError::BadRequest(
+                        "The selected coding tool is no longer available.",
+                    ));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    fn revoke_disabled_prompt_harnesses_locked(
+        &self,
+        workspace: &WorkspaceState,
+        disabled_prompt_harnesses: &[&str],
+        had_effect: &mut bool,
+        retry_ids: &mut Vec<String>,
+    ) -> bool {
+        if disabled_prompt_harnesses.is_empty() {
+            return false;
+        }
+        let authority = crate::runtime::prompt_authority::registry();
+        let mut sessions = self.state.sessions.lock().unwrap();
+        let mut persistence_failed = false;
+        for (session_id, handle) in sessions.iter_mut() {
+            if !disabled_prompt_harnesses
+                .iter()
+                .any(|harness_id| Self::session_matches_harness(handle, harness_id))
+            {
+                continue;
+            }
+            let Some((_, generation)) = authority.generation_for_launch(session_id) else {
+                continue;
+            };
+            *had_effect = true;
+            if Self::revoke_session_prompt_authority_locked(
+                workspace,
+                session_id,
+                &generation,
+                handle,
+            ) {
+                persistence_failed = true;
+                retry_ids.push(session_id.clone());
+            }
+        }
+        persistence_failed
+    }
+
+    fn apply_active_harnesses_at(
+        &self,
+        active_harness_ids: &[String],
+        expected_active_harness_revision: u64,
+        had_effect: &mut bool,
+        retry_ids: &mut Vec<String>,
+    ) -> Result<metadata::WorkspaceMemory, SessionError> {
+        let projection = self
+            .state
+            .projection_lock
+            .lock()
+            .expect("projection lock poisoned");
+        // Terminal-input effect callbacks hold `projection_lock` while they
+        // update prompt authority. Keep this order consistent so harness
+        // selection cannot hold the transition lock while waiting for input.
+        let transition = self.state.prompt_transition_lock.lock().unwrap();
+        let workspace_guard = self.state.workspace.lock().unwrap();
+        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+        let edit = workspace
+            .metadata
+            .edit_workspace_memory()
+            .map_err(workspace_memory_error)?;
+        let existing = edit
+            .read()
+            .map_err(workspace_memory_error)?
+            .unwrap_or_default();
+        if existing.active_harness_revision != expected_active_harness_revision {
+            return Err(SessionError::Conflict);
+        }
+        let registry = self
+            .state
+            .harness_catalog
+            .read()
+            .expect("harness catalog lock poisoned")
+            .clone();
+        let canonical_active_harness_ids =
+            Self::resolve_active_harness_ids(&registry, active_harness_ids)?;
+        let memory = metadata::WorkspaceMemory {
+            last_active_session_id: existing.last_active_session_id,
+            last_active_at: Some(iso_now()),
+            active_harness_ids: canonical_active_harness_ids,
+            active_harness_revision: existing.active_harness_revision.saturating_add(1),
+        };
+        let disabled_prompt_harnesses: Vec<&str> = existing
+            .active_harness_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| {
+                matches!(*id, "claude-code" | "copilot")
+                    && !memory.active_harness_ids.iter().any(|active| active == id)
+            })
+            .collect();
+        let revocation_persistence_failed = self.revoke_disabled_prompt_harnesses_locked(
+            workspace,
+            &disabled_prompt_harnesses,
+            had_effect,
+            retry_ids,
+        );
+        *had_effect = true;
+        let memory_result = edit.write(&memory).map_err(workspace_memory_error);
+        drop(edit);
+        drop(workspace_guard);
+        drop(transition);
+        drop(projection);
+        memory_result?;
+        if revocation_persistence_failed {
+            return Err(SessionError::Internal("application operation failed"));
+        }
+        Ok(memory)
+    }
+
     pub(crate) fn set_active_harnesses_at(
         &self,
         active_harness_ids: Vec<String>,
@@ -5326,103 +5477,12 @@ impl SessionApplication {
         );
         let mut had_effect = false;
         let mut retry_ids = Vec::new();
-        let result = (|| -> Result<metadata::WorkspaceMemory, SessionError> {
-            let projection = self
-                .state
-                .projection_lock
-                .lock()
-                .expect("projection lock poisoned");
-            // Terminal-input effect callbacks hold `projection_lock` while they
-            // update prompt authority. Keep this order consistent so harness
-            // selection cannot hold the transition lock while waiting for input.
-            let transition = self.state.prompt_transition_lock.lock().unwrap();
-            let workspace_guard = self.state.workspace.lock().unwrap();
-            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-            let edit = workspace
-                .metadata
-                .edit_workspace_memory()
-                .map_err(workspace_memory_error)?;
-            let existing = edit
-                .read()
-                .map_err(workspace_memory_error)?
-                .unwrap_or_default();
-            if existing.active_harness_revision != expected_active_harness_revision {
-                return Err(SessionError::Conflict);
-            }
-            let registry = self
-                .state
-                .harness_catalog
-                .read()
-                .expect("harness catalog lock poisoned")
-                .clone();
-            let canonical_active_harness_ids = active_harness_ids
-                .iter()
-                .map(|id| match registry.get(id) {
-                    Some(harness) if harness.definition.retired => Err(SessionError::BadRequest(
-                        "The selected coding tool is retired and cannot be enabled.",
-                    )),
-                    Some(harness) => Ok(harness.definition.id.clone()),
-                    None => Err(SessionError::BadRequest(
-                        "The selected coding tool is no longer available.",
-                    )),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let memory = metadata::WorkspaceMemory {
-                last_active_session_id: existing.last_active_session_id,
-                last_active_at: Some(iso_now()),
-                active_harness_ids: canonical_active_harness_ids,
-                active_harness_revision: existing.active_harness_revision.saturating_add(1),
-            };
-            let mut revocation_persistence_failed = false;
-            for disabled_harness in existing.active_harness_ids.iter().filter(|id| {
-                matches!(id.as_str(), "claude-code" | "copilot")
-                    && !memory.active_harness_ids.contains(id)
-            }) {
-                let mut sessions = self.state.sessions.lock().unwrap();
-                for (session_id, handle) in sessions.iter_mut().filter(|(_, handle)| {
-                    handle.info.harness_id.as_deref() == Some(disabled_harness)
-                        || handle.info.harness.as_deref() == Some(disabled_harness)
-                }) {
-                    let Some((_, generation)) = crate::runtime::prompt_authority::registry()
-                        .generation_for_launch(session_id)
-                    else {
-                        continue;
-                    };
-                    let active = crate::runtime::prompt_authority::registry().is_active(session_id);
-                    let preserve_user_tuple = workspace
-                        .metadata
-                        .read_session(session_id)
-                        .is_some_and(|metadata| metadata.attention_source() == "user");
-                    had_effect = true;
-                    crate::runtime::prompt_authority::registry().revoke(session_id, &generation);
-                    if active && !preserve_user_tuple {
-                        let clear_result =
-                            workspace.metadata.clear_prompt_authority_tuple(session_id);
-                        if !matches!(
-                            clear_result,
-                            metadata::AttentionMergeResult::Accepted
-                                | metadata::AttentionMergeResult::Ignored
-                        ) {
-                            handle.runtime.prompt_tuple_clear_pending = true;
-                            revocation_persistence_failed = true;
-                            retry_ids.push(session_id.clone());
-                        }
-                        crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
-                    }
-                }
-            }
-            had_effect = true;
-            let memory_result = edit.write(&memory).map_err(workspace_memory_error);
-            drop(edit);
-            drop(workspace_guard);
-            drop(transition);
-            drop(projection);
-            memory_result?;
-            if revocation_persistence_failed {
-                return Err(SessionError::Internal("application operation failed"));
-            }
-            Ok(memory)
-        })();
+        let result = self.apply_active_harnesses_at(
+            &active_harness_ids,
+            expected_active_harness_revision,
+            &mut had_effect,
+            &mut retry_ids,
+        );
         match &result {
             Ok(_) => capture_token.commit_clean(),
             Err(_) if had_effect => capture_token.mark_uncertain(
@@ -16055,6 +16115,117 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             before,
             "disabling a tool must retain attention without launch authority",
         );
+    }
+
+    #[test]
+    fn disabling_multiple_prompt_harnesses_revokes_authority_and_preserves_user_tuples() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let workspace_str = root.path().display().to_string();
+        let authority = crate::runtime::prompt_authority::registry();
+
+        let cases = [
+            (
+                "multi-disable-claude",
+                "claude-code",
+                "claude_hook",
+                Some("gen-claude"),
+            ),
+            (
+                "multi-disable-copilot-user",
+                "copilot",
+                "user",
+                Some("gen-copilot"),
+            ),
+            ("multi-disable-codex", "codex", "peon", None),
+        ];
+        for (id, harness, source, generation) in cases {
+            let mut metadata = crate::test_support::test_session_metadata(
+                id,
+                id,
+                &workspace_str,
+                "running",
+                "now",
+                "now",
+            );
+            metadata.harness = harness.into();
+            metadata.lifecycle = "alive".into();
+            metadata.lifecycle_phase = "active".into();
+            metadata.metadata_source = source.into();
+            metadata.observed_status = Some("waiting_for_input".into());
+            metadata.attention = Some("needs_you".into());
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(&metadata);
+
+            let mut handle = attention_test_handle(id, root.path());
+            handle.info.harness = Some(harness.into());
+            handle.info.harness_id = Some(harness.into());
+            handle.info.lifecycle = "alive".into();
+            handle.info.lifecycle_phase = "active".into();
+            handle.info.metadata_source = Some(source.into());
+            handle.info.observed_status = Some("waiting_for_input".into());
+            handle.info.attention = Some("needs_you".into());
+            state.sessions.lock().unwrap().insert(id.into(), handle);
+
+            if let Some(generation) = generation {
+                authority.issue_with_native_id(id, harness, generation, Some("native"));
+                assert!(authority.activate(id, harness, generation, "native"));
+            }
+        }
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_workspace_memory(&metadata::WorkspaceMemory {
+                active_harness_ids: vec!["claude-code".into(), "copilot".into(), "codex".into()],
+                active_harness_revision: 0,
+                ..metadata::WorkspaceMemory::default()
+            });
+
+        let saved = SessionApplication::new(state.clone())
+            .set_active_harnesses_at(vec!["codex".into()], 0)
+            .unwrap();
+        assert_eq!(saved.active_harness_ids, vec!["codex"]);
+        assert_eq!(saved.active_harness_revision, 1);
+
+        assert!(!authority.is_active("multi-disable-claude"));
+        assert!(!authority.is_active("multi-disable-copilot-user"));
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().metadata;
+            let claude_meta = store.read_session("multi-disable-claude").unwrap();
+            assert_eq!(claude_meta.attention, None);
+            assert_eq!(claude_meta.observed_status, None);
+            let copilot_meta = store.read_session("multi-disable-copilot-user").unwrap();
+            assert_eq!(copilot_meta.attention_source(), "user");
+            assert_eq!(copilot_meta.attention.as_deref(), Some("needs_you"));
+            let codex_meta = store.read_session("multi-disable-codex").unwrap();
+            assert_eq!(codex_meta.attention.as_deref(), Some("needs_you"));
+        }
+        let sessions = state.sessions.lock().unwrap();
+        assert_eq!(sessions["multi-disable-claude"].info.attention, None);
+        assert_eq!(
+            sessions["multi-disable-copilot-user"]
+                .info
+                .attention
+                .as_deref(),
+            Some("needs_you")
+        );
+        assert_eq!(
+            sessions["multi-disable-codex"].info.attention.as_deref(),
+            Some("needs_you")
+        );
+        authority.remove("multi-disable-claude");
+        authority.remove("multi-disable-copilot-user");
     }
 
     #[test]
