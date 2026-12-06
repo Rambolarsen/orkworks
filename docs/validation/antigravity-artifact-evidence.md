@@ -56,7 +56,14 @@ belongs to the selected top-level conversation. The prior
 [1.5.18 resume evidence](antigravity-resume-identity.md) retained
 `artifactDirectoryPath` among observed hook keys and same-conversation
 headless fresh/resume IDs; it did not exercise child/peer identity ordering,
-artifact creation, or native artifact read-back.
+artifact creation, or native artifact read-back. The later
+[1.5.25 live hook E2E receipt](antigravity-live-hook-e2e.md), merged in
+[#3062](https://github.com/Rambolarsen/orkworks/pull/3062), confirms actual
+installed-hook delivery and basic fresh/exact-resume identity retention on
+macOS arm64 in a single-conversation, no-subagent fixture. It explicitly
+leaves root/child/peer/reset attribution open. Reuse that verified transport
+and isolation evidence; do not repeat those basic delivery trials or treat
+them as root ownership proof.
 
 The current POSIX reporter
 (`crates/orkworksd/scripts/report-harness-event.sh`) forwards the active
@@ -111,9 +118,10 @@ This suggestion is not authorization to start a tool or consume model calls.
   membership. Do not retain raw hook payloads, native IDs, file paths, prompts,
   transcripts, or credentials. Keep all diagnostics silent and scoped to the
   disposable environment; do not edit production hooks or inject decisions.
-- Establish an independent ground truth for the selected root: in the
-  top-level native artifact panel create/view one harmless fixture Markdown
-  artifact and identify the matching conversation directory privately.
+- Establish an independent ground truth for the selected root: have the
+  top-level conversation create one harmless fixture Markdown artifact and
+  verify membership in its native artifact panel. Identify the matching
+  conversation directory privately.
   Compare the root lifecycle events and the reported artifact directory with
   that exact root. If panel-to-conversation identity cannot be established,
   stop rather than substituting a workspace or first-event guess.
