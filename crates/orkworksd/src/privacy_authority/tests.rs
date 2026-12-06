@@ -1,5 +1,7 @@
 use super::*;
 
+mod native_recovery;
+
 fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::new(temp.path().to_path_buf());

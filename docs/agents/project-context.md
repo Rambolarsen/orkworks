@@ -168,10 +168,17 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   2022 x64 job checks synthetic guest observations and builds and exercises the
   fixed harmless launcher with Node from `.nvmrc`.
   These checks use no actual guest, Claude SDK or hosted provider.
+  The real desktop settings recovery/authority fixture loads the actual
+  Node 22 settings owner and private client in disposable profiles.
+  Both Rust and Windows native-inference routing include its Electron
+  imports, package module metadata and fixture. Windows uses `.nvmrc`;
+  Linux, Windows and macOS require exact discovery and run the test.
+  No Electron install is needed for that fixture.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
-  proof, SDK decoder and ordinary observation file-compatibility tests on a macOS arm64 runner for Rust changes on PRs
-  and `main`, plus manual dispatch. It requires supported-platform test discovery
+  proof, SDK decoder, ordinary observation file-compatibility and real
+  desktop recovery/authority tests on a macOS arm64 runner for Rust and
+  recovery fixture/input changes on PRs and `main`, plus manual dispatch. It requires supported-platform test discovery
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
   documents the `macos-15` arm64 label.

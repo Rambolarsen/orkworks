@@ -5,12 +5,30 @@ name: Codex listener proof
     branches: [main]
     paths:
       - 'crates/orkworksd/**'
+      - '.nvmrc'
+      - 'apps/desktop/electron/settingsMemory.ts'
+      - 'apps/desktop/electron/privacyAuthority.ts'
+      - 'apps/desktop/electron/sidecarClient.ts'
+      - 'apps/desktop/electron/peonSelectionTransaction.ts'
+      - 'apps/desktop/electron/providerTypes.ts'
+      - 'apps/desktop/electron/appearance.ts'
+      - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
+      - 'apps/desktop/package.json'
       - 'rust-toolchain.toml'
       - '.github/workflows/codex-listener-proof.yml'
   push:
     branches: [main]
     paths:
       - 'crates/orkworksd/**'
+      - '.nvmrc'
+      - 'apps/desktop/electron/settingsMemory.ts'
+      - 'apps/desktop/electron/privacyAuthority.ts'
+      - 'apps/desktop/electron/sidecarClient.ts'
+      - 'apps/desktop/electron/peonSelectionTransaction.ts'
+      - 'apps/desktop/electron/providerTypes.ts'
+      - 'apps/desktop/electron/appearance.ts'
+      - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
+      - 'apps/desktop/package.json'
       - 'rust-toolchain.toml'
       - '.github/workflows/codex-listener-proof.yml'
   workflow_dispatch:
@@ -29,6 +47,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -78,3 +99,9 @@ jobs:
             printf '%s\n' "$listed" | grep -Fqx "$test: test" || exit 1
           done
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter"
+
+      - name: Test native desktop settings recovery against authenticated authority
+        run: |
+          test_name=privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "$test_name" | grep -Fqx "$test_name: test"
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "$test_name" --include-ignored
