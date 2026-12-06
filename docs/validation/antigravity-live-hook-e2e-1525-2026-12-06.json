@@ -1,0 +1,133 @@
+{
+  "trialDateUtc": "2026-12-06T08:48:15Z",
+  "issue": 1996,
+  "sourceCommit": "2cba113ce1ee35c669e74b2009a91c3e113550d8",
+  "platform": "macos-arm64",
+  "nativeVersion": "1.5.25",
+  "nativeBinarySha256Before": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinarySha256After": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinaryHashUnchanged": true,
+  "sourceReporterSha256": "70cd91ecfbb32d9bb9c2818f433776f93d9c92a8ccb78bffe0dcea8c0f544133",
+  "peonEnabled": false,
+  "budget": {
+    "maxStarts": 2,
+    "maxPromptsPerStart": 1,
+    "maxSecondsPerStart": 180
+  },
+  "startsUsed": 2,
+  "promptsSubmitted": 2,
+  "workspaceTrustGrantedForDisposableFixture": true,
+  "integration": {
+    "registration": "installed",
+    "ownership": "ork_works",
+    "activation": "active",
+    "coverage": "limited",
+    "installedEvents": [
+      "PreInvocation",
+      "SessionStart",
+      "Stop"
+    ],
+    "installedHooksSha256": "38cff8053093168edc43fa22d3ca387f6e87eb3399d70b1643e254e5e50041d9",
+    "installedReporterSha256": "70cd91ecfbb32d9bb9c2818f433776f93d9c92a8ccb78bffe0dcea8c0f544133",
+    "installedReporterMatchesSource": true
+  },
+  "start1": {
+    "mode": "fresh_stock_builtin",
+    "durationSecs": 7.684,
+    "replyMarkerObserved": true,
+    "nativeIdPresent": true,
+    "harnessSessionIdSource": "antigravity_hook",
+    "harnessSessionIdConfidence": 0.98,
+    "finalAttention": "idle",
+    "finalObservedStatus": "idle",
+    "observedStates": [
+      { "elapsedSecs": 0.06, "status": "creating", "attention": null, "attentionReason": null, "observedStatus": null, "nativeIdPresent": false, "receiptCount": 0, "receiptEvents": [] },
+      { "elapsedSecs": 0.566, "status": "running", "attention": null, "attentionReason": null, "observedStatus": null, "nativeIdPresent": false, "receiptCount": 0, "receiptEvents": [] },
+      { "elapsedSecs": 1.579, "status": "running", "attention": "needs_you", "attentionReason": null, "observedStatus": "waiting_for_input", "nativeIdPresent": false, "receiptCount": 0, "receiptEvents": [] },
+      { "elapsedSecs": 2.592, "status": "running", "attention": "needs_you", "attentionReason": "approval", "observedStatus": "waiting_for_input", "nativeIdPresent": false, "receiptCount": 0, "receiptEvents": [] },
+      { "elapsedSecs": 3.101, "status": "running", "attention": "working", "attentionReason": null, "observedStatus": "working", "nativeIdPresent": false, "receiptCount": 0, "receiptEvents": [] },
+      { "elapsedSecs": 3.606, "status": "running", "attention": "working", "attentionReason": null, "observedStatus": "working", "nativeIdPresent": true, "receiptCount": 2, "receiptEvents": ["SessionStart", "PreInvocation"] },
+      { "elapsedSecs": 6.678, "status": "running", "attention": "idle", "attentionReason": null, "observedStatus": "idle", "nativeIdPresent": true, "receiptCount": 3, "receiptEvents": ["SessionStart", "PreInvocation", "Stop"] }
+    ],
+    "receipts": [
+      {
+        "file": "receipt-00.json",
+        "schemaVersion": 1,
+        "receiptId": "38cfd5d280514e349ab193c4f1a5dab4",
+        "observedAt": "2026-12-06T08:48:19.771118Z",
+        "event": "SessionStart",
+        "harnessSessionPost": { "curlExit": 0, "httpStatus": "200" },
+        "attentionPost": { "result": "not_applicable" }
+      },
+      {
+        "file": "receipt-01.json",
+        "schemaVersion": 1,
+        "receiptId": "0f7738a69ab34449ae95b4795d3f1db9",
+        "observedAt": "2026-12-06T08:48:19.938481Z",
+        "event": "PreInvocation",
+        "harnessSessionPost": { "curlExit": 0, "httpStatus": "200" },
+        "attentionPost": { "curlExit": 0, "httpStatus": "200" }
+      },
+      {
+        "file": "receipt-02.json",
+        "schemaVersion": 1,
+        "receiptId": "905c955657414f788cac64327d27030c",
+        "observedAt": "2026-12-06T08:48:23.067412Z",
+        "event": "Stop",
+        "harnessSessionPost": { "result": "not_applicable" },
+        "attentionPost": { "curlExit": 0, "httpStatus": "200" }
+      }
+    ]
+  },
+  "start2": {
+    "mode": "exact_resume",
+    "durationSecs": 7.429,
+    "promptSubmitted": true,
+    "replyMarkerObserved": true,
+    "nativeIdPresent": true,
+    "nativeIdMatchesStart1": true,
+    "harnessSessionIdSource": "antigravity_hook",
+    "harnessSessionIdConfidence": 0.98,
+    "finalAttention": "idle",
+    "finalObservedStatus": "idle",
+    "observedStates": [
+      { "elapsedSecs": 0.26, "status": "running", "attention": null, "attentionReason": null, "observedStatus": null, "newReceiptCount": 0, "newReceiptEvents": [] },
+      { "elapsedSecs": 1.818, "status": "running", "attention": "needs_you", "attentionReason": null, "observedStatus": "waiting_for_input", "newReceiptCount": 0, "newReceiptEvents": [] },
+      { "elapsedSecs": 2.328, "status": "running", "attention": "idle", "attentionReason": null, "observedStatus": "idle", "newReceiptCount": 0, "newReceiptEvents": [] },
+      { "elapsedSecs": 3.841, "status": "running", "attention": "working", "attentionReason": null, "observedStatus": "working", "newReceiptCount": 1, "newReceiptEvents": ["PreInvocation"] },
+      { "elapsedSecs": 6.384, "status": "running", "attention": "idle", "attentionReason": null, "observedStatus": "idle", "newReceiptCount": 2, "newReceiptEvents": ["PreInvocation", "Stop"] }
+    ],
+    "receipts": [
+      {
+        "file": "receipt-03.json",
+        "schemaVersion": 1,
+        "receiptId": "5809778aa1ae46519082aedaf9c00f24",
+        "observedAt": "2026-12-06T08:48:28.879568Z",
+        "event": "PreInvocation",
+        "harnessSessionPost": { "curlExit": 0, "httpStatus": "200" },
+        "attentionPost": { "curlExit": 0, "httpStatus": "200" }
+      },
+      {
+        "file": "receipt-04.json",
+        "schemaVersion": 1,
+        "receiptId": "d52dba216f824b16bf906bdefeb8310e",
+        "observedAt": "2026-12-06T08:48:31.372293Z",
+        "event": "Stop",
+        "harnessSessionPost": { "result": "not_applicable" },
+        "attentionPost": { "curlExit": 0, "httpStatus": "200" }
+      }
+    ]
+  },
+  "cleanup": {
+    "sidecarExitCode": 0,
+    "lingeringUniqueSidecarProcesses": 0,
+    "disposableArtifactsCleaned": true
+  },
+  "limits": [
+    "Stock macOS arm64 1.5.25 launches activate native OSC 7501 attention (PR #3055); hook attention HTTP 200 responses prove authenticated delivery and route acceptance rather than hook-owned attention mutation after native activation.",
+    "The trial script read persisted metadata using camelCase keys and did not retain snake_case provenance.attention_origin or events from the persisted JSON; attention origin is therefore uncaptured on disk for this run.",
+    "Workspace trust was accepted once for the brand-new empty disposable folder during Start 1; native trust state is not claimed unchanged.",
+    "Single-session no-subagent trial does not establish root vs child/peer/reset identity attribution (#3043 / draft PR #3060).",
+    "Windows live client, Windows desktop attention, published installers, human-operated confirmation, and complete descendant cleanup remain unqualified; Antigravity integration coverage stays Limited."
+  ]
+}

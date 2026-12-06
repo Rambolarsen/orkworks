@@ -24,6 +24,8 @@ Capability research, validation results, and evidence fixtures.
 
 - [Fresh-pair evidence inventory for evaluation publication](evaluation-publication-profile-inventory.md) — Source-only mapping of the accepted pair to #1176 evidence requirements and open qualification gaps.
 
+- [Antigravity live installed-hook and transport-receipt E2E evidence](antigravity-live-hook-e2e.md) — Bounded macOS arm64 CLI 1.5.25 live sidecar E2E trial of installed hooks, authenticated HTTP 200 transport receipts, and exact-resume `antigravity_hook` identity retention for #1996; coverage remains Limited.
+
 - [Antigravity resume identity evidence](antigravity-resume-identity.md) — Pinned 1.5.18 continue/exact identity captures, reporter replay, exact-resume native question status, and one source-built resumed desktop question cancellation with explicit limits.
 
 - [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18 plus source-build desktop checks: startup permission for 1.5.17, question answering for 1.5.17/1.5.18, and question cancellation/command rejection for 1.5.18; source eligibility and remaining limits stay explicit.
