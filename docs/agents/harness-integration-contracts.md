@@ -807,8 +807,27 @@ session labels and Peon hints bound to the clean user prompt. This is source
 delivery compatibility evidence, not qualification of all later releases or a
 claim about published installers.
 
-OpenCode, Copilot, custom tools and platforms outside the qualified profiles
-remain unsupported for new-session image context. Existing text-only startup is
+OpenCode 2 (`opencode v2.4.5`, GLM-5.3-Flash) was also qualified on 2026-12-06
+on macOS arm64 using the existing private Unix (`0700`/`0600`) bundle store
+([#3065](https://github.com/Rambolarsen/orkworks/issues/3065)). The opt-in
+`image_context::tests::qualify_installed_image_delivery` fixture ran against a
+trusted workspace with separate private metadata storage containing spaces and
+`é`. OpenCode read the attached PNGs directly through its `read` tool without
+widening permissions or prompting for approval, returned `Red, green, blue,
+orange` in order for the two-image prompt, and described the red circle and
+green square in a single turn for the image-only prompt. macOS arm64 admits
+installed `opencode` when stock startup arguments (`--standalone` and/or
+`--model {model}`) are configured and bounded three-second, 64 KiB per-stream
+probes (rejecting overflow) report a complete single-stream stable version
+banner `opencode vMAJOR.MINOR.PATCH` at or above `2.4.5` and advertise
+`--prompt` in a single stream. OrkWorks passes explicit local image paths
+inside `--prompt=<prompt>`, disables queued PTY prompt submission, and keeps
+session labels and Peon hints bound to the clean user prompt. This is source
+delivery compatibility evidence, not qualification of all later releases or a
+claim about published installers.
+
+Copilot, custom tools and platforms outside the qualified profiles remain
+unsupported for new-session image context. Existing text-only startup is
 unchanged. A capability response or synthetic argv test alone cannot qualify
 another delivery route.
 

@@ -92,6 +92,8 @@ pub(crate) enum ImageDelivery {
     NativeAntigravity,
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     NativeClaudeCode,
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    NativeOpenCode,
     #[cfg(all(windows, target_arch = "x86_64"))]
     NativeWindowsCodex(WindowsExecutable),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -171,6 +173,7 @@ async fn delivery(
             "codex" => macos_codex_delivery(command).await,
             "antigravity" => macos_antigravity_delivery(command).await,
             "claude-code" => macos_claude_code_delivery(command).await,
+            "opencode" => macos_opencode_delivery(command).await,
             _ => None,
         }
     }
@@ -216,6 +219,19 @@ async fn macos_claude_code_delivery(command: &str) -> Option<ImageDelivery> {
     let help = probe_image_output(&tool.executable, "--help").await?;
     image_help_matches(&help, has_claude_code_prompt_usage)
         .then_some(ImageDelivery::NativeClaudeCode)
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+async fn macos_opencode_delivery(command: &str) -> Option<ImageDelivery> {
+    use crate::harness::detect::probe_image_output;
+
+    let tool = crate::harness::detect::probe_installed_tool(command)?;
+    let version = probe_image_output(&tool.executable, "--version").await?;
+    if !is_qualified_opencode_version(image_version_banner(&version)?) {
+        return None;
+    }
+    let help = probe_image_output(&tool.executable, "--help").await?;
+    image_help_matches(&help, has_opencode_prompt_option).then_some(ImageDelivery::NativeOpenCode)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -285,6 +301,9 @@ const MACOS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 25);
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 const MACOS_CLAUDE_CODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 332);
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+const MACOS_OPENCODE_MIN_VERSION: (u64, u64, u64) = (2, 4, 5);
+
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn is_antigravity_executable(executable: &Path) -> bool {
     executable
@@ -336,6 +355,14 @@ fn is_qualified_claude_code_version(raw: &str) -> bool {
         .is_some_and(|version| version >= MACOS_CLAUDE_CODE_MIN_VERSION)
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn is_qualified_opencode_version(raw: &str) -> bool {
+    raw.trim()
+        .strip_prefix("opencode v")
+        .and_then(stable_image_version)
+        .is_some_and(|version| version >= MACOS_OPENCODE_MIN_VERSION)
+}
+
 fn image_version_banner(output: &crate::probe_process::CapturedOutput) -> Option<&str> {
     let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
     let stderr = std::str::from_utf8(&output.stderr).ok()?.trim();
@@ -376,6 +403,17 @@ fn has_claude_code_prompt_usage(help: &str) -> bool {
     })
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn has_opencode_prompt_option(help: &str) -> bool {
+    help.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        matches!(words.next(), Some("--prompt," | "--prompt" | "-p,"))
+            && line
+                .split_whitespace()
+                .any(|word| matches!(word, "--prompt" | "--prompt,"))
+    })
+}
+
 fn has_codex_image_option(help: &str) -> bool {
     help.lines().any(|line| {
         let mut words = line.split_whitespace();
@@ -386,6 +424,12 @@ fn has_codex_image_option(help: &str) -> bool {
 }
 fn supports_antigravity_image_args(args: &[String], model_prefix: Option<&str>) -> bool {
     model_prefix.is_none() && (args.is_empty() || args == ["--model", "{model}"])
+}
+fn supports_opencode_image_args(args: &[String]) -> bool {
+    args.is_empty()
+        || args == ["--standalone"]
+        || args == ["--model", "{model}"]
+        || args == ["--standalone", "--model", "{model}"]
 }
 
 pub(crate) async fn delivery_for_harness(
@@ -407,6 +451,7 @@ pub(crate) async fn delivery_for_harness(
     if harness.definition.retired
         || (matches!(id, "antigravity" | "claude-code")
             && !supports_antigravity_image_args(args, model_prefix.as_deref()))
+        || (id == "opencode" && !supports_opencode_image_args(args))
     {
         return None;
     }
@@ -417,16 +462,19 @@ async fn supported_image_harnesses<T>(
     codex: impl std::future::Future<Output = Option<T>>,
     antigravity: impl std::future::Future<Output = Option<T>>,
     claude_code: impl std::future::Future<Output = Option<T>>,
+    opencode: impl std::future::Future<Output = Option<T>>,
 ) -> Vec<&'static str> {
-    let (codex, antigravity, claude_code) = tokio::join!(
+    let (codex, antigravity, claude_code, opencode) = tokio::join!(
         async { codex.await.is_some() },
         async { antigravity.await.is_some() },
         async { claude_code.await.is_some() },
+        async { opencode.await.is_some() },
     );
     [
         ("codex", codex),
         ("antigravity", antigravity),
         ("claude-code", claude_code),
+        ("opencode", opencode),
     ]
     .into_iter()
     .filter_map(|(id, supported)| supported.then_some(id))
@@ -451,6 +499,7 @@ pub(crate) async fn capabilities(
         delivery_for_harness(registry.get("codex"), metadata_root.as_deref()),
         delivery_for_harness(registry.get("antigravity"), metadata_root.as_deref()),
         delivery_for_harness(registry.get("claude-code"), metadata_root.as_deref()),
+        delivery_for_harness(registry.get("opencode"), metadata_root.as_deref()),
     )
     .await;
     axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
@@ -535,6 +584,27 @@ fn apply_claude_code_delivery(
     user_prompt.to_owned()
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn apply_opencode_delivery(
+    command: &mut crate::harness::CommandSpec,
+    prompt: &str,
+    paths: &[PathBuf],
+) -> String {
+    use std::fmt::Write as _;
+
+    let user_prompt = effective_image_prompt(prompt);
+    let mut delivered = String::from(
+        "Inspect the attached local image files in order using the read tool before answering:\n",
+    );
+    for (index, path) in paths.iter().enumerate() {
+        let _ = writeln!(delivered, "{}. {}", index + 1, path.display());
+    }
+    delivered.push('\n');
+    delivered.push_str(user_prompt);
+    command.args.push(format!("--prompt={delivered}"));
+    user_prompt.to_owned()
+}
+
 pub(crate) fn apply_delivery(
     route: &ImageDelivery,
     command: &mut crate::harness::CommandSpec,
@@ -548,6 +618,8 @@ pub(crate) fn apply_delivery(
         ImageDelivery::NativeAntigravity => apply_antigravity_delivery(command, prompt, paths),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         ImageDelivery::NativeClaudeCode => Ok(apply_claude_code_delivery(command, prompt, paths)),
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        ImageDelivery::NativeOpenCode => Ok(apply_opencode_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
         ImageDelivery::NativeWindowsCodex(_) => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -827,6 +899,295 @@ mod tests {
         assert!(delivery("claude-code", "/nonexistent/claude", None)
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_opencode_image_delivery_checks_minimum_version_streams_and_prompt_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("opencode");
+        let write_script = |script: &str| {
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        let command = bin.to_str().unwrap();
+
+        for (label, script, expected) in [
+            (
+                "2.4.5 stdout version + stdout help (matches real opencode)",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "2.5.0 upgrade accepted",
+                "case \"$1\" in\n--version) printf 'opencode v2.5.0\\n';;\n--help) printf '  -p, --prompt string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "2.4.4 below floor rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.4\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "prerelease rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5-rc.1\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "missing opencode v prefix rejected",
+                "case \"$1\" in\n--version) printf '2.4.5\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "dual-stream version rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n'; printf 'warning\\n' >&2;;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "missing --prompt flag rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n';;\n--help) printf '  --standalone            Run private server\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "split-stream help rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n';;\n--help) printf '  --pro'; printf 'mpt, -p string\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help non-zero exit rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n'; exit 1;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help overflow rejected",
+                "case \"$1\" in\n--version) printf 'opencode v2.4.5\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n'; dd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' 'x';;\n*) exit 2;;\nesac",
+                false,
+            ),
+        ] {
+            write_script(script);
+            assert_eq!(
+                delivery("opencode", command, None).await.is_some(),
+                expected,
+                "{label}"
+            );
+        }
+
+        assert!(delivery("opencode", "/nonexistent/opencode", None)
+            .await
+            .is_none());
+    }
+
+    #[test]
+    fn opencode_delivery_requires_qualified_version_prompt_option_and_stock_args() {
+        for version in [
+            "opencode v2.4.5",
+            "opencode v2.4.5\n",
+            "opencode v2.5.0",
+            "opencode v3.0.0",
+        ] {
+            assert!(
+                is_qualified_opencode_version(version),
+                "expected qualified OpenCode version for {version:?}"
+            );
+        }
+        for version in [
+            "opencode v2.4.4",
+            "opencode v2.0.0",
+            "opencode v2.4.5-beta",
+            "opencode v2.4.5+meta",
+            "2.4.5",
+            "opencode 2.4.5",
+            "warning\nopencode v2.4.5",
+            "",
+        ] {
+            assert!(
+                !is_qualified_opencode_version(version),
+                "expected rejected OpenCode version for {version:?}"
+            );
+        }
+        for help in [
+            "  --prompt, -p string     Prompt to use",
+            "  -p, --prompt <PROMPT>",
+            "  --prompt string",
+        ] {
+            assert!(
+                has_opencode_prompt_option(help),
+                "expected OpenCode help match for {help:?}"
+            );
+        }
+        for help in [
+            "  -p string               Short alias",
+            "  --prompt-extra string   Unrelated flag",
+            "  --standalone            Run private server",
+            "",
+        ] {
+            assert!(
+                !has_opencode_prompt_option(help),
+                "expected OpenCode help rejection for {help:?}"
+            );
+        }
+        for args in [
+            vec![],
+            vec!["--standalone".into()],
+            vec!["--model".into(), "{model}".into()],
+            vec!["--standalone".into(), "--model".into(), "{model}".into()],
+        ] {
+            assert!(supports_opencode_image_args(&args), "{args:?}");
+        }
+        for args in [
+            vec!["run".into()],
+            vec!["--prompt=other".into()],
+            vec!["-p".into()],
+            vec!["--auto".into()],
+            vec!["--".into()],
+        ] {
+            assert!(!supports_opencode_image_args(&args), "{args:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn unix_opencode_image_delivery_builds_prompt_flag_and_returns_clean_label() {
+        let paths = [
+            PathBuf::from("/tmp/image qualification é/0.png"),
+            PathBuf::from("/tmp/image qualification é/1.jpg"),
+        ];
+        let mut command = crate::harness::CommandSpec {
+            program: "opencode".into(),
+            args: vec!["--standalone".into()],
+            cwd: "/tmp/repo".into(),
+        };
+        let label_prompt = apply_delivery(
+            &ImageDelivery::NativeOpenCode,
+            &mut command,
+            "--literal compare these images",
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(label_prompt, "--literal compare these images");
+        assert_eq!(command.args.len(), 2);
+        assert_eq!(command.args[0], "--standalone");
+        let delivered = command.args[1]
+            .strip_prefix("--prompt=")
+            .expect("opencode delivery must use --prompt=<prompt>");
+        let first = delivered
+            .find("/tmp/image qualification é/0.png")
+            .expect("first image path present verbatim");
+        let second = delivered
+            .find("/tmp/image qualification é/1.jpg")
+            .expect("second image path present verbatim");
+        assert!(first < second, "image paths must remain in order");
+        assert!(delivered.contains("read"));
+        assert!(delivered.ends_with("--literal compare these images"));
+
+        let mut image_only_command = crate::harness::CommandSpec {
+            program: "opencode".into(),
+            args: vec![],
+            cwd: "/tmp/repo".into(),
+        };
+        let image_only_label = apply_delivery(
+            &ImageDelivery::NativeOpenCode,
+            &mut image_only_command,
+            "   ",
+            &paths[..1],
+        )
+        .unwrap();
+        assert_eq!(image_only_label, "Describe the attached images.");
+        let delivered = image_only_command.args[0]
+            .strip_prefix("--prompt=")
+            .expect("image-only opencode delivery must use --prompt=<prompt>");
+        assert!(delivered.ends_with("Describe the attached images."));
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_opencode_discovery_and_start_recheck_stock_args_and_eligibility() {
+        use crate::harness::{
+            definition::{
+                BuiltinDocument, HarnessUserDocument, LaunchCapability, EMBEDDED_BUILTINS,
+            },
+            registry::resolve_document,
+        };
+        use crate::session_application::{CreateSessionCommand, SessionApplication, SessionError};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("opencode");
+        let write_opencode = |version: &str| {
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\ncase \"$1\" in\n--version) printf 'opencode v{version}\\n';;\n--help) printf '  --prompt, -p string     Prompt to use\\n';;\n*) exit 2;;\nesac\n"
+                ),
+            )
+            .unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        write_opencode("2.4.5");
+
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let configure = |extra_args: Option<Vec<String>>| {
+            let mut builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+            let tool = builtins
+                .builtins
+                .iter_mut()
+                .find(|tool| tool.id == "opencode")
+                .unwrap();
+            let LaunchCapability::CommandTemplate { command, args, .. } = &mut tool.launch else {
+                panic!("opencode builtin must use CommandTemplate");
+            };
+            *command = bin.to_str().unwrap().to_owned();
+            if let Some(custom_args) = extra_args {
+                *args = custom_args;
+            }
+            let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+            *state.harness_catalog.write().unwrap() = Arc::new(registry);
+        };
+
+        configure(None);
+        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        assert!(discovered["supportedHarnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "opencode"));
+
+        for extra_args in [vec!["run".into()], vec!["--auto".into()]] {
+            configure(Some(extra_args));
+            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            assert!(!discovered["supportedHarnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "opencode"));
+            let rejected = SessionApplication::new(state.clone())
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("opencode".into()),
+                    expected_workspace_path: Some(root.path().display().to_string()),
+                    initial_images: vec![png()],
+                    ..Default::default()
+                })
+                .await;
+            assert!(
+                matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+            );
+        }
+
+        configure(None);
+        write_opencode("2.4.4");
+        let rejected = SessionApplication::new(state.clone())
+            .create_session(CreateSessionCommand {
+                harness_id: Some("opencode".into()),
+                expected_workspace_path: Some(root.path().display().to_string()),
+                initial_images: vec![png()],
+                ..Default::default()
+            })
+            .await;
+        assert!(
+            matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+        );
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(!root.path().join(".orkworks-test/session-images").exists());
     }
 
     #[test]
@@ -1183,11 +1544,14 @@ mod tests {
         };
         let supported = tokio::time::timeout(
             Duration::from_secs(10),
-            supported_image_harnesses(probe(), probe(), probe()),
+            supported_image_harnesses(probe(), probe(), probe(), probe()),
         )
         .await
         .expect("independent probes must finish before the client deadline");
-        assert_eq!(supported, ["codex", "antigravity", "claude-code"]);
+        assert_eq!(
+            supported,
+            ["codex", "antigravity", "claude-code", "opencode"]
+        );
     }
 
     #[test]
