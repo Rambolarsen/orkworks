@@ -69,7 +69,7 @@ and OrkWorks' locked `portable-pty 0.8.1`, the test-only Rust qualification suit
 `#[cfg(all(test, windows))]`) ran three consecutive serial passes (`--test-threads=1`,
 6/6 tests passing per run) plus a parallel pass of all 15 `terminal_color` tests
 using test binary SHA-256
-`4254933129b4e8fda8e5ded4fe5801d47ab25b03db99cc3b2b1741bc81331650`.
+`200b1e412bd651644b23bdef79c744ec3f12fa1a4a950ea6c1426bd2a32c5620`.
 
 ### Portable-PTY console-host identity and ordinary I/O
 

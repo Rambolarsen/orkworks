@@ -44,6 +44,7 @@ extern "system" {
 
 const CANCEL_POLL_SLICE: Duration = Duration::from_millis(5);
 const CANCEL_SETTLE_BUDGET: Duration = Duration::from_millis(250);
+const DROP_JOIN_BUDGET: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SafetyCheck {
@@ -126,6 +127,7 @@ struct WorkerState {
     pending: Option<[u8; 25]>,
     result: Option<RawWriteOutcome>,
     shutdown: bool,
+    worker_exited: bool,
 }
 
 struct WorkerShared {
@@ -148,6 +150,7 @@ impl BoundedWindowsColorWriter {
                 pending: None,
                 result: None,
                 shutdown: false,
+                worker_exited: false,
             }),
             cvar: Condvar::new(),
             write_attempts: AtomicUsize::new(0),
@@ -217,6 +220,12 @@ impl BoundedWindowsColorWriter {
             guard.result = Some(outcome);
             shared.cvar.notify_all();
         }
+        let mut guard = shared
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.worker_exited = true;
+        shared.cvar.notify_all();
     }
 
     fn write_attempts(&self) -> usize {
@@ -392,9 +401,54 @@ impl Drop for BoundedWindowsColorWriter {
             guard.shutdown = true;
             self.shared.cvar.notify_all();
         }
-        let _ = cancel_synchronous_io(self.worker_thread_handle.as_raw_handle());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+
+        // Retry CancelSynchronousIo within a bounded teardown budget so a worker
+        // that was descheduled after taking `pending` and enters `WriteFile` after
+        // the first cancel attempt is still woken cleanly without an unbounded join.
+        let drop_end = Instant::now() + DROP_JOIN_BUDGET;
+        let mut exited = false;
+        loop {
+            {
+                let guard = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard.worker_exited {
+                    exited = true;
+                    break;
+                }
+            }
+            let _ = cancel_synchronous_io(self.worker_thread_handle.as_raw_handle());
+            let now = Instant::now();
+            if now >= drop_end {
+                break;
+            }
+            let wait_for = (drop_end - now).min(Duration::from_millis(2));
+            let guard = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.worker_exited {
+                exited = true;
+                break;
+            }
+            let (next_guard, _) = self
+                .shared
+                .cvar
+                .wait_timeout(guard, wait_for)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if next_guard.worker_exited {
+                exited = true;
+                break;
+            }
+        }
+
+        if exited {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }
