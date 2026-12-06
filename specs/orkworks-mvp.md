@@ -427,11 +427,14 @@ checks establish 1.5.17 startup permission and 1.5.17/1.5.18 question
 attention/clearing, plus 1.5.18 question cancellation and command-permission
 attention and clearing after explicit rejection. One 1.5.18 exact-resume desktop
 check also establishes question cancellation and attention clearing with Peon
-disabled, and a 2026-12-06 source-built sidecar check on 1.5.25 establishes
+disabled, a 2026-12-06 source-built sidecar check on 1.5.25 establishes
 native question attention (`attentionReason: "question"`, persisted
 `attentionOrigin: "antigravity_terminal"`) and clearing through Working to Idle
 on built-in `--continue` (`latest_cwd`) resume with Peon disabled
-([#3077](https://github.com/Rambolarsen/orkworks/issues/3077)). Human-operated confirmation, per-release live qualification beyond 1.5.18,
+([#3077](https://github.com/Rambolarsen/orkworks/issues/3077)), and an isolated
+source-built desktop check on 1.5.25 confirms rendered `Needs approval` and
+`Attention 1` with persisted `antigravity_terminal` provenance on startup
+approval for **Resume latest in folder** (`--continue`) without hooks or Peon. Human-operated confirmation, per-release live qualification beyond 1.5.18,
 published-installer behavior and complete descendant cleanup remain unverified. This limited admission does
 not claim full qualification. Versions below 1.5.16, prereleases, `LatestRepo` / custom routes, and other platform profiles remain gated. Force emission with source-owned launch environment only for the
 admitted profile (built-in fresh launches, exact resumes, and `--continue` resumes); do not modify existing sessions, permission policy or user

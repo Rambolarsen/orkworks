@@ -833,3 +833,64 @@ desktop UI confirmation for `--continue`, human-operated confirmation,
 continue-resume question answering or command rejection, `LatestRepo` or custom
 routes, prose questions, Windows or other platforms, published installers, or
 complete descendant cleanup.
+
+
+## Source-built continue-resume desktop startup-approval check, 2026-12-06
+
+Following [PR #3088](https://github.com/Rambolarsen/orkworks/pull/3088) (which
+admitted built-in `--continue` / `latest_cwd` resumes into the native OSC 7501
+launch path), the owner authorized a bounded two-start isolated source-built
+desktop UI check on macOS arm64 CLI **1.5.25** for
+[#1996](https://github.com/Rambolarsen/orkworks/issues/1996). An isolated
+Electron desktop and `orkworksd` built from source commit `bbe1e377` loaded
+built renderer files directly (`ORKWORKS_DEV_PORT=59307` isolated `userData`,
+`PEON_ENABLED=false`, process-only `AGY_CLI_DISABLE_AUTO_UPDATE=true`, and
+inherited reporting/model/proxy environment stripped) against an empty
+disposable Git workspace whose `.agents/` directory was gitignored. The
+existing user desktop and live sessions were not restarted or touched.
+
+The budget allowed two native starts, one prompt per start, and 360 seconds
+from seed start. In Settings, **Antigravity CLI** was enabled through its UI
+switch (`.agents/hooks.json` was not observed during the 20-second wait, so
+only native OSC 7501 terminal status participated). Start 1 launched a fresh
+built-in Antigravity session from the New session composer (`Working` /
+`Attention 0` at 0.81s → `Needs approval` / `Needs you — approval` /
+`Attention 1` at 2.83s). Because the automation checked for `needs_you` /
+`Approval` rather than the rendered `needs-you` / `Needs approval` attributes,
+disposable workspace trust was not accepted during Start 1; no workspace trust
+was granted (`workspaceTrustGrantedForDisposableFixture: false`), and after the
+180-second start cap the row menu's **Close** control closed Start 1.
+
+Because Start 1 ended without capturing an exact native ID, the closed session
+offered **Resume latest in folder** (`latest_cwd` / `agy --continue`) as its
+primary resume control. The operator opened the Resume chooser, selected
+**Resume latest in folder**, confirmed the **"This may open a different
+session"** modal dialog, and observed the rendered desktop UI through Electron
+renderer CDP:
+
+| Elapsed after `latest_cwd` resume | Rendered session row | Action bar | Persisted metadata |
+| --- | --- | --- | --- |
+| 0.72s | `Resuming…` (remembered row) | `Attention 0` | — |
+| 1.12s | `Idle` | `Attention 0` | — |
+| 3.55s | `Needs approval` (`data-attention="needs-you"`, `Needs you — approval`, title `Needs you — awaiting approval`) | `Attention 1` | `attention: "needs_you"`, `attentionSource: "backend_inference"`, `attentionOrigin: "antigravity_terminal"`, `attentionConfidence: 0.8` |
+
+Because workspace trust remained unaccepted for the disposable fixture, no
+in-conversation question prompt was submitted on Start 2, and no additional
+native starts were run beyond the authorized two-start budget. Start 2 was
+closed via the row menu, the isolated desktop process group was stopped, the
+installed `agy` 1.5.25 SHA-256 was unchanged, zero lingering processes matched
+the unique worktree path, and the disposable workspace, metadata directory, and
+isolated Electron `dev-*` profile were removed. Native root exit codes were not
+retained by the UI launcher and complete descendant cleanup remains unproven.
+
+The [sanitized `--continue` desktop UI record](antigravity-continue-ui-1525-2026-12-06.json)
+retains derived DOM/ARIA observations, persisted provenance, hashes, and
+cleanup status without raw screenshots, raw terminal output, native IDs,
+filesystem paths, prompts, replies, account data, or reporting credentials.
+This establishes rendered desktop UI **`Needs approval` / `Attention 1`** and
+persisted `antigravity_terminal` provenance on a built-in macOS arm64
+**Resume latest in folder** (`--continue`) resume with Peon disabled and no
+hooks installed. Rendered desktop UI in-conversation question/approval clearing
+(`Attention 1` → `0`) on `--continue`, human-operated confirmation, Windows or
+other platforms, published installers, and complete descendant cleanup remain
+unqualified.
