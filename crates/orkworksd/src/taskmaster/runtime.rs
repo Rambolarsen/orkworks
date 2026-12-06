@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 pub(super) mod assessment;
 mod inference;
+pub(crate) use inference::NativePrivacyRouteExpectation;
 pub(crate) use inference::{
     AuthorizedInferenceError, AuthorizedInferenceRequest, ProviderBindError,
 };
@@ -1030,7 +1031,7 @@ impl TaskmasterRuntime {
         let _guard = PersistenceGuard::acquire(&self.root).ok()?;
         let mut data = self.data.lock().expect("taskmaster runtime lock poisoned");
         reload_durable(&self.root, &mut data);
-        if !data.ledger_readable {
+        if !data.ledger_readable || !data.settings_durable {
             return None;
         }
         let settings = effective_settings(&data.settings, &workspace);

@@ -1,7 +1,7 @@
 //! Provider authorization store (GDPR provider controls, #2174).
-//! Desktop-main reviewed Peon approval can persist Peon grants, but no live
-//! dispatch route relies on stored grants until admission wiring has been
-//! independently qualified. The document is not provider preferences.
+//! Desktop-main reviewed Peon and Taskmaster approval can persist grants, but
+//! no live dispatch route relies on stored grants until admission wiring has
+//! been independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
 
 mod ollama_route;
@@ -11,7 +11,10 @@ pub(crate) use peon_route::{
 };
 mod storage;
 mod taskmaster_route;
-pub(crate) use taskmaster_route::{preview_taskmaster, revoke_taskmaster_for_settings_change};
+pub(crate) use taskmaster_route::{
+    approve_taskmaster_review, prepare_taskmaster_review, preview_taskmaster,
+    revoke_taskmaster_for_settings_change, TaskmasterReviewToken,
+};
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]
@@ -272,10 +275,11 @@ pub(crate) struct Store {
     failure: Mutex<Option<Mutation>>,
     failed_publication: AtomicBool,
     denial_intents: AtomicUsize,
-    // Leaf in-memory queue for single-use Peon reviewed-disclosure challenges.
+    // Leaf in-memory queues for single-use reviewed-disclosure challenges.
     // Never acquired while holding `failure` or `storage::Owner`, and never
-    // holds locks across I/O or drops.
+    // hold locks across I/O or drops.
     peon_reviews: Mutex<peon_route::PendingReviews>,
+    taskmaster_reviews: Mutex<taskmaster_route::PendingTaskmasterReviews>,
 }
 
 impl Store {
@@ -286,6 +290,7 @@ impl Store {
             failed_publication: AtomicBool::new(false),
             denial_intents: AtomicUsize::new(0),
             peon_reviews: Mutex::new(peon_route::PendingReviews::default()),
+            taskmaster_reviews: Mutex::new(taskmaster_route::PendingTaskmasterReviews::default()),
         }
     }
 
@@ -318,6 +323,47 @@ impl Store {
 
     fn clear_pending_peon_reviews(&self) {
         let evicted = match self.peon_reviews.lock() {
+            Ok(mut guard) => guard.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        };
+        drop(evicted);
+    }
+
+    fn insert_pending_taskmaster_review(
+        &self,
+        token: TaskmasterReviewToken,
+        now: std::time::Instant,
+        review: taskmaster_route::PendingTaskmasterReview,
+    ) -> Result<(), Error> {
+        let evicted = {
+            let mut guard = self
+                .taskmaster_reviews
+                .lock()
+                .map_err(|_| Error::Unavailable)?;
+            guard.insert(token, now, review)
+        };
+        drop(evicted);
+        Ok(())
+    }
+
+    fn take_pending_taskmaster_review(
+        &self,
+        token: TaskmasterReviewToken,
+        now: std::time::Instant,
+    ) -> Result<Option<taskmaster_route::PendingTaskmasterReview>, Error> {
+        let (matched, evicted) = {
+            let mut guard = self
+                .taskmaster_reviews
+                .lock()
+                .map_err(|_| Error::Unavailable)?;
+            guard.take(token, now)
+        };
+        drop(evicted);
+        Ok(matched)
+    }
+
+    fn clear_pending_taskmaster_reviews(&self) {
+        let evicted = match self.taskmaster_reviews.lock() {
             Ok(mut guard) => guard.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         };
@@ -604,6 +650,7 @@ impl Store {
         drop(failure);
         if result.is_ok() || revoke {
             self.clear_pending_peon_reviews();
+            self.clear_pending_taskmaster_reviews();
         }
         result
     }
@@ -715,6 +762,7 @@ impl Store {
         }
         drop(failure);
         self.clear_pending_peon_reviews();
+        self.clear_pending_taskmaster_reviews();
         result
     }
 

@@ -1,9 +1,10 @@
-//! Desktop-main-only management of stored grants and reviewed Peon grant
-//! issuance. Live provider dispatch remains unintegrated.
+//! Desktop-main-only management of stored grants and reviewed Peon and
+//! Taskmaster grant issuance. Live provider dispatch remains unintegrated.
 use crate::{
     http::ErrorResponse,
     privacy_authority::{
         Error, PeonReviewToken, Purpose, RecoveryToken, Revision, Snapshot, Store,
+        TaskmasterReviewToken,
     },
     AppState,
 };
@@ -23,6 +24,29 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 struct EmptyReviewRequest {}
 
+#[derive(Clone, Copy, Deserialize)]
+enum TaskmasterReviewPurpose {
+    #[serde(rename = "taskmaster_manual")]
+    TaskmasterManual,
+    #[serde(rename = "taskmaster_background")]
+    TaskmasterBackground,
+}
+
+impl TaskmasterReviewPurpose {
+    fn into_purpose(self) -> Purpose {
+        match self {
+            Self::TaskmasterManual => Purpose::TaskmasterManual,
+            Self::TaskmasterBackground => Purpose::TaskmasterBackground,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskmasterReviewRequest {
+    purpose: TaskmasterReviewPurpose,
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "action",
@@ -35,6 +59,16 @@ enum Request {
         #[serde(deserialize_with = "expected_revision")]
         expected_revision: Option<Revision>,
         review_token: PeonReviewToken,
+    },
+    ApproveTaskmasterManual {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+        review_token: TaskmasterReviewToken,
+    },
+    ApproveTaskmasterBackground {
+        #[serde(deserialize_with = "expected_revision")]
+        expected_revision: Option<Revision>,
+        review_token: TaskmasterReviewToken,
     },
     RevokeGrant {
         #[serde(deserialize_with = "expected_revision")]
@@ -178,6 +212,47 @@ pub(crate) async fn post_peon_disclosure_review(
     }
 }
 
+/// Prepare a single-use Taskmaster reviewed-disclosure challenge for one
+/// Taskmaster purpose (`taskmaster_manual` or `taskmaster_background`). Callers
+/// cannot supply workspace, route, model, context level, exclusions, or limits.
+pub(crate) async fn post_taskmaster_disclosure_review(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !super::api_auth::desktop_token_matches(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let request: TaskmasterReviewRequest =
+        match crate::harness::definition::parse_strict_json(&body, 8 * 1024) {
+            Ok(request) => request,
+            Err(_) => return failure(Error::Invalid),
+        };
+    let purpose = request.purpose.into_purpose();
+    match tokio::task::spawn_blocking(move || {
+        crate::privacy_authority::prepare_taskmaster_review(&state, purpose)
+    })
+    .await
+    {
+        Ok(Ok(view)) => view_response(view),
+        Ok(Err(Error::Conflict | Error::RecoveryRequired(_))) => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "Taskmaster route or authority state changed or requires recovery. Refresh before retrying."
+                    .into(),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: "Taskmaster disclosure review is unavailable for the current route.".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 pub(crate) async fn post_authority(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -223,6 +298,24 @@ fn mutate(state: &AppState, store: &Store, request: Request) -> Result<Value, Er
             expected_revision,
             review_token,
         } => crate::privacy_authority::approve_peon_review(state, expected_revision, review_token),
+        Request::ApproveTaskmasterManual {
+            expected_revision,
+            review_token,
+        } => crate::privacy_authority::approve_taskmaster_review(
+            state,
+            Purpose::TaskmasterManual,
+            expected_revision,
+            review_token,
+        ),
+        Request::ApproveTaskmasterBackground {
+            expected_revision,
+            review_token,
+        } => crate::privacy_authority::approve_taskmaster_review(
+            state,
+            Purpose::TaskmasterBackground,
+            expected_revision,
+            review_token,
+        ),
         Request::RevokeGrant {
             expected_revision,
             grant_revision,

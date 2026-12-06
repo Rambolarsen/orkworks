@@ -303,7 +303,23 @@ retains the local denial fence until matching retry or recovery, and leaves
 `settings.json`, `evaluations.json`, and assessment access unchanged. Any
 post-revocation reconciliation or settings-write failure returns `503 Service
 Unavailable` and leaves the old preference revoked rather than automatically
-reauthorized. Explicit Taskmaster consent, desktop Taskmaster disclosure UI,
+reauthorized.
+
+Desktop-main-only Taskmaster reviewed-disclosure consent approval uses
+`POST /settings/privacy/taskmaster-disclosure/review` (strict JSON body
+selecting exactly one purpose, `taskmaster_manual` or `taskmaster_background`,
+with no caller-supplied workspace, route, model, context level, exclusions, or
+limits) to return a single-use, TTL-bounded, memory-only review token and
+observed authority revision (`Cache-Control: no-store`, `state: "review-ready"`,
+`dispatchIntegration: "not-integrated"`). `POST /settings/privacy/authority`
+accepts fixed-purpose `approveTaskmasterManual` and `approveTaskmasterBackground`
+actions carrying only `expectedRevision` and `reviewToken`: each consumes its
+token once, enforces purpose and revision equality, and atomically writes the
+single-purpose grant under `projection_lock` -> `HarnessStore` ->
+`PersistenceGuard` -> `TaskmasterRuntime.data` -> innermost `Store` after
+revalidating the adopted workspace, harness catalog revision, Taskmaster
+settings/generation, and ambient proxy policy. Any authority mutation or
+recovery clears pending challenges. Desktop Taskmaster disclosure/consent UI
 and live admission remain separate gates.
 
 The read-only desktop-main Peon disclosure preview derives the current
