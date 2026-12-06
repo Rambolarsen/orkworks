@@ -175,6 +175,7 @@ struct PeonDiagnosticEntry {
     snapshot: PeonDiagnostics,
     attempt_generation: u64,
     runtime_identity: Option<crate::runtime::session_runtime::RuntimeIdentity>,
+    privacy_blocked_retry_after: Option<tokio::time::Instant>,
 }
 
 impl PeonDiagnosticEntry {
@@ -193,6 +194,7 @@ impl PeonDiagnosticEntry {
             },
             attempt_generation: 0,
             runtime_identity: None,
+            privacy_blocked_retry_after: None,
         }
     }
 }

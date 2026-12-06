@@ -66,9 +66,21 @@ impl EndingPersistence {
             .await
             .map(Self::Sql)
     }
+    #[cfg(test)]
     pub(crate) async fn complete(
         self,
         snapshot: ObservedStatusSnapshotMetadata,
+        fallback_status: String,
+    ) -> EndingCompletion {
+        self.complete_guarded(None, snapshot, fallback_status).await
+    }
+    pub(crate) async fn complete_guarded(
+        self,
+        inferred: Option<(
+            ObservedStatusSnapshotMetadata,
+            crate::privacy_authority::PeonAdmissionReceipt,
+        )>,
+        fallback_snapshot: ObservedStatusSnapshotMetadata,
         fallback_status: String,
     ) -> EndingCompletion {
         match self {
@@ -78,10 +90,19 @@ impl EndingPersistence {
                 generation,
             } => EndingCompletion::Json(
                 crate::session_application::SessionApplication::new(state)
-                    .finish_session_ending(id, generation, snapshot, fallback_status)
+                    .finish_session_ending_guarded(
+                        id,
+                        generation,
+                        inferred,
+                        fallback_snapshot,
+                        fallback_status,
+                    )
                     .await,
             ),
             Self::Sql(captured) => {
+                let snapshot = inferred
+                    .map(|(inferred_snapshot, _)| inferred_snapshot)
+                    .unwrap_or(fallback_snapshot);
                 EndingCompletion::Sql(captured.complete(snapshot, fallback_status).await)
             }
         }

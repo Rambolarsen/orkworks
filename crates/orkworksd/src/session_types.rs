@@ -18,6 +18,7 @@ pub(crate) enum PeonSchedulerState {
     InFlight,
     Completed,
     Failed,
+    Blocked,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]

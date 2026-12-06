@@ -17,6 +17,15 @@ struct PendingOutputObservation {
 
 const MAX_DIAGNOSTIC_TEXT_CHARS: usize = 240;
 const PEON_SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const PEON_PRIVACY_BLOCKED_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 fn bounded_diagnostic_text(value: &str) -> String {
     value
@@ -154,6 +163,10 @@ impl AttemptContext {
         self.view.is_current()
     }
 
+    fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        self.view.cancellation_flag()
+    }
+
     fn complete(&self, result: &providers::ProviderRunResult) -> bool {
         self.view.complete(result)
     }
@@ -165,6 +178,14 @@ impl AttemptContext {
         provider_failure: Option<&ProviderFailureContext>,
     ) -> bool {
         self.view.fail(reason, error, provider_failure)
+    }
+
+    fn block_privacy(
+        &self,
+        reason: crate::privacy_authority::PeonPrivacyBlockReason,
+        provider_failure: Option<&ProviderFailureContext>,
+    ) -> bool {
+        self.view.block_privacy(reason, provider_failure)
     }
 
     fn timeout(&self, provider_failure: Option<&ProviderFailureContext>) {
@@ -193,6 +214,10 @@ impl AttemptContextView {
 
     pub(crate) fn attempt(&self) -> &PeonDiagnosticAttempt {
         &self.attempt
+    }
+
+    pub(crate) fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        self.cancellation.clone()
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -243,6 +268,7 @@ impl AttemptContextView {
                         crate::session_types::PeonSchedulerState::InFlight
                             | crate::session_types::PeonSchedulerState::Completed
                             | crate::session_types::PeonSchedulerState::Failed
+                            | crate::session_types::PeonSchedulerState::Blocked
                     )
             })
         {
@@ -280,6 +306,36 @@ impl AttemptContextView {
                 &self.attempt,
                 reason,
                 error,
+                provider_failure.and_then(|failure| failure.provider_id.as_deref()),
+                provider_failure.and_then(|failure| failure.provider_model.as_deref()),
+            )
+    }
+
+    fn block_privacy(
+        &self,
+        reason: crate::privacy_authority::PeonPrivacyBlockReason,
+        provider_failure: Option<&ProviderFailureContext>,
+    ) -> bool {
+        self.is_current()
+            && self.state.peon.block_attempt_privacy(
+                &self.session_id,
+                &self.attempt,
+                reason,
+                provider_failure.and_then(|failure| failure.provider_id.as_deref()),
+                provider_failure.and_then(|failure| failure.provider_model.as_deref()),
+            )
+    }
+
+    fn discard_for_privacy(
+        &self,
+        previous_last_success: Option<String>,
+        provider_failure: Option<&ProviderFailureContext>,
+    ) -> bool {
+        self.is_current()
+            && self.state.peon.discard_attempt_privacy_after_send(
+                &self.session_id,
+                &self.attempt,
+                previous_last_success,
                 provider_failure.and_then(|failure| failure.provider_id.as_deref()),
                 provider_failure.and_then(|failure| failure.provider_model.as_deref()),
             )
@@ -341,9 +397,14 @@ impl crate::PeonState {
         let Some(entry) = self.diagnostic_entry(&mut diagnostics, &leases, session_id) else {
             return;
         };
-        if entry.snapshot.scheduler_state == crate::session_types::PeonSchedulerState::Failed {
+        if matches!(
+            entry.snapshot.scheduler_state,
+            crate::session_types::PeonSchedulerState::Failed
+                | crate::session_types::PeonSchedulerState::Blocked
+        ) {
             entry.snapshot.clear_failure_context();
         }
+        entry.privacy_blocked_retry_after = None;
         entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::Candidate;
         entry.snapshot.reason = Some("selected_for_inference".to_string());
     }
@@ -402,6 +463,7 @@ impl crate::PeonState {
                     crate::session_types::PeonSchedulerState::InFlight
                         | crate::session_types::PeonSchedulerState::Completed
                         | crate::session_types::PeonSchedulerState::Failed
+                        | crate::session_types::PeonSchedulerState::Blocked
                 )
         })
     }
@@ -479,7 +541,125 @@ impl crate::PeonState {
                 .map(bounded_diagnostic_text)
         });
         entry.snapshot.error_summary = None;
+        entry.privacy_blocked_retry_after = None;
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diagnostic_snapshot_for_tests(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::session_types::PeonDiagnostics> {
+        self.diagnostics
+            .read()
+            .unwrap()
+            .get(session_id)
+            .map(|entry| entry.snapshot.clone())
+    }
+
+    fn last_successful_inference_at(&self, session_id: &str) -> Option<String> {
+        self.diagnostics
+            .read()
+            .unwrap()
+            .get(session_id)
+            .and_then(|entry| entry.snapshot.last_successful_inference_at.clone())
+    }
+
+    fn block_attempt_privacy(
+        &self,
+        session_id: &str,
+        attempt: &PeonDiagnosticAttempt,
+        reason: crate::privacy_authority::PeonPrivacyBlockReason,
+        provider_id: Option<&str>,
+        provider_model: Option<&str>,
+    ) -> bool {
+        let leases = diagnostic_leases().lock().unwrap();
+        if leases.get(session_id) != Some(&(attempt.generation, attempt.runtime_identity.clone())) {
+            return false;
+        }
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        let Some(entry) = diagnostics.get_mut(session_id) else {
+            return false;
+        };
+        if entry.attempt_generation != attempt.generation
+            || entry.snapshot.scheduler_state != crate::session_types::PeonSchedulerState::InFlight
+        {
+            return false;
+        }
+        entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::Blocked;
+        entry.snapshot.reason = Some(reason.code().to_string());
+        entry.snapshot.error_summary = None;
+        entry.snapshot.provider_id = provider_id.map(bounded_diagnostic_text);
+        entry.snapshot.provider_model = provider_model.map(bounded_diagnostic_text);
+        entry.privacy_blocked_retry_after =
+            Some(tokio::time::Instant::now() + PEON_PRIVACY_BLOCKED_RETRY_INTERVAL);
+        true
+    }
+
+    fn discard_attempt_privacy_after_send(
+        &self,
+        session_id: &str,
+        attempt: &PeonDiagnosticAttempt,
+        previous_last_success: Option<String>,
+        provider_id: Option<&str>,
+        provider_model: Option<&str>,
+    ) -> bool {
+        let leases = diagnostic_leases().lock().unwrap();
+        if leases.get(session_id) != Some(&(attempt.generation, attempt.runtime_identity.clone())) {
+            return false;
+        }
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        let Some(entry) = diagnostics.get_mut(session_id) else {
+            return false;
+        };
+        if entry.attempt_generation != attempt.generation
+            || !matches!(
+                entry.snapshot.scheduler_state,
+                crate::session_types::PeonSchedulerState::InFlight
+                    | crate::session_types::PeonSchedulerState::Completed
+            )
+        {
+            return false;
+        }
+        entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::Blocked;
+        entry.snapshot.reason = Some(
+            crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend
+                .code()
+                .to_string(),
+        );
+        entry.snapshot.last_successful_inference_at = previous_last_success;
+        entry.snapshot.error_summary = None;
+        entry.snapshot.provider_id = provider_id.map(bounded_diagnostic_text);
+        entry.snapshot.provider_model = provider_model.map(bounded_diagnostic_text);
+        entry.privacy_blocked_retry_after =
+            Some(tokio::time::Instant::now() + PEON_PRIVACY_BLOCKED_RETRY_INTERVAL);
+        true
+    }
+
+    fn privacy_blocked_in_backoff(
+        &self,
+        now: tokio::time::Instant,
+    ) -> std::collections::HashSet<String> {
+        self.diagnostics
+            .read()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, entry)| {
+                (entry.snapshot.scheduler_state
+                    == crate::session_types::PeonSchedulerState::Blocked
+                    && entry
+                        .privacy_blocked_retry_after
+                        .is_some_and(|until| now < until))
+                .then(|| id.clone())
+            })
+            .collect()
+    }
+
+    pub(crate) fn clear_privacy_blocked_backoff(&self) {
+        let mut diagnostics = self.diagnostics.write().unwrap();
+        for entry in diagnostics.values_mut() {
+            entry.privacy_blocked_retry_after = None;
+        }
     }
 
     fn fail_attempt(
@@ -509,6 +689,7 @@ impl crate::PeonState {
         entry.snapshot.error_summary = Some(bounded_error_summary(error));
         entry.snapshot.provider_id = provider_id.map(bounded_diagnostic_text);
         entry.snapshot.provider_model = provider_model.map(bounded_diagnostic_text);
+        entry.privacy_blocked_retry_after = None;
         true
     }
 
@@ -596,11 +777,16 @@ impl crate::PeonState {
             return;
         };
         if entry.snapshot.scheduler_state != crate::session_types::PeonSchedulerState::InFlight {
-            if entry.snapshot.scheduler_state == crate::session_types::PeonSchedulerState::Failed {
+            if matches!(
+                entry.snapshot.scheduler_state,
+                crate::session_types::PeonSchedulerState::Failed
+                    | crate::session_types::PeonSchedulerState::Blocked
+            ) {
                 entry.snapshot.clear_failure_context();
             }
             entry.snapshot.scheduler_state = crate::session_types::PeonSchedulerState::Idle;
             entry.snapshot.reason = Some(reason.to_string());
+            entry.privacy_blocked_retry_after = None;
         }
     }
 
@@ -688,7 +874,436 @@ async fn shutdown_inference_tasks(
 }
 
 #[cfg(test)]
-async fn peon_loop_for_test(state: Arc<AppState>, shutdown: tokio::sync::oneshot::Receiver<()>) {
+pub(crate) async fn run_single_peon_pass_for_tests(
+    state: Arc<AppState>,
+    before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
+) {
+    let mut inference_tasks = tokio::task::JoinSet::new();
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let mut pending_output: HashMap<String, PendingOutputObservation> = HashMap::new();
+    for prepared in prepare_peon_attempts(&state, &mut pending_output, &cancellation, || {}) {
+        spawn_prepared_peon_attempt(
+            &mut inference_tasks,
+            prepared,
+            before_output_persist.clone(),
+        );
+    }
+    while inference_tasks.join_next().await.is_some() {}
+}
+
+fn requeue_privacy_blocked_label_hint(context: &AttemptContextView, hint: crate::LabelHint) {
+    let state = context.state();
+    let session_id = context.session_id();
+    let epochs = state.peon.label_epochs.read().unwrap();
+    if epochs.get(session_id).copied().unwrap_or(0) != hint.epoch {
+        return;
+    }
+    if !context.is_current() {
+        return;
+    }
+    let mut hints = state.peon.label_hint.write().unwrap();
+    hints.entry(session_id.to_string()).or_insert(hint);
+    drop(hints);
+    state
+        .peon
+        .label_pending
+        .write()
+        .unwrap()
+        .insert(session_id.to_string());
+}
+
+fn spawn_prepared_peon_attempt(
+    inference_tasks: &mut tokio::task::JoinSet<()>,
+    prepared: PreparedPeonAttempt,
+    #[cfg(test)] before_output_persist: impl Fn(&Arc<AppState>, &str) + Clone + Send + Sync + 'static,
+) {
+    let PreparedPeonAttempt {
+        attempt_context,
+        mode,
+        hint,
+        output_snapshot,
+        output_cols,
+        output_boundary,
+        captured_title_epoch,
+    } = prepared;
+    if !attempt_context.is_current() {
+        return;
+    }
+    let output_snapshot = hint
+        .as_ref()
+        .map(|h| vec![format!("[User input]: {}", h.text)])
+        .unwrap_or_else(|| peon::rejoin_hard_wrapped_lines(&output_snapshot, output_cols));
+    inference_tasks.spawn(async move {
+        if !attempt_context.is_current() {
+            return;
+        }
+        let id = attempt_context.session_id().to_string();
+        let provider_state = attempt_context.state().clone();
+        let provider_output = output_snapshot.clone();
+        let title_hint = hint.clone();
+        let applied_provider = provider_state.providers.get_applied();
+        let provider_failure = ProviderFailureContext {
+            provider_id: applied_provider.provider.clone(),
+            provider_model: applied_provider.model.clone(),
+        };
+        let attempt_cancel = Arc::new(AtomicBool::new(false));
+        let _cancel_guard = CancelOnDrop(attempt_cancel.clone());
+        let task_cancel = attempt_cancel.clone();
+        let shutdown_cancel = attempt_context.cancellation_flag();
+        let caller_view = attempt_context.view();
+        let mut provider_task = tokio::task::spawn_blocking(move || {
+            let control = providers::InferenceControl::new(
+                std::time::Instant::now() + std::time::Duration::from_secs(120),
+                task_cancel,
+            );
+            let caller_valid = move || caller_view.is_current();
+            if let Some(hint) = title_hint {
+                crate::privacy_authority::run_peon_title_for_caller(
+                    &provider_state,
+                    &hint.text,
+                    &hint.context,
+                    applied_provider,
+                    Some(control),
+                    caller_valid,
+                )
+            } else {
+                crate::privacy_authority::run_peon_output_for_caller(
+                    &provider_state,
+                    &provider_output,
+                    applied_provider,
+                    None,
+                    Some(control),
+                    caller_valid,
+                )
+            }
+        });
+        let shutdown_wait = async {
+            while !shutdown_cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let guarded_outcome = tokio::select! {
+            res = &mut provider_task => match res {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    tracing::warn!(session_id = %id, %error, "peon inference task failed");
+                    attempt_context.fail("provider_task_failed", &error.to_string(), None);
+                    return;
+                }
+            },
+            _ = shutdown_wait => {
+                attempt_cancel.store(true, Ordering::Release);
+                let _ = provider_task.await;
+                return;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {
+                attempt_cancel.store(true, Ordering::Release);
+                tracing::warn!(session_id = %id, "peon inference timed out");
+                attempt_context.timeout(Some(&provider_failure));
+                let _ = provider_task.await;
+                return;
+            }
+        };
+
+        if guarded_outcome.cancelled || !attempt_context.is_current() {
+            return;
+        }
+
+        if let Some(block_reason) = guarded_outcome.blocked {
+            attempt_context.block_privacy(block_reason, Some(&provider_failure));
+            if matches!(mode, InferenceMode::InputLabel) {
+                if let Some(hint) = hint {
+                    requeue_privacy_blocked_label_hint(&attempt_context.view(), hint);
+                }
+            }
+            return;
+        }
+
+        let provider_result = guarded_outcome.run_result;
+        let privacy_admission = guarded_outcome.admission;
+        let previous_last_success = attempt_context
+            .state()
+            .peon
+            .last_successful_inference_at(&id);
+
+        if provider_result.inference.is_some() {
+            if !attempt_context.complete(&provider_result) {
+                return;
+            }
+        } else {
+            if !attempt_context.is_current() {
+                return;
+            }
+            attempt_context.fail(
+                "provider_exhausted",
+                &provider_error_summary(&provider_result),
+                Some(&provider_failure_context(&provider_result)),
+            );
+        }
+
+        // The blocking post-processing task may outlive this JoinSet task
+        // when shutdown has to abort its bounded drain. Keep the existing
+        // runtime/attempt identity guards in the persistence methods and
+        // also make the detached path cooperatively cancel before every
+        // side effect it can still reach.
+        let post_context = attempt_context.view();
+        let _ = tokio::task::spawn_blocking(move || {
+            let state_clone = post_context.state().clone();
+            let id = post_context.session_id().to_string();
+            if !post_context.is_current() {
+                return;
+            }
+            if matches!(mode, InferenceMode::InputLabel) {
+                if let Some(inference) = provider_result.inference {
+                    if privacy_admission.as_ref().is_some_and(|receipt| {
+                        receipt.revalidate_for_publication(&state_clone).is_err()
+                    }) {
+                        post_context
+                            .discard_for_privacy(previous_last_success, Some(&provider_failure));
+                        if let Some(hint) = hint {
+                            requeue_privacy_blocked_label_hint(&post_context, hint);
+                        }
+                        return;
+                    }
+                    if let Some(label) = inference
+                        .summary
+                        .map(|summary| summary.chars().take(100).collect::<String>())
+                        .filter(|label| !label.trim().is_empty())
+                        .filter(|label| {
+                            hint.as_ref()
+                                .is_some_and(|hint| peon::is_usable_input_label(label, &hint.text))
+                        })
+                    {
+                        if post_context.is_current() {
+                            if let Some(hint) = hint.as_ref() {
+                                crate::session_application::SessionApplication::new(
+                                    post_context.state().clone(),
+                                )
+                                .persist_input_label(
+                                    &post_context,
+                                    label,
+                                    hint.epoch,
+                                    hint.from_initial_prompt,
+                                    !hint.context.is_empty(),
+                                );
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if !post_context.is_current() {
+                return;
+            }
+            let Some(capture) = output_boundary.as_ref() else {
+                return;
+            };
+            let active_work_hook = {
+                let sessions = post_context.state().sessions.lock().unwrap();
+                sessions.get(&id).and_then(|handle| {
+                    (capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &handle.runtime.identity(),
+                    ))
+                    .then_some(handle.active_work_hook || handle.runtime.terminal_status_active)
+                })
+            };
+            let Some(active_work_hook) = active_work_hook else {
+                return;
+            };
+            if !post_context.is_current() {
+                return;
+            }
+            let inference = provider_result.inference;
+            let now_iso = iso_now();
+
+            // Check terminal status before moving inference below
+            let reached_terminal = matches!(
+                inference
+                    .as_ref()
+                    .and_then(|inf| inf.observed_status.as_deref()),
+                Some("done" | "idle" | "stale")
+            );
+
+            let mut output_range_completed = false;
+            let mut accepted_observation = false;
+            let mut inference = inference;
+            if let Some(inf) = inference.as_mut() {
+                // Active-hook sessions are hook-authoritative for the working
+                // transition specifically: Peon may still persist summary/label/
+                // etc, but must not be the one to flip observed_status to working
+                // out from under the fail-closed hook contract (mirrors the
+                // synchronous PTY-output fallback's own active_work_hook gate).
+                if active_work_hook && inf.observed_status.as_deref() == Some("working") {
+                    inf.observed_status = None;
+                }
+            }
+            let history_summary = inference.as_ref().and_then(|inf| {
+                peon::work_history_summary(&output_snapshot, inf.summary.as_deref())
+            });
+            #[cfg(test)]
+            before_output_persist(&state_clone, &id);
+            if privacy_admission
+                .as_ref()
+                .is_some_and(|receipt| receipt.revalidate_for_publication(&state_clone).is_err())
+            {
+                post_context.discard_for_privacy(previous_last_success, Some(&provider_failure));
+                return;
+            }
+            let Some(persistence) =
+                crate::session_application::SessionApplication::new(state_clone.clone())
+                    .persist_peon_observation(
+                        &post_context,
+                        capture,
+                        inference.as_ref(),
+                        provider_result.observation.as_ref(),
+                        history_summary.as_deref(),
+                        &now_iso,
+                    )
+            else {
+                return;
+            };
+            if !post_context.is_current() {
+                return;
+            }
+            let inference_persisted = persistence.inference_persisted;
+            if inference_persisted && peon::has_title_context(&output_snapshot) {
+                if let Some(capture) = output_boundary.as_ref() {
+                    crate::session_application::SessionApplication::new(state_clone.clone())
+                        .queue_contextual_title(
+                            &post_context,
+                            capture,
+                            captured_title_epoch,
+                            &output_snapshot,
+                        );
+                }
+            }
+            let permanent_hold = persistence.permanent_hold;
+            let label_update = persistence.label_update;
+            let captured_workspace_path = persistence.workspace_path;
+            if let Some(inf) = inference.as_ref() {
+                if let Some(capture) = output_boundary.as_ref() {
+                    if !post_context.is_current() {
+                        return;
+                    }
+                    if privacy_admission.as_ref().is_some_and(|receipt| {
+                        receipt.revalidate_for_publication(&state_clone).is_err()
+                    }) {
+                        post_context
+                            .discard_for_privacy(previous_last_success, Some(&provider_failure));
+                        return;
+                    }
+                    let result =
+                        crate::session_application::SessionApplication::new(state_clone.clone())
+                            .record_peon_workflow_observations(
+                                captured_workspace_path.as_deref(),
+                                &post_context,
+                                &crate::session_application::PeonObservationOutputRange {
+                                    runtime_instance_id: capture.runtime_instance_id.clone(),
+                                    run_generation: capture.run_generation,
+                                    first_revision: capture.first_revision,
+                                    last_revision: capture.last_revision,
+                                },
+                                &output_snapshot,
+                                &inf.workflow_observations,
+                            );
+                    accepted_observation = result.accepted_observation;
+                    output_range_completed = result.output_range_completed;
+                }
+            }
+
+            if accepted_observation && post_context.is_current() {
+                crate::taskmaster::evaluator::schedule_evaluation(state_clone.clone());
+            }
+            if !post_context.is_current() {
+                return;
+            }
+            if output_range_completed {
+                if let Some(capture) = output_boundary {
+                    if let Some(handle) = state_clone.sessions.lock().unwrap().get_mut(&id) {
+                        if capture.is_current(
+                            handle.runtime.input_generation,
+                            handle.runtime.min_peon_output_revision,
+                            &handle.runtime.identity(),
+                        ) && post_context.is_current_with_session(handle)
+                        {
+                            handle.runtime.min_peon_output_revision = capture.last_revision;
+                            handle.runtime.peon_output_capture = None;
+                        }
+                    }
+                }
+            }
+            if output_range_completed {
+                let observation_count =
+                    state_clone
+                        .workspace
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|workspace| {
+                            workspace
+                                .workflow_observations
+                                .session_observation_count(&id)
+                                .ok()
+                        });
+                post_context.refresh_observation_count(observation_count);
+            }
+            if let Some(label) = label_update {
+                if post_context.is_current() {
+                    apply_output_label_update(&post_context, label);
+                }
+            }
+
+            if !post_context.is_current() {
+                return;
+            }
+            let sessions = state_clone.sessions.lock().unwrap();
+            if !sessions
+                .get(&id)
+                .is_some_and(|handle| post_context.is_current_with_session(handle))
+            {
+                drop(sessions);
+                return;
+            }
+            state_clone
+                .peon
+                .last_inference
+                .write()
+                .unwrap()
+                .insert(id.clone(), now_iso);
+
+            // Three scheduling outcomes:
+            // 1. Persisted + terminal: don't update last_output; lifecycle change removes session.
+            // 2. Permanent hold (user source) + terminal: remove from pool entirely; new PTY
+            //    output via terminal_runtime re-adds when the session becomes active again.
+            // 3. A persisted non-terminal inference waits for new terminal output. A
+            //    failed write or transient hold remains eligible for retry.
+            if reached_terminal && inference_persisted {
+                // outcome 1: leave last_output unchanged
+            } else if reached_terminal && permanent_hold {
+                state_clone.peon.last_output.write().unwrap().remove(&id);
+            } else if inference_persisted {
+                state_clone.peon.last_output.write().unwrap().remove(&id);
+            } else {
+                state_clone
+                    .peon
+                    .last_output
+                    .write()
+                    .unwrap()
+                    .insert(id.clone(), tokio::time::Instant::now());
+            }
+            drop(sessions);
+        })
+        .await;
+    });
+}
+
+#[cfg(test)]
+pub(crate) async fn peon_loop_for_test(
+    state: Arc<AppState>,
+    shutdown: tokio::sync::oneshot::Receiver<()>,
+) {
     peon_loop_until(
         state,
         async {
@@ -729,6 +1344,7 @@ fn prepare_peon_attempts(
     // Prefer quiet output, but bound the wait when terminal redraws or
     // continuous work keep resetting last_output. Track the evidence boundary,
     // not the latest chunk, so new input/resume cannot inherit an old deadline.
+    let privacy_blocked = state.peon.privacy_blocked_in_backoff(now);
     let mut candidates: Vec<(String, InferenceMode)> = {
         // Settlement may hold sessions while writing output/lease tracking.
         // Never wait for sessions while retaining either Peon map guard.
@@ -752,6 +1368,7 @@ fn prepare_peon_attempts(
                 let handle = sessions.get(id)?;
                 if handle.info.lifecycle_phase != "active"
                     || in_flight.contains(id)
+                    || privacy_blocked.contains(id)
                     || !handle
                         .output_buffer
                         .has_after(handle.runtime.min_peon_output_revision)
@@ -786,6 +1403,15 @@ fn prepare_peon_attempts(
 
     for id in pending {
         if !state.sessions.lock().unwrap().contains_key(&id) {
+            continue;
+        }
+        if privacy_blocked.contains(&id) {
+            // Defer pending label inference while this session is in privacy
+            // backoff so typing or scheduler ticks do not re-trigger blocked
+            // dispatches, while keeping still-current work queued for approval.
+            if state.peon.label_hint.read().unwrap().contains_key(&id) {
+                state.peon.label_pending.write().unwrap().insert(id);
+            }
             continue;
         }
         if !state.peon.in_flight.read().unwrap().contains(&id)
@@ -1024,333 +1650,19 @@ async fn peon_loop_until<F>(
         }
         while inference_tasks.try_join_next().is_some() {}
 
-        for PreparedPeonAttempt {
-            attempt_context,
-            mode,
-            hint,
-            output_snapshot,
-            output_cols,
-            output_boundary,
-            captured_title_epoch,
-        } in prepare_peon_attempts(
+        for prepared in prepare_peon_attempts(
             &state,
             &mut pending_output,
             &cancellation,
             #[cfg(test)]
             || {},
         ) {
-            if !attempt_context.is_current() {
-                continue;
-            }
-            let output_snapshot = hint
-                .as_ref()
-                .map(|h| vec![format!("[User input]: {}", h.text)])
-                .unwrap_or_else(|| peon::rejoin_hard_wrapped_lines(&output_snapshot, output_cols));
-            #[cfg(test)]
-            let before_output_persist = before_output_persist.clone();
-            inference_tasks.spawn(async move {
-                if !attempt_context.is_current() {
-                    return;
-                }
-                let id = attempt_context.session_id().to_string();
-                let provider_state = attempt_context.state().clone();
-                let provider_output = output_snapshot.clone();
-                let title_hint = hint.clone();
-                let applied_provider = provider_state.providers.get_applied();
-                let provider_failure = ProviderFailureContext {
-                    provider_id: applied_provider.provider.clone(),
-                    provider_model: applied_provider.model.clone(),
-                };
-                let mut provider_task = tokio::task::spawn_blocking(move || {
-                    if let Some(hint) = title_hint {
-                        provider_state.providers.run_title_inference_with_applied(
-                            &hint.text,
-                            &hint.context,
-                            applied_provider,
-                        )
-                    } else {
-                        provider_state
-                            .providers
-                            .run_inference_with_applied(&provider_output, applied_provider)
-                    }
-                });
-                let provider_result = match tokio::time::timeout(
-                    std::time::Duration::from_secs(120),
-                    &mut provider_task,
-                )
-                .await
-                {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(error)) => {
-                        tracing::warn!(session_id = %id, %error, "peon inference task failed");
-                        attempt_context.fail("provider_task_failed", &error.to_string(), None);
-                        return;
-                    }
-                    Err(_) => {
-                        tracing::warn!(session_id = %id, "peon inference timed out");
-                        attempt_context.timeout(Some(&provider_failure));
-                        let _ = provider_task.await;
-                        return;
-                    }
-                };
-
-                if !attempt_context.is_current() {
-                    return;
-                }
-
-                if provider_result.inference.is_some() {
-                    if !attempt_context.complete(&provider_result) {
-                        return;
-                    }
-                } else {
-                    if !attempt_context.is_current() {
-                        return;
-                    }
-                    attempt_context.fail(
-                        "provider_exhausted",
-                        &provider_error_summary(&provider_result),
-                        Some(&provider_failure_context(&provider_result)),
-                    );
-                }
-
-                // The blocking post-processing task may outlive this JoinSet task
-                // when shutdown has to abort its bounded drain. Keep the existing
-                // runtime/attempt identity guards in the persistence methods and
-                // also make the detached path cooperatively cancel before every
-                // side effect it can still reach.
-                let post_context = attempt_context.view();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let state_clone = post_context.state().clone();
-                    let id = post_context.session_id().to_string();
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    if matches!(mode, InferenceMode::InputLabel) {
-                        if let Some(inference) = provider_result.inference {
-                            if let Some(label) = inference
-                                .summary
-                                .map(|summary| summary.chars().take(100).collect::<String>())
-                                .filter(|label| !label.trim().is_empty())
-                                .filter(|label| {
-                                    hint.as_ref().is_some_and(|hint| {
-                                        peon::is_usable_input_label(label, &hint.text)
-                                    })
-                                })
-                            {
-                                if post_context.is_current() {
-                                    if let Some(hint) = hint.as_ref() {
-                                        crate::session_application::SessionApplication::new(
-                                            post_context.state().clone(),
-                                        )
-                                        .persist_input_label(
-                                            &post_context,
-                                            label,
-                                            hint.epoch,
-                                            hint.from_initial_prompt,
-                                            !hint.context.is_empty(),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    let Some(capture) = output_boundary.as_ref() else {
-                        return;
-                    };
-                    let active_work_hook = {
-                        let sessions = post_context.state().sessions.lock().unwrap();
-                        sessions.get(&id).and_then(|handle| {
-                            (capture.is_current(
-                                handle.runtime.input_generation,
-                                handle.runtime.min_peon_output_revision,
-                                &handle.runtime.identity(),
-                            ))
-                            .then_some(
-                                handle.active_work_hook || handle.runtime.terminal_status_active,
-                            )
-                        })
-                    };
-                    let Some(active_work_hook) = active_work_hook else {
-                        return;
-                    };
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    let inference = provider_result.inference;
-                    let now_iso = iso_now();
-
-                    // Check terminal status before moving inference below
-                    let reached_terminal = matches!(
-                        inference
-                            .as_ref()
-                            .and_then(|inf| inf.observed_status.as_deref()),
-                        Some("done" | "idle" | "stale")
-                    );
-
-                    let mut output_range_completed = false;
-                    let mut accepted_observation = false;
-                    let mut inference = inference;
-                    if let Some(inf) = inference.as_mut() {
-                        // Active-hook sessions are hook-authoritative for the working
-                        // transition specifically: Peon may still persist summary/label/
-                        // etc, but must not be the one to flip observed_status to working
-                        // out from under the fail-closed hook contract (mirrors the
-                        // synchronous PTY-output fallback's own active_work_hook gate).
-                        if active_work_hook && inf.observed_status.as_deref() == Some("working") {
-                            inf.observed_status = None;
-                        }
-                    }
-                    let history_summary = inference.as_ref().and_then(|inf| {
-                        peon::work_history_summary(&output_snapshot, inf.summary.as_deref())
-                    });
-                    #[cfg(test)]
-                    before_output_persist(&state_clone, &id);
-                    let Some(persistence) =
-                        crate::session_application::SessionApplication::new(state_clone.clone())
-                            .persist_peon_observation(
-                                &post_context,
-                                capture,
-                                inference.as_ref(),
-                                provider_result.observation.as_ref(),
-                                history_summary.as_deref(),
-                                &now_iso,
-                            )
-                    else {
-                        return;
-                    };
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    let inference_persisted = persistence.inference_persisted;
-                    if inference_persisted && peon::has_title_context(&output_snapshot) {
-                        if let Some(capture) = output_boundary.as_ref() {
-                            crate::session_application::SessionApplication::new(
-                                state_clone.clone(),
-                            )
-                            .queue_contextual_title(
-                                &post_context,
-                                capture,
-                                captured_title_epoch,
-                                &output_snapshot,
-                            );
-                        }
-                    }
-                    let permanent_hold = persistence.permanent_hold;
-                    let label_update = persistence.label_update;
-                    let captured_workspace_path = persistence.workspace_path;
-                    if let Some(inf) = inference.as_ref() {
-                        if let Some(capture) = output_boundary.as_ref() {
-                            if !post_context.is_current() {
-                                return;
-                            }
-                            let result = crate::session_application::SessionApplication::new(
-                                state_clone.clone(),
-                            )
-                            .record_peon_workflow_observations(
-                                captured_workspace_path.as_deref(),
-                                &post_context,
-                                &crate::session_application::PeonObservationOutputRange {
-                                    runtime_instance_id: capture.runtime_instance_id.clone(),
-                                    run_generation: capture.run_generation,
-                                    first_revision: capture.first_revision,
-                                    last_revision: capture.last_revision,
-                                },
-                                &output_snapshot,
-                                &inf.workflow_observations,
-                            );
-                            accepted_observation = result.accepted_observation;
-                            output_range_completed = result.output_range_completed;
-                        }
-                    }
-
-                    if accepted_observation && post_context.is_current() {
-                        crate::taskmaster::evaluator::schedule_evaluation(state_clone.clone());
-                    }
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    if output_range_completed {
-                        if let Some(capture) = output_boundary {
-                            if let Some(handle) = state_clone.sessions.lock().unwrap().get_mut(&id)
-                            {
-                                if capture.is_current(
-                                    handle.runtime.input_generation,
-                                    handle.runtime.min_peon_output_revision,
-                                    &handle.runtime.identity(),
-                                ) && post_context.is_current_with_session(handle)
-                                {
-                                    handle.runtime.min_peon_output_revision = capture.last_revision;
-                                    handle.runtime.peon_output_capture = None;
-                                }
-                            }
-                        }
-                    }
-                    if output_range_completed {
-                        let observation_count = state_clone
-                            .workspace
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .and_then(|workspace| {
-                                workspace
-                                    .workflow_observations
-                                    .session_observation_count(&id)
-                                    .ok()
-                            });
-                        post_context.refresh_observation_count(observation_count);
-                    }
-                    if let Some(label) = label_update {
-                        if post_context.is_current() {
-                            apply_output_label_update(&post_context, label);
-                        }
-                    }
-
-                    if !post_context.is_current() {
-                        return;
-                    }
-                    let sessions = state_clone.sessions.lock().unwrap();
-                    if !sessions
-                        .get(&id)
-                        .is_some_and(|handle| post_context.is_current_with_session(handle))
-                    {
-                        drop(sessions);
-                        return;
-                    }
-                    state_clone
-                        .peon
-                        .last_inference
-                        .write()
-                        .unwrap()
-                        .insert(id.clone(), now_iso);
-
-                    // Three scheduling outcomes:
-                    // 1. Persisted + terminal: don't update last_output; lifecycle change removes session.
-                    // 2. Permanent hold (user source) + terminal: remove from pool entirely; new PTY
-                    //    output via terminal_runtime re-adds when the session becomes active again.
-                    // 3. A persisted non-terminal inference waits for new terminal output. A
-                    //    failed write or transient hold remains eligible for retry.
-                    if reached_terminal && inference_persisted {
-                        // outcome 1: leave last_output unchanged
-                    } else if reached_terminal && permanent_hold {
-                        state_clone.peon.last_output.write().unwrap().remove(&id);
-                    } else if inference_persisted {
-                        state_clone.peon.last_output.write().unwrap().remove(&id);
-                    } else {
-                        state_clone
-                            .peon
-                            .last_output
-                            .write()
-                            .unwrap()
-                            .insert(id.clone(), tokio::time::Instant::now());
-                    }
-                    drop(sessions);
-                })
-                .await;
-            });
+            spawn_prepared_peon_attempt(
+                &mut inference_tasks,
+                prepared,
+                #[cfg(test)]
+                before_output_persist.clone(),
+            );
         }
 
         // Apply generation-checked transitions after synchronous timer preparation.

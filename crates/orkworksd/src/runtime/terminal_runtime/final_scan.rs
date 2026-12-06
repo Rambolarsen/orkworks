@@ -10,6 +10,20 @@ use crate::session_application::sql_writes::{
 };
 use crate::session_store::StoreError;
 
+pub(crate) struct FinalScanOutput {
+    pub(crate) result: ProviderRunResult,
+    pub(crate) admission: Option<crate::privacy_authority::PeonAdmissionReceipt>,
+}
+
+impl From<ProviderRunResult> for FinalScanOutput {
+    fn from(result: ProviderRunResult) -> Self {
+        Self {
+            result,
+            admission: None,
+        }
+    }
+}
+
 #[must_use]
 pub(crate) enum FinalScanPersistence {
     Json {
@@ -17,7 +31,10 @@ pub(crate) enum FinalScanPersistence {
         id: String,
         generation: u64,
     },
-    Sql(CapturedSqlObservation),
+    Sql {
+        state: Arc<AppState>,
+        captured: CapturedSqlObservation,
+    },
 }
 #[derive(Debug)]
 #[must_use]
@@ -74,15 +91,18 @@ impl FinalScanPersistence {
         generation: u64,
     ) -> Result<Self, StoreError> {
         let EndingPersistence::Sql(captured) =
-            EndingPersistence::sql(state, writes, id, generation).await?
+            EndingPersistence::sql(state.clone(), writes, id, generation).await?
         else {
             unreachable!("explicit SQL history constructor changed backend")
         };
-        Ok(Self::Sql(captured.capture_sql_observation_origin().await?))
+        Ok(Self::Sql {
+            state,
+            captured: captured.capture_sql_observation_origin().await?,
+        })
     }
     async fn output(&self) -> Result<Vec<String>, StoreError> {
         match self {
-            Self::Sql(captured) => captured.final_scan_output().await,
+            Self::Sql { captured, .. } => captured.final_scan_output().await,
             Self::Json {
                 state,
                 id,
@@ -116,6 +136,17 @@ impl FinalScanPersistence {
         F: FnOnce(Vec<String>) -> Fut,
         Fut: std::future::Future<Output = Option<ProviderRunResult>>,
     {
+        self.run_guarded(fallback, move |output| async move {
+            infer(output).await.map(FinalScanOutput::from)
+        })
+        .await
+    }
+
+    pub(crate) async fn run_guarded<F, Fut>(self, fallback: String, infer: F) -> FinalScanCompletion
+    where
+        F: FnOnce(Vec<String>) -> Fut,
+        Fut: std::future::Future<Output = Option<FinalScanOutput>>,
+    {
         let output = match self.output().await {
             Ok(output) => output,
             Err(error) => {
@@ -124,7 +155,7 @@ impl FinalScanPersistence {
                         FinalScanCompletion::Skipped
                     }
                     Self::Json { .. } => FinalScanCompletion::CaptureFailed(error),
-                    Self::Sql(_) => FinalScanCompletion::Sql(Err(error)),
+                    Self::Sql { .. } => FinalScanCompletion::Sql(Err(error)),
                 }
             }
         };
@@ -140,15 +171,57 @@ impl FinalScanPersistence {
                 id,
                 generation,
             } => Self::finish_json(state, id, generation, scan, output, now, fallback).await,
-            Self::Sql(captured) => {
+            Self::Sql { state, captured } => {
+                let (mut scan, receipt) = match scan {
+                    Some(FinalScanOutput { result, admission }) => {
+                        (Some(result), admission.map(Arc::new))
+                    }
+                    None => (None, None),
+                };
+                let revalidate_sql = |state: &Arc<AppState>,
+                                      receipt: &Option<
+                    Arc<crate::privacy_authority::PeonAdmissionReceipt>,
+                >| {
+                    let check_state = state.clone();
+                    let check_receipt = receipt.clone();
+                    async move {
+                        let Some(receipt) = check_receipt else {
+                            return true;
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            receipt.revalidate_for_publication(&check_state).is_ok()
+                        })
+                        .await
+                        .unwrap_or(false)
+                    }
+                };
+                if scan.is_some() && !revalidate_sql(&state, &receipt).await {
+                    tracing::info!(
+                        reason =
+                            crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend
+                                .code(),
+                        "discarded SQL final peon scan result after privacy authority changed"
+                    );
+                    scan = None;
+                }
                 let metadata = match captured.ending_metadata().await {
                     Ok(metadata) => metadata,
                     Err(error) => return FinalScanCompletion::Sql(Err(error)),
                 };
                 let provider = match scan.as_ref().and_then(|r| r.observation.clone()) {
-                    Some(observation) => Some(captured.persist_provider_context(observation).await),
+                    Some(observation) => {
+                        if revalidate_sql(&state, &receipt).await {
+                            Some(captured.persist_provider_context(observation).await)
+                        } else {
+                            scan = None;
+                            None
+                        }
+                    }
                     None => None,
                 };
+                if scan.is_some() && !revalidate_sql(&state, &receipt).await {
+                    scan = None;
+                }
                 let inference = scan.as_ref().and_then(|r| r.inference.as_ref());
                 if scan.is_some() && inference.is_none() {
                     tracing::warn!(
@@ -156,19 +229,30 @@ impl FinalScanPersistence {
                     );
                 }
                 let evidence = match inference {
-                    Some(inference) if !inference.workflow_observations.is_empty() => Some(
-                        captured
-                            .persist_workflow_observations(
-                                // Same original runtime generation used by the existing final-scan keys.
-                                captured.run_generation(),
-                                inference.workflow_observations.clone(),
-                                output,
+                    Some(inference) if !inference.workflow_observations.is_empty() => {
+                        if revalidate_sql(&state, &receipt).await {
+                            Some(
+                                captured
+                                    .persist_workflow_observations(
+                                        // Same original runtime generation used by the existing final-scan keys.
+                                        captured.run_generation(),
+                                        inference.workflow_observations.clone(),
+                                        output,
+                                    )
+                                    .await,
                             )
-                            .await,
-                    ),
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 };
-                let snapshot = final_snapshot_from_inference(inference, &now)
+                let final_inference = if scan.is_some() && revalidate_sql(&state, &receipt).await {
+                    scan.as_ref().and_then(|r| r.inference.as_ref())
+                } else {
+                    None
+                };
+                let snapshot = final_snapshot_from_inference(final_inference, &now)
                     .unwrap_or_else(|| fallback_final_snapshot(&metadata, &now));
                 let history = captured.complete(snapshot, fallback).await;
                 FinalScanCompletion::Sql(Ok(SqlScanCompletion {
@@ -183,7 +267,7 @@ impl FinalScanPersistence {
         state: Arc<AppState>,
         id: String,
         generation: u64,
-        scan: Option<ProviderRunResult>,
+        scan: Option<FinalScanOutput>,
         output: Vec<String>,
         now: String,
         fallback: String,
@@ -199,6 +283,28 @@ impl FinalScanPersistence {
                     return None;
                 }
             }
+            let (scan, receipt) = match scan {
+                Some(FinalScanOutput {
+                    result,
+                    admission: Some(receipt),
+                }) => {
+                    if receipt.revalidate_for_publication(&scan_state).is_ok() {
+                        (Some(result), Some(receipt))
+                    } else {
+                        tracing::info!(
+                            session_id = %scan_id,
+                            reason = crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend.code(),
+                            "discarded final peon scan result after privacy authority changed"
+                        );
+                        (None, None)
+                    }
+                }
+                Some(FinalScanOutput {
+                    result,
+                    admission: None,
+                }) => (Some(result), None),
+                None => (None, None),
+            };
             // Preserve the legacy check and synchronous file effects together.
             let result = crate::session_application::SessionApplication::new(scan_state.clone())
                 .persist_final_peon_scan(&scan_id, generation, scan.as_ref(), &output);
@@ -209,23 +315,30 @@ impl FinalScanPersistence {
                 scan.as_ref().and_then(|r| r.inference.as_ref()),
                 &now,
             );
-            let snapshot = inferred.unwrap_or_else(|| match result.metadata.as_ref() {
+            let fallback_snapshot = match result.metadata.as_ref() {
                 Some(metadata) => fallback_final_snapshot(metadata, &now),
                 None => metadata::canonical_null_snapshot("recovery", Some(now)),
-            });
+            };
+            let (guarded_inferred, default_snapshot) = match (inferred, receipt) {
+                (Some(inferred_snapshot), Some(receipt)) => {
+                    (Some((inferred_snapshot, receipt)), fallback_snapshot)
+                }
+                (Some(inferred_snapshot), None) => (None, inferred_snapshot),
+                (None, _) => (None, fallback_snapshot),
+            };
             if result.observation_accepted {
                 crate::taskmaster::evaluator::schedule_evaluation(scan_state);
             }
-            Some(snapshot)
+            Some((guarded_inferred, default_snapshot))
         })
         .await;
-        let snapshot = match prepared {
-            Ok(Some(snapshot)) => snapshot,
+        let (guarded_inferred, default_snapshot) = match prepared {
+            Ok(Some(pair)) => pair,
             Ok(None) => return FinalScanCompletion::Skipped,
             Err(error) => return FinalScanCompletion::Json(Err(error)),
         };
         let EndingCompletion::Json(completion) = EndingPersistence::json(state, id, generation)
-            .complete(snapshot, fallback)
+            .complete_guarded(guarded_inferred, default_snapshot, fallback)
             .await
         else {
             unreachable!("explicit JSON history constructor changed backend")
