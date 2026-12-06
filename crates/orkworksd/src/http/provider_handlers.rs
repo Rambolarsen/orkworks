@@ -21,6 +21,9 @@ pub(crate) async fn set_provider_settings(
             applied_at: None,
             last_apply_error: Some("Provider settings apply unavailable".into()),
         });
+    if status.last_apply_error.is_none() {
+        state.peon.clear_privacy_blocked_backoff();
+    }
     axum::Json(status)
 }
 
@@ -208,7 +211,10 @@ pub(crate) async fn test_and_apply_peon_provider(
     };
     let provider_manager = state.providers.clone();
     match tokio::task::spawn_blocking(move || provider_manager.test_and_apply(payload)).await {
-        Ok(Ok(response)) => axum::Json(response).into_response(),
+        Ok(Ok(response)) => {
+            state.peon.clear_privacy_blocked_backoff();
+            axum::Json(response).into_response()
+        }
         Ok(Err(error)) => {
             provider_operation_error_response(error, state.providers.latest_generation())
         }

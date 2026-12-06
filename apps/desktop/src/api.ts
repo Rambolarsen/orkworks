@@ -31,7 +31,7 @@ export type LifecyclePhase = "creating" | "active" | "ending" | "ended";
 export type SessionLifecycle = "creating" | "alive" | "stopping" | "dead";
 export type SessionAttention = "working" | "idle" | "needs_you" | "blocked" | "failed" | "capped";
 export type AttentionReason = "approval" | "question";
-export type PeonSchedulerState = "idle" | "candidate" | "in_flight" | "completed" | "failed";
+export type PeonSchedulerState = "idle" | "candidate" | "in_flight" | "completed" | "failed" | "blocked";
 
 export interface UsageLimitEvidence {
   pattern: string;

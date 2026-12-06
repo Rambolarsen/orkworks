@@ -297,10 +297,18 @@ mutations (`POST /settings/taskmaster/inference`) revoke Taskmaster grants
 under `HarnessStore -> PersistenceGuard -> innermost Store` before writing
 `inference-trust.json` (preserving `Peon`), and
 `ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
-mutating an established saved selection or selected-provider availability. No
-live dispatch route is activated; packaged recovery and live caller
-admission/publication qualification remain gates. This does not replace custom
-adapter trust.
+mutating an established saved selection or selected-provider availability.
+Source-level live Peon Ollama callers (`runtime/peon_runtime.rs` title and
+output inference, plus `runtime/terminal_runtime.rs` + `final_scan.rs` final
+ending scan) route through `privacy_authority::peon_dispatch`
+(`PreparedPeonRoute` + `QualifiedRoute::execute_guarded` +
+`PeonAdmissionReceipt::revalidate_for_publication`), never fall back silently
+on denial, discard results if authority or route changes before persistence,
+and report typed non-failure `PeonSchedulerState::Blocked` (`"blocked"`)
+diagnostics instead of `"provider_exhausted"`. CLI Peon providers, Taskmaster
+live dispatch, blocked-status UI, and packaged native recovery qualification
+remain separate gates (`dispatchIntegration` remains `"not-integrated"`).
+This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited

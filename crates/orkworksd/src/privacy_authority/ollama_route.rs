@@ -1,7 +1,8 @@
-//! Non-activating qualification of a fixed Ollama HTTP route (#2174).
-//! No caller sends through this owner yet. Future admission must recheck the
-//! current route policy and existing workspace/provider/grant fences on every
-//! direct HTTP connection-driver poll, including actual transport writes.
+//! Guarded direct Ollama HTTP/1 + rustls transport owner (#2174).
+//! Rechecks the current route policy and existing workspace/provider/grant
+//! fences on every direct HTTP connection-driver poll, including actual
+//! transport writes. Used by live Peon Ollama dispatch (`peon_dispatch`);
+//! Taskmaster live dispatch remains a separate gate.
 use super::{Binding, Error, Execution, Revision, Store};
 use crate::providers::{InferenceControl, ProviderDispatchGate};
 use sha2::{Digest, Sha256};
@@ -260,8 +261,8 @@ impl QualifiedRoute {
     /// Locks are never held across `.await`. Because `Store::with_admission`
     /// acquires the cross-process lock file synchronously on each poll, future
     /// callers should drive this off shared Tokio worker threads (matching
-    /// `HttpRunner`'s dedicated blocking HTTP path). No live caller activates
-    /// this yet.
+    /// `HttpRunner`'s dedicated blocking HTTP path). Used by live Peon Ollama
+    /// dispatch (`peon_dispatch`).
     pub(crate) async fn execute_guarded(
         &self,
         store: &Store,

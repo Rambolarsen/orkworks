@@ -3549,6 +3549,7 @@ mod tests {
                 snapshot: test_peon_diagnostics(),
                 attempt_generation: 1,
                 runtime_identity: None,
+                privacy_blocked_retry_after: None,
             },
         );
 
@@ -8200,6 +8201,7 @@ mod tests {
                 snapshot: test_peon_diagnostics(),
                 attempt_generation: 1,
                 runtime_identity: None,
+                privacy_blocked_retry_after: None,
             },
         );
         state.peon.diagnostics.write().unwrap().insert(
@@ -8208,6 +8210,7 @@ mod tests {
                 snapshot: test_peon_diagnostics(),
                 attempt_generation: 1,
                 runtime_identity: None,
+                privacy_blocked_retry_after: None,
             },
         );
 
@@ -8263,6 +8266,7 @@ mod tests {
                 snapshot: test_peon_diagnostics(),
                 attempt_generation: 1,
                 runtime_identity: None,
+                privacy_blocked_retry_after: None,
             },
         );
         let mut info = test_session_info("live", "Live", "/tmp", "running", "now");
@@ -8305,6 +8309,7 @@ mod tests {
                 snapshot: test_peon_diagnostics(),
                 attempt_generation: 1,
                 runtime_identity: None,
+                privacy_blocked_retry_after: None,
             },
         );
         state

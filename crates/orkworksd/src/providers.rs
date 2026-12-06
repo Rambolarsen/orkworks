@@ -103,8 +103,20 @@ pub enum ProviderEffectiveState {
 pub enum AttemptOutcome {
     SkippedDisabled,
     SkippedCapped,
+    BlockedPrivacy,
     Succeeded,
     Failed,
+}
+
+pub(crate) enum OllamaProviderRunState {
+    Missing,
+    Disabled,
+    Capped,
+    Ready {
+        label: String,
+        state_str: &'static str,
+        timeout_secs: u64,
+    },
 }
 
 // --- Settings types ---
@@ -4248,14 +4260,7 @@ impl ProviderManager {
         self.run_inference_with_applied(output, self.get_applied())
     }
 
-    pub fn run_inference_with_timeout(
-        &self,
-        output: &[String],
-        timeout_secs_override: Option<u64>,
-    ) -> ProviderRunResult {
-        self.run_inference_with_applied_timeout(output, timeout_secs_override, self.get_applied())
-    }
-
+    #[cfg(test)]
     pub(crate) fn run_inference_with_applied(
         &self,
         output: &[String],
@@ -4264,7 +4269,44 @@ impl ProviderManager {
         self.run_inference_with_applied_timeout(output, None, applied)
     }
 
-    fn run_inference_with_applied_timeout(
+    pub(crate) fn ollama_provider_run_state(&self) -> OllamaProviderRunState {
+        let definitions = self.definitions();
+        let Some(definition) = definitions.iter().find(|d| d.id == "ollama") else {
+            return OllamaProviderRunState::Missing;
+        };
+        let settings = self.settings.read().unwrap();
+        let Some(entry) = settings.providers.iter().find(|entry| entry.id == "ollama") else {
+            return OllamaProviderRunState::Missing;
+        };
+        if !entry.enabled {
+            return OllamaProviderRunState::Disabled;
+        }
+        let effective = entry.effective_state();
+        if effective == ProviderEffectiveState::Capped {
+            return OllamaProviderRunState::Capped;
+        }
+        let state_str = match effective {
+            ProviderEffectiveState::Healthy => "healthy",
+            ProviderEffectiveState::Degraded => "degraded",
+            ProviderEffectiveState::Capped => "capped",
+            ProviderEffectiveState::Unknown => "unknown",
+            ProviderEffectiveState::Disabled => "disabled",
+        };
+        OllamaProviderRunState::Ready {
+            label: definition.label.clone(),
+            state_str,
+            timeout_secs: definition.timeout_secs,
+        }
+    }
+
+    pub(crate) fn record_runtime_for_privacy_ollama(
+        &self,
+        runtime: HashMap<String, ProviderRuntimeEntry>,
+    ) {
+        *self.runtime.write().unwrap() = runtime;
+    }
+
+    pub(crate) fn run_inference_with_applied_timeout(
         &self,
         output: &[String],
         timeout_secs_override: Option<u64>,
@@ -4306,6 +4348,20 @@ impl ProviderManager {
                 runtime,
             };
         };
+        #[cfg(not(test))]
+        if applied_provider == "ollama" {
+            // Production Ollama dispatch must route through privacy_authority::peon_dispatch.
+            attempts.push(AttemptRecord {
+                provider_id: "ollama".into(),
+                outcome: AttemptOutcome::BlockedPrivacy,
+            });
+            return ProviderRunResult {
+                inference: None,
+                observation: None,
+                attempts,
+                runtime,
+            };
+        }
         let Some(applied_entry) = settings
             .providers
             .iter()

@@ -268,8 +268,15 @@ pub(crate) async fn post_authority(
     let Some(store) = state.providers.privacy_authority() else {
         return failure(Error::Unavailable);
     };
+    let wake_peon = matches!(request, Request::ApprovePeon { .. });
+    let wake_state = state.clone();
     match tokio::task::spawn_blocking(move || mutate(&state, &store, request)).await {
-        Ok(Ok(view)) => view_response(view),
+        Ok(Ok(view)) => {
+            if wake_peon {
+                wake_state.peon.clear_privacy_blocked_backoff();
+            }
+            view_response(view)
+        }
         Ok(Err(error)) => failure(error),
         Err(_) => failure(Error::Unavailable),
     }

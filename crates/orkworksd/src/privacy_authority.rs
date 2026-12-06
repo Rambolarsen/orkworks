@@ -9,6 +9,11 @@ pub(crate) use catalog_revocation::{
     revoke_for_harness_catalog_change, revoke_taskmaster_for_inference_trust_change,
 };
 mod ollama_route;
+mod peon_dispatch;
+pub(crate) use peon_dispatch::{
+    run_peon_output_for_caller, run_peon_title_for_caller, PeonAdmissionReceipt,
+    PeonPrivacyBlockReason,
+};
 mod peon_route;
 pub(crate) use peon_route::{
     approve_peon_review, prepare_peon_review, preview_peon, PeonReviewToken,
@@ -21,6 +26,8 @@ pub(crate) use taskmaster_route::{
 };
 #[cfg(test)]
 mod catalog_revocation_tests;
+#[cfg(test)]
+mod peon_dispatch_tests;
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]

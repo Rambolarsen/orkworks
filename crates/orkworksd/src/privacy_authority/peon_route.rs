@@ -1,6 +1,6 @@
-//! Source-only join of the actual adopted workspace and current applied Peon
-//! Ollama model/transport, plus reviewed-disclosure consent challenges and
-//! atomic Peon grant approval. Live Peon dispatch remains unintegrated.
+//! Join of the actual adopted workspace and current applied Peon Ollama
+//! model/transport, plus reviewed-disclosure consent challenges and atomic Peon
+//! grant approval. Live Peon Ollama dispatch uses this owner via `peon_dispatch`.
 use super::{
     ollama_route::{QualifiedRoute, RouteError},
     safe_text, Binding, Context, Error, Execution, Purpose, Revision, Snapshot, WorkspaceScope,
@@ -210,9 +210,16 @@ impl AdoptedWorkspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PeonCaptureError {
+    ProxyUnqualified,
+    ChangedRouteOrScope,
+    Unavailable,
+}
+
 /// Captures the exact adopted workspace and qualified Peon Ollama route.
-/// Future live admission must still revalidate under live owner fences and
-/// execute through the qualified private transport owner.
+/// Live Peon Ollama admission revalidates under live owner fences and
+/// executes through the qualified private transport owner.
 pub(crate) struct PreparedPeonRoute {
     workspace: AdoptedWorkspace,
     selection: PeonPrivacySelection,
@@ -233,6 +240,35 @@ impl PreparedPeonRoute {
             route,
         };
         prepared.revalidate(state)?;
+        Ok(prepared)
+    }
+
+    pub(super) fn capture_for_dispatch(state: &AppState) -> Result<Self, PeonCaptureError> {
+        let workspace = AdoptedWorkspace::capture(state).map_err(|err| match err {
+            Error::Conflict | Error::Invalid => PeonCaptureError::ChangedRouteOrScope,
+            _ => PeonCaptureError::Unavailable,
+        })?;
+        let selection = state
+            .providers
+            .privacy_peon_selection()
+            .map_err(|_| PeonCaptureError::ChangedRouteOrScope)?;
+        if !safe_text(&selection.model, 512) {
+            return Err(PeonCaptureError::ChangedRouteOrScope);
+        }
+        let route = QualifiedRoute::prepare(&selection.origin).map_err(|err| match err {
+            RouteError::ProxyUnqualified => PeonCaptureError::ProxyUnqualified,
+            RouteError::InvalidEndpoint => PeonCaptureError::ChangedRouteOrScope,
+            RouteError::Unavailable => PeonCaptureError::Unavailable,
+        })?;
+        let prepared = Self {
+            workspace,
+            selection,
+            route,
+        };
+        prepared.revalidate(state).map_err(|err| match err {
+            Error::Conflict | Error::Invalid => PeonCaptureError::ChangedRouteOrScope,
+            _ => PeonCaptureError::Unavailable,
+        })?;
         Ok(prepared)
     }
 
@@ -284,8 +320,16 @@ impl PreparedPeonRoute {
         Ok(binding)
     }
 
-    fn selection(&self) -> &PeonPrivacySelection {
+    pub(super) fn selection(&self) -> &PeonPrivacySelection {
         &self.selection
+    }
+
+    pub(super) fn route(&self) -> &QualifiedRoute {
+        &self.route
+    }
+
+    pub(super) fn check_workspace_owner(&self, state: &AppState) -> Result<(), Error> {
+        self.workspace.check_same_owner(state)
     }
 
     fn check_route_current(&self) -> Result<(), Error> {

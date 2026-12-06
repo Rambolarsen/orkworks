@@ -380,6 +380,32 @@ publication under the existing catalog/trust mutation owners with
 Packaged native recovery qualification and live caller dispatch
 admission/result publication wiring remain separate gates.
 
+Source-level live Peon Ollama dispatch admission and result-publication
+revalidation are wired across all three Peon callers: title inference and
+output/status inference (`runtime/peon_runtime.rs`) and final ending scan
+(`runtime/terminal_runtime.rs` + `final_scan.rs`). In production builds (and
+in tests with an attached authority `Store`), every Peon Ollama attempt runs
+exclusively through `privacy_authority::peon_dispatch`
+(`run_peon_title_for_caller` / `run_peon_output_for_caller`): it checks
+enabled/capped state first, captures `PreparedPeonRoute` and an exact stored
+Peon `Grant` revision, drives `QualifiedRoute::execute_guarded` on a dedicated
+blocking-thread Tokio runtime with an outer gate composing caller liveness,
+adopted workspace ownership, and `ProviderManager::with_peon_privacy_selection_locked`
+outside innermost `Store::with_admission`, and never silently falls back to
+another provider. Before persisting any title, Peon observation, workflow
+observation, or final-scan snapshot (JSON or SQL), the caller revalidates
+`PeonAdmissionReceipt::revalidate_for_publication` and discards stale results
+if authority, route, or workspace changed after send. Privacy blocks and
+post-send discards report `PeonSchedulerState::Blocked` (`"blocked"`),
+`AttemptOutcome::BlockedPrivacy`, `error_summary: None`, and typed reason
+codes (`privacy_awaiting_acknowledgement`, `privacy_changed_route_or_scope`,
+`privacy_revoked`, `privacy_recovery_unavailable`, `privacy_proxy_unqualified`,
+`privacy_authority_unavailable`, `privacy_discarded_after_send`) without
+labeling blocked work as a failed external request, while deterministic
+session reads and ending finalization continue. `dispatchIntegration` remains
+`"not-integrated"` until CLI Peon providers, Taskmaster live dispatch,
+blocked-status UI, and packaged native qualification are complete.
+
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
 reflects the actual prompt builders: output/status/final scan includes a
@@ -410,9 +436,9 @@ the Peon grant while preserving unrelated purpose and workspace grants. Store
 revocations/recoveries and local denial fences invalidate pending reviews. The
 desktop-main bridge and Settings UI expose this two-step review and explicit
 confirmation flow while preserving the separate read-only preview, and
-`dispatchIntegration` remains `"not-integrated"` until remaining preference
-writers, supported-platform recovery qualification, and live Peon admission
-wiring are qualified.
+`dispatchIntegration` remains `"not-integrated"` until CLI Peon providers,
+Taskmaster live dispatch, blocked-status UI, and packaged native qualification
+are complete.
 
 
 ## Dispatch admission

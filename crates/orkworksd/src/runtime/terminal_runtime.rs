@@ -1295,8 +1295,8 @@ pub(crate) async fn finalize_session_ending(
     let provider_state = state.clone();
     let provider_id = id.clone();
     let completed = final_scan::FinalScanPersistence::json(state, id.clone(), generation)
-        .run(fallback_terminal_status, move |output| {
-            run_final_inference(provider_state, provider_id, output)
+        .run_guarded(fallback_terminal_status, move |output| {
+            run_final_inference(provider_state, provider_id, generation, output)
         })
         .await;
     completed.log_failures(&id);
@@ -1316,28 +1316,78 @@ pub(crate) async fn finalize_session_ending_sql(
             .await?;
     let provider_id = id.clone();
     let completed = persistence
-        .run(fallback_terminal_status, move |output| {
-            run_final_inference(state, provider_id, output)
+        .run_guarded(fallback_terminal_status, move |output| {
+            run_final_inference(state, provider_id, generation, output)
         })
         .await;
     completed.log_failures(&id);
     Ok(completed)
 }
 
+fn final_scan_session_is_current(
+    state: &AppState,
+    id: &str,
+    generation: crate::runtime::session_runtime::RuntimeGeneration,
+) -> bool {
+    state.sessions.lock().unwrap().get(id).is_some_and(|h| {
+        h.runtime.run_generation() == generation && h.info.lifecycle_phase == "ending"
+    })
+}
+
+struct FinalScanCancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for FinalScanCancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 async fn run_final_inference(
     state: Arc<AppState>,
     id: String,
+    generation: crate::runtime::session_runtime::RuntimeGeneration,
     output: Vec<String>,
-) -> Option<crate::providers::ProviderRunResult> {
+) -> Option<final_scan::FinalScanOutput> {
     let timeout_secs = state.peon.config.final_scan_timeout_secs;
+    let task_id = id.clone();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel_guard = FinalScanCancelOnDrop(cancel.clone());
     match tokio::task::spawn_blocking(move || {
-        state
-            .providers
-            .run_inference_with_timeout(&output, Some(timeout_secs))
+        let applied = state.providers.get_applied();
+        let control = crate::providers::InferenceControl::new(
+            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs.max(1)),
+            cancel,
+        );
+        let caller_state = state.clone();
+        let caller_id = task_id.clone();
+        crate::privacy_authority::run_peon_output_for_caller(
+            &state,
+            &output,
+            applied,
+            Some(timeout_secs),
+            Some(control),
+            move || final_scan_session_is_current(&caller_state, &caller_id, generation),
+        )
     })
     .await
     {
-        Ok(result) => Some(result),
+        Ok(outcome) => {
+            if outcome.cancelled {
+                return None;
+            }
+            if let Some(reason) = outcome.blocked {
+                tracing::info!(
+                    session_id = %id,
+                    reason = reason.code(),
+                    "final peon scan blocked by privacy authority"
+                );
+                return None;
+            }
+            Some(final_scan::FinalScanOutput {
+                result: outcome.run_result,
+                admission: outcome.admission,
+            })
+        }
         Err(error) => {
             tracing::warn!(session_id=%id,%error,"final peon scan task failed");
             None
