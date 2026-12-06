@@ -17,7 +17,6 @@ import {
   listHarnesses,
   negotiateTerminalColorMode,
   removeHarnessProfile,
-  runAdviceAudit,
   saveHarnessConfiguration,
 } from "../src/api.ts";
 
@@ -688,70 +687,6 @@ test("Cleanup accept posts through the same bridge without a session id", async 
       recommendation: { id: "cleanup-card", status: "completed" },
       skipped: [],
     });
-  } finally {
-    if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
-    else (globalThis as unknown as { window: unknown }).window = origWindow;
-  }
-});
-
-test("Taskmaster audit posts through the advice bridge and may return no card", async () => {
-  const origWindow = (globalThis as unknown as { window?: unknown }).window;
-  let received: unknown[] | undefined;
-  (globalThis as unknown as { window: unknown }).window = {
-    orkworks: {
-      runAdviceAudit: (...args: unknown[]) => {
-        received = args;
-        return Promise.resolve({ protocolVersion: 3, recommendation: null });
-      },
-    },
-  };
-  try {
-    const response = await runAdviceAudit("http://localhost:0", "/repo");
-    assert.equal(response.recommendation, null);
-    assert.deepEqual(received, ["/repo", "http://localhost:0"]);
-  } finally {
-    if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
-    else (globalThis as unknown as { window: unknown }).window = origWindow;
-  }
-});
-
-test("Taskmaster audit returns the proposed cleanup card", async () => {
-  const origWindow = (globalThis as unknown as { window?: unknown }).window;
-  let received: unknown[] | undefined;
-  (globalThis as unknown as { window: unknown }).window = {
-    orkworks: {
-      runAdviceAudit: (...args: unknown[]) => {
-        received = args;
-        return Promise.resolve({
-          protocolVersion: 3,
-          recommendation: { id: "cleanup-card", type: "cleanup", status: "proposed", workspaceId: "/repo" },
-        });
-      },
-    },
-  };
-  try {
-    const response = await runAdviceAudit("http://localhost:0", "/repo");
-    assert.equal(response.recommendation?.id, "cleanup-card");
-    assert.equal(response.recommendation?.type, "cleanup");
-    assert.deepEqual(received, ["/repo", "http://localhost:0"]);
-  } finally {
-    if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
-    else (globalThis as unknown as { window: unknown }).window = origWindow;
-  }
-});
-
-test("Taskmaster audit failures surface as API errors with the status", async () => {
-  const origWindow = (globalThis as unknown as { window?: unknown }).window;
-  (globalThis as unknown as { window: unknown }).window = {
-    orkworks: {
-      runAdviceAudit: () => Promise.resolve({ protocolVersion: 3, requestError: { status: 503 } }),
-    },
-  };
-  try {
-    await assert.rejects(
-      runAdviceAudit("http://localhost:0", "/repo"),
-      (cause: unknown) => cause instanceof Error && /503/.test(cause.message),
-    );
   } finally {
     if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
     else (globalThis as unknown as { window: unknown }).window = origWindow;

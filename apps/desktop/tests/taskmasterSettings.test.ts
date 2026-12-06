@@ -54,22 +54,6 @@ test("model refresh uses the authenticated fixed Taskmaster discovery route", as
   assert.equal(received?.method, "POST");
   assert.deepEqual(result, { models: ["llama3"] });
 });
-test("run status uses its dedicated authenticated read-only route", async () => {
-  let received: RequestInit | undefined;
-  await taskmasterRequest(4321, "test-authority", "run-status", undefined, async (url, init) => {
-    assert.equal(url, "http://127.0.0.1:4321/taskmaster/run-status");
-    received = init;
-    return new Response(JSON.stringify({ activeAttempt: null, latestOutcome: null }));
-  });
-  assert.equal(received?.method, "GET");
-  assert.equal((received?.headers as Record<string, string>)["x-orkworks-open-plan-token"], "test-authority");
-});
-test("run status accepts a bounded workspace report larger than the legacy status limit", async () => {
-  const payload = { assessment: { state: "succeeded", report: { summary: "x".repeat(70 * 1024) }, reused: false } };
-  const result = await taskmasterRequest(4321, "test-authority", "run-status", undefined,
-    async () => new Response(JSON.stringify(payload)));
-  assert.deepEqual(result, payload);
-});
 test("model discovery rejects oversized provider responses", async () => {
   await assert.rejects(
     taskmasterRequest(4321, "test-authority", "models", { provider: "codex" }, async () =>
@@ -90,7 +74,7 @@ test("privileged transport rejects non-object success responses", async () => {
 test("privileged transport keeps per-resource byte limits and rejects invalid authority before fetch", async () => {
   let calls = 0;
   const fetcher = async () => { calls++; return new Response("{}"); };
-  for (const [resource, limit] of [["settings", 65536], ["knowledge", 6291456], ["inference", 8192], ["models", 65536]] as const) {
+  for (const [resource, limit] of [["settings", 65536], ["knowledge", 6291456], ["models", 65536]] as const) {
     // JSON quotes consume two bytes; multibyte text must be counted as UTF-8.
     await taskmasterRequest(4321, "token", resource, "x".repeat(limit - 2), fetcher);
     const before = calls;

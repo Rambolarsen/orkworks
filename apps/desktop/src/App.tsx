@@ -41,8 +41,7 @@ import {
   acceptTaskmasterRecommendation,
   acceptCleanupRecommendation,
 } from "./api";
-import { buildRecommendationAcceptOptions, buildFixPromptDraft } from "./taskmaster";
-import { readImprovementReference } from "./improvement";
+import { buildRecommendationAcceptOptions, buildFixPromptDraft, readImprovementReference } from "./taskmaster";
 import { handleAcceptedFixWithAi } from "./taskmasterFixHandoff";
 import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
