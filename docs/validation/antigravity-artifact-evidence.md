@@ -261,6 +261,81 @@ outcome without raw output, and stop on any additional permission gate.
 This attempt supplies no native artifact format, panel membership,
 root/child/peer/reset/resume or runtime activation evidence.
 
+## Continued bounded native trial: candidate root field and peer artifact
+
+The owner separately approved the one-time trust decision for the exact
+previously created disposable workspace. The remaining native allowance was
+three starts and four requested prompts; no new child allowance or budget
+was issued. The CLI still matched the pinned 1.5.25 macOS arm64 fingerprint.
+The [derived record](antigravity-artifact-root-field-1525-2026-12-06.json)
+contains only counts, event names, equality/shape booleans and outcomes,
+not raw identifiers, paths, tags, marker bodies, prompts or terminal output.
+
+| Start | Observation | Result and limit |
+| --- | --- | --- |
+| 2 | Interactive initial combined root/one-child fixture prompt; one explicitly approved disposable workspace trust action | Native output mentioned one path for each synthetic marker. After opening the native picker, marker text was observed, but the independent panel-to-directory join was not established. Zero diagnostic receipts and zero role marks; child execution/lineage is not proven. Root exited 0; exact owned group and workspace open-file checks were empty. |
+| 3 | Fresh blank interactive launch, read-only hooks panel, then one explicit root-only marker prompt | Native hooks panel showed one PreInvocation and one Stop handler. Four receipts: SessionStart, initial PreInvocation, later PreInvocation, fully idle Stop. The native picker displayed the unique root marker as a new reviewable item. Exact native directory identity was not independently joined; no root mark. Root exited 0 after the 90-second observation deadline plus bounded cleanup. |
+| 4 | Fresh peer in the same disposable workspace, new synthetic reporting identity, one explicit peer-only marker prompt | Four receipts with the same lifecycle shape. Native picker independently displayed the unique peer marker. A separate fixture-only silent Stop diagnostic verified that precise nonce-named Markdown body and adjacent metadata at the event's validated CLI directory, and its private equality tag matched the peer Stop receipt. The explicit operator panel mark matched that same tag. Root exited 0; last owned group and final workspace open-file inventory were empty. |
+
+The start 2 initial-prompt path yielded no receipts despite the later blank
+interactive, explicit-prompt starts producing receipts. The reason was not
+established; do not generalize hook coverage to initial-prompt mode from this
+trial. The requested child is conservatively charged against the one-child
+allowance even without retained child execution proof.
+
+### Candidate native field and exact marker evidence
+
+All eight retained lifecycle events, across the two fresh conversations,
+carried `rootConversationId` as well as `conversationId`. For every event,
+the private equality tag derived from the active conversation equals the tag
+derived from the native root field. Within each fresh conversation there was
+one stable active and root identity; across the fresh root and peer those
+identities differed. The synthetic reporting session identities also differed.
+Both sets had exact artifact-directory, fixture cwd/workspace and hook-event
+agreement. Neither set contained `parentConversationId` or `isSubagent`.
+These are observed fields and equality comparisons for 1.5.25, not a published
+root/child protocol guarantee. Reporting token presence was synthetic only;
+this does not repeat or replace actual authenticated live-sidecar delivery
+qualification.
+
+The companion Stop-only verifier was local to the disposable fixture, not
+the production reporter or repository runtime. After the fully idle event,
+it required the fixed expected CLI directory and matching fixture workspace,
+then opened only the known nonce-named synthetic marker and adjacent record
+using the prepared bounded verifier. It returned body match = true,
+`userFacing` = true, and exact previously observed metadata shape = false.
+The native picker independently displayed that same synthetic marker row
+with open/approve/reject controls; no approval or feedback was submitted.
+This establishes a positive exact fixture artifact/body/panel join for the
+peer observation, not a universal metadata schema or a trusted selected
+OrkWorks root. The exact four-key/types check from the earlier host pair
+did not match; the differing key/type details were not retained. A future
+format qualification must record bounded known-field presence/types, and
+must not rely on the exact old shape or treat user-facing status as approval.
+
+### Disposition and remaining qualification
+
+**Investigate, with a concrete candidate.** Use `rootConversationId` as the
+next source candidate, not as a production identity claim. The next bounded
+qualification must establish its semantics when a genuine child emits events:
+active child differs from root while the root field stays tied to the exact
+verified parent, and child-first/delayed reports cannot displace the selected
+root. Verify reset and exact resume with independently established root identity
+and the changed metadata format. Existing fresh/peer evidence should be reused;
+the native root field, source admission, format/version and host proof still
+require the separately approved concrete producer design before implementation.
+
+All four starts are consumed (four requested prompts, one child requested).
+No reset or exact-resume run occurred in this trial, and remaining one prompt
+does not authorize another start. The later three roots exited with code 0;
+only the start 2 and final start process groups were independently checked.
+Complete descendant cleanup is not claimed. The fixture trust decision was
+limited to the new disposable workspace; no production permission rules,
+sessions or global hooks were changed. Native-owned synthetic artifact and
+trust state must not be modified by cleanup. The local private collector
+directory is disposable; retain only the derived receipt and remove its
+private key, tags and temporary observers after verification.
+
 The owner approved the read-only UX/access design on 2026-12-06 in connection
 with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
 **Disposition: Investigate.** Root attribution and version/platform gates
