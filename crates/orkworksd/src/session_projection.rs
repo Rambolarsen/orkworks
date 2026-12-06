@@ -1776,14 +1776,25 @@ impl SessionProjection {
                 .collect();
             let mut shared_counts: HashMap<&crate::branch_documents::Identity, usize> =
                 HashMap::new();
-            for key in keys.values() {
-                *shared_counts.entry(key).or_default() += 1;
+            for info in &infos {
+                if matches!(
+                    info.organization.session_state,
+                    Some(
+                        crate::session_archive::SessionState::Active
+                            | crate::session_archive::SessionState::Closed
+                    )
+                ) {
+                    if let Some(key) = keys.get(&info.id) {
+                        *shared_counts.entry(key).or_default() += 1;
+                    }
+                }
             }
             for info in &mut infos {
                 if let (Some(projection), Some(key)) =
                     (&mut info.plan_documents, keys.get(&info.id))
                 {
-                    projection.shared_sessions = shared_counts.get(key).copied().unwrap_or(1);
+                    projection.shared_sessions =
+                        shared_counts.get(key).copied().unwrap_or_default();
                 }
             }
         }
@@ -4683,6 +4694,56 @@ mod tests {
             (3, 1),
             "initial, enrichment and final lookups use distinct batches; document publication rechecks its session"
         );
+    }
+
+    #[test]
+    fn branch_sharing_count_follows_archive_and_restore() {
+        use crate::session_archive::SessionState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _repo = warning_repo(dir.path());
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let created = "2026-11-10T10:00:00Z";
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let metadata = &workspace.as_ref().unwrap().metadata;
+            for id in ["one", "two"] {
+                let mut session = test_session_metadata(
+                    id,
+                    id,
+                    dir.path().display().to_string(),
+                    "ended",
+                    created,
+                    created,
+                );
+                session.cwd = dir.path().display().to_string();
+                metadata.write_session(&session);
+            }
+        }
+        let projection = SessionProjection::new(state.clone());
+        for (one, two, expected) in [
+            (SessionState::Closed, SessionState::Closed, 2),
+            (SessionState::Closed, SessionState::Archived, 1),
+            (SessionState::Archived, SessionState::Archived, 0),
+            (SessionState::Closed, SessionState::Closed, 2),
+        ] {
+            {
+                let workspace = state.workspace.lock().unwrap();
+                let organization = &workspace.as_ref().unwrap().metadata.organization;
+                organization.write("one", created, one).unwrap();
+                organization.write("two", created, two).unwrap();
+            }
+            let rows = projection.list().unwrap();
+            assert_eq!(rows.len(), 2);
+            for row in &rows {
+                let expected_state = if row.id == "one" { one } else { two };
+                assert_eq!(row.organization.session_state, Some(expected_state));
+                assert_eq!(
+                    row.plan_documents.as_ref().unwrap().shared_sessions,
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

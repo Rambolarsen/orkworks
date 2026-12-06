@@ -1496,13 +1496,16 @@ mod tests {
         );
         let (other, _) = fixture();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        use crate::session_archive::SessionState;
         let infos = [
-            ("one", dir.path()),
-            ("two", dir.path()),
-            ("other", other.path()),
+            ("one", dir.path(), Some(SessionState::Active)),
+            ("two", dir.path(), Some(SessionState::Closed)),
+            ("archived", dir.path(), Some(SessionState::Archived)),
+            ("unknown", dir.path(), None),
+            ("other", other.path(), Some(SessionState::Closed)),
         ]
         .into_iter()
-        .map(|(id, root)| {
+        .map(|(id, root, session_state)| {
             let mut meta = crate::test_support::test_session_metadata(
                 id,
                 id,
@@ -1512,12 +1515,15 @@ mod tests {
                 "now",
             );
             meta.cwd = root.to_string_lossy().into_owned();
-            crate::session_types::SessionInfo::baseline_from_metadata(&meta)
+            let mut info = crate::session_types::SessionInfo::baseline_from_metadata(&meta);
+            info.organization.session_state = session_state;
+            info
         })
         .collect();
         let projected =
             crate::session_projection::SessionProjection::new(state).enrich_workspace(infos);
-        for info in &projected[..2] {
+        // Archived history can still read the shared documents without counting as a participant.
+        for info in &projected[..4] {
             let docs = info.plan_documents.as_ref().unwrap();
             assert_eq!(docs.shared_sessions, 2);
             assert_eq!(docs.steps.len(), 2);
@@ -1525,7 +1531,7 @@ mod tests {
             assert_eq!(info.has_openable_plan, Some(true));
         }
         assert_eq!(
-            projected[2]
+            projected[4]
                 .plan_documents
                 .as_ref()
                 .unwrap()

@@ -185,7 +185,13 @@ libgit2 filesystem readers, or execute external filters/drivers.
 ### Access, compatibility and recovery
 
 Expose sanitized ordered slot summaries and shared-branch session context in
-session projection. Titles come from bounded document content or a sanitized
+session projection. The sharing count includes only sessions with known active
+or closed organization state resolving to the same repository and branch.
+Archived sessions and unavailable organization state do not contribute to the
+count; their readable document associations remain accessible. Show the count
+as non-archived sessions when more than one shares the branch, and refresh it
+on the next document enrichment after archive or restore.
+Titles come from bounded document content or a sanitized
 filename fallback. Do not return trusted filesystem paths to the renderer.
 Keep `hasOpenablePlan` as the aggregate of readable slots for older consumers.
 

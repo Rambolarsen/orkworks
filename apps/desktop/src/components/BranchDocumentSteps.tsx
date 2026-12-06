@@ -54,7 +54,7 @@ function BranchDocumentContent({ sessionId, documents, onOpen, onPreview, onUseL
   return <div className="branch-documents-content">
     <div className="branch-documents-meta">
       {documents.branch && <p className="branch-documents-branch"><GitBranch size={14} aria-hidden="true" />{documents.branch}</p>}
-      {documents.sharedSessions > 1 && <p className="detail-muted">Shared by {documents.sharedSessions} sessions</p>}
+      {documents.sharedSessions > 1 && <p className="detail-muted">Shared by {documents.sharedSessions} non-archived sessions</p>}
     </div>
     <ol className="branch-document-steps">
       {(["design", "implementation"] as const).map(kind => {
