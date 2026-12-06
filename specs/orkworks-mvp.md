@@ -415,19 +415,21 @@ approval-control capability. See [ADR 0093](../docs/adr/0093-codex-terminal-prog
 For source-qualified built-in Antigravity launches, reuse live OSC 7501 UI
 status under the [accepted design](../docs/superpowers/specs/2026-11-24-antigravity-native-attention-design.md)
 and [ADR 0120](../docs/adr/0120-antigravity-native-terminal-attention.md).
-The owner accepted narrowed empirical coverage for exactly CLI 1.5.16/1.5.17
-on 2026-11-26 and 1.5.18 on 2026-11-27, all on macOS arm64, based on their
+The owner accepted narrowed empirical coverage for CLI 1.5.16/1.5.17
+on 2026-11-26 and 1.5.18 on 2026-11-27, and on 2026-12-06 extended the macOS
+arm64 source route to stable Antigravity CLI releases `>= 1.5.16`
+([#3050](https://github.com/Rambolarsen/orkworks/issues/3050)) so compatible
+auto-updates inherit the qualified route based on the
 [retained native trials and owner acceptance](../docs/validation/antigravity-native-status.md#owner-accepted-1518-source-activation-2026-11-27).
 These retain question answer/cancel, explicit native rejection and one automatic
-command without a prompt block for each artifact. Separate source-built desktop
+command without a prompt block for 1.5.16–1.5.18. Separate source-built desktop
 checks establish 1.5.17 startup permission and 1.5.17/1.5.18 question
 attention/clearing, plus 1.5.18 question cancellation and command-permission
 attention and clearing after explicit rejection. One 1.5.18 exact-resume desktop
 check also establishes question cancellation and attention clearing with Peon
-disabled. Human-operated confirmation,
+disabled. Human-operated confirmation, per-release live qualification beyond 1.5.18,
 published-installer behavior and complete descendant cleanup remain unverified. This limited admission does
-not claim full qualification. Other platform/version profiles require retained
-evidence and approval. Force emission with source-owned launch environment only for the
+not claim full qualification. Versions below 1.5.16, prereleases, custom routes, and other platform profiles remain gated. Force emission with source-owned launch environment only for the
 admitted profile; do not modify existing sessions, permission policy or user
 settings.
 
@@ -1582,8 +1584,8 @@ or select it for new sessions. Antigravity CLI (`agy`) is the supported
 replacement: it has compiled static model selection, compiled workspace hook
 integration (`.agents/hooks.json` for conversation ID capture and Working/Idle
 hooks, currently at limited coverage — [#1996](https://github.com/Rambolarsen/orkworks/issues/1996)),
-and limited source-activated native OSC 7501 terminal attention for CLI
-1.5.16–1.5.18 on macOS arm64 ([ADR 0120](../docs/adr/0120-antigravity-native-terminal-attention.md)),
+and limited source-activated native OSC 7501 terminal attention for stable CLI
+releases `>= 1.5.16` on macOS arm64 ([ADR 0120](../docs/adr/0120-antigravity-native-terminal-attention.md)),
 while voice, Peon, and capacity-pattern bindings remain absent.
 
 ## Workspace update transport (approved 2026-10-24)

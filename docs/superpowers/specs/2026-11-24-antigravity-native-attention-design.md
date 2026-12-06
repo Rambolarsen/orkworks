@@ -269,3 +269,17 @@ parser bounds, ownership, generation fencing and no-replay contracts stand.
 No diagnostic strict-permission or update-suppression override is added to
 production. Other versions/platforms stay gated, existing sessions are not
 modified, and this approval authorizes no additional native probe.
+
+
+## Owner-accepted >= 1.5.16 release profile amendment, 2026-12-06
+
+Because Antigravity CLI auto-updates past 1.5.18 (observed 1.5.25;
+[#3050](https://github.com/Rambolarsen/orkworks/issues/3050)), the owner
+directed replacing the exact `1.5.16`–`1.5.18` version allowlist with a strict
+minimum stable release check (`MAJOR.MINOR.PATCH >= 1.5.16`) on macOS arm64.
+Compatible stable upgrades inherit the qualified macOS arm64 route established
+by the retained 1.5.16–1.5.18 evidence while keeping versions below 1.5.16,
+prereleases, build metadata, noisy version output, custom launch routes, and
+other platforms gated. Existing parser bounds, ownership, generation fencing,
+no-replay rules, and Peon preservation stand. No new native probe or
+per-release live qualification for 1.5.19+ is claimed.
