@@ -1,0 +1,303 @@
+{
+  "trialDateUtc": "2026-12-06T17:00:43Z",
+  "sourceCommit": "979635315265b81779413bf1a95f8b6b46a074ae",
+  "platform": "macOS arm64",
+  "surface": "isolated source-built desktop and sidecar; built renderer files",
+  "operator": "agent through Electron renderer CDP automation",
+  "nativeVersion": "1.5.25",
+  "nativeBinarySha256Before": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinarySha256After": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinaryHashUnchanged": true,
+  "peonEnabled": false,
+  "hooksInstalled": true,
+  "integrationRegistration": "installed",
+  "integrationOwnership": "ork_works",
+  "workspaceTrustGrantedForDisposableFixture": true,
+  "budget": {
+    "maxStarts": 2,
+    "maxPromptsPerStart": 1,
+    "maxSecondsFromSeedStart": 360.0
+  },
+  "startsUsed": 2,
+  "promptsSubmitted": 2,
+  "timeline": [
+    {
+      "t": 0.19,
+      "stage": "disposable_workspace_antigravity_installed",
+      "hooksInstalled": true,
+      "registration": "installed",
+      "ownership": "ork_works"
+    },
+    {
+      "t": 0.73,
+      "stage": "desktop_cdp_connected"
+    },
+    {
+      "t": 1.751,
+      "stage": "workspace_shell_ready",
+      "attentionCount": 0
+    },
+    {
+      "t": 2.056,
+      "stage": "start1_clicked"
+    },
+    {
+      "t": 5.781,
+      "stage": "start1_disposable_workspace_trust_accepted"
+    },
+    {
+      "t": 10.128,
+      "stage": "start1_close_clicked"
+    },
+    {
+      "t": 10.945,
+      "stage": "start1_closed_resume_available",
+      "primaryResumeButtonText": "Resume latest in folder"
+    },
+    {
+      "t": 11.671,
+      "stage": "start2_continue_resume_confirmed",
+      "selectedOptionLabel": "Resume latest in folder",
+      "warningTitle": "This may open a different session",
+      "confirmButtonLabel": "Resume latest in folder"
+    },
+    {
+      "t": 15.704,
+      "stage": "start2_question_prompt_submitted"
+    },
+    {
+      "t": 26.295,
+      "stage": "start2_question_ui_observed",
+      "badgeText": "Question",
+      "indicatorLabel": "Needs you — question",
+      "attentionCount": 1
+    },
+    {
+      "t": 29.807,
+      "stage": "start2_escape_sent",
+      "heldBadge": "Question",
+      "heldAttentionCount": 1,
+      "heldPersistedOrigin": "antigravity_terminal"
+    },
+    {
+      "t": 43.704,
+      "stage": "start2_closed"
+    }
+  ],
+  "start1SeedUi": {
+    "durationSecs": 8.07,
+    "observations": [
+      {
+        "secondsAfterSeedStart": 0.84,
+        "row": {
+          "attention": "working",
+          "selected": "true",
+          "indicatorLabel": "Working",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 2.87,
+        "row": {
+          "attention": "needs-you",
+          "selected": "true",
+          "indicatorLabel": "Needs you — approval",
+          "badgeText": "Needs approval",
+          "badgeTitle": "Needs you — awaiting approval",
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 1,
+        "attentionCountText": "Attention 1"
+      },
+      {
+        "secondsAfterSeedStart": 4.53,
+        "row": {
+          "attention": "working",
+          "selected": "true",
+          "indicatorLabel": "Working",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 6.56,
+        "row": {
+          "attention": "idle",
+          "selected": "true",
+          "indicatorLabel": "Idle",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      }
+    ]
+  },
+  "start2ContinueUi": {
+    "durationSecs": 30.94,
+    "selectedResumeOption": "Resume latest in folder",
+    "warningDialogTitle": "This may open a different session",
+    "promptSubmitted": true,
+    "questionUiObserved": true,
+    "escapeSent": true,
+    "postEscapeWorkingZeroAttentionObserved": true,
+    "postEscapeIdleZeroAttentionObserved": true,
+    "observations": [
+      {
+        "secondsAfterSeedStart": 9.92,
+        "secondsAfterResume": 0.73,
+        "row": {
+          "attention": "neutral",
+          "selected": "true",
+          "indicatorLabel": null,
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": "Resuming…",
+          "remembered": true
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 10.32,
+        "secondsAfterResume": 1.13,
+        "row": {
+          "attention": "idle",
+          "selected": "true",
+          "indicatorLabel": "Idle",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 14.36,
+        "secondsAfterResume": 5.17,
+        "row": {
+          "attention": "working",
+          "selected": "true",
+          "indicatorLabel": "Working",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 24.54,
+        "secondsAfterResume": 15.35,
+        "row": {
+          "attention": "needs-you",
+          "selected": "true",
+          "indicatorLabel": "Needs you — question",
+          "badgeText": "Question",
+          "badgeTitle": "Needs you — awaiting answer",
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 1,
+        "attentionCountText": "Attention 1"
+      },
+      {
+        "secondsAfterSeedStart": 28.46,
+        "secondsAfterResume": 19.27,
+        "row": {
+          "attention": "working",
+          "selected": "true",
+          "indicatorLabel": "Working",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 38.63,
+        "secondsAfterResume": 29.44,
+        "row": {
+          "attention": "idle",
+          "selected": "true",
+          "indicatorLabel": "Idle",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      }
+    ],
+    "heldQuestionUiSnapshot": {
+      "secondsAfterSeedStart": 28.05,
+      "secondsAfterResume": 18.86,
+      "row": {
+        "attention": "needs-you",
+        "selected": "true",
+        "indicatorLabel": "Needs you — question",
+        "badgeText": "Question",
+        "badgeTitle": "Needs you — awaiting answer",
+        "progressText": null,
+        "remembered": false
+      },
+      "attentionCount": 1,
+      "attentionCountText": "Attention 1"
+    },
+    "heldPersistedProvenance": {
+      "harnessId": "antigravity",
+      "lifecycle": "alive",
+      "status": "running",
+      "attention": "needs_you",
+      "attentionSource": "backend_inference",
+      "attentionOrigin": "antigravity_terminal",
+      "attentionConfidence": 0.8
+    },
+    "finalPersistedProvenance": {
+      "attention": "idle",
+      "attentionSource": "backend_inference",
+      "attentionOrigin": "antigravity_terminal",
+      "attentionConfidence": 0.8
+    }
+  },
+  "cleanup": {
+    "desktopExitCode": 1,
+    "lingeringUniqueTaskProcesses": 0,
+    "disposableArtifactsCleaned": true,
+    "nativeRootExitCodesRetained": false,
+    "allDescendantsProven": false
+  },
+  "limits": [
+    "One --continue (Resume latest in folder) question cancellation via Escape; no continue-resume question answer or command rejection.",
+    "Disposable workspace trust was accepted once during Start 1 seed creation.",
+    "Agent-operated source build; no published installer or human-operated confirmation.",
+    "Observation times do not measure clearing latency.",
+    "Windows, non-macOS-arm64 platforms, LatestRepo, custom routes, prose questions, and complete descendant cleanup remain unqualified."
+  ],
+  "omitted": [
+    "raw screenshots",
+    "raw terminal output",
+    "native IDs",
+    "filesystem paths",
+    "prompt and reply text",
+    "account data",
+    "reporting credentials"
+  ]
+}

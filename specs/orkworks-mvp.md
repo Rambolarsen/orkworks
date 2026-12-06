@@ -431,10 +431,11 @@ disabled, a 2026-12-06 source-built sidecar check on 1.5.25 establishes
 native question attention (`attentionReason: "question"`, persisted
 `attentionOrigin: "antigravity_terminal"`) and clearing through Working to Idle
 on built-in `--continue` (`latest_cwd`) resume with Peon disabled
-([#3077](https://github.com/Rambolarsen/orkworks/issues/3077)), and an isolated
-source-built desktop check on 1.5.25 confirms rendered `Needs approval` and
-`Attention 1` with persisted `antigravity_terminal` provenance on startup
-approval for **Resume latest in folder** (`--continue`) without hooks or Peon. Human-operated confirmation, per-release live qualification beyond 1.5.18,
+([#3077](https://github.com/Rambolarsen/orkworks/issues/3077)), and isolated source-built desktop checks on 1.5.25 confirm rendered
+`Needs approval` / `Attention 1` on startup approval and rendered `Question` /
+`Attention 1` → Escape → `Working` / `Idle` / `Attention 0` clearing (both with
+persisted `antigravity_terminal` provenance) on **Resume latest in folder**
+(`--continue`) with Peon disabled. Human-operated confirmation, per-release live qualification beyond 1.5.18,
 published-installer behavior and complete descendant cleanup remain unverified. This limited admission does
 not claim full qualification. Versions below 1.5.16, prereleases, `LatestRepo` / custom routes, and other platform profiles remain gated. Force emission with source-owned launch environment only for the
 admitted profile (built-in fresh launches, exact resumes, and `--continue` resumes); do not modify existing sessions, permission policy or user

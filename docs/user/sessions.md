@@ -444,8 +444,9 @@ cancellation and explicit command permission rejection with attention clearing
 for each in the desktop UI. One 1.5.18 exact-resume desktop check also exercised
 question cancellation and attention clearing, one 1.5.25 sidecar check
 exercised `--continue` resume question cancellation and attention clearing, and
-one 1.5.25 isolated desktop check confirmed `--continue` (**Resume latest in
-folder**) startup-approval `Needs approval` and `Attention 1`, all with Peon
+isolated 1.5.25 desktop checks confirmed `--continue` (**Resume latest in
+folder**) startup-approval `Needs approval` / `Attention 1` and in-conversation
+`Question` / `Attention 1` → Escape → `Attention 0` clearing, all with Peon
 disabled.
 Published installers and human-operated confirmation remain unverified. Status is
 best effort and can miss or misread a wait. Explicit user/agent status stays protected.
