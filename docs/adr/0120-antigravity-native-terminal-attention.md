@@ -7,7 +7,7 @@ tags: [orkworks, architecture, antigravity, attention]
 
 # Antigravity native terminal attention
 
-- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27; >= 1.5.16 stable release profile approved 2026-12-06
+- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27; >= 1.5.16 stable release profile and built-in `--continue` (`latest_cwd`) resume approved 2026-12-06
 - Deciders: Lars-Erik, Codex
 - Date: 2026-11-24
 - Extends: ADR 0093's terminal-status approach; Codex behavior remains unchanged.
@@ -133,3 +133,28 @@ generation fencing, Peon preservation, and non-macOS-arm64 platform gates remain
 unchanged. This amendment does not claim per-release live qualification for
 1.5.19+, published-installer verification, human-operated confirmation, or
 complete descendant cleanup.
+
+
+## Amendment: built-in `--continue` (`latest_cwd`) resume admission, 2026-12-06
+
+Following [#3077](https://github.com/Rambolarsen/orkworks/issues/3077), the owner
+directed admitting built-in Antigravity `--continue` (`ResumeStrategy::LatestCwd`)
+resumes into the macOS arm64 `>= 1.5.16` native terminal-status launch path
+alongside fresh launches and exact resumes (`--conversation=<id>`). Previously,
+`build_resumed_session_runtime` gated `terminal_status_request` on having an
+exact `resume_native_session_id`, leaving built-in `--continue` resumes without
+forced `AGY_CLI_OSC7501=on` emission or live OSC 7501 parsing.
+
+The launch guard now checks an explicit `LaunchIntent` (`Fresh`, `ExactResume`,
+or `ContinueResume`) against the unmodified built-in Antigravity definition and
+generated argv. `worktree_instruction_request` remains strictly gated on exact
+resumes with a bound native session ID. `LatestRepo`, `None`, custom
+definitions, overridden `resume` definitions, and modified argv remain
+rejected. A bounded two-start live sidecar check on macOS arm64 CLI 1.5.25 with
+Peon disabled ([validation record](../validation/antigravity-native-status.md#source-built-continue-resume-native-attention-check-2026-12-06))
+confirmed `working` → `needs_you` (`attentionReason: "question"`, persisted
+`attentionOrigin: "antigravity_terminal"`) → Escape → `working` → `idle` on a
+`latest_cwd` resume. Rendered desktop UI confirmation for `--continue`,
+human-operated confirmation, continue-resume answering/command rejection, prose
+questions, non-macOS-arm64 platforms, published installers, and complete
+descendant cleanup remain unqualified.

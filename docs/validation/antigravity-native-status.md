@@ -779,5 +779,57 @@ describes the completed tool call. These events cannot establish that a
 human prompt actually appeared or when it resolved. Retain the
 [qualified terminal signal](../adr/0120-antigravity-native-terminal-attention.md)
 for the profiled native question and permission waits. The live
-installed-reporter and authenticated-sidecar check in #1996 remains open.
+installed-reporter and authenticated-sidecar check in #1996 remains open as of
+2026-11-30 (a subsequent live E2E trial was recorded in
+[Antigravity live installed-hook and transport-receipt E2E evidence](antigravity-live-hook-e2e.md)).
 [Hook tool and payload reference](https://antigravity.google/docs/hooks.md)
+
+
+## Source-built continue-resume native attention check, 2026-12-06
+
+For [#3077](https://github.com/Rambolarsen/orkworks/issues/3077), the owner
+authorized a bounded two-start live check on macOS arm64 CLI **1.5.25** to
+verify native OSC 7501 Needs You after extending `LaunchRequest::new` and
+`build_resumed_session_runtime` to admit built-in `ResumeStrategy::LatestCwd`
+(`agy --continue`) resumes. An isolated source-built debug sidecar (base commit
+`9724d23b` plus the `#3077` `LatestCwd` admission diff) ran with
+`PEON_ENABLED=false`, a fresh per-run renderer token, and process-only
+`AGY_CLI_DISABLE_AUTO_UPDATE=true` in an empty disposable Git workspace whose
+`.agents/` directory was gitignored. Antigravity alone was enabled and its
+integration was installed through the normal Settings routes. No repository
+files, existing workspaces, or installed binary bytes were modified; normal
+native saved login and global configuration still applied.
+
+The budget allowed two starts, one prompt per start, and 180 seconds per start.
+Start 1 created a fresh seed conversation (`initialPrompt` requesting a no-tool
+marker), accepted disposable workspace trust once after native startup approval
+appeared, and closed cleanly after reaching Idle. Start 2 called
+`POST /sessions/:id/resume` with `{"strategy": "latest_cwd"}` (confirming
+`resumeStrategy: "latest_cwd"`), waited for native Idle after transient startup
+auth, submitted one structured-question prompt over the terminal WebSocket,
+held the resulting wait for three seconds, and sent Escape without answering:
+
+| Elapsed after `latest_cwd` resume | Observed `SessionInfo` state | Persisted metadata / operator action |
+| --- | --- | --- |
+| 1.477s → 2.298s | `needs_you` (generic) → `idle` | Transient startup auth wait cleared without approval |
+| 3.810s | `working` | Single structured-question prompt submitted |
+| 8.353s | `needs_you`, `attentionReason: "question"` | Held for 3 seconds; persisted record confirmed `attentionSource: "backend_inference"`, `attentionOrigin: "antigravity_terminal"`, `attentionConfidence: 0.8`, and `attentionReason: null` on disk |
+| 11.768s | `working` | Escape sent without answering |
+| 15.480s | `idle` | Native turn completed with `attentionOrigin: "antigravity_terminal"` retained |
+
+The [sanitized `--continue` record](antigravity-continue-attention-1525-2026-12-06.json)
+retains derived state transitions, persisted provenance fields, hashes, and
+cleanup status without raw UUIDs, filesystem paths, tokens, prompts, replies,
+or raw PTY bytes. The sidecar exited with code `0`, the installed `agy` 1.5.25
+SHA-256 was unchanged before and after the trial, zero lingering processes
+matched the unique sidecar path, and the disposable workspace and its metadata
+directory were removed.
+
+This establishes agent-operated sidecar native `needs_you` (`attentionReason:
+"question"`, persisted `attentionOrigin: "antigravity_terminal"`) and clearing
+through `working` to `idle` on a built-in macOS arm64 `agy --continue`
+(`latest_cwd`) resume with Peon disabled. It does not establish rendered
+desktop UI confirmation for `--continue`, human-operated confirmation,
+continue-resume question answering or command rejection, `LatestRepo` or custom
+routes, prose questions, Windows or other platforms, published installers, or
+complete descendant cleanup.

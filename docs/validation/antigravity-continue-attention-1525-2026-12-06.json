@@ -1,0 +1,250 @@
+{
+  "trialDateUtc": "2026-12-06T12:13:47Z",
+  "baseCommit": "9724d23bbc7f337f5857ebb38c198ff40ffddc3a",
+  "workingTreeIncludesIssue3077ContinueAdmission": true,
+  "platform": "darwin-arm64",
+  "nativeVersion": "1.5.25",
+  "nativeBinarySha256Before": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinarySha256After": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinaryHashUnchanged": true,
+  "peonEnabled": false,
+  "budget": {
+    "maxStarts": 2,
+    "maxPromptsPerStart": 1,
+    "maxSecondsPerStart": 180.0
+  },
+  "startsUsed": 2,
+  "promptsSubmitted": 2,
+  "workspaceTrustGrantedForDisposableFixture": true,
+  "timeline": [
+    {
+      "t": 1.235,
+      "stage": "sidecar_started",
+      "portBound": true
+    },
+    {
+      "t": 1.349,
+      "stage": "integration_installed",
+      "registration": "installed"
+    },
+    {
+      "t": 1.374,
+      "stage": "start1_created",
+      "status": "creating"
+    },
+    {
+      "t": 3.957,
+      "stage": "start1_disposable_workspace_trust_accepted"
+    },
+    {
+      "t": 8.698,
+      "stage": "start1_closed"
+    },
+    {
+      "t": 8.941,
+      "stage": "start2_continue_resumed",
+      "resumeStrategy": "latest_cwd"
+    },
+    {
+      "t": 12.097,
+      "stage": "start2_question_prompt_submitted"
+    },
+    {
+      "t": 17.051,
+      "stage": "start2_question_needs_you_observed"
+    },
+    {
+      "t": 20.057,
+      "stage": "start2_escape_sent",
+      "heldAttention": "needs_you",
+      "heldReason": "question",
+      "heldOrigin": "antigravity_terminal"
+    },
+    {
+      "t": 26.127,
+      "stage": "start2_closed"
+    }
+  ],
+  "start1Seed": {
+    "durationSecs": 6.708,
+    "observedStates": [
+      {
+        "elapsedSecs": 0.055,
+        "status": "creating",
+        "attention": null,
+        "attentionReason": null,
+        "observedStatus": null
+      },
+      {
+        "elapsedSecs": 0.56,
+        "status": "running",
+        "attention": null,
+        "attentionReason": null,
+        "observedStatus": null
+      },
+      {
+        "elapsedSecs": 1.582,
+        "status": "running",
+        "attention": "needs_you",
+        "attentionReason": null,
+        "observedStatus": "waiting_for_input"
+      },
+      {
+        "elapsedSecs": 2.608,
+        "status": "running",
+        "attention": "needs_you",
+        "attentionReason": "approval",
+        "observedStatus": "waiting_for_input"
+      },
+      {
+        "elapsedSecs": 3.113,
+        "status": "running",
+        "attention": "working",
+        "attentionReason": null,
+        "observedStatus": "working"
+      },
+      {
+        "elapsedSecs": 5.694,
+        "status": "running",
+        "attention": "idle",
+        "attentionReason": null,
+        "observedStatus": "idle"
+      }
+    ],
+    "finalSnapshot": {
+      "lifecycle": "alive",
+      "lifecyclePhase": "active",
+      "status": "running",
+      "attention": "idle",
+      "attentionReason": null,
+      "observedStatus": "idle",
+      "resumeStrategy": "none",
+      "resumeState": "available",
+      "nativeIdPresent": true,
+      "persisted": {
+        "harnessId": "antigravity",
+        "lifecycle": "alive",
+        "status": "running",
+        "attention": "idle",
+        "attentionReason": null,
+        "attentionSource": "backend_inference",
+        "attentionOrigin": "antigravity_terminal",
+        "attentionConfidence": 0.8,
+        "resumeNativeIdPresent": true
+      }
+    },
+    "seedMarkerObserved": true
+  },
+  "start2ContinueResume": {
+    "durationSecs": 16.489,
+    "resumeStrategyReturned": "latest_cwd",
+    "promptSubmitted": true,
+    "questionObserved": true,
+    "escapeSent": true,
+    "postEscapeWorkingObserved": true,
+    "postEscapeIdleObserved": true,
+    "observedStates": [
+      {
+        "elapsedSecs": 0.249,
+        "status": "running",
+        "attention": null,
+        "attentionReason": null,
+        "observedStatus": null
+      },
+      {
+        "elapsedSecs": 1.477,
+        "status": "running",
+        "attention": "needs_you",
+        "attentionReason": null,
+        "observedStatus": "waiting_for_input"
+      },
+      {
+        "elapsedSecs": 2.298,
+        "status": "running",
+        "attention": "idle",
+        "attentionReason": null,
+        "observedStatus": "idle"
+      },
+      {
+        "elapsedSecs": 3.81,
+        "status": "running",
+        "attention": "working",
+        "attentionReason": null,
+        "observedStatus": "working"
+      },
+      {
+        "elapsedSecs": 8.353,
+        "status": "running",
+        "attention": "needs_you",
+        "attentionReason": "question",
+        "observedStatus": "waiting_for_input"
+      },
+      {
+        "elapsedSecs": 11.768,
+        "status": "running",
+        "attention": "working",
+        "attentionReason": null,
+        "observedStatus": "working"
+      },
+      {
+        "elapsedSecs": 15.48,
+        "status": "running",
+        "attention": "idle",
+        "attentionReason": null,
+        "observedStatus": "idle"
+      }
+    ],
+    "heldQuestionSnapshot": {
+      "lifecycle": "alive",
+      "lifecyclePhase": "active",
+      "status": "running",
+      "attention": "needs_you",
+      "attentionReason": "question",
+      "observedStatus": "waiting_for_input",
+      "resumeStrategy": "none",
+      "resumeState": "available",
+      "nativeIdPresent": true,
+      "persisted": {
+        "harnessId": "antigravity",
+        "lifecycle": "alive",
+        "status": "running",
+        "attention": "needs_you",
+        "attentionReason": null,
+        "attentionSource": "backend_inference",
+        "attentionOrigin": "antigravity_terminal",
+        "attentionConfidence": 0.8,
+        "resumeNativeIdPresent": true
+      }
+    },
+    "finalSnapshot": {
+      "lifecycle": "alive",
+      "lifecyclePhase": "active",
+      "status": "running",
+      "attention": "idle",
+      "attentionReason": null,
+      "observedStatus": "idle",
+      "resumeStrategy": "none",
+      "resumeState": "available",
+      "nativeIdPresent": true,
+      "persisted": {
+        "harnessId": "antigravity",
+        "lifecycle": "alive",
+        "status": "running",
+        "attention": "idle",
+        "attentionReason": null,
+        "attentionSource": "backend_inference",
+        "attentionOrigin": "antigravity_terminal",
+        "attentionConfidence": 0.8,
+        "resumeNativeIdPresent": true
+      }
+    }
+  },
+  "sidecarExitCode": 0,
+  "lingeringUniqueSidecarProcesses": 0,
+  "disposableArtifactsCleaned": true,
+  "limits": [
+    "Agent-operated sidecar check, not human-operated confirmation or rendered desktop UI check.",
+    "Disposable workspace trust was accepted once during Start 1 seed creation.",
+    "Structured question cancellation via Escape was exercised; continue-resume answering, command rejection, prose questions, LatestRepo, custom routes, Windows, other platforms, published installers, and complete descendant cleanup remain unqualified."
+  ]
+}
