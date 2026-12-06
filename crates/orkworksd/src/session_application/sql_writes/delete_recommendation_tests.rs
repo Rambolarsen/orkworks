@@ -88,6 +88,7 @@ fn recommendation(id: &str, session_id: &str) -> Recommendation {
         rollup_generation: None,
         rolled_up_by: None,
         proposed_change: None,
+        brain_analysis: None,
     }
 }
 

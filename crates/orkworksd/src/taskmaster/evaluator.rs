@@ -1490,6 +1490,7 @@ fn apply_model_output_parsed(
             audit: None,
             rollup_member_ids: Vec::new(), rollup_member_dedupe_keys: Vec::new(), rollup_generation: None, rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         };
         updates.push(recommendation);
         proposal_counts.created = proposal_counts.created.saturating_add(1);

@@ -367,6 +367,7 @@ pub(super) mod tests {
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         };
         recommendation.repository_evidence.push(RepositoryEvidence {
             path: "README.md".into(),

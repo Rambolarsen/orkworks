@@ -772,6 +772,7 @@ pub(crate) mod test_support {
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         }
     }
     use std::sync::atomic::{AtomicU64, Ordering};

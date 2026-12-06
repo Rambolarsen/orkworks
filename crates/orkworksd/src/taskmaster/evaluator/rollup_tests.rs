@@ -104,6 +104,7 @@ fn recommendation(id: &str, sequence: u64) -> Recommendation {
         rollup_generation: None,
         rolled_up_by: None,
         proposed_change: None,
+        brain_analysis: None,
     }
 }
 

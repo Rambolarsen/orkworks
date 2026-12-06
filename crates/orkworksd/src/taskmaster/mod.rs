@@ -10,6 +10,8 @@ pub(crate) mod assessment_report;
 pub(crate) mod assessment_sources;
 pub(crate) mod assessment_store;
 pub(crate) mod audit;
+#[allow(dead_code)] // Consumed by brain_analysis.rs in Task 4
+pub(crate) mod brain_analysis_store;
 mod child_sources;
 #[cfg(test)]
 mod child_sources_tests;
@@ -140,7 +142,8 @@ pub(crate) fn active_workflow_recommendation(
 
 pub(crate) fn is_brain_workflow_recommendation(recommendation: &Recommendation) -> bool {
     recommendation.recommendation_type == RecommendationType::ImproveWorkflow
-        && (recommendation.dedupe_key.starts_with("proactive:v1:")
+        && (recommendation.dedupe_key.starts_with("brain:v2:")
+            || recommendation.dedupe_key.starts_with("proactive:v1:")
             || recommendation.dedupe_key.starts_with("rollup:v1:"))
 }
 
@@ -256,11 +259,24 @@ pub(crate) struct AssessmentProvenance {
     pub excluded_paths: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisRecommendationMeta {
+    pub snapshot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    pub concept_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_hint: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Recommendation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assessment: Option<AssessmentProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_analysis: Option<BrainAnalysisRecommendationMeta>,
     pub id: String,
     pub workspace_id: String,
     pub chain_id: String,
@@ -609,6 +625,7 @@ pub(crate) fn evaluate_workflow_improvements(
         };
         let mut candidate = Recommendation {
             assessment: None,
+            brain_analysis: None,
             id,
             workspace_id: workspace_id.to_string(),
             chain_id: prior
@@ -1284,6 +1301,280 @@ pub(crate) fn stable_id(dedupe_key: &str, observation_ids: &[String]) -> String 
     dedupe_key.hash(&mut hasher);
     observation_ids.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+fn brain_recommendation_slug(title: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 64 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        let digest = hex::encode(Sha256::digest(title.as_bytes()));
+        digest[..12].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn brain_recommendation_id(
+    dedupe_key: &str,
+    snapshot_id: &str,
+    supersedes_id: Option<&str>,
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(dedupe_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(snapshot_id.as_bytes());
+    hasher.update(b"\0");
+    if let Some(prev) = supersedes_id {
+        hasher.update(prev.as_bytes());
+    }
+    let digest = hex::encode(hasher.finalize());
+    format!("recommendation-brain-{}", &digest[..16])
+}
+
+fn build_brain_reason(rec: &brain_analysis_store::ProposedBrainRecommendation) -> Vec<String> {
+    let mut reason = vec![
+        format!(
+            "Improves Brain readiness concepts: {}.",
+            rec.concept_ids.join(", ")
+        ),
+        rec.summary.clone(),
+    ];
+    if let Some(hint) = rec.verification_hint.as_deref() {
+        reason.push(format!("Verification: {hint}"));
+    }
+    reason
+}
+
+fn build_brain_repository_evidence(
+    evidence_paths: &[String],
+    observed_at: &str,
+) -> Vec<RepositoryEvidence> {
+    evidence_paths
+        .iter()
+        .map(|path| RepositoryEvidence {
+            path: path.clone(),
+            sha256: String::new(),
+            excerpt: String::new(),
+            observed_at: observed_at.to_string(),
+        })
+        .collect()
+}
+
+fn latest_by_chain_and_time<'a>(records: &[&'a Recommendation]) -> Option<&'a Recommendation> {
+    records.iter().copied().max_by(|left, right| {
+        left.chain_depth
+            .cmp(&right.chain_depth)
+            .then_with(|| left.updated_at.cmp(&right.updated_at))
+            .then_with(|| left.created_at.cmp(&right.created_at))
+            .then_with(|| left.id.cmp(&right.id))
+    })
+}
+
+#[allow(dead_code)] // Consumed by brain_analysis.rs in Task 4
+pub(crate) fn publish_brain_analysis_recommendations(
+    store: &store::RecommendationStore,
+    workspace_id: &str,
+    snapshot_id: &str,
+    git_head: Option<&str>,
+    is_manual: bool,
+    recommendations: &[brain_analysis_store::ProposedBrainRecommendation],
+) -> Result<Vec<String>, String> {
+    use std::collections::HashSet;
+
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut batch: Vec<(String, &brain_analysis_store::ProposedBrainRecommendation)> =
+        Vec::with_capacity(recommendations.len());
+    let mut incoming_keys: HashSet<String> = HashSet::with_capacity(recommendations.len());
+    for rec in recommendations {
+        let Some(primary_concept_id) = rec.concept_ids.first() else {
+            return Err("brain recommendation must reference at least one concept".into());
+        };
+        let dedupe_key = format!(
+            "brain:v2:{primary_concept_id}:{}",
+            brain_recommendation_slug(&rec.title)
+        );
+        if incoming_keys.insert(dedupe_key.clone()) {
+            batch.push((dedupe_key, rec));
+        }
+    }
+
+    let existing = store
+        .list()
+        .map_err(|error| format!("failed to list recommendations: {error}"))?;
+    let mut by_dedupe: HashMap<&str, Vec<&Recommendation>> = HashMap::new();
+    for item in &existing {
+        by_dedupe
+            .entry(item.dedupe_key.as_str())
+            .or_default()
+            .push(item);
+    }
+
+    let mut published_ids = Vec::with_capacity(batch.len());
+    for (dedupe_key, rec) in batch {
+        let history = by_dedupe
+            .get(dedupe_key.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        if history.iter().any(|item| {
+            matches!(
+                item.status,
+                RecommendationStatus::Accepted | RecommendationStatus::Executing
+            )
+        }) {
+            continue;
+        }
+
+        let meta = BrainAnalysisRecommendationMeta {
+            snapshot_id: snapshot_id.to_string(),
+            git_head: git_head.map(str::to_string),
+            concept_ids: rec.concept_ids.clone(),
+            verification_hint: rec.verification_hint.clone(),
+        };
+        let reason = build_brain_reason(rec);
+        let repository_evidence = build_brain_repository_evidence(&rec.evidence_paths, &now);
+
+        let proposed_records: Vec<&Recommendation> = history
+            .iter()
+            .copied()
+            .filter(|item| item.status == RecommendationStatus::Proposed)
+            .collect();
+        if let Some(active_proposed) = latest_by_chain_and_time(&proposed_records) {
+            let mut updated = active_proposed.clone();
+            updated.assessment = None;
+            updated.brain_analysis = Some(meta);
+            updated.priority = rec.priority;
+            updated.title = rec.title.clone();
+            updated.summary = rec.summary.clone();
+            updated.reason = reason;
+            updated.repository_evidence = repository_evidence;
+            updated.updated_at = now.clone();
+            updated.workflow_improvement.proposed_improvement = rec.proposed_improvement.clone();
+            updated.workflow_improvement.target_surface = rec.target_surface;
+            updated.workflow_improvement.impact = rec.priority;
+            updated.workflow_improvement.expected_benefit = rec.expected_benefit.clone();
+            store
+                .put(&updated)
+                .map_err(|error| format!("failed to update brain recommendation: {error}"))?;
+            published_ids.push(updated.id);
+            continue;
+        }
+
+        let latest = latest_by_chain_and_time(history);
+        let (chain_id, chain_depth, supersedes_id) = match latest {
+            Some(prior) if prior.status == RecommendationStatus::Completed => continue,
+            Some(prior) if prior.status == RecommendationStatus::Dismissed => {
+                if !is_manual {
+                    continue;
+                }
+                let prior_head = prior
+                    .brain_analysis
+                    .as_ref()
+                    .and_then(|meta| meta.git_head.as_deref());
+                if !matches!((prior_head, git_head), (Some(old), Some(new)) if old != new) {
+                    continue;
+                }
+                (
+                    prior.chain_id.clone(),
+                    prior.chain_depth.saturating_add(1),
+                    Some(prior.id.clone()),
+                )
+            }
+            Some(prior) => (
+                prior.chain_id.clone(),
+                prior.chain_depth.saturating_add(1),
+                Some(prior.id.clone()),
+            ),
+            None => (dedupe_key.clone(), 0, None),
+        };
+
+        let id = brain_recommendation_id(&dedupe_key, snapshot_id, supersedes_id.as_deref());
+        let candidate = Recommendation {
+            assessment: None,
+            brain_analysis: Some(meta),
+            id: id.clone(),
+            workspace_id: workspace_id.to_string(),
+            chain_id,
+            chain_depth,
+            recommendation_type: RecommendationType::ImproveWorkflow,
+            status: RecommendationStatus::Proposed,
+            priority: rec.priority,
+            title: rec.title.clone(),
+            summary: rec.summary.clone(),
+            reason,
+            evidence: Vec::new(),
+            repository_evidence,
+            knowledge_evidence: Vec::new(),
+            source_session_ids: Vec::new(),
+            target_session_id: None,
+            suggested_harness_id: None,
+            suggested_model: None,
+            suggested_working_directory: None,
+            suggested_prompt: None,
+            confidence: RecommendationConfidence::Medium,
+            requires_approval: false,
+            dedupe_key,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            expires_at: None,
+            workflow_improvement: WorkflowImprovement {
+                proposed_improvement: rec.proposed_improvement.clone(),
+                target_surface: rec.target_surface,
+                observation_ids: Vec::new(),
+                recurrence_count: 1,
+                affected_session_ids: Vec::new(),
+                impact: rec.priority,
+                expected_benefit: rec.expected_benefit.clone(),
+                supersedes_recommendation_id: supersedes_id,
+                dismissal_watermark: None,
+            },
+            completion_packet: None,
+            audit: None,
+            rollup_member_ids: Vec::new(),
+            rollup_member_dedupe_keys: Vec::new(),
+            rollup_generation: None,
+            rolled_up_by: None,
+            proposed_change: None,
+        };
+        store
+            .put(&candidate)
+            .map_err(|error| format!("failed to store brain recommendation: {error}"))?;
+        published_ids.push(id);
+    }
+
+    for item in &existing {
+        if item.recommendation_type == RecommendationType::ImproveWorkflow
+            && item.dedupe_key.starts_with("brain:v2:")
+            && item.status == RecommendationStatus::Proposed
+            && !incoming_keys.contains(&item.dedupe_key)
+        {
+            let mut superseded = item.clone();
+            superseded.status = RecommendationStatus::Superseded;
+            superseded.updated_at = now.clone();
+            store
+                .put(&superseded)
+                .map_err(|error| format!("failed to supersede brain recommendation: {error}"))?;
+        }
+    }
+
+    Ok(published_ids)
 }
 
 #[cfg(test)]
@@ -2810,5 +3101,341 @@ mod tests {
         assert_eq!(changed[0].id, first[0].id);
         assert_eq!(changed[0].updated_at, t3);
         assert_eq!(changed[0].evidence.len(), 3);
+    }
+
+    fn sample_proposed_brain_rec(
+        title: &str,
+        concept_id: &str,
+    ) -> brain_analysis_store::ProposedBrainRecommendation {
+        brain_analysis_store::ProposedBrainRecommendation {
+            title: title.into(),
+            summary: format!("Summary for {title}"),
+            proposed_improvement: format!("Add deterministic script for {title}."),
+            expected_benefit: "Faster and safer verification loops.".into(),
+            target_surface: TargetSurface::Tooling,
+            priority: Impact::High,
+            concept_ids: vec![concept_id.into(), "feedback-loops".into()],
+            evidence_paths: vec!["AGENTS.md".into(), "scripts/verify-repo.sh".into()],
+            verification_hint: Some("Run bash scripts/verify-repo.sh".into()),
+        }
+    }
+
+    fn sample_recommendation(
+        id: &str,
+        dedupe_key: &str,
+        status: RecommendationStatus,
+    ) -> Recommendation {
+        Recommendation {
+            assessment: None,
+            brain_analysis: None,
+            id: id.into(),
+            workspace_id: "workspace-1".into(),
+            chain_id: dedupe_key.into(),
+            chain_depth: 0,
+            recommendation_type: RecommendationType::ImproveWorkflow,
+            status,
+            priority: Impact::Medium,
+            title: "Existing recommendation".into(),
+            summary: "Existing summary".into(),
+            reason: vec!["Existing reason".into()],
+            evidence: Vec::new(),
+            repository_evidence: Vec::new(),
+            knowledge_evidence: Vec::new(),
+            source_session_ids: Vec::new(),
+            target_session_id: None,
+            suggested_harness_id: None,
+            suggested_model: None,
+            suggested_working_directory: None,
+            suggested_prompt: None,
+            confidence: RecommendationConfidence::Medium,
+            requires_approval: false,
+            dedupe_key: dedupe_key.into(),
+            created_at: "2026-12-06T00:00:00Z".into(),
+            updated_at: "2026-12-06T00:00:00Z".into(),
+            expires_at: None,
+            workflow_improvement: WorkflowImprovement {
+                proposed_improvement: "Existing improvement".into(),
+                target_surface: TargetSurface::Tooling,
+                observation_ids: Vec::new(),
+                recurrence_count: 1,
+                affected_session_ids: Vec::new(),
+                impact: Impact::Medium,
+                expected_benefit: "Existing benefit".into(),
+                supersedes_recommendation_id: None,
+                dismissal_watermark: None,
+            },
+            completion_packet: None,
+            audit: None,
+            rollup_member_ids: Vec::new(),
+            rollup_member_dedupe_keys: Vec::new(),
+            rollup_generation: None,
+            rolled_up_by: None,
+            proposed_change: None,
+        }
+    }
+
+    #[test]
+    fn brain_analysis_is_brain_workflow_recommendation_recognizes_brain_v2() {
+        let brain_v2 = sample_recommendation(
+            "rec-brain",
+            "brain:v2:verification:add-verify-script",
+            RecommendationStatus::Proposed,
+        );
+        assert!(is_brain_workflow_recommendation(&brain_v2));
+
+        let proactive = sample_recommendation(
+            "rec-proactive",
+            "proactive:v1:tooling:abc",
+            RecommendationStatus::Proposed,
+        );
+        assert!(is_brain_workflow_recommendation(&proactive));
+
+        let peon = sample_recommendation(
+            "rec-peon",
+            "improve_workflow:v1:tooling:abc",
+            RecommendationStatus::Proposed,
+        );
+        assert!(!is_brain_workflow_recommendation(&peon));
+
+        let mut cleanup = brain_v2;
+        cleanup.recommendation_type = RecommendationType::Cleanup;
+        assert!(!is_brain_workflow_recommendation(&cleanup));
+    }
+
+    #[test]
+    fn brain_analysis_publish_creates_unified_editable_card_and_build_fix_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+        let rec =
+            sample_proposed_brain_rec("Add Deterministic Verification Script!", "verification");
+
+        let ids = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-001",
+            Some("head-1"),
+            true,
+            &[rec],
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 1);
+
+        let stored = store.get(&ids[0]).unwrap().expect("card stored");
+        assert_eq!(
+            stored.recommendation_type,
+            RecommendationType::ImproveWorkflow
+        );
+        assert_eq!(stored.status, RecommendationStatus::Proposed);
+        assert_eq!(
+            stored.dedupe_key,
+            "brain:v2:verification:add-deterministic-verification-script"
+        );
+        assert!(stored.assessment.is_none());
+        assert!(!is_inert_improvement(&stored));
+        assert!(!is_unverified_improvement(&stored));
+        assert!(fixed_improvement_handoff(&stored, false, false)
+            .unwrap()
+            .is_none());
+        assert_eq!(stored.repository_evidence.len(), 2);
+        assert_eq!(stored.repository_evidence[0].path, "AGENTS.md");
+        let meta = stored
+            .brain_analysis
+            .as_ref()
+            .expect("brain analysis metadata recorded");
+        assert_eq!(meta.snapshot_id, "snap-001");
+        assert_eq!(meta.git_head.as_deref(), Some("head-1"));
+        assert_eq!(meta.concept_ids, vec!["verification", "feedback-loops"]);
+        assert_eq!(
+            meta.verification_hint.as_deref(),
+            Some("Run bash scripts/verify-repo.sh")
+        );
+
+        let prompt = build_fix_prompt(&stored);
+        assert!(prompt.ends_with('\r'));
+        assert!(
+            prompt.contains("Add deterministic script for Add Deterministic Verification Script!.")
+        );
+        assert!(prompt.contains("Faster and safer verification loops."));
+        assert!(prompt.contains("Run bash scripts/verify-repo.sh"));
+        assert!(prompt.contains("AGENTS.md"));
+        assert!(prompt.contains("verification"));
+        assert!(
+            !prompt.contains("X-OrkWorks-Advice-Protocol: 3"),
+            "brain:v2: cards must use unified editable prompt without Advice Protocol v3 lock"
+        );
+    }
+
+    #[test]
+    fn brain_analysis_publish_supersedes_absent_proposed_without_touching_peon_or_active_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+
+        let peon = sample_recommendation(
+            "rec-peon",
+            "improve_workflow:v1:tooling:peon-1",
+            RecommendationStatus::Proposed,
+        );
+        let legacy_proactive = sample_recommendation(
+            "rec-proactive",
+            "proactive:v1:tooling:legacy-1",
+            RecommendationStatus::Proposed,
+        );
+        let accepted = sample_recommendation(
+            "rec-accepted",
+            "brain:v2:verification:accepted-card",
+            RecommendationStatus::Accepted,
+        );
+        let executing = sample_recommendation(
+            "rec-executing",
+            "brain:v2:observability:executing-card",
+            RecommendationStatus::Executing,
+        );
+        let completed = sample_recommendation(
+            "rec-completed",
+            "brain:v2:change-safety:completed-card",
+            RecommendationStatus::Completed,
+        );
+        for rec in [&peon, &legacy_proactive, &accepted, &executing, &completed] {
+            store.put(rec).unwrap();
+        }
+
+        // First Brain run creates two proposed brain:v2: cards
+        let rec_keep = sample_proposed_brain_rec("Keep Me", "verification");
+        let rec_drop = sample_proposed_brain_rec("Drop Me", "observability");
+        let first_ids = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-001",
+            Some("head-1"),
+            true,
+            &[rec_keep.clone(), rec_drop],
+        )
+        .unwrap();
+        assert_eq!(first_ids.len(), 2);
+
+        // Second Brain run keeps only rec_keep and introduces rec_new
+        let rec_new = sample_proposed_brain_rec("Brand New", "change-safety");
+        let second_ids = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-002",
+            Some("head-2"),
+            true,
+            &[rec_keep, rec_new],
+        )
+        .unwrap();
+        assert_eq!(second_ids.len(), 2);
+        assert_eq!(
+            second_ids[0], first_ids[0],
+            "matching proposed card should update in place"
+        );
+
+        assert_eq!(
+            store.get(&first_ids[1]).unwrap().unwrap().status,
+            RecommendationStatus::Superseded
+        );
+        assert_eq!(
+            store.get("rec-peon").unwrap().unwrap(),
+            peon,
+            "Peon observation cards must never be touched"
+        );
+        assert_eq!(
+            store.get("rec-proactive").unwrap().unwrap(),
+            legacy_proactive,
+            "Legacy proactive cards must not be superseded by brain:v2:"
+        );
+        assert_eq!(store.get("rec-accepted").unwrap().unwrap(), accepted);
+        assert_eq!(store.get("rec-executing").unwrap().unwrap(), executing);
+        assert_eq!(store.get("rec-completed").unwrap().unwrap(), completed);
+    }
+
+    #[test]
+    fn brain_analysis_publish_suppresses_dismissed_and_resurfaces_only_on_manual_git_head_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+        let rec = sample_proposed_brain_rec("Add Verify Script", "verification");
+
+        let first_ids = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-001",
+            Some("head-1"),
+            true,
+            &[rec.clone()],
+        )
+        .unwrap();
+        assert_eq!(first_ids.len(), 1);
+
+        store
+            .dismiss(
+                &first_ids[0],
+                "2026-12-06T00:05:00Z".into(),
+                Some("not now".into()),
+            )
+            .unwrap();
+
+        // Background run with CHANGED git_head still suppresses dismissed key
+        let bg_ids = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-002",
+            Some("head-2"),
+            false,
+            &[rec.clone()],
+        )
+        .unwrap();
+        assert!(bg_ids.is_empty());
+
+        // Manual run with UNCHANGED git_head stays suppressed
+        let manual_same = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-003",
+            Some("head-1"),
+            true,
+            &[rec.clone()],
+        )
+        .unwrap();
+        assert!(manual_same.is_empty());
+
+        // Manual run with UNKNOWN git_head stays suppressed
+        let manual_unknown = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-004",
+            None,
+            true,
+            &[rec.clone()],
+        )
+        .unwrap();
+        assert!(manual_unknown.is_empty());
+
+        // Manual run with CHANGED git_head resurfaces as a new Proposed successor
+        let manual_changed = publish_brain_analysis_recommendations(
+            &store,
+            "workspace-1",
+            "snap-005",
+            Some("head-2"),
+            true,
+            &[rec],
+        )
+        .unwrap();
+        assert_eq!(manual_changed.len(), 1);
+        assert_ne!(manual_changed[0], first_ids[0]);
+        let resurfaced = store.get(&manual_changed[0]).unwrap().unwrap();
+        assert_eq!(resurfaced.status, RecommendationStatus::Proposed);
+        assert_eq!(
+            resurfaced
+                .workflow_improvement
+                .supersedes_recommendation_id
+                .as_deref(),
+            Some(first_ids[0].as_str())
+        );
+        assert_eq!(resurfaced.chain_depth, 1);
+        // Original dismissed record remains untouched
+        assert_eq!(
+            store.get(&first_ids[0]).unwrap().unwrap().status,
+            RecommendationStatus::Dismissed
+        );
     }
 }
