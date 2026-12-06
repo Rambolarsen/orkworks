@@ -154,7 +154,7 @@ fn digest_shape(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn valid_session(session: &str) -> bool {
+pub(super) fn valid_session(session: &str) -> bool {
     !session.is_empty()
         && session.len() <= 256
         && session

@@ -126,3 +126,7 @@ pub(super) fn after_reconstruction() {
 
 #[cfg(test)]
 mod tests;
+
+mod write;
+#[cfg(test)]
+use write::{AFTER_RECORD_COUNTER, AFTER_RECORD_SEGMENT};
