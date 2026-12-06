@@ -143,6 +143,83 @@ This suggestion is not authorization to start a tool or consume model calls.
   evidence. Any new start, extra prompt, additional version/host or production
   observation needs its own authorized scope.
 
+### Prepared diagnostic-only collector
+
+The POSIX fixture helper
+`scripts/qualification/antigravity_artifact_scope.py`
+does not launch Antigravity, start a sidecar, modify installed hooks, submit
+prompts, or make network requests. Prepare the private fixture with:
+
+```sh
+python3 -I -S -B scripts/qualification/antigravity_artifact_scope.py prepare
+```
+
+The command creates a new owner-only temporary directory containing a
+`workspace/` with a standalone diagnostic hooks definition, a private
+`state/`, and a copied `collector.py`. It prints the four unique expected
+artifact names and literal harmless fixture bodies. Initialize only that
+new workspace as an empty Git repository, with inherited Git directory
+overrides removed. Do not add the collector to the production integration or
+reconcile it in a real workspace. The operator must independently pin the
+native version/host and agree to the native budget before starting any
+tool. Use the built-in Antigravity CLI in the disposable OrkWorks
+workspace if testing shared reporting environment; the fixture's independent
+hook name must remain present. Do not grant permissions automatically.
+
+For each approved observation, from a separate operator terminal:
+
+1. Set the phase with `python3 -I -S -B "$FIXTURE/collector.py" phase root`
+   (or `child`, `peer`, `reset`, `resume`). Phase is an operator annotation,
+   not root proof or event ordering authority. In the native panel, verify
+   that the exact synthetic marker for the intended role is present, including
+   the literal expected body. No generated real-user document is eligible for
+   this fixture.
+2. On the operator terminal, run
+   `python3 -I -S -B "$FIXTURE/collector.py" mark root` (or the corresponding
+   child/peer/reset role). Enter only the UUID of that known artifact's
+   conversation directory in the non-echoing interactive prompt, then
+   explicitly confirm native panel membership. Do not place native IDs or
+   paths in command arguments or reports. The checker derives the fixed OS-home
+   CLI namespace and opens only the nonce-named synthetic Markdown and
+   adjacent sidecar with bounded no-follow, owner and link checks. It requires
+   the exact marker body and reports only metadata-shape and user-facing
+   booleans; unsupported or missing pairs are unavailable. If the panel
+   cannot independently identify a child or peer, do not guess a role.
+3. In the resume phase, reuse the privately established root mark; no new
+   identity mark is inferred from the resume request. After all approved
+   observations are idle, run
+   `python3 -I -S -B "$FIXTURE/collector.py" report`. It reports bounded
+   event/role comparisons, artifact-directory and workspace agreement,
+   known hook field presence, and optional candidate root/parent/child
+   fields. Where a unique root-phase reporting session was observed, it
+   compares the child and peer reporting-session ID to that root; token
+   presence is a boolean only, not proof of authenticated delivery. A
+   missing/ambiguous anchor, unmarked identity, invalid event or exhausted
+   record limit is not affirmative evidence. The report always identifies
+   itself as diagnostic-only with root scope unverified.
+
+The private helper retains at most 128 receipts (2 KiB each; bounded 64 KiB
+input) and uses a random per-fixture key and domain-separated PBKDF2-derived
+equality tags. Only a sanitized
+report is suitable for review. Keep the key, local tags, control records and
+native UUIDs out of repository evidence; discard the private fixture
+directory after its owned sessions have stopped. Native artifact files remain
+under native ownership; do not delete unrelated native data. The helper
+checks a candidate source, not its authority: even a positive equality
+observation needs independent native panel/lineage and event-context
+evidence before adopting a root rule.
+
+Run the offline controls with:
+
+```sh
+python3 -I -S -B scripts/qualification/antigravity_artifact_scope.test.py
+```
+
+They check child-first/reordered and peer labels, same-report-session
+observations with ambiguity rejection, private output and silent hook CLI,
+malformed/duplicate/oversized input, exact marker checks, links, and receipt
+bounds. These are synthetic and do not establish any native tool behavior.
+
 The owner approved the read-only UX/access design on 2026-12-06 in connection
 with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
 **Disposition: Investigate.** Root attribution and version/platform gates
