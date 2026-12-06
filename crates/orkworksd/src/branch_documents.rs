@@ -603,9 +603,7 @@ fn tree_documents(
                     budget,
                 )?;
             } else if [0o100644, 0o100755].contains(&entry.filemode()) && eligible(&path) {
-                if out.len() >= DOCUMENT_LIMIT {
-                    return Err("Document discovery limit reached.".into());
-                }
+                // Inventory paths consume the entry budget, not branch candidate slots.
                 out.insert(
                     path.to_str().ok_or("Unsupported document path.")?.into(),
                     entry.id(),
@@ -661,6 +659,7 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
     let mut notice = None;
     let mut committed = Vec::new();
     if let Some(head) = head {
+        let mut candidate_limit_exceeded = false;
         let history = (|| -> Result<Vec<String>, String> {
             if repo.is_shallow() {
                 return Err(
@@ -690,17 +689,21 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
                 .find_commit(stop)
                 .and_then(|c| c.tree())
                 .map_err(|e| e.to_string())?;
-            let mut remaining = tracked
-                .iter()
-                .filter(|(path, _)| {
-                    let path = Path::new(path.as_str());
-                    let entry = |tree: &git2::Tree<'_>| {
-                        tree.get_path(path).ok().map(|e| (e.id(), e.filemode()))
-                    };
-                    entry(&base_tree) != head_tree.as_ref().and_then(entry)
-                })
-                .map(|(path, _)| path.clone())
-                .collect::<std::collections::BTreeSet<_>>();
+            let mut remaining = std::collections::BTreeSet::new();
+            for path in tracked.keys() {
+                budget.visit()?;
+                let relative = Path::new(path);
+                let entry = |tree: &git2::Tree<'_>| {
+                    tree.get_path(relative).ok().map(|e| (e.id(), e.filemode()))
+                };
+                if entry(&base_tree) != head_tree.as_ref().and_then(entry) {
+                    remaining.insert(path.clone());
+                    if remaining.len() > DOCUMENT_LIMIT {
+                        candidate_limit_exceeded = true;
+                        return Err("Document discovery limit reached.".into());
+                    }
+                }
+            }
             let mut out = Vec::new();
             let mut next = head;
             while next != stop && !remaining.is_empty() {
@@ -709,22 +712,19 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
                 let current = commit.tree().map_err(|e| e.to_string())?;
                 let parent = commit.parent(0).map_err(|_| "Branch history incomplete.")?;
                 let previous = parent.tree().map_err(|e| e.to_string())?;
-                let changed: Vec<_> = remaining
-                    .iter()
-                    .filter(|path| {
-                        current
-                            .get_path(Path::new(path.as_str()))
+                let mut changed = Vec::new();
+                for path in &remaining {
+                    budget.visit()?;
+                    let entry = |tree: &git2::Tree<'_>| {
+                        tree.get_path(Path::new(path.as_str()))
                             .ok()
                             .map(|e| (e.id(), e.filemode()))
-                            != previous
-                                .get_path(Path::new(path.as_str()))
-                                .ok()
-                                .map(|e| (e.id(), e.filemode()))
-                    })
-                    .cloned()
-                    .collect();
+                    };
+                    if entry(&current) != entry(&previous) {
+                        changed.push(path.clone());
+                    }
+                }
                 for path in changed {
-                    budget.visit()?;
                     remaining.remove(&path);
                     out.push(path);
                 }
@@ -734,6 +734,8 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
         })();
         match history {
             Ok(paths) => committed = paths,
+            // A resource-limited scan cannot publish a partial dirty winner.
+            Err(e) if candidate_limit_exceeded => return Err(e),
             Err(e) => notice = Some(e),
         }
     }
@@ -805,6 +807,9 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
         .filter(|e| e.flags & 0x3000 != 0)
         .filter_map(|e| String::from_utf8(e.path).ok())
         .collect();
+    let committed_paths: std::collections::HashSet<_> =
+        committed.iter().map(String::as_str).collect();
+    let mut candidate_count = committed_paths.len();
     let mut dirty = Vec::new();
     let mut available = HashMap::new();
     let bytes = std::cell::Cell::new(0usize);
@@ -837,17 +842,28 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
                 }
             };
             bytes.set(bytes.get() + data.len());
-            if bytes.get() > TEXT_LIMIT || available.len() >= DOCUMENT_LIMIT {
+            if bytes.get() > TEXT_LIMIT {
                 *failure.borrow_mut() = Some("Document discovery limit reached.".into());
                 return false;
             }
             let id = Oid::hash_object(git2::ObjectType::Blob, &data).ok();
+            let is_committed = committed_paths.contains(path);
             if tracked.get(path).copied() != id {
+                if !is_committed {
+                    candidate_count += 1;
+                    if candidate_count > DOCUMENT_LIMIT {
+                        *failure.borrow_mut() = Some("Document discovery limit reached.".into());
+                        return false;
+                    }
+                }
                 let modified = std::fs::symlink_metadata(root.join(path))
                     .ok()
                     .and_then(|m| m.modified().ok())
                     .unwrap_or(SystemTime::UNIX_EPOCH);
                 dirty.push((modified, path.to_owned()));
+            } else if !is_committed {
+                // Stale index stats can require a read even for unchanged inherited content.
+                return true;
             }
             available.insert(path.to_owned(), data);
             true
@@ -871,9 +887,7 @@ pub(crate) fn discover_in_repository(repo: &Repository) -> Result<Scan, String> 
                 eligible(path)
                     && !(literal_symlinks
                         && index.get_path(path, 0).is_some_and(|e| e.mode == 0o120000))
-                    && (path
-                        .to_str()
-                        .is_some_and(|p| committed.iter().any(|candidate| candidate == p))
+                    && (path.to_str().is_some_and(|p| committed_paths.contains(p))
                         || !index_matches(
                             &root,
                             path,
@@ -1057,12 +1071,116 @@ mod tests {
     }
 
     #[test]
+    fn inherited_documents_do_not_consume_the_branch_candidate_limit() {
+        let (dir, repo) = fixture();
+        repo.set_head("refs/heads/main").unwrap();
+        for n in 0..=DOCUMENT_LIMIT {
+            write(
+                dir.path(),
+                &format!("specs/inherited-{n}.md"),
+                "# Inherited\n",
+            );
+        }
+        commit(&repo);
+        let base = repo.head().unwrap().target().unwrap();
+        repo.reference("refs/heads/task", base, true, "advance task")
+            .unwrap();
+        repo.set_head("refs/heads/task").unwrap();
+        write(dir.path(), "specs/task.md", "# Task design\n");
+        commit(&repo);
+        write(
+            dir.path(),
+            "docs/superpowers/plans/task.md",
+            "# Task plan\n",
+        );
+
+        // Both a clean index and stale stats for unchanged inherited content must
+        // produce just the two branch-local candidates.
+        for stale_stats in [false, true] {
+            if stale_stats {
+                for n in 0..=DOCUMENT_LIMIT {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(dir.path().join(format!("specs/inherited-{n}.md")))
+                        .unwrap()
+                        .set_times(
+                            fs::FileTimes::new()
+                                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
+                        )
+                        .unwrap();
+                }
+            }
+            let scan = discover(dir.path()).unwrap();
+            assert!(scan.notice.is_none(), "{:?}", scan.notice);
+            assert_eq!(scan.documents.len(), 2);
+            assert_eq!(scan.documents[0].reference.relative_path, "specs/task.md");
+            assert_eq!(scan.documents[0].reference.source, PlanSource::GitHistory);
+            assert_eq!(
+                scan.documents[1].reference.relative_path,
+                "docs/superpowers/plans/task.md"
+            );
+            assert_eq!(scan.documents[1].reference.source, PlanSource::GitWorktree);
+        }
+    }
+
+    #[test]
+    fn candidate_limit_includes_distinct_dirty_and_committed_paths() {
+        let (dir, repo) = fixture();
+        for n in 0..DOCUMENT_LIMIT - 1 {
+            write(dir.path(), &format!("specs/task-{n}.md"), "# Committed\n");
+        }
+        commit(&repo);
+        // The same candidate may also be dirty but must only count once.
+        write(
+            dir.path(),
+            "specs/task-0.md",
+            "# Dirty committed document\n",
+        );
+        write(
+            dir.path(),
+            "docs/superpowers/plans/first.md",
+            "# First plan\n",
+        );
+        let scan = discover(dir.path()).unwrap();
+        assert!(scan.notice.is_none(), "{:?}", scan.notice);
+        assert_eq!(scan.documents.len(), 2);
+        assert_eq!(scan.documents[0].title, "Dirty committed document");
+        write(
+            dir.path(),
+            "docs/superpowers/plans/overflow.md",
+            "# Another plan\n",
+        );
+        let scan = discover(dir.path()).unwrap();
+        assert!(scan.notice.as_deref().is_some_and(|n| n.contains("limit")));
+        assert!(scan.documents.is_empty());
+    }
+
+    #[test]
+    fn document_read_budgets_do_not_publish_partial_winners() {
+        for (count, size) in [(1, 1024 * 1024 + 1), (5, 900 * 1024)] {
+            let (dir, _) = fixture();
+            let content = "# Document\n".to_owned() + &"x".repeat(size - 11);
+            for n in 0..count {
+                write(dir.path(), &format!("specs/large-{n}.md"), &content);
+            }
+            let scan = discover(dir.path()).unwrap();
+            assert!(scan.notice.is_some(), "size={size}, count={count}");
+            assert!(scan.documents.is_empty());
+        }
+    }
+
+    #[test]
     fn branch_document_pin_survives_a_failed_discovery_scan() {
         let (dir, repo) = fixture();
         for n in 0..=DOCUMENT_LIMIT {
             write(dir.path(), &format!("specs/doc-{n}.md"), "# Document\n");
         }
         commit(&repo);
+        write(
+            dir.path(),
+            "docs/superpowers/plans/dirty.md",
+            "# Dirty plan\n",
+        );
         let state = tempfile::tempdir().unwrap();
         let store = crate::branch_documents_store::Store::new(state.path());
         store
