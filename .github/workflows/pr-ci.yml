@@ -305,6 +305,8 @@ jobs:
         run: python3 -B scripts/session-cpu-baseline_test.py
       - name: Test workspace signal qualification probe
         run: python3 scripts/qualify-workspace-signals.test.py
+      - name: Test Antigravity artifact scope diagnostic offline
+        run: python3 -I -S -B scripts/qualification/antigravity_artifact_scope.test.py
       - name: Test Actions job evidence fallback
         run: python3 -B scripts/actions-job-evidence.test.py
       - name: Test PR check status snapshot
