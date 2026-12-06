@@ -97,6 +97,11 @@ pub(crate) trait AtomicWriter: Send + Sync {
     ) -> Result<(), HarnessStoreError>;
 }
 
+pub(crate) struct HarnessCatalogState<'a> {
+    pub registry: &'a ResolvedHarnessRegistry,
+    pub stored_patches: &'a BTreeMap<String, HarnessPatch>,
+}
+
 #[derive(Debug)]
 pub(crate) enum HarnessStoreError {
     Io(std::io::Error),
@@ -106,6 +111,7 @@ pub(crate) enum HarnessStoreError {
     },
     Validation(Vec<HarnessDiagnostic>),
     Mutation(HarnessDiagnostic),
+    PrivacyRevocationRequired,
 }
 
 impl From<std::io::Error> for HarnessStoreError {
@@ -252,6 +258,7 @@ impl HarnessStore {
         Ok(operation(self.snapshot()?))
     }
 
+    #[cfg(test)]
     pub(crate) fn mutate_at<F>(
         &self,
         catalog: &HarnessCatalog,
@@ -260,6 +267,23 @@ impl HarnessStore {
     ) -> Result<HarnessMutation, HarnessStoreError>
     where
         F: FnOnce(&mut HarnessUserDocument) -> Result<(), HarnessDiagnostic>,
+    {
+        self.mutate_at_with_before_publish(catalog, expected_revision, change, |_, _| Ok(()))
+    }
+
+    pub(crate) fn mutate_at_with_before_publish<F, B>(
+        &self,
+        catalog: &HarnessCatalog,
+        expected_revision: Option<HarnessDocumentRevision>,
+        change: F,
+        before_publish: B,
+    ) -> Result<HarnessMutation, HarnessStoreError>
+    where
+        F: FnOnce(&mut HarnessUserDocument) -> Result<(), HarnessDiagnostic>,
+        B: FnOnce(
+            HarnessCatalogState<'_>,
+            HarnessCatalogState<'_>,
+        ) -> Result<(), HarnessStoreError>,
     {
         let _guard = self.write_lock.lock().expect("harness store lock poisoned");
         let _document_lock = self.document_lock()?;
@@ -272,7 +296,7 @@ impl HarnessStore {
                 current: current_revision,
             });
         }
-        let mut document = loaded.document;
+        let mut document = loaded.document.clone();
         change(&mut document).map_err(HarnessStoreError::Mutation)?;
         let registry = Arc::new(
             resolve_document(&self.builtins, &document)
@@ -280,6 +304,16 @@ impl HarnessStore {
                 .with_diagnostics(loaded.migration_diagnostics),
         );
         let serialized = serde_json::to_vec_pretty(&document)?;
+        before_publish(
+            HarnessCatalogState {
+                registry: &loaded.registry,
+                stored_patches: &loaded.document.overrides,
+            },
+            HarnessCatalogState {
+                registry: &registry,
+                stored_patches: &document.overrides,
+            },
+        )?;
         if let Err(error) =
             self.writer
                 .replace_if_revision(&self.path, loaded.source_revision, &serialized)

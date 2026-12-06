@@ -134,35 +134,53 @@ pub(crate) async fn create_harness(
     let profile_target_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let _projection = mutation_state
+        let projection = mutation_state
             .projection_lock
             .lock()
             .expect("projection lock poisoned");
-        store.mutate_at(&catalog, request.expected_revision, |document| {
-            if document
-                .custom
-                .iter()
-                .any(|custom| custom.id == request.definition.id)
-                || document.overrides.contains_key(&request.definition.id)
-            {
-                return Err(HarnessDiagnostic::for_id(
-                    &request.definition.id,
-                    "custom_id_collision",
-                    "Harness ID already exists.",
-                ));
-            }
-            document.custom.push(request.definition);
-            if let Some(profile) = duplicate_profile {
-                document.set_compatibility_profile(&profile_target_id, profile)?;
-            }
-            Ok(())
-        })
+        let outcome = store.mutate_at_with_before_publish(
+            &catalog,
+            request.expected_revision,
+            |document| {
+                if document
+                    .custom
+                    .iter()
+                    .any(|custom| custom.id == request.definition.id)
+                    || document.overrides.contains_key(&request.definition.id)
+                {
+                    return Err(HarnessDiagnostic::for_id(
+                        &request.definition.id,
+                        "custom_id_collision",
+                        "Harness ID already exists.",
+                    ));
+                }
+                document.custom.push(request.definition);
+                if let Some(profile) = duplicate_profile {
+                    document.set_compatibility_profile(&profile_target_id, profile)?;
+                }
+                Ok(())
+            },
+            |before, after| {
+                crate::privacy_authority::revoke_for_harness_catalog_change(
+                    &mutation_state,
+                    before,
+                    after,
+                )
+                .map_err(|_| HarnessStoreError::PrivacyRevocationRequired)
+            },
+        );
+        drop(projection);
+        if outcome.is_ok() {
+            mutation_state.bump_harness_probe_generation();
+            mutation_state
+                .providers
+                .reconcile_harness_provider_settings();
+        }
+        outcome
     })
     .await;
     match result {
         Ok(Ok(mutation)) => {
-            state.bump_harness_probe_generation();
-            state.providers.reconcile_harness_provider_settings();
             if mutation.registry.get(&id).is_some() {
                 mutation_response(mutation, &id, StatusCode::CREATED)
             } else {
@@ -207,72 +225,90 @@ pub(crate) async fn update_harness(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let _projection = mutation_state
+        let projection = mutation_state
             .projection_lock
             .lock()
             .expect("projection lock poisoned");
-        store.mutate_at(&catalog, request.expected_revision, |document| {
-            let target_id = target_id.as_deref().unwrap_or(requested_id.as_str());
-            let is_custom = document.custom.iter().any(|custom| custom.id == target_id);
-            let is_builtin = builtin_ids.contains(target_id);
-            match request.change {
-                UpdateHarnessChange::BuiltinPatch { patch } => {
-                    if !is_custom && !is_builtin {
-                        return Err(HarnessDiagnostic::for_id(
-                            &requested_id,
-                            "harness_not_found",
-                            "Harness was not found.",
-                        ));
+        let outcome = store.mutate_at_with_before_publish(
+            &catalog,
+            request.expected_revision,
+            |document| {
+                let target_id = target_id.as_deref().unwrap_or(requested_id.as_str());
+                let is_custom = document.custom.iter().any(|custom| custom.id == target_id);
+                let is_builtin = builtin_ids.contains(target_id);
+                match request.change {
+                    UpdateHarnessChange::BuiltinPatch { patch } => {
+                        if !is_custom && !is_builtin {
+                            return Err(HarnessDiagnostic::for_id(
+                                &requested_id,
+                                "harness_not_found",
+                                "Harness was not found.",
+                            ));
+                        }
+                        if is_custom {
+                            return Err(HarnessDiagnostic::for_id(
+                                &requested_id,
+                                "custom_requires_replacement",
+                                "Custom harnesses require a complete replacement.",
+                            ));
+                        }
+                        document.overrides.insert(target_id.to_owned(), patch);
+                        Ok(())
                     }
-                    if is_custom {
-                        return Err(HarnessDiagnostic::for_id(
-                            &requested_id,
-                            "custom_requires_replacement",
-                            "Custom harnesses require a complete replacement.",
-                        ));
+                    UpdateHarnessChange::CustomReplace { mut definition } => {
+                        if definition.id != requested_id {
+                            return Err(HarnessDiagnostic::for_id(
+                                &requested_id,
+                                "id_mismatch",
+                                "Replacement definition ID must match the URL.",
+                            ));
+                        }
+                        let Some(position) = document
+                            .custom
+                            .iter()
+                            .position(|custom| custom.id == target_id)
+                        else {
+                            return Err(HarnessDiagnostic::for_id(
+                                &requested_id,
+                                if is_builtin {
+                                    "custom_not_found"
+                                } else {
+                                    "harness_not_found"
+                                },
+                                if is_builtin {
+                                    "Custom harness was not found."
+                                } else {
+                                    "Harness was not found."
+                                },
+                            ));
+                        };
+                        definition.id = requested_id.clone();
+                        document.custom[position] = definition;
+                        Ok(())
                     }
-                    document.overrides.insert(target_id.to_owned(), patch);
-                    Ok(())
                 }
-                UpdateHarnessChange::CustomReplace { mut definition } => {
-                    if definition.id != requested_id {
-                        return Err(HarnessDiagnostic::for_id(
-                            &requested_id,
-                            "id_mismatch",
-                            "Replacement definition ID must match the URL.",
-                        ));
-                    }
-                    let Some(position) = document
-                        .custom
-                        .iter()
-                        .position(|custom| custom.id == target_id)
-                    else {
-                        return Err(HarnessDiagnostic::for_id(
-                            &requested_id,
-                            if is_builtin {
-                                "custom_not_found"
-                            } else {
-                                "harness_not_found"
-                            },
-                            if is_builtin {
-                                "Custom harness was not found."
-                            } else {
-                                "Harness was not found."
-                            },
-                        ));
-                    };
-                    definition.id = requested_id.clone();
-                    document.custom[position] = definition;
-                    Ok(())
-                }
-            }
-        })
+            },
+            |before, after| {
+                crate::privacy_authority::revoke_for_harness_catalog_change(
+                    &mutation_state,
+                    before,
+                    after,
+                )
+                .map_err(|_| HarnessStoreError::PrivacyRevocationRequired)
+            },
+        );
+        drop(projection);
+        if outcome.is_ok() {
+            mutation_state.bump_harness_probe_generation();
+            mutation_state
+                .providers
+                .reconcile_harness_provider_settings();
+        }
+        outcome
     })
     .await;
     match result {
         Ok(Ok(mutation)) => {
-            state.bump_harness_probe_generation();
-            state.providers.reconcile_harness_provider_settings();
             if mutation.registry.get(&id).is_some() {
                 mutation_response(mutation, &id, StatusCode::OK)
             } else {
@@ -331,7 +367,7 @@ async fn delete_harness_at(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let _projection = mutation_state
+        let projection = mutation_state
             .projection_lock
             .lock()
             .expect("projection lock poisoned");
@@ -343,46 +379,64 @@ async fn delete_harness_at(
             .and_then(|workspace| workspace.metadata.read_workspace_memory())
             .map(|memory| memory.active_harness_ids)
             .unwrap_or_default();
-        store.mutate_at(&catalog, expected_revision, |document| {
-            let target_id = target_id.as_deref().unwrap_or(requested_id.as_str());
-            let is_custom = document.custom.iter().any(|custom| custom.id == target_id);
-            let is_builtin = builtin_ids.contains(target_id);
-            if !is_custom && !is_builtin {
-                return Err(HarnessDiagnostic::for_id(
+        let outcome = store.mutate_at_with_before_publish(
+            &catalog,
+            expected_revision,
+            |document| {
+                let target_id = target_id.as_deref().unwrap_or(requested_id.as_str());
+                let is_custom = document.custom.iter().any(|custom| custom.id == target_id);
+                let is_builtin = builtin_ids.contains(target_id);
+                if !is_custom && !is_builtin {
+                    return Err(HarnessDiagnostic::for_id(
+                        &requested_id,
+                        "harness_not_found",
+                        "Harness was not found.",
+                    ));
+                }
+                if is_custom
+                    && active_harness_ids
+                        .iter()
+                        .any(|active_id| active_id == target_id || active_id == &requested_id)
+                {
+                    return Err(HarnessDiagnostic::for_id(
+                        &requested_id,
+                        "active_harness_delete_forbidden",
+                        "Disable this coding tool in the current workspace before deleting it.",
+                    ));
+                }
+                if is_custom && document.remove_custom_definition(target_id) {
+                    return Ok(());
+                }
+                if document.overrides.remove(target_id).is_some() {
+                    return Ok(());
+                }
+                Err(HarnessDiagnostic::for_id(
                     &requested_id,
-                    "harness_not_found",
-                    "Harness was not found.",
-                ));
-            }
-            if is_custom
-                && active_harness_ids
-                    .iter()
-                    .any(|active_id| active_id == target_id || active_id == &requested_id)
-            {
-                return Err(HarnessDiagnostic::for_id(
-                    &requested_id,
-                    "active_harness_delete_forbidden",
-                    "Disable this coding tool in the current workspace before deleting it.",
-                ));
-            }
-            if is_custom && document.remove_custom_definition(target_id) {
-                return Ok(());
-            }
-            if document.overrides.remove(target_id).is_some() {
-                return Ok(());
-            }
-            Err(HarnessDiagnostic::for_id(
-                &requested_id,
-                "builtin_delete_forbidden",
-                "Built-in harnesses cannot be deleted; delete an override instead.",
-            ))
-        })
+                    "builtin_delete_forbidden",
+                    "Built-in harnesses cannot be deleted; delete an override instead.",
+                ))
+            },
+            |before, after| {
+                crate::privacy_authority::revoke_for_harness_catalog_change(
+                    &mutation_state,
+                    before,
+                    after,
+                )
+                .map_err(|_| HarnessStoreError::PrivacyRevocationRequired)
+            },
+        );
+        drop(projection);
+        if outcome.is_ok() {
+            mutation_state.bump_harness_probe_generation();
+            mutation_state
+                .providers
+                .reconcile_harness_provider_settings();
+        }
+        outcome
     })
     .await;
     match result {
         Ok(Ok(mutation)) => {
-            state.bump_harness_probe_generation();
-            state.providers.reconcile_harness_provider_settings();
             let cleanup_keys = integration_keys_for_harness(&snapshot, &id);
             let cleanup = if cleanup_keys.is_empty() {
                 None
@@ -461,40 +515,58 @@ pub(crate) async fn remove_harness_profile(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let _projection = mutation_state
+        let projection = mutation_state
             .projection_lock
             .lock()
             .expect("projection lock poisoned");
-        store.mutate_at(&catalog, expected_revision, |document| {
-            let Some(position) = document
-                .custom
-                .iter()
-                .position(|definition| definition.id == requested_id)
-            else {
-                return Err(HarnessDiagnostic::for_id(
-                    &requested_id,
-                    "custom_not_found",
-                    "Custom harness was not found.",
-                ));
-            };
-            if document.compatibility_profile(&requested_id).is_none() {
-                return Err(HarnessDiagnostic::for_id(
-                    &requested_id,
-                    "compatibility_profile_not_found",
-                    "Custom harness has no compatibility profile.",
-                ));
-            }
-            let definition = document.custom[position].clone();
-            document.remove_custom_definition(&requested_id);
-            document.custom.insert(position, definition);
-            Ok(())
-        })
+        let outcome = store.mutate_at_with_before_publish(
+            &catalog,
+            expected_revision,
+            |document| {
+                let Some(position) = document
+                    .custom
+                    .iter()
+                    .position(|definition| definition.id == requested_id)
+                else {
+                    return Err(HarnessDiagnostic::for_id(
+                        &requested_id,
+                        "custom_not_found",
+                        "Custom harness was not found.",
+                    ));
+                };
+                if document.compatibility_profile(&requested_id).is_none() {
+                    return Err(HarnessDiagnostic::for_id(
+                        &requested_id,
+                        "compatibility_profile_not_found",
+                        "Custom harness has no compatibility profile.",
+                    ));
+                }
+                let definition = document.custom[position].clone();
+                document.remove_custom_definition(&requested_id);
+                document.custom.insert(position, definition);
+                Ok(())
+            },
+            |before, after| {
+                crate::privacy_authority::revoke_for_harness_catalog_change(
+                    &mutation_state,
+                    before,
+                    after,
+                )
+                .map_err(|_| HarnessStoreError::PrivacyRevocationRequired)
+            },
+        );
+        drop(projection);
+        if outcome.is_ok() {
+            mutation_state.bump_harness_probe_generation();
+            mutation_state
+                .providers
+                .reconcile_harness_provider_settings();
+        }
+        outcome
     })
     .await;
     match result {
         Ok(Ok(mutation)) => {
-            state.bump_harness_probe_generation();
-            state.providers.reconcile_harness_provider_settings();
             let cleanup = if cleanup_keys.is_empty() {
                 None
             } else {
@@ -727,6 +799,16 @@ fn store_error(error: HarnessStoreError) -> axum::response::Response {
                 harness_id: None,
                 code: "invalid_document".into(),
                 message: error.to_string(),
+                path: None,
+            }],
+            None,
+        ),
+        HarnessStoreError::PrivacyRevocationRequired => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![HarnessDiagnostic {
+                harness_id: None,
+                code: "privacy_revocation_required".into(),
+                message: "Cannot update harness catalog until stored privacy authorization is durably revoked.".into(),
                 path: None,
             }],
             None,

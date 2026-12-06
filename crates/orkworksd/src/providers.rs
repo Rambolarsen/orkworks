@@ -2555,6 +2555,11 @@ impl ProviderManager {
         self.operation_state.lock().unwrap().applied = applied;
     }
 
+    #[cfg(test)]
+    pub(crate) fn saved_peon_selection_for_tests(&self) -> Option<PeonSelection> {
+        self.settings.read().unwrap().peon_selection.clone()
+    }
+
     fn definitions(&self) -> Vec<ProviderDefinition> {
         let mut definitions = self
             .harness_catalog
@@ -2682,19 +2687,19 @@ impl ProviderManager {
             .map(|definition| definition.id.as_str())
             .collect();
         let mut settings = self.settings.write().unwrap();
+        let applied_revision = self.applied_revision.read().unwrap();
+        let mut next_providers = settings.providers.clone();
         let mut retained_ids = HashSet::new();
-        settings.providers.retain(|entry| {
+        next_providers.retain(|entry| {
             valid_ids.contains(entry.id.as_str()) && retained_ids.insert(entry.id.clone())
         });
 
-        let mut next_fallback_order = settings
-            .providers
+        let mut next_fallback_order = next_providers
             .iter()
             .map(|entry| entry.fallback_order)
             .max()
             .map_or(0, |order| order.saturating_add(1));
-        let mut existing_ids: HashSet<String> = settings
-            .providers
+        let mut existing_ids: HashSet<String> = next_providers
             .iter()
             .map(|entry| entry.id.clone())
             .collect();
@@ -2702,7 +2707,7 @@ impl ProviderManager {
             if !existing_ids.insert(definition.id.clone()) {
                 continue;
             }
-            settings.providers.push(ProviderSettingsEntry {
+            next_providers.push(ProviderSettingsEntry {
                 id: definition.id,
                 enabled: true,
                 fallback_order: next_fallback_order,
@@ -2713,13 +2718,35 @@ impl ProviderManager {
             next_fallback_order = next_fallback_order.saturating_add(1);
         }
 
-        let valid_ids: HashSet<String> = settings
-            .providers
+        let valid_ids: HashSet<String> = next_providers
             .iter()
             .map(|entry| entry.id.clone())
             .collect();
-        settings.peon_selection =
+        let next_peon_selection =
             normalize_peon_selection(settings.peon_selection.clone(), &valid_ids);
+        let available = |selection: &Option<PeonSelection>, providers: &[ProviderSettingsEntry]| {
+            selection.as_ref().is_some_and(|selection| {
+                providers
+                    .iter()
+                    .find(|entry| entry.id == selection.provider)
+                    .is_none_or(|entry| {
+                        !matches!(
+                            entry.effective_state(),
+                            ProviderEffectiveState::Disabled | ProviderEffectiveState::Capped
+                        )
+                    })
+            })
+        };
+        if applied_revision.is_some()
+            && (settings.peon_selection != next_peon_selection
+                || available(&settings.peon_selection, &settings.providers)
+                    != available(&next_peon_selection, &next_providers))
+            && self.revoke_peon_before_preference_change().is_err()
+        {
+            return;
+        }
+        settings.providers = next_providers;
+        settings.peon_selection = next_peon_selection;
     }
 
     pub(crate) fn latest_generation(&self) -> u64 {

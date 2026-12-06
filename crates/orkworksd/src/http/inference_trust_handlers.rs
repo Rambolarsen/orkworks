@@ -56,7 +56,15 @@ pub(crate) async fn post_inference_trust(
         Err(error) => return failure(error),
     };
     match tokio::task::spawn_blocking(move || {
-        inference_approval::change_approval(&state.harness_store, &trust, request)
+        inference_approval::change_approval_with_before_publish(
+            &state.harness_store,
+            &trust,
+            request,
+            || {
+                crate::privacy_authority::revoke_taskmaster_for_inference_trust_change(&state)
+                    .map_err(|_| "privacy authority revocation unavailable".into())
+            },
+        )
     })
     .await
     {

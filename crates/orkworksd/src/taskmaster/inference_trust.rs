@@ -84,10 +84,20 @@ impl InferenceTrustStore {
 
     /// Caller must resolve current registry identity under its mutation boundary before approval.
     /// The expected revision is the identity and trust generation previously shown to the user.
+    #[cfg(test)]
     pub(crate) fn approve(
         &self,
         identity: &AdapterIdentity,
         expected: &TrustRevision,
+    ) -> Result<(), String> {
+        self.approve_with_before_publish(identity, expected, || Ok(()))
+    }
+
+    pub(crate) fn approve_with_before_publish(
+        &self,
+        identity: &AdapterIdentity,
+        expected: &TrustRevision,
+        before_publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         self.locked(|| {
             let mut document = self.read()?;
@@ -101,19 +111,33 @@ impl InferenceTrustStore {
                     resolved_path: identity.resolved_path().into(),
                 },
             );
-            self.persist_next(document)
+            let bytes = self.prepare_next(document)?;
+            before_publish()?;
+            self.write_prepared(&bytes)
         })
     }
 
     /// Revocation does not require the executable to remain installed or resolvable.
+    #[cfg(test)]
     pub(crate) fn revoke(&self, harness_id: &str, generation: u64) -> Result<(), String> {
+        self.revoke_with_before_publish(harness_id, generation, || Ok(()))
+    }
+
+    pub(crate) fn revoke_with_before_publish(
+        &self,
+        harness_id: &str,
+        generation: u64,
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         self.locked(|| {
             let mut document = self.read()?;
             if generation != document.generation {
                 return Err("inference trust revision conflict".into());
             }
             document.grants.remove(harness_id);
-            self.persist_next(document)
+            let bytes = self.prepare_next(document)?;
+            before_publish()?;
+            self.write_prepared(&bytes)
         })
     }
 
@@ -171,7 +195,7 @@ impl InferenceTrustStore {
         Ok(document)
     }
 
-    fn persist_next(&self, mut document: TrustDocument) -> Result<(), String> {
+    fn prepare_next(&self, mut document: TrustDocument) -> Result<Vec<u8>, String> {
         document.generation = document
             .generation
             .checked_add(1)
@@ -181,11 +205,15 @@ impl InferenceTrustStore {
         if bytes.len() > MAX_TRUST_BYTES {
             return Err("inference trust data exceeds size limit".into());
         }
+        Ok(bytes)
+    }
+
+    fn write_prepared(&self, bytes: &[u8]) -> Result<(), String> {
         // A unique private file avoids fixed-name temporary-file collisions and is removed on error.
         let mut temporary = tempfile::NamedTempFile::new_in(&self.root)
             .map_err(|_| "cannot create inference trust file")?;
         temporary
-            .write_all(&bytes)
+            .write_all(bytes)
             .map_err(|_| "cannot write inference trust file")?;
         temporary
             .as_file()
