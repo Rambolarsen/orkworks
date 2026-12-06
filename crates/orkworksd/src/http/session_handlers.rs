@@ -405,17 +405,18 @@ pub(crate) struct AttachSessionImagesRequest {
     pub(crate) images: Vec<crate::image_context::ImageInput>,
 }
 
+struct LiveImageTarget {
+    metadata_root: std::path::PathBuf,
+    lease: Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
+    reservation: Option<crate::session_archive::Reservation>,
+}
+
 fn check_live_image_target(
     state: &Arc<AppState>,
     id: &str,
     expected_workspace_path: &str,
-) -> Result<
-    (
-        std::path::PathBuf,
-        Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
-    ),
-    (StatusCode, &'static str),
-> {
+    reserve_session: bool,
+) -> Result<LiveImageTarget, (StatusCode, &'static str)> {
     let ws_guard = state.workspace.lock().unwrap();
     let ws = ws_guard
         .as_ref()
@@ -428,6 +429,15 @@ fn check_live_image_target(
     }
     let metadata_root = ws.metadata.root_path();
     let lease = ws.lease.clone();
+    // Preserve lock order matching forget_session: workspace -> organization.reserve -> sessions.
+    let reservation = if reserve_session {
+        Some(ws.metadata.organization.reserve(id).ok_or((
+            StatusCode::CONFLICT,
+            "Session is busy with another operation.",
+        ))?)
+    } else {
+        None
+    };
     let sessions = state.sessions.lock().unwrap();
     match sessions.get(id) {
         Some(handle)
@@ -435,7 +445,11 @@ fn check_live_image_target(
                 && handle.info.lifecycle_phase == "active"
                 && handle.info.status == "running" =>
         {
-            Ok((metadata_root, lease))
+            Ok(LiveImageTarget {
+                metadata_root,
+                lease,
+                reservation,
+            })
         }
         Some(_) => Err((
             StatusCode::CONFLICT,
@@ -478,7 +492,7 @@ pub(crate) async fn attach_session_images(
             .into_response();
     }
     if let Err((status, message)) =
-        check_live_image_target(&state, &id, &req.expected_workspace_path)
+        check_live_image_target(&state, &id, &req.expected_workspace_path, false)
     {
         return (status, Json(serde_json::json!({ "error": message }))).into_response();
     }
@@ -504,13 +518,16 @@ pub(crate) async fn attach_session_images(
                 .into_response();
         }
     };
-    let (metadata_root, lease) =
-        match check_live_image_target(&state, &id, &req.expected_workspace_path) {
-            Ok(target) => target,
-            Err((status, message)) => {
-                return (status, Json(serde_json::json!({ "error": message }))).into_response();
-            }
-        };
+    let LiveImageTarget {
+        metadata_root,
+        lease,
+        reservation,
+    } = match check_live_image_target(&state, &id, &req.expected_workspace_path, true) {
+        Ok(target) => target,
+        Err((status, message)) => {
+            return (status, Json(serde_json::json!({ "error": message }))).into_response();
+        }
+    };
     #[cfg(all(windows, target_arch = "x86_64"))]
     let namespace = match crate::workspace_runtime::pin_metadata_root(
         &metadata_root,
@@ -531,6 +548,7 @@ pub(crate) async fn attach_session_images(
         #[cfg(all(windows, target_arch = "x86_64"))]
         let _namespace = namespace;
         let _lease = lease;
+        let _reservation = reservation;
         crate::image_context::ImageBundle::append(&metadata_root, &session_id, validated)
     })
     .await
@@ -11086,6 +11104,30 @@ mod live_session_images_http_tests {
         let p2 = std::path::PathBuf::from(body2["paths"][0].as_str().unwrap());
         assert!(p2.exists());
         assert!(p0.exists() && p1.exists());
+
+        // 8b. Active session organization reservation (e.g. concurrent forget/archive) -> 409 Conflict.
+        let held_reservation = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .reserve(&id)
+            .unwrap();
+        let contended = attach_session_images(
+            State(state.clone()),
+            Path(id.clone()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("contended.png")],
+            }),
+        )
+        .await;
+        assert_eq!(contended.status(), StatusCode::CONFLICT);
+        drop(held_reservation);
 
         // 9. Mark ended -> 409 Conflict.
         {
