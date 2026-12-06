@@ -102,10 +102,6 @@ pub(super) struct OwnedAction {
     action: Action,
     _lease: Arc<crate::workspace_runtime::WorkspaceLease>,
     _claim: crate::metadata::hook_observation::IntegrationClaim,
-    // Rust drops struct fields in declaration order (top-to-bottom), so
-    // `token` MUST stay the last field to ensure `_lease` and `_claim` drop
-    // before `token` if `OwnedAction` is ever dropped without running.
-    token: crate::taskmaster::configuration_capture_owner::MutationToken,
 }
 impl OwnedAction {
     pub(super) fn capture(
@@ -113,7 +109,6 @@ impl OwnedAction {
         workspace: &WorkspaceState,
         ctx: &IntegrationContext<'_>,
         action: Action,
-        token: &mut Option<crate::taskmaster::configuration_capture_owner::MutationToken>,
     ) -> Result<Self, IntegrationError> {
         let lease = workspace
             .lease
@@ -126,12 +121,6 @@ impl OwnedAction {
         let claim = metadata
             .claim_codex_integration()
             .ok_or(IntegrationError::RevisionChanged)?;
-        // Take ownership of `token` ONLY after all fallible/lock-acquiring steps
-        // above succeed, so any early error or panic leaves `token` in the outer
-        // Level-0 frame to drop after `_projection` and `workspace_guard`.
-        let token = token
-            .take()
-            .expect("mutating Codex integration holds capture token");
         Ok(Self {
             harness: harness.clone(),
             workspace: ctx.workspace.to_owned(),
@@ -143,7 +132,6 @@ impl OwnedAction {
             action,
             _lease: lease,
             _claim: claim,
-            token,
         })
     }
     fn run(self) -> Result<IntegrationStatus, IntegrationError> {
@@ -158,105 +146,15 @@ impl OwnedAction {
             action,
             _lease,
             _claim,
-            token,
         } = self;
-        // Release `_claim` and `_lease` at the end of this inner scope (and on
-        // unwind if `apply` panics) before resolving or dropping `token`.
-        let result = {
-            let _lease = _lease;
-            let _claim = _claim;
-            let ctx = IntegrationContext {
-                workspace: &workspace,
-                workspace_metadata: Some(metadata),
-                orkworks_root: &orkworks_root,
-                enabled,
-                detected_tool: detected.as_ref(),
-                reporter_assets: &assets,
-            };
-            apply(&harness, &ctx, action)
+        let ctx = IntegrationContext {
+            workspace: &workspace,
+            workspace_metadata: Some(metadata),
+            orkworks_root: &orkworks_root,
+            enabled,
+            detected_tool: detected.as_ref(),
+            reporter_assets: &assets,
         };
-        match &result {
-            Ok(_) => token.commit_clean(),
-            Err(_) => token.mark_uncertain(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::IntegrationPartialFailure,
-            ),
-        }
-        result
-    }
-}
-
-#[cfg(test)]
-mod drop_order_tests {
-    use super::*;
-    use crate::taskmaster::configuration_capture_owner::{
-        CaptureUnavailable, MutationKind, UncertaintyReason,
-    };
-
-    #[test]
-    fn owned_action_drops_claim_and_lease_before_capture_token_and_latches_uncertain() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(dir.path());
-        let (root, metadata_owner) = {
-            let mut ws_guard = state.workspace.lock().unwrap();
-            let ws = ws_guard.as_mut().unwrap();
-            let root = ws.metadata.root_path();
-            ws.lease = Some(Arc::new(
-                crate::workspace_runtime::WorkspaceLease::acquire(&root).unwrap(),
-            ));
-            (root, ws.metadata.integration_metadata())
-        };
-        let harness = state
-            .harness_catalog
-            .read()
-            .unwrap()
-            .get("codex")
-            .unwrap()
-            .clone();
-        let mut token = Some(
-            state
-                .capture_owner
-                .begin_mutation(MutationKind::IntegrationMutation),
-        );
-        let assets = reporter_assets().unwrap();
-        let orkworks_root = dir.path().join(".orkworks-root");
-        let owned = {
-            let ws_guard = state.workspace.lock().unwrap();
-            let ws = ws_guard.as_ref().unwrap();
-            let ctx = IntegrationContext {
-                workspace: &ws.path,
-                workspace_metadata: Some(ws.metadata.integration_metadata()),
-                orkworks_root: &orkworks_root,
-                enabled: true,
-                detected_tool: None,
-                reporter_assets: &assets,
-            };
-            OwnedAction::capture(
-                &harness,
-                ws,
-                &ctx,
-                Action::Mutate(IntegrationMutation::Install),
-                &mut token,
-            )
-            .expect("capture owned action")
-        };
-        assert!(token.is_none());
-        // While OwnedAction is alive, capture owner sees WriterInFlight and Codex claim is busy.
-        assert_eq!(state.capture_owner.in_flight_writers(), 1);
-        assert_eq!(
-            state.capture_owner.snapshot_if_available(),
-            Err(CaptureUnavailable::WriterInFlight)
-        );
-        assert!(metadata_owner.claim_codex_integration().is_none());
-
-        // Drop without running: struct fields drop top-to-bottom (`_lease`, `_claim`, then `token`),
-        // releasing the integration claim and latching DroppedBeforeCompletion.
-        drop(owned);
-        assert_eq!(state.capture_owner.in_flight_writers(), 0);
-        assert_eq!(
-            state.capture_owner.uncertainty_reason(),
-            Some(UncertaintyReason::DroppedBeforeCompletion)
-        );
-        assert!(metadata_owner.claim_codex_integration().is_some());
-        let _ = root;
+        apply(&harness, &ctx, action)
     }
 }

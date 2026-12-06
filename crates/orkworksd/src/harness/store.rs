@@ -108,19 +108,6 @@ pub(crate) enum HarnessStoreError {
     Mutation(HarnessDiagnostic),
 }
 
-impl HarnessStoreError {
-    /// Returns `true` when the error is guaranteed to have occurred before
-    /// `harnesses.json` was replaced on disk (allowing enrolled capture tokens
-    /// to `abort_before_effect` without latching `uncertain`). Any `Io` error
-    /// fails closed as uncertain.
-    pub(crate) fn is_pre_write_rejection(&self) -> bool {
-        matches!(
-            self,
-            Self::RevisionChanged { .. } | Self::Validation(_) | Self::Mutation(_) | Self::Parse(_)
-        )
-    }
-}
-
 impl From<std::io::Error> for HarnessStoreError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
@@ -148,10 +135,6 @@ impl HarnessStore {
             write_lock: Mutex::new(()),
             writer: Arc::new(FileAtomicWriter),
         }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
     }
 
     #[cfg(test)]

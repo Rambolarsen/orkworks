@@ -342,23 +342,6 @@ impl ResolvedHarnessRegistry {
         self
     }
 
-    /// Returns `true` iff this resolved registry has zero diagnostics and
-    /// matches `stock` across every harness definition, origin, compatibility
-    /// profile, effective capability set, and alias mapping.
-    #[allow(dead_code)]
-    pub(crate) fn matches_exact_stock(&self, stock: &Self) -> bool {
-        self.diagnostics.is_empty()
-            && stock.diagnostics.is_empty()
-            && self.aliases == stock.aliases
-            && self.ordered.len() == stock.ordered.len()
-            && self.ordered.iter().zip(&stock.ordered).all(|(a, b)| {
-                a.definition == b.definition
-                    && a.origin == b.origin
-                    && a.compatibility == b.compatibility
-                    && a.effective_capabilities == b.effective_capabilities
-            })
-    }
-
     /// Groups the active, resolvable harnesses by the code-owned integration
     /// adapter and target. Missing IDs are intentionally ignored here: the
     /// workspace application normalizes them before active selections are

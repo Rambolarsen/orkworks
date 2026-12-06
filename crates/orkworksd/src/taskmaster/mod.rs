@@ -13,14 +13,9 @@ pub(crate) mod audit;
 mod child_sources;
 #[cfg(test)]
 mod child_sources_tests;
-pub(crate) mod codex_capture_leaves;
-#[cfg(target_os = "macos")]
-pub(crate) mod codex_capture_owner;
-pub(crate) mod codex_capture_producer;
 pub(crate) mod completion;
 #[cfg(test)]
 pub(crate) mod completion_tests;
-pub(crate) mod configuration_capture_owner;
 pub(crate) mod context;
 pub(crate) mod coordinator;
 pub(crate) mod coordinator_store;
