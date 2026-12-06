@@ -604,8 +604,10 @@ In current source builds, expand **Design & plan** in Details to see two ordered
 **Design / specification**, then **Implementation plan**. Select either available
 document to read it in the main work area. The section starts collapsed and
 matches the Changes and Activity rows. Sessions using the same repository
-and branch share the pair. OrkWorks can recover documents from local branch
-history and uncommitted changes when an agent report was missed; unchanged
+and branch share the pair. The sharing count includes active and closed
+sessions, not archived sessions. Archived documents remain readable when
+available. OrkWorks can recover documents from local branch history and
+uncommitted changes when an agent report was missed; unchanged
 documents inherited from the base branch are not automatically attached.
 
 Each step defaults to its latest document. Selecting a terminal document link
