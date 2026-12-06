@@ -546,14 +546,14 @@ test("shell rebuild IPC handlers gate writes on distinct native confirmations ac
 test("preload and renderer contracts expose consolidated advice bridges and no legacy duplicates", () => {
   assert.match(preloadSource, /dismissAdviceRecommendation: \(workspacePath: string, id: string, reason\?: string\)/);
   assert.match(preloadSource, /acceptAdviceRecommendation: \(workspacePath: string, id: string, options: TaskmasterAcceptOptions\)/);
-  assert.match(preloadSource, /requestAdviceAnalysis: \(workspacePath: string\): Promise<Record<string, unknown>> => ipcRenderer\.invoke\("request-advice-analysis", workspacePath\)/);
+  assert.match(preloadSource, /runBrainAnalysis: \(workspacePath: string\): Promise<Record<string, unknown>> => ipcRenderer\.invoke\("run-brain-analysis", workspacePath\)/);
   assert.match(preloadSource, /applyDebugAttention: \(id: string, attention: string, message\?: string\)/);
   assert.match(rendererTypes, /dismissAdviceRecommendation: \(workspacePath: string, id: string, reason\?: string\) => Promise<Record<string, unknown>>/);
   assert.match(rendererTypes, /acceptAdviceRecommendation: \(workspacePath: string, id: string, options: AcceptRecommendationOptions\)/);
-  assert.match(rendererTypes, /requestAdviceAnalysis: \(workspacePath: string\) => Promise<Record<string, unknown>>/);
+  assert.match(rendererTypes, /runBrainAnalysis: \(workspacePath: string\) => Promise<Record<string, unknown>>/);
   assert.match(rendererTypes, /applyDebugAttention: \(id: string, attention: SessionAttention, message\?: string\) => Promise<void>/);
   assert.match(taskmasterIpcSource, /deps\.withReady\(async \(port, token, signal\)/);
-  assert.match(taskmasterIpcSource, /\['request-advice-analysis', 'analyze'\]/);
+  assert.match(taskmasterIpcSource, /\['run-brain-analysis', 'run-brain-analysis'\]/);
 
   for (const legacyChannel of [
     "analyze-taskmaster",
@@ -567,6 +567,19 @@ test("preload and renderer contracts expose consolidated advice bridges and no l
     "assess-and-suggest",
     "get-taskmaster-run-status",
     "assess-taskmaster-workflow",
+    "get-advice-readiness-status",
+    "get-advice-improvement-status",
+    "request-advice-improvement",
+    "request-advice-readiness-assessment",
+    "request-advice-readiness-suggestion",
+    "get-advice-run-status",
+    "request-advice-analysis",
+    "request-advice-assessment",
+    "cancel-advice-improvement",
+    "run-advice-audit",
+    "get-inference-trust",
+    "approve-inference-adapter",
+    "revoke-inference-adapter",
   ]) {
     assert.doesNotMatch(mainSource, new RegExp(legacyChannel), `legacy IPC channel ${legacyChannel} must not remain in main.ts`);
     assert.doesNotMatch(preloadSource, new RegExp(legacyChannel), `legacy IPC channel ${legacyChannel} must not remain in preload.ts`);
@@ -583,6 +596,19 @@ test("preload and renderer contracts expose consolidated advice bridges and no l
     "requestTaskmasterAssessment",
     "dismissTaskmasterRecommendation",
     "acceptTaskmasterRecommendation",
+    "getAdviceReadinessStatus",
+    "getAdviceImprovementStatus",
+    "requestAdviceImprovement",
+    "requestAdviceReadinessAssessment",
+    "requestAdviceReadinessSuggestion",
+    "getAdviceRunStatus",
+    "requestAdviceAnalysis",
+    "requestAdviceAssessment",
+    "cancelAdviceImprovement",
+    "runAdviceAudit",
+    "getInferenceTrust",
+    "approveInferenceAdapter",
+    "revokeInferenceAdapter",
   ]) {
     assert.doesNotMatch(preloadSource, new RegExp(`\\b${legacyMethod}\\b`), `legacy preload method ${legacyMethod} must not remain`);
     assert.doesNotMatch(rendererTypes, new RegExp(`\\b${legacyMethod}\\b`), `legacy window method ${legacyMethod} must not remain`);

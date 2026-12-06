@@ -1,4 +1,3 @@
-import { approveInferenceAdapter, readInferenceTrust, revokeInferenceAdapter, type TrustContext } from './inferenceTrust.ts';
 import { parseTaskmasterModels, taskmasterAdviceRequest, taskmasterRequest, TaskmasterHttpError } from './taskmasterSettings.ts';
 
 type AdviceResource = Parameters<typeof taskmasterAdviceRequest>[2];
@@ -22,7 +21,6 @@ export type TaskmasterIpcDependencies = {
   getKnowledgeUpdateStatus(): unknown;
   refreshKnowledge(): void;
   enqueueSettingsWrite<T>(operation: () => Promise<T>): Promise<T>;
-  confirmInferenceApproval(detail: string): Promise<boolean>;
   fetcher?: (url: string, init?: RequestInit) => Promise<Response>;
 };
 
@@ -67,7 +65,7 @@ export function normalizeRecommendationAcceptOptions(value: unknown): Taskmaster
   };
 }
 
-/** Single main-process IPC owner for Taskmaster advice (protocol v3), settings, models, and inference trust. */
+/** Single main-process IPC owner for Taskmaster Brain analysis, advice (protocol v3), settings, and models. */
 export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   const id = (value: unknown): string => {
     if (typeof value !== 'string' || !value || value.length > 512) throw Error('Invalid recommendation ID');
@@ -154,19 +152,6 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     return parseTaskmasterModels(result);
   }
 
-  async function inferenceTrustContext(): Promise<TrustContext> {
-    const generation = deps.getGeneration();
-    const port = await deps.getReadiness();
-    if (generation !== deps.getGeneration()) throw new Error('Sidecar changed. Refresh executable approvals.');
-    return {
-      port,
-      token: deps.getToken(),
-      isCurrent: () => generation === deps.getGeneration(),
-      confirm: deps.confirmInferenceApproval,
-      ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
-    };
-  }
-
   for (const [channel, resource] of [
     ['get-brain-analysis', 'brain-analysis'],
     ['run-brain-analysis', 'run-brain-analysis'],
@@ -175,22 +160,6 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     deps.handle(channel, (_event, workspace) => brainAnalysisRequest(workspace, resource));
   }
 
-  for (const [channel, resource] of [
-    ['get-advice-readiness-status', 'readiness'],
-    ['get-advice-improvement-status', 'improvement'],
-    ['request-advice-improvement', 'start-improvement'],
-    ['request-advice-readiness-assessment', 'assess-readiness'],
-    ['request-advice-readiness-suggestion', 'assess-and-suggest'],
-    ['get-advice-run-status', 'run-status'],
-    ['request-advice-analysis', 'analyze'],
-    ['request-advice-assessment', 'assess-workflow'],
-  ] as const) {
-    deps.handle(channel, (_event, workspace) => adviceRequest(workspace, resource));
-  }
-  deps.handle('cancel-advice-improvement', (_event, workspace, runId) => {
-    if (typeof runId !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(runId)) throw Error('Invalid improvement run ID');
-    return adviceRequest(workspace, 'cancel-improvement', { runId });
-  });
   deps.handle('get-advice-recommendations', (_event, workspace, expectedBackend) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendations'));
   deps.handle('get-advice-recommendation-inbox', (_event, workspace, expectedBackend, view) => {
@@ -199,8 +168,6 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   });
   deps.handle('get-advice-recommendation', (_event, workspace, expectedBackend, recordId) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendation', id(recordId)));
-  deps.handle('run-advice-audit', (_event, workspace, expectedBackend) =>
-    backendAdviceRequest(workspace, expectedBackend, 'audit-recommendations'));
   deps.handle('dismiss-advice-recommendation', (_event, workspace, recordId, reason) => {
     if (reason !== undefined && (typeof reason !== 'string' || [...reason].length > 500)) {
       throw Error('Invalid dismissal reason');
@@ -218,9 +185,4 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   }));
   deps.handle('refresh-taskmaster-models', (_event, provider, ollamaBaseUrl) =>
     refreshTaskmasterModels(provider, ollamaBaseUrl));
-  deps.handle('get-inference-trust', async () => readInferenceTrust(await inferenceTrustContext()));
-  deps.handle('approve-inference-adapter', (_event, request) =>
-    deps.enqueueSettingsWrite(async () => approveInferenceAdapter(request, await inferenceTrustContext())));
-  deps.handle('revoke-inference-adapter', (_event, request) =>
-    deps.enqueueSettingsWrite(async () => revokeInferenceAdapter(request, await inferenceTrustContext())));
 }

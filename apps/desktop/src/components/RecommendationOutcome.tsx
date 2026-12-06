@@ -1,7 +1,6 @@
 import { isUnverifiedAdvice } from "../advice.ts";
 import type { CompletionPacket, WorkflowRecommendation } from "../api.ts";
-import { readImprovementReference } from "../improvement.ts";
-import { formatRecommendationUpdateTime } from "../taskmaster.ts";
+import { formatRecommendationUpdateTime, readImprovementReference } from "../taskmaster.ts";
 import { EvidenceSessionLink } from "./RecommendationEvidence";
 
 interface OutcomeProps {

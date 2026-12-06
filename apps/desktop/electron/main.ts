@@ -904,14 +904,6 @@ app.whenReady().then(async () => {
     getKnowledgeUpdateStatus: () => knowledgeUpdates.status(),
     refreshKnowledge: () => { void refreshKnowledge(); },
     enqueueSettingsWrite,
-    confirmInferenceApproval: async (detail) => {
-      if (!mainWindow || mainWindow.isDestroyed()) return false;
-      const result = await dialog.showMessageBox(mainWindow, {
-        type: "warning", title: "Approve custom inference executable?", message: "Trust this executable with background inference context?", detail,
-        buttons: ["Cancel", "Approve executable"], defaultId: 0, cancelId: 0, noLink: true,
-      });
-      return result.response === 1;
-    },
   });
 
   installPrivacyAuthorityIpc({

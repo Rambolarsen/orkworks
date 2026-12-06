@@ -1,6 +1,6 @@
 export { ApiError } from './requestError.ts';
 import { acceptAdviceRecommendation, dismissAdviceRecommendation } from './adviceApi.ts';
-export { getAdviceRecommendations, getAdviceRecommendation, getAdviceRecommendationInbox, runAdviceAudit } from './adviceApi.ts';
+export { getAdviceRecommendations, getAdviceRecommendation, getAdviceRecommendationInbox } from './adviceApi.ts';
 import type {
   HarnessConfig,
   HarnessConfigEntry,
@@ -1058,28 +1058,6 @@ export interface RecommendationInboxResponse extends RecommendationListResponse 
   view: RecommendationInboxView;
   totals: RecommendationInboxTotals;
   historyWindow: { limit: 50; hasOlder: boolean } | null;
-}
-
-export interface ManualTaskmasterAnalysisResponse {
-  status:
-    | "scheduled"
-    | "active_recommendation"
-    | "already_running"
-    | "unavailable";
-  recommendation?: WorkflowRecommendation;
-  recoveryAllowed: boolean;
-  message?: string;
-}
-
-export interface TaskmasterAssessmentRequestResponse {
-  status: "scheduled" | "cached" | "active_recommendation" | "already_running" | "unavailable";
-  recommendation?: { id: string; status: string };
-  message?: string;
-}
-
-
-export interface TaskmasterAuditResponse {
-  recommendation: WorkflowRecommendation | null;
 }
 
 export async function dismissTaskmasterRecommendation(

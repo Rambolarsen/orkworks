@@ -27,12 +27,14 @@ import {
   formatRecommendationUpdateTime,
   formatRecurrence,
   formatTargetSurface,
+  improvementHandoffLabel,
+  readImprovementIntent,
+  readImprovementReference,
   recommendationOrigin,
   retainedCompletionEvidence,
   retainedResurfacingReasons,
   type RecommendationOrigin,
 } from "../taskmaster.ts";
-import { improvementHandoffLabel, readImprovementIntent, readImprovementReference } from "../improvement.ts";
 import { useActionsRecommendations, type ActionsRecommendationSnapshot } from "../useActionsRecommendations.ts";
 import EmptyState from "./EmptyState";
 import RecommendationEvidence, { EvidenceSessionLink } from "./RecommendationEvidence";
