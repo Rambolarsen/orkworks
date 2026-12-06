@@ -1,15 +1,6 @@
 // Used by the following Taskmaster admission integration.
-mod advice_text;
-pub(crate) mod assessment;
 pub(crate) mod assessment_access;
-pub(crate) mod assessment_context;
-pub(crate) mod assessment_discovery;
-mod assessment_failure;
-pub(crate) mod assessment_model;
-pub(crate) mod assessment_report;
 pub(crate) mod assessment_sources;
-pub(crate) mod assessment_store;
-pub(crate) mod audit;
 pub(crate) mod brain_analysis;
 pub(crate) mod brain_analysis_store;
 mod child_sources;
@@ -25,8 +16,6 @@ pub(crate) mod coordinator_store;
 mod coordinator_tests;
 pub(crate) mod evaluator;
 pub(crate) mod hierarchy_storage;
-#[allow(dead_code)] // Disabled until the signed playbook and usefulness gates pass.
-pub(crate) mod improvement;
 pub(crate) mod inference_approval;
 pub(crate) mod inference_trust;
 #[allow(dead_code)]
@@ -35,12 +24,7 @@ pub(crate) mod proposed_change;
 pub(crate) mod provider_catalog;
 mod publication_authority;
 pub(crate) use publication_authority::lifecycle as publication_lifecycle;
-pub(crate) mod readiness;
-pub(crate) mod readiness_focus;
-pub(crate) mod readiness_model;
 pub(crate) mod readiness_rubric;
-pub(crate) mod readiness_store;
-pub(crate) mod readiness_suggestions;
 mod role_instructions;
 #[cfg(test)]
 mod role_instructions_tests;
@@ -242,6 +226,58 @@ fn deserialize_improvement_version<'de, D: serde::Deserializer<'de>>(
     Ok(version)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReadinessReference {
+    pub snapshot_id: String,
+    pub rubric_digest: String,
+}
+
+impl ReadinessReference {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if uuid::Uuid::parse_str(&self.snapshot_id).is_err()
+            || self.rubric_digest.len() != 64
+            || !self
+                .rubric_digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("Readiness reference is invalid".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RecommendationReadinessReference {
+    #[serde(flatten)]
+    pub source: ReadinessReference,
+    pub concept_ids: Vec<String>,
+}
+
+impl RecommendationReadinessReference {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        self.source.validate()?;
+        if self.concept_ids.is_empty()
+            || self.concept_ids.len() > 3
+            || self
+                .concept_ids
+                .iter()
+                .any(|id| !readiness_rubric::CONCEPT_IDS.contains(&id.as_str()))
+            || self
+                .concept_ids
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != self.concept_ids.len()
+        {
+            return Err("Readiness capabilities are invalid".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AssessmentProvenance {
@@ -250,7 +286,7 @@ pub(crate) struct AssessmentProvenance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_sources: Option<assessment_sources::SqlAssessmentSources>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readiness_reference: Option<readiness_focus::RecommendationReadinessReference>,
+    pub readiness_reference: Option<RecommendationReadinessReference>,
     #[serde(default)]
     pub access_redacted: bool,
     pub id: String,
@@ -1644,7 +1680,7 @@ fn publish_brain_analysis_recommendations_with_hook(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn observation(
@@ -2086,9 +2122,73 @@ mod tests {
         assert_eq!(generations[0].rollup_generation, Some(3));
     }
 
+    pub(crate) fn test_assessment_recommendation() -> Recommendation {
+        Recommendation {
+            id: "rec-assessment-1".into(),
+            workspace_id: "/workspace".into(),
+            chain_id: "proactive:v1:documentation:guide".into(),
+            chain_depth: 0,
+            recommendation_type: RecommendationType::ImproveWorkflow,
+            status: RecommendationStatus::Proposed,
+            priority: Impact::Medium,
+            title: "Clarify the workflow guide".into(),
+            summary: "Document the required workflow steps.".into(),
+            reason: vec!["The guide omits verification steps.".into()],
+            evidence: Vec::new(),
+            repository_evidence: vec![RepositoryEvidence {
+                path: "AGENTS.md".into(),
+                sha256: "a".repeat(64),
+                excerpt: "Guide excerpt".into(),
+                observed_at: "2026-10-17T10:00:00Z".into(),
+            }],
+            knowledge_evidence: Vec::new(),
+            source_session_ids: Vec::new(),
+            target_session_id: None,
+            suggested_harness_id: None,
+            suggested_model: None,
+            suggested_working_directory: None,
+            suggested_prompt: None,
+            confidence: RecommendationConfidence::Medium,
+            requires_approval: false,
+            dedupe_key: "proactive:v1:documentation:guide".into(),
+            created_at: "2026-10-17T10:00:00Z".into(),
+            updated_at: "2026-10-17T10:00:00Z".into(),
+            expires_at: None,
+            workflow_improvement: WorkflowImprovement {
+                proposed_improvement: "Add verification steps to AGENTS.md.".into(),
+                target_surface: TargetSurface::Documentation,
+                observation_ids: Vec::new(),
+                recurrence_count: 1,
+                affected_session_ids: Vec::new(),
+                impact: Impact::Medium,
+                expected_benefit: "Fewer verification omissions.".into(),
+                supersedes_recommendation_id: None,
+                dismissal_watermark: None,
+            },
+            completion_packet: None,
+            audit: None,
+            rollup_member_ids: Vec::new(),
+            rollup_member_dedupe_keys: Vec::new(),
+            rollup_generation: None,
+            rolled_up_by: None,
+            proposed_change: None,
+            assessment: Some(AssessmentProvenance {
+                improvement_reference: None,
+                sql_sources: None,
+                readiness_reference: None,
+                access_redacted: false,
+                id: "assessment-1".into(),
+                input_fingerprint: "f".repeat(64),
+                context_level: runtime::ContextLevel::WorkflowContext,
+                excluded_paths: Vec::new(),
+            }),
+            brain_analysis: None,
+        }
+    }
+
     #[test]
     fn unverified_handoffs_warn_and_declare_protocol_without_generated_instructions() {
-        let (_, mut recommendation) = assessment_report::tests::proposal();
+        let mut recommendation = test_assessment_recommendation();
         for intent in [
             ImprovementIntent::Implementation,
             ImprovementIntent::Investigation,
@@ -2126,7 +2226,7 @@ mod tests {
 
     #[test]
     fn inert_and_unverified_handoff_previews_match_the_server_for_both_intents() {
-        let (_, mut recommendation) = assessment_report::tests::proposal();
+        let mut recommendation = test_assessment_recommendation();
         for version in [2, 3] {
             for intent in [
                 ImprovementIntent::Implementation,
@@ -2162,7 +2262,7 @@ mod tests {
 
     #[test]
     fn inert_handoff_refuses_overrides_packets_and_noncanonical_ids_before_output() {
-        let (_, mut recommendation) = assessment_report::tests::proposal();
+        let mut recommendation = test_assessment_recommendation();
         for intent in [
             ImprovementIntent::Implementation,
             ImprovementIntent::Investigation,
@@ -2188,7 +2288,7 @@ mod tests {
             ImprovementIntent::Implementation,
             ImprovementIntent::Investigation,
         ] {
-            let (_, mut recommendation) = assessment_report::tests::proposal();
+            let mut recommendation = test_assessment_recommendation();
             recommendation
                 .assessment
                 .as_mut()
@@ -2233,7 +2333,7 @@ mod tests {
 
     #[test]
     fn investigation_handoff_never_contains_an_implementation_instruction() {
-        let (_, mut recommendation) = assessment_report::tests::proposal();
+        let mut recommendation = test_assessment_recommendation();
         recommendation
             .assessment
             .as_mut()

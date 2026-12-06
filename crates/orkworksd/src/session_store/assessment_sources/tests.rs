@@ -112,7 +112,6 @@ fn source_rows_require_exact_live_creation_and_valid_scope_for_empty_sets() {
 #[tokio::test]
 async fn copied_pending_fixture_survives_worker_reopen_and_refuses_changed_sources_without_effects()
 {
-    use crate::taskmaster::assessment_store::{sql_source_tests::pending, AssessmentStore};
     for change in ["unchanged", "creation", "tombstone", "epoch", "unavailable"] {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
@@ -131,9 +130,9 @@ async fn copied_pending_fixture_survives_worker_reopen_and_refuses_changed_sourc
         let expected = serde_json::to_vec(original.sources()).unwrap();
         let sources = store.capture_assessment_sources(original).await.unwrap();
         assert_eq!(serde_json::to_vec(&sources).unwrap(), expected);
-        let assessments = AssessmentStore::new(dir.path());
-        assessments.save(&pending(sources)).unwrap();
-        let before = std::fs::read(dir.path().join("assessment.json")).unwrap();
+        let fixture_path = dir.path().join("assessment-sources.json");
+        std::fs::write(&fixture_path, serde_json::to_vec(&sources).unwrap()).unwrap();
+        let before = std::fs::read(&fixture_path).unwrap();
         store.close().await.unwrap();
         let path = dir.path().join("session-store/v1.sqlite");
         if change == "unavailable" {
@@ -168,14 +167,14 @@ async fn copied_pending_fixture_survives_worker_reopen_and_refuses_changed_sourc
             let reopened = SessionStore::open(dir.path().into(), "/workspace".into())
                 .await
                 .unwrap();
-            let saved = assessments.load_sql().unwrap().unwrap();
-            let sources = saved.sources_for_sql_validation().unwrap();
-            assert_eq!(serde_json::to_vec(sources).unwrap(), expected);
+            let saved: crate::taskmaster::assessment_sources::SqlAssessmentSources =
+                serde_json::from_slice(&std::fs::read(&fixture_path).unwrap()).unwrap();
+            assert_eq!(serde_json::to_vec(&saved).unwrap(), expected);
             let result = reopened
                 .validate_assessment_sources(
-                    sources.clone(),
-                    saved.id.clone(),
-                    sources.input_digest().into(),
+                    saved.clone(),
+                    saved.assessment_id().into(),
+                    saved.input_digest().into(),
                 )
                 .await;
             if change == "unchanged" {
@@ -183,16 +182,9 @@ async fn copied_pending_fixture_survives_worker_reopen_and_refuses_changed_sourc
             } else {
                 assert!(matches!(result, Err(StoreError::Conflict)));
             }
-            assert_eq!(
-                saved.state,
-                crate::taskmaster::assessment_report::AssessmentState::PendingRecommendation
-            );
             reopened.close().await.unwrap();
         }
-        assert_eq!(
-            std::fs::read(dir.path().join("assessment.json")).unwrap(),
-            before
-        );
+        assert_eq!(std::fs::read(&fixture_path).unwrap(), before);
         assert!(!dir.path().join("recommendations").exists());
         assert!(!dir.path().join("sessions").exists());
     }

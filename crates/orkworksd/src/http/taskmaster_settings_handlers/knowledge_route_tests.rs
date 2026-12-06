@@ -304,7 +304,7 @@ async fn authenticated_server_keeps_its_token_until_shutdown_while_another_test_
     // This single-thread runtime polls the contender through token acquisition before waking us.
     started_rx.await.unwrap();
     let response = reqwest::Client::new()
-        .get(format!("{url}/taskmaster/run-status"))
+        .get(format!("{url}/settings/taskmaster"))
         .header("x-orkworks-open-plan-token", "taskmaster-test-token")
         .send()
         .await

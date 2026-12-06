@@ -830,27 +830,8 @@ mod tests {
             assert!(result.success, "selected-model schema invocation failed");
             let text = invocation.decode(&result.stdout).unwrap();
             fs::write(output.join(format!("{protocol}.json")), &text).unwrap();
-            if shape == NativeResponseShape::DiscoveryV1 {
-                let parsed = crate::taskmaster::assessment_discovery::parse_discovery_response(
-                    &text,
-                    &[],
-                    &[],
-                    0,
-                )
-                .unwrap();
-                assert_eq!(
-                    parsed.outcome,
-                    crate::taskmaster::assessment_discovery::DiscoveryOutcome::NoCandidate
-                );
-            } else {
-                let parsed =
-                    crate::taskmaster::assessment_model::parse_assessment_response(&text, &[], &[])
-                        .unwrap();
-                assert_eq!(
-                    parsed.outcome,
-                    crate::taskmaster::assessment_model::AssessmentOutcome::NoProposal
-                );
-            }
+            let parsed: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["outcome"], outcome);
         }
     }
 

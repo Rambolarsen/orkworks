@@ -155,44 +155,6 @@ pub(crate) async fn refresh_taskmaster_models(
     }
 }
 
-pub(crate) async fn get_taskmaster_run_status(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(status) = authorize_taskmaster_request(&headers) {
-        return status.into_response();
-    }
-    let view = match super::advice_protocol::View::parse(&headers) {
-        Ok(view) => view,
-        Err(response) => return response,
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        let runtime = runtime_for(&state);
-        runtime
-            .run_status(workspace_path(&state).as_deref())
-            .map(|status| {
-                let assessment = crate::taskmaster::assessment_access::status_for(&state, &runtime);
-                (status, assessment)
-            })
-    })
-    .await;
-    match result {
-        Ok(Ok((status, assessment))) => {
-            let Ok(mut value) = serde_json::to_value(status) else {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            };
-            value["assessment"] = assessment;
-            view.json(value)
-        }
-        Ok(Err(error)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ErrorResponse { error }),
-        )
-            .into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-}
-
 const TASKMASTER_PRIVACY_REVOCATION_FAILED: &str =
     "Taskmaster authority could not be durably revoked. Inspect provider authority and retry.";
 
@@ -396,58 +358,21 @@ mod tests {
         let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
         let directory = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(directory.path());
-        let metadata_root = {
+        let recommendation_id = {
             let workspace_guard = state.workspace.lock().unwrap();
             let workspace = workspace_guard.as_ref().unwrap();
-            let metadata_root = workspace.metadata.root_path();
-            let record = crate::taskmaster::assessment_report::AssessmentRecord {
-                sql_sources: None,
-                readiness_reference: None,
-                format_version: 1,
-                input_manifest: None,
-                phase: None,
-                id: "assessment-settings-test".into(),
-                state: crate::taskmaster::assessment_report::AssessmentState::Succeeded,
-                started_at: "2026-10-17T10:00:00Z".into(),
-                completed_at: Some("2026-10-17T10:01:00Z".into()),
-                report: Some(crate::taskmaster::assessment_report::AssessmentReport {
-                    id: "assessment-settings-test".into(),
-                    workspace_path: workspace.path.display().to_string(),
-                    workspace_instance: workspace.workflow_observations.instance_id(),
-                    observed_at: "2026-10-17T10:00:00Z".into(),
-                    provider: "codex".into(),
-                    model: "fixture".into(),
-                    bundle_version: "v1".into(),
-                    knowledge_identity: serde_json::json!({"version":"v1"}),
-                    input_fingerprint: "f".repeat(64),
-                    context_level: crate::taskmaster::runtime::ContextLevel::SourceCode,
-                    excluded_paths: Vec::new(),
-                    outcome: "proposed".into(),
-                    summary: "Source-derived assessment summary".into(),
-                    proposal: Some(crate::taskmaster::assessment_report::AssessmentProposal {
-                        target_surface: crate::taskmaster::TargetSurface::Documentation,
-                        title: "Improve the guide".into(),
-                        summary: "Document the workflow".into(),
-                    }),
-                    no_proposal_reason: None,
-                    unverified_checks: vec!["Check the generated workflow".into()],
-                    repository_evidence: vec![crate::taskmaster::RepositoryEvidence {
-                        path: "src/private.rs".into(),
-                        sha256: "a".repeat(64),
-                        excerpt: "Private source excerpt".into(),
-                        observed_at: "2026-10-17T10:00:00Z".into(),
-                    }],
-                    knowledge_evidence: Vec::new(),
-                    recommendation_id: None,
-                }),
-                pending_recommendation: None,
-                error_summary: None,
-                reused: false,
-            };
-            crate::taskmaster::assessment_store::AssessmentStore::new(&metadata_root)
-                .save(&record)
-                .unwrap();
-            metadata_root
+            let mut rec = crate::taskmaster::tests::test_assessment_recommendation();
+            rec.workspace_id = workspace.path.display().to_string();
+            rec.assessment.as_mut().unwrap().context_level =
+                crate::taskmaster::runtime::ContextLevel::SourceCode;
+            rec.repository_evidence = vec![crate::taskmaster::RepositoryEvidence {
+                path: "src/private.rs".into(),
+                sha256: "a".repeat(64),
+                excerpt: "Private source excerpt".into(),
+                observed_at: "2026-10-17T10:00:00Z".into(),
+            }];
+            workspace.recommendation_store.put(&rec).unwrap();
+            rec.id
         };
 
         let response = set_taskmaster_settings(
@@ -457,18 +382,22 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let saved = crate::taskmaster::assessment_store::AssessmentStore::new(&metadata_root)
-            .load::<crate::taskmaster::assessment_report::AssessmentRecord>()
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .get(&recommendation_id)
             .unwrap()
             .unwrap();
-        let report = saved.report.unwrap();
         assert_eq!(
-            report.summary,
+            saved.summary,
             "Assessment evidence was redacted after context access changed."
         );
-        assert!(report.proposal.is_none());
-        assert!(report.unverified_checks.is_empty());
-        assert!(report.repository_evidence.is_empty());
+        assert!(saved.assessment.unwrap().access_redacted);
+        assert!(saved.repository_evidence.is_empty());
     }
 
     fn authorized_headers() -> HeaderMap {
@@ -478,197 +407,6 @@ mod tests {
             "taskmaster-test-token".parse().unwrap(),
         );
         headers
-    }
-
-    #[tokio::test]
-    async fn analyze_reports_the_privacy_prerequisite_even_with_background_disabled() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(directory.path());
-        let runtime = runtime_for(&state);
-        let mut settings = TaskmasterSettings::default();
-        settings.enabled = false;
-        settings.selection = Some(
-            serde_json::from_value(serde_json::json!({
-                "provider":"ollama", "model":"test-model"
-            }))
-            .unwrap(),
-        );
-        runtime.replace_settings(settings).unwrap();
-        let response = super::super::taskmaster_handlers::analyze_taskmaster(
-            State(state),
-            authorized_headers(),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["status"], "unavailable");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("verified reference knowledge"));
-        assert_eq!(
-            runtime.status(Some(directory.path())).remaining_evaluations,
-            8
-        );
-        assert!(runtime
-            .run_status(Some(directory.path()))
-            .unwrap()
-            .active_attempt
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn unavailable_manual_analysis_retries_deferred_run_recovery() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        use crate::taskmaster::runtime::{TaskmasterRunOutcomeState, TaskmasterRunTrigger};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let _diagnostics = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_test_writer()
-                .finish(),
-        );
-        for running in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let mut state = test_app_state_with_workspace(directory.path());
-            let calls = Arc::new(AtomicUsize::new(0));
-            Arc::get_mut(&mut state).unwrap().providers =
-                crate::providers::ProviderManager::for_tests(
-                    crate::providers::ProviderSettingsPayload::default(),
-                    vec![crate::providers::FakeProvider::new("ollama").with_counter(calls.clone())],
-                );
-            let runtime = runtime_for(&state);
-            let mut settings = TaskmasterSettings::default();
-            settings.enabled = false;
-            settings.selection = Some(
-                serde_json::from_value(serde_json::json!({
-                    "provider":"ollama", "model":"test-model"
-                }))
-                .unwrap(),
-            );
-            runtime.replace_settings(settings).unwrap();
-            let mut other_instance_lease = Some(runtime.try_analysis_lease().unwrap().unwrap());
-            // A concurrent Unix fork can temporarily retain this open file description.
-            // Keep a duplicate alive to exercise that case deterministically.
-            #[cfg(unix)]
-            let _inherited_descriptor = other_instance_lease.as_ref().unwrap().try_clone().unwrap();
-            let id = runtime
-                .queue_run(
-                    directory.path(),
-                    TaskmasterRunTrigger::Background,
-                    "ollama",
-                    "test-model",
-                )
-                .unwrap();
-            if running {
-                assert!(runtime
-                    .mark_run_running(directory.path(), id, "ollama", "test-model")
-                    .unwrap());
-            }
-            for lease_available in [false, true] {
-                if lease_available {
-                    // Closing one handle is insufficient while a fork retains a descriptor.
-                    fs2::FileExt::unlock(other_instance_lease.as_ref().unwrap()).unwrap();
-                    drop(other_instance_lease.take());
-                }
-                let response = super::super::taskmaster_handlers::analyze_taskmaster(
-                    State(state.clone()),
-                    authorized_headers(),
-                )
-                .await;
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 4096)
-                    .await
-                    .unwrap();
-                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(body["status"], "unavailable");
-                assert!(body["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("verified reference knowledge"));
-                let status = runtime.run_status(Some(directory.path())).unwrap();
-                if lease_available {
-                    assert!(
-                        status.active_attempt.is_none(),
-                        "running={running}, lease_available={lease_available}, status={status:?}"
-                    );
-                    if running {
-                        assert_eq!(
-                            status.latest_outcome.unwrap().state,
-                            TaskmasterRunOutcomeState::Interrupted
-                        );
-                    } else {
-                        assert!(status.latest_outcome.is_none());
-                    }
-                } else {
-                    assert_eq!(status.active_attempt.unwrap().id, id);
-                }
-            }
-            drop(other_instance_lease);
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                runtime.status(Some(directory.path())).remaining_evaluations,
-                8
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn run_status_is_authenticated_and_reports_no_workspace_or_corrupt_ledger_unavailable() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        let _ = authorized_headers();
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(directory.path());
-        let status_response =
-            get_taskmaster_run_status(State(state.clone()), authorized_headers()).await;
-        let status_body = axum::body::to_bytes(status_response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let status_value: serde_json::Value = serde_json::from_slice(&status_body).unwrap();
-        assert!(status_value.get("assessment").is_some());
-        assert_eq!(status_value["assessment"]["state"], "idle");
-        assert!(status_value["assessment"].get("report").is_some());
-        assert!(status_value["assessment"].get("errorSummary").is_some());
-        assert!(status_value["assessment"].get("reused").is_some());
-        let mut unauthorized = HeaderMap::new();
-        unauthorized.insert("x-orkworks-open-plan-token", "wrong".parse().unwrap());
-        assert_eq!(
-            get_taskmaster_run_status(State(state.clone()), unauthorized)
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-
-        state.workspace.lock().unwrap().take();
-        assert_eq!(
-            get_taskmaster_run_status(State(state.clone()), authorized_headers())
-                .await
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-
-        let state = test_app_state_with_workspace(&directory.path().join("corrupt"));
-        let root = state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .metadata
-            .root_path()
-            .join("taskmaster");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("evaluations.json"), "corrupt").unwrap();
-        assert_eq!(
-            get_taskmaster_run_status(State(state), authorized_headers())
-                .await
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
     }
 
     #[tokio::test]

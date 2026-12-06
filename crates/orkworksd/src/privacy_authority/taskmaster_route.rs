@@ -9,18 +9,10 @@ use super::{
 use crate::{
     providers::native_inference::NativeProfile,
     taskmaster::{
-        assessment_context::{
-            improvement::{
-                MAX_BYTES as IMPROVEMENT_MAX_BYTES, MAX_FILES as IMPROVEMENT_MAX_FILES,
-                MAX_RANGES as IMPROVEMENT_MAX_RANGES,
-            },
-            MAX_CATALOG_BYTES, MAX_CATALOG_PATHS,
-        },
         context::{
             MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS, MAX_DEPTH, MAX_FILES, MAX_FILE_BYTES, MAX_PATHS,
             MAX_PROPOSED_RECOMMENDATIONS, MAX_RECENT_WORKFLOW_OBSERVATIONS, MAX_TOTAL_BYTES,
         },
-        improvement::model::MAX_RANGE_BYTES as IMPROVEMENT_MAX_RANGE_BYTES,
         provider_catalog::NativeRevision,
         rollup::MAX_ROLLUP_INPUT_BYTES,
         runtime::{
@@ -30,6 +22,13 @@ use crate::{
     },
     AppState,
 };
+
+const MAX_CATALOG_PATHS: usize = 512;
+const MAX_CATALOG_BYTES: usize = 16 * 1024;
+const IMPROVEMENT_MAX_FILES: usize = 32;
+const IMPROVEMENT_MAX_RANGES: usize = 32;
+const IMPROVEMENT_MAX_BYTES: usize = 64 * 1024;
+const IMPROVEMENT_MAX_RANGE_BYTES: usize = 8 * 1024;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,

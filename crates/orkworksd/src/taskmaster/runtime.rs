@@ -7,12 +7,9 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(super) mod assessment;
 mod inference;
 pub(crate) use inference::NativePrivacyRouteExpectation;
-pub(crate) use inference::{
-    AuthorizedInferenceError, AuthorizedInferenceRequest, ProviderBindError,
-};
+pub(crate) use inference::{AuthorizedInferenceError, AuthorizedInferenceRequest};
 #[cfg(test)]
 mod knowledge_tests;
 
