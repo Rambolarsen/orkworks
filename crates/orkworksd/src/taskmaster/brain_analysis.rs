@@ -75,6 +75,7 @@ pub(crate) struct BrainAnalysisCancelResponse {
 
 struct ActiveRunControl {
     cancelled: bool,
+    finalized: bool,
     child_pid: Option<u32>,
 }
 
@@ -82,20 +83,26 @@ struct ActiveRun {
     run: BrainAnalysisRunRecord,
     metadata_root: PathBuf,
     control: Mutex<ActiveRunControl>,
-    cancel_notify: tokio::sync::Notify,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl ActiveRun {
     fn new(run: BrainAnalysisRunRecord, metadata_root: PathBuf) -> Self {
+        let (cancel_tx, _) = tokio::sync::watch::channel(false);
         Self {
             run,
             metadata_root,
             control: Mutex::new(ActiveRunControl {
                 cancelled: false,
+                finalized: false,
                 child_pid: None,
             }),
-            cancel_notify: tokio::sync::Notify::new(),
+            cancel_tx,
         }
+    }
+
+    fn subscribe_cancel(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.cancel_tx.subscribe()
     }
 
     fn is_cancelled(&self) -> bool {
@@ -344,15 +351,20 @@ impl BrainAnalysisManager {
             };
         };
 
-        let pid = {
-            let mut control = active
-                .control
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            control.cancelled = true;
-            control.child_pid
-        };
-        active.cancel_notify.notify_waiters();
+        let mut control = active
+            .control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if control.finalized {
+            return BrainAnalysisCancelResponse {
+                cancelled: false,
+                run_id: None,
+            };
+        }
+        control.cancelled = true;
+        control.finalized = true;
+        let pid = control.child_pid;
+        active.cancel_tx.send_replace(true);
         if let Some(pid) = pid {
             terminate_process_group(pid);
         }
@@ -368,6 +380,7 @@ impl BrainAnalysisManager {
         {
             tracing::warn!(error = %error, "failed to persist cancelled Brain analysis run");
         }
+        drop(control);
 
         BrainAnalysisCancelResponse {
             cancelled: true,
@@ -452,9 +465,20 @@ impl BrainAnalysisManager {
                 ) {
                     return unavailable(reason);
                 }
+            }
+
+            if let Err(error) = store.save_run(run_record) {
+                return unavailable(format!("Failed to persist Brain analysis run: {error}"));
+            }
+
+            if !is_manual {
                 if let Err(error) =
                     BackgroundUsageStore::open(&runtime_root).record_background_run(&today_utc)
                 {
+                    persist_failed_run(
+                        &active,
+                        format!("Failed to record background Brain analysis budget: {error}"),
+                    );
                     return unavailable(format!(
                         "Failed to record background Brain analysis budget: {error}"
                     ));
@@ -462,11 +486,6 @@ impl BrainAnalysisManager {
             }
 
             runs.insert(workspace.workspace_key.clone(), active.clone());
-        }
-
-        if let Err(error) = store.save_run(run_record) {
-            self.release_active_run(&workspace.workspace_key, &active);
-            return unavailable(format!("Failed to persist Brain analysis run: {error}"));
         }
 
         let timeout = self.timeout();
@@ -608,68 +627,63 @@ async fn run_brain_analysis_task(
         }
     };
 
-    if active.is_cancelled() {
-        return;
-    }
-
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
-    let recommendation_ids = match super::publish_brain_analysis_recommendations(
-        &workspace.recommendation_store,
-        &workspace.workspace_id,
-        &snapshot_id,
-        git_head.as_deref(),
-        is_manual,
-        &output.recommendations,
-    ) {
-        Ok(ids) => ids,
-        Err(error) => {
-            persist_failed_run(
-                &active,
-                format!("Failed to publish Brain recommendations: {error}"),
-            );
+    let completion_error = {
+        let mut control = active
+            .control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if control.cancelled || control.finalized {
             return;
+        }
+        match super::publish_brain_analysis_recommendations(
+            &workspace.recommendation_store,
+            &workspace.workspace_id,
+            &snapshot_id,
+            git_head.as_deref(),
+            is_manual,
+            &output.recommendations,
+        ) {
+            Ok(recommendation_ids) => {
+                let completed_at = now_iso();
+                let snapshot = BrainAnalysisSnapshot {
+                    id: snapshot_id.clone(),
+                    started_at: active.run.started_at.clone(),
+                    completed_at: completed_at.clone(),
+                    provider: config.profile.id().to_string(),
+                    model: config.model,
+                    reasoning_effort: config.reasoning_effort,
+                    git_head,
+                    bundle_version: bundle.version,
+                    summary: output.summary,
+                    concepts: output.concepts,
+                    coverage,
+                    overall_score,
+                    recommendation_ids,
+                };
+                let completed_run = BrainAnalysisRunRecord {
+                    state: BrainAnalysisRunState::Succeeded,
+                    completed_at: Some(completed_at),
+                    error: None,
+                    snapshot_id: Some(snapshot_id),
+                    ..active.run.clone()
+                };
+                match BrainAnalysisStore::open(&active.metadata_root)
+                    .record_completed_run(completed_run, snapshot)
+                {
+                    Ok(()) => {
+                        control.finalized = true;
+                        None
+                    }
+                    Err(error) => Some(format!("Failed to save Brain analysis snapshot: {error}")),
+                }
+            }
+            Err(error) => Some(format!("Failed to publish Brain recommendations: {error}")),
         }
     };
 
-    if active.is_cancelled() {
-        return;
-    }
-
-    let completed_at = now_iso();
-    let snapshot = BrainAnalysisSnapshot {
-        id: snapshot_id.clone(),
-        started_at: active.run.started_at.clone(),
-        completed_at: completed_at.clone(),
-        provider: config.profile.id().to_string(),
-        model: config.model,
-        reasoning_effort: config.reasoning_effort,
-        git_head,
-        bundle_version: bundle.version,
-        summary: output.summary,
-        concepts: output.concepts,
-        coverage,
-        overall_score,
-        recommendation_ids,
-    };
-    let completed_run = BrainAnalysisRunRecord {
-        state: BrainAnalysisRunState::Succeeded,
-        completed_at: Some(completed_at),
-        error: None,
-        snapshot_id: Some(snapshot_id),
-        ..active.run.clone()
-    };
-
-    if active.is_cancelled() {
-        return;
-    }
-
-    if let Err(error) = BrainAnalysisStore::open(&active.metadata_root)
-        .record_completed_run(completed_run, snapshot)
-    {
-        persist_failed_run(
-            &active,
-            format!("Failed to save Brain analysis snapshot: {error}"),
-        );
+    if let Some(error) = completion_error {
+        persist_failed_run(&active, error);
         return;
     }
 
@@ -677,9 +691,14 @@ async fn run_brain_analysis_task(
 }
 
 fn persist_failed_run(active: &ActiveRun, error: String) {
-    if active.is_cancelled() {
+    let mut control = active
+        .control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if control.cancelled || control.finalized {
         return;
     }
+    control.finalized = true;
     let failed_run = BrainAnalysisRunRecord {
         state: BrainAnalysisRunState::Failed,
         completed_at: Some(now_iso()),
@@ -768,9 +787,10 @@ async fn execute_cli_invocation(
         .take()
         .map(|stderr| tokio::spawn(read_bounded_stream(stderr, MAX_CLI_STDERR_BYTES)));
 
+    let mut cancel_rx = active.subscribe_cancel();
     let wait_outcome = tokio::select! {
         status = child.wait() => Ok(status),
-        _ = active.cancel_notify.notified() => Err(true),
+        _ = cancel_rx.wait_for(|&cancelled| cancelled) => Err(true),
         _ = tokio::time::sleep(timeout) => Err(false),
     };
 
@@ -1356,14 +1376,15 @@ fn build_cli_invocation(
             if let Some(effort) = reasoning_effort {
                 command.args(["--effort", effort]);
             }
+            // Do not pass --strict-mcp-config: Claude rejects it when a managed
+            // MCP policy file exists, which would break ADR 0054 / ADR 0133.
             command
                 .args(["--tools", "Read,Glob,Grep"])
                 .args(["--permission-mode", "dontAsk"])
                 .args(["--output-format", "json"])
                 .arg("--json-schema")
                 .arg(&schema_json)
-                .arg("--no-session-persistence")
-                .arg("--strict-mcp-config");
+                .arg("--no-session-persistence");
             if let Some(dir) = &brain_dir {
                 command.arg("--add-dir").arg(dir);
             }
@@ -1444,11 +1465,11 @@ fn extract_codex_output(stdout: &str) -> Result<String, String> {
         }
     }
 
-    if let Some(message) = last_message {
-        return Ok(strip_json_fences(&message));
-    }
     if turn_failed {
         return Err("Codex Brain analysis failed to complete its turn".into());
+    }
+    if let Some(message) = last_message {
+        return Ok(strip_json_fences(&message));
     }
     Err("Codex returned no structured Brain analysis output".into())
 }
@@ -1821,7 +1842,10 @@ mod tests {
             .any(|w| w == ["--permission-mode", "dontAsk"]));
         assert!(args.windows(2).any(|w| w == ["--output-format", "json"]));
         assert!(args.contains(&"--no-session-persistence".to_string()));
-        assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(
+            !args.contains(&"--strict-mcp-config".to_string()),
+            "Claude Code must honor managed MCP policies per ADR 0054 / ADR 0133"
+        );
 
         let schema_idx = args
             .iter()
@@ -2388,7 +2412,7 @@ mod tests {
             prev_run_id
         );
 
-        // 4. Backdate last run > 60 minutes ago, with unchanged git HEAD + bundleVersion -> skipped
+        // 4. Backdate last run + snapshots > 60 minutes ago, with unchanged git HEAD + bundleVersion -> skipped
         let metadata_root = state
             .workspace
             .lock()
@@ -2398,12 +2422,25 @@ mod tests {
             .metadata
             .root_path();
         let store = BrainAnalysisStore::open(&metadata_root);
-        let old_ts = (chrono::Utc::now() - chrono::Duration::minutes(65))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut stored_file = store.load().unwrap();
-        let mut backdated_run = stored_file.current_run.unwrap();
-        backdated_run.started_at = old_ts.clone();
-        backdated_run.completed_at = Some(old_ts.clone());
+        let backdate_store = |minutes_ago: i64, pin_head: Option<String>| {
+            let old_ts = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let mut file = store.load().unwrap();
+            if let Some(run) = file.current_run.as_mut() {
+                run.started_at = old_ts.clone();
+                run.completed_at = Some(old_ts.clone());
+            }
+            for snap in &mut file.snapshots {
+                snap.started_at = old_ts.clone();
+                snap.completed_at = old_ts.clone();
+            }
+            if let (Some(head), Some(last)) = (pin_head, file.snapshots.last_mut()) {
+                last.git_head = Some(head);
+            }
+            fs::write(store.path(), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+            file.current_run.unwrap()
+        };
+
         let current_head = git2::Repository::open(&workspace)
             .unwrap()
             .head()
@@ -2412,14 +2449,19 @@ mod tests {
             .unwrap()
             .id()
             .to_string();
-        let mut snap = stored_file.snapshots.pop().unwrap();
-        snap.git_head = Some(current_head);
-        snap.started_at = old_ts.clone();
-        snap.completed_at = old_ts;
-        snap.id = "snap-backdated".into();
-        store
-            .record_completed_run(backdated_run.clone(), snap)
-            .unwrap();
+        let backdated_run = backdate_store(65, Some(current_head.clone()));
+        let unchanged_err = check_background_guardrails(
+            &store.load().unwrap(),
+            &runtime_root,
+            &today,
+            Some(current_head.as_str()),
+            "brain-5",
+        )
+        .unwrap_err();
+        assert!(
+            unchanged_err.contains("unchanged"),
+            "expected unchanged-head rejection, got: {unchanged_err}"
+        );
 
         state
             .brain_analysis
@@ -2466,18 +2508,60 @@ mod tests {
             2
         );
 
-        // 6. Exhaust 4/day cap + backdate cooldown + change HEAD -> background skipped
+        // 5b. Unchanged git HEAD + cooldown elapsed + upgraded bundleVersion -> background run fires!
+        let pre_upgrade_run = backdate_store(75, None);
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-6", 2);
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let third = loop {
+            let status = state.brain_analysis.status(&state, &runtime_root);
+            if status.run.as_ref().is_some_and(|r| {
+                r.id != pre_upgrade_run.id && r.state != BrainAnalysisRunState::Running
+            }) {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected background run after bundleVersion upgrade"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            third.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            third.latest_snapshot.as_ref().unwrap().bundle_version,
+            "brain-6"
+        );
+        assert_eq!(
+            BackgroundUsageStore::open(&runtime_root)
+                .count_for_day(&today)
+                .unwrap(),
+            3
+        );
+
+        // 6. Exhaust 4/day cap + backdate ALL run/snapshot timestamps > 60m + change HEAD -> blocked by 4/day cap (not cooldown!)
         let usage = BackgroundUsageStore::open(&runtime_root);
         while usage.count_for_day(&today).unwrap() < DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY {
             usage.record_background_run(&today).unwrap();
         }
-        let mut old_run = second.run.unwrap();
-        let older_ts = (chrono::Utc::now() - chrono::Duration::minutes(90))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        old_run.started_at = older_ts.clone();
-        old_run.completed_at = Some(older_ts);
-        store.save_run(old_run.clone()).unwrap();
-        commit_file(&workspace, "change3.txt", "v3\n", "commit 3");
+        let old_run = backdate_store(90, None);
+        let new_head = commit_file(&workspace, "change3.txt", "v3\n", "commit 3");
+        let cap_err = check_background_guardrails(
+            &store.load().unwrap(),
+            &runtime_root,
+            &today,
+            Some(new_head.as_str()),
+            "brain-6",
+        )
+        .unwrap_err();
+        assert!(
+            cap_err.contains("Daily background Brain analysis limit reached"),
+            "expected 4/day cap rejection rather than cooldown, got: {cap_err}"
+        );
 
         state
             .brain_analysis
@@ -2496,7 +2580,7 @@ mod tests {
 
         // 7. Manual trigger bypasses toggle=false, cooldown, 4/day cap, AND unchanged HEAD,
         // and does NOT increment daily background usage counter.
-        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-6", 2);
         let manual = state
             .brain_analysis
             .trigger_manual(state.clone(), runtime_root.clone());
@@ -2599,6 +2683,15 @@ mod tests {
         assert!(
             extract_codex_output(&serde_json::json!({"type":"turn.failed"}).to_string()).is_err()
         );
+        let msg_then_fail = format!(
+            "{}\n{}\n",
+            serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":"{\"summary\":\"partial\"}"}}),
+            serde_json::json!({"type":"turn.failed","error":{"message":"aborted"}})
+        );
+        assert!(
+            extract_codex_output(&msg_then_fail).is_err(),
+            "turn.failed must take precedence over an earlier agent_message"
+        );
 
         let claude_err = serde_json::json!({
             "type": "result",
@@ -2608,5 +2701,62 @@ mod tests {
         })
         .to_string();
         assert!(extract_claude_output(&claude_err).is_err());
+    }
+
+    #[tokio::test]
+    async fn sticky_cancel_watch_and_terminal_lock_prevent_lost_wakeups_and_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let metadata_root = dir.path().join("meta");
+        fs::create_dir_all(&metadata_root).unwrap();
+
+        let run = BrainAnalysisRunRecord {
+            id: "brain-run-race-test".into(),
+            state: BrainAnalysisRunState::Running,
+            is_manual: true,
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: None,
+            started_at: now_iso(),
+            completed_at: None,
+            error: None,
+            snapshot_id: None,
+        };
+        let active = Arc::new(ActiveRun::new(run.clone(), metadata_root.clone()));
+        let manager = BrainAnalysisManager::new();
+        BrainAnalysisStore::open(&metadata_root)
+            .save_run(run)
+            .unwrap();
+        manager
+            .active_runs
+            .lock()
+            .unwrap()
+            .insert(workspace_key(&workspace), active.clone());
+
+        // Cancel BEFORE execute_cli_invocation subscribes / polls the watch channel.
+        let resp = manager.cancel(&workspace);
+        assert!(resp.cancelled);
+        assert_eq!(resp.run_id.as_deref(), Some("brain-run-race-test"));
+
+        // Subscribing after cancel() must still resolve immediately (no lost wakeup).
+        let mut rx = active.subscribe_cancel();
+        let resolved = tokio::time::timeout(
+            Duration::from_millis(100),
+            rx.wait_for(|&cancelled| cancelled),
+        )
+        .await;
+        assert!(
+            resolved.is_ok(),
+            "sticky watch channel must not lose cancel wakeup"
+        );
+
+        // Late failure persistence after cancel must not overwrite Cancelled on disk.
+        persist_failed_run(&active, "late failure".into());
+        let stored = BrainAnalysisStore::open(&metadata_root).load().unwrap();
+        assert_eq!(
+            stored.current_run.unwrap().state,
+            BrainAnalysisRunState::Cancelled
+        );
     }
 }
