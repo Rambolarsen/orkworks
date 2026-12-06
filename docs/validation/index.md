@@ -30,7 +30,7 @@ Capability research, validation results, and evidence fixtures.
 
 - [Antigravity resume identity evidence](antigravity-resume-identity.md) — Pinned 1.5.18 continue/exact identity captures, reporter replay, exact-resume native question status, and one source-built resumed desktop question cancellation with explicit limits.
 
-- [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18, source-build desktop checks (startup permission, question answering/cancellation, command rejection, exact-resume question cancellation), and a 1.5.25 sidecar `--continue` (`latest_cwd`) resume native question check; source eligibility and remaining limits stay explicit.
+- [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18, source-build desktop checks (startup permission, question answering/cancellation, command rejection, exact-resume question cancellation), a 1.5.25 sidecar `--continue` (`latest_cwd`) resume native question check, and a 1.5.25 isolated desktop `--continue` startup-approval UI check; source eligibility and remaining limits stay explicit.
 
 - [Expected PR gates versus workflow friction](pr-approval-evidence-qualification.md) — Retained approval-state evidence, synthetic contrast replay and the remaining semantic-quality gate for #1077.
 

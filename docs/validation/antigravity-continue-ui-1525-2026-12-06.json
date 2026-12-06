@@ -1,0 +1,176 @@
+{
+  "trialDateUtc": "2026-12-06T15:35:19Z",
+  "sourceCommit": "bbe1e377dd5453717bcc55a6b7d60edfd61d10b6",
+  "platform": "macOS arm64",
+  "surface": "isolated source-built desktop and sidecar; built renderer files",
+  "operator": "agent through Electron renderer CDP automation",
+  "nativeVersion": "1.5.25",
+  "nativeBinarySha256Before": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinarySha256After": "da2e790b0ee453a3ad5f2325afacc88d9fc1ff3136e377113ab2edaf15c3edb5",
+  "nativeBinaryHashUnchanged": true,
+  "peonEnabled": false,
+  "hooksInstalledObserved": false,
+  "workspaceTrustGrantedForDisposableFixture": false,
+  "budget": {
+    "maxStarts": 2,
+    "maxPromptsPerStart": 1,
+    "maxSecondsFromSeedStart": 360.0
+  },
+  "startsUsed": 2,
+  "promptsSubmitted": 1,
+  "timeline": [
+    {
+      "t": 0.553,
+      "stage": "desktop_cdp_connected"
+    },
+    {
+      "t": 2.577,
+      "stage": "workspace_shell_ready",
+      "attentionCount": 0
+    },
+    {
+      "t": 25.277,
+      "stage": "settings_antigravity_enabled",
+      "hooksInstalledObserved": false
+    },
+    {
+      "t": 41.083,
+      "stage": "start1_clicked"
+    },
+    {
+      "t": 221.456,
+      "stage": "start1_close_clicked"
+    },
+    {
+      "t": 222.669,
+      "stage": "start1_closed_resume_available",
+      "primaryResumeButtonText": "Resume latest in folder"
+    },
+    {
+      "t": 223.387,
+      "stage": "start2_continue_resume_confirmed",
+      "selectedOptionLabel": "Resume latest in folder",
+      "warningTitle": "This may open a different session",
+      "confirmButtonLabel": "Resume latest in folder"
+    },
+    {
+      "t": 404.671,
+      "stage": "start2_closed"
+    }
+  ],
+  "start1FreshUi": {
+    "durationSecs": 180.37,
+    "observations": [
+      {
+        "secondsAfterSeedStart": 0.81,
+        "row": {
+          "attention": "working",
+          "selected": "true",
+          "indicatorLabel": "Working",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 2.83,
+        "row": {
+          "attention": "needs-you",
+          "selected": "true",
+          "indicatorLabel": "Needs you — approval",
+          "badgeText": "Needs approval",
+          "badgeTitle": "Needs you — awaiting approval",
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 1,
+        "attentionCountText": "Attention 1"
+      }
+    ]
+  },
+  "start2ContinueUi": {
+    "durationSecs": 180.19,
+    "selectedResumeOption": "Resume latest in folder",
+    "warningDialogTitle": "This may open a different session",
+    "promptSubmitted": false,
+    "questionUiObserved": false,
+    "escapeSent": false,
+    "observations": [
+      {
+        "secondsAfterSeedStart": 182.61,
+        "secondsAfterResume": 0.72,
+        "row": {
+          "attention": "neutral",
+          "selected": "true",
+          "indicatorLabel": null,
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": "Resuming…",
+          "remembered": true
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 183.02,
+        "secondsAfterResume": 1.12,
+        "row": {
+          "attention": "idle",
+          "selected": "true",
+          "indicatorLabel": "Idle",
+          "badgeText": null,
+          "badgeTitle": null,
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 0,
+        "attentionCountText": "Attention 0"
+      },
+      {
+        "secondsAfterSeedStart": 185.44,
+        "secondsAfterResume": 3.55,
+        "row": {
+          "attention": "needs-you",
+          "selected": "true",
+          "indicatorLabel": "Needs you — approval",
+          "badgeText": "Needs approval",
+          "badgeTitle": "Needs you — awaiting approval",
+          "progressText": null,
+          "remembered": false
+        },
+        "attentionCount": 1,
+        "attentionCountText": "Attention 1"
+      }
+    ],
+    "finalPersistedProvenance": {
+      "attention": "needs_you",
+      "attentionSource": "backend_inference",
+      "attentionOrigin": "antigravity_terminal",
+      "attentionConfidence": 0.8
+    }
+  },
+  "cleanup": {
+    "desktopExitCode": 1,
+    "lingeringUniqueTaskProcesses": 0,
+    "disposableArtifactsCleaned": true,
+    "nativeRootExitCodesRetained": false,
+    "allDescendantsProven": false
+  },
+  "limits": [
+    "Automation matched needs_you/Approval instead of rendered needs-you/Needs approval, so disposable workspace trust was not accepted on Start 1 and no in-conversation question prompt was submitted on Start 2.",
+    "Establishes rendered desktop startup-approval Needs approval / Attention 1 and persisted antigravity_terminal provenance on Resume latest in folder (--continue) without hooks or Peon.",
+    "In-conversation rendered desktop UI question/approval clearing (Attention 1 -> 0) on --continue, human-operated confirmation, Windows/other platforms, published installers, and complete descendant cleanup remain unqualified."
+  ],
+  "omitted": [
+    "raw screenshots",
+    "raw terminal output",
+    "native IDs",
+    "filesystem paths",
+    "prompt and reply text",
+    "account data",
+    "reporting credentials"
+  ]
+}

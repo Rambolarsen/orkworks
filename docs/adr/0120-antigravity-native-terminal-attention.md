@@ -158,3 +158,17 @@ confirmed `working` → `needs_you` (`attentionReason: "question"`, persisted
 human-operated confirmation, continue-resume answering/command rejection, prose
 questions, non-macOS-arm64 platforms, published installers, and complete
 descendant cleanup remain unqualified.
+
+
+## Later desktop continue-resume startup-approval evidence, 2026-12-06
+
+The [source-build 1.5.25 `--continue` desktop check](../validation/antigravity-native-status.md#source-built-continue-resume-desktop-startup-approval-check-2026-12-06)
+observed **Resume latest in folder** (`latest_cwd` / `agy --continue`) move
+from `Resuming…` / `Attention 0` through `Idle` / `Attention 0` to rendered
+`Needs approval` (`Needs you — approval`) and `Attention 1`, backed on disk by
+`attentionOrigin: "antigravity_terminal"` with Peon disabled and no hooks
+installed. Because workspace trust was not accepted for the disposable fixture,
+rendered desktop UI in-conversation question/approval clearing (`Attention 1` →
+`0`) on `--continue`, human-operated confirmation, published installers,
+non-macOS-arm64 platforms, and complete descendant cleanup remain unqualified.
+No runtime behavior or source eligibility changed.
