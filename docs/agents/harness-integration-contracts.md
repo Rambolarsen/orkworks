@@ -296,15 +296,16 @@ The legacy automatic-review gap and queued-question coverage remain tracked in
 
 ### Antigravity terminal status
 
-Current source enables a separate Antigravity OSC 7501 profile for exactly
-**CLI 1.5.16, 1.5.17 and 1.5.18 on macOS arm64**, using the shared bounded live-PTY parser
+Current source enables a separate Antigravity OSC 7501 profile for stable
+**CLI releases `>= 1.5.16` on macOS arm64**, using the shared bounded live-PTY parser
 (and projecting the same live-only `attentionReason` `"approval"` / `"question"` values for
 blocked `kind=permission` / `kind=question`, while keeping `kind=auth` generic).
-The owner accepted narrowed coverage for 1.5.16/1.5.17 on 2026-11-26 and 1.5.18
-on 2026-11-27. The [native evidence and acceptance record](../validation/antigravity-native-status.md#owner-accepted-1518-source-activation-2026-11-27)
+The owner accepted narrowed coverage for 1.5.16/1.5.17 on 2026-11-26, 1.5.18
+on 2026-11-27, and inheritance across compatible stable upgrades `>= 1.5.16` on
+2026-12-06 ([#3050](https://github.com/Rambolarsen/orkworks/issues/3050)). The [native evidence and acceptance record](../validation/antigravity-native-status.md#owner-accepted-1518-source-activation-2026-11-27)
 retains question answering/cancellation, explicit native No rejection and one
 independently witnessed automatic command without a permission/question block
-for each artifact. Rejection trials used strict session-only permissions;
+for 1.5.16–1.5.18. Rejection trials used strict session-only permissions;
 automatic trials retained existing native policy. These are agent-operated
 trials, not human-operated confirmation or published-installer qualification.
 Separate source-built desktop checks establish 1.5.17 startup permission and
@@ -313,12 +314,15 @@ plus [1.5.18 command-permission
 attention and clearing after explicit rejection](../validation/antigravity-native-status.md#source-build-desktop-1518-command-rejection-2026-11-27). In native terminal qualification,
 both 1.5.17 and 1.5.18 root exits were confirmed; the 1.5.16 rejection collector left root
 cleanup unconfirmed as documented. All-descendant cleanup remains unproven.
-This limited admission does not claim full qualification or a published-installer
-update. Other versions, including 1.5.19, remain outside the source profile.
+This limited admission does not claim per-release live qualification beyond 1.5.18,
+full qualification, or a published-installer update. Versions below 1.5.16,
+prereleases, build-tagged versions, custom routes, and other platforms remain
+outside the source profile.
 
 The launch check admits only built-in command templates, exact resume and the
 source-owned initial-prompt argument. A canonical resolved executable and a
-successful bounded exact-version probe qualify fresh runtimes, then force
+successful bounded version probe returning an exact `MAJOR.MINOR.PATCH` release
+`>= 1.5.16` qualify fresh runtimes, then force
 `AGY_CLI_OSC7501=on` and `AGY_CLI_OSC7501_MESSAGES=brief`. The diagnostic strict
 permission override is never applied to production launches. Existing sessions
 and user settings are not changed. Custom commands, changed argv, unsupported

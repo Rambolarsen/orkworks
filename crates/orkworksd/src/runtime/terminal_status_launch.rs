@@ -7,9 +7,10 @@ use crate::harness::{
     CommandSpec,
 };
 
-// The owner accepted the retained macOS arm64 1.5.16–1.5.18 trial limits.
-// Other versions/platforms remain unqualified; see the native status record.
-const QUALIFIED_VERSIONS: &[&str] = &["1.5.16", "1.5.17", "1.5.18"];
+// Stable Antigravity CLI releases >= 1.5.16 on macOS arm64 inherit the
+// qualified OSC 7501 terminal-status route (ADR 0120).
+// Versions below 1.5.16, prereleases, and other platforms remain unqualified.
+const MIN_QUALIFIED_VERSION: (u64, u64, u64) = (1, 5, 16);
 
 pub(crate) fn is_stock_antigravity_launch_command(
     command: &CommandSpec,
@@ -72,8 +73,26 @@ impl LaunchRequest {
     }
 }
 
-fn qualified_version(version: &str, versions: &[&str]) -> bool {
-    versions.contains(&version.trim())
+fn parse_release_component(part: &str) -> Option<u64> {
+    if part.is_empty()
+        || (part.len() > 1 && part.starts_with('0'))
+        || !part.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+fn parse_exact_release_version(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().split('.');
+    let major = parse_release_component(parts.next()?)?;
+    let minor = parse_release_component(parts.next()?)?;
+    let patch = parse_release_component(parts.next()?)?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn qualified_version(version: &str, min_version: (u64, u64, u64)) -> bool {
+    parse_exact_release_version(version).is_some_and(|parsed| parsed >= min_version)
 }
 
 pub(crate) async fn prepare(
@@ -84,7 +103,7 @@ pub(crate) async fn prepare(
         request,
         command,
         cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        QUALIFIED_VERSIONS,
+        MIN_QUALIFIED_VERSION,
     )
     .await
 }
@@ -93,9 +112,9 @@ async fn prepare_qualified(
     request: Option<LaunchRequest>,
     command: &mut CommandSpec,
     platform: bool,
-    versions: &[&str],
+    min_version: (u64, u64, u64),
 ) -> Option<Profile> {
-    if versions.is_empty() || !platform {
+    if !platform {
         return None;
     }
     let request = request?;
@@ -133,7 +152,7 @@ async fn prepare_qualified(
     .ok()?;
     // A noisy banner is not evidence of the requested executable/version.
     if !output.stderr.is_empty()
-        || !qualified_version(std::str::from_utf8(&output.stdout).ok()?, versions)
+        || !qualified_version(std::str::from_utf8(&output.stdout).ok()?, min_version)
     {
         return None;
     }
@@ -141,7 +160,7 @@ async fn prepare_qualified(
     Some(Profile::Antigravity)
 }
 
-// Synthetic executables only. This seam never changes the shipping allowlist.
+// Synthetic executables only. This seam never changes the shipping minimum version.
 #[cfg(test)]
 pub(crate) async fn prepare_fixture(command: &mut CommandSpec) -> Option<Profile> {
     prepare_qualified(
@@ -150,7 +169,7 @@ pub(crate) async fn prepare_fixture(command: &mut CommandSpec) -> Option<Profile
         }),
         command,
         true,
-        QUALIFIED_VERSIONS,
+        MIN_QUALIFIED_VERSION,
     )
     .await
 }
@@ -278,25 +297,53 @@ mod tests {
     #[test]
     fn antigravity_terminal_version_evidence_requires_the_entire_exact_version() {
         for version in [
-            "1.5.16", "1.5.16\n", "1.5.17", "1.5.17\n", "1.5.18", "1.5.18\n",
+            "1.5.16",
+            "1.5.16\n",
+            "1.5.17",
+            "1.5.17\n",
+            "1.5.18",
+            "1.5.18\n",
+            "1.5.19",
+            "1.5.25",
+            "1.5.25\r\n",
+            "1.6.0",
+            "2.0.0",
         ] {
-            assert!(qualified_version(version, QUALIFIED_VERSIONS));
+            assert!(
+                qualified_version(version, MIN_QUALIFIED_VERSION),
+                "expected {version:?} to qualify"
+            );
         }
         for version in [
+            "0.9.9",
+            "1.4.0",
+            "1.5.0",
             "1.5.15",
-            "1.5.19",
             "1.5.16-beta",
             "1.5.17-beta",
             "1.5.18-beta",
+            "1.5.25-rc.1",
+            "1.5.25+build.1",
             "agy 1.5.16",
             "warning\n1.5.16",
             "agy 1.5.17",
             "warning\n1.5.17",
             "agy 1.5.18",
             "warning\n1.5.18",
+            "agy 1.5.25",
+            "warning\n1.5.25",
+            "v1.5.25",
+            "1.5",
+            "1.5.25.0",
+            "01.5.25",
+            "1.05.25",
+            "1.5.25 extra",
             "",
         ] {
-            assert!(!qualified_version(version, QUALIFIED_VERSIONS));
+            assert!(
+                !qualified_version(version, MIN_QUALIFIED_VERSION),
+                "expected {version:?} to be rejected"
+            );
         }
     }
 
@@ -324,7 +371,14 @@ mod tests {
             ("printf '1.5.18-beta\\n'", false),
             ("printf 'warning' >&2; printf '1.5.18\\n'", false),
             ("printf 'agy 1.5.18\\n'", false),
-            ("printf '1.5.19\\n'", false),
+            ("printf '1.5.19\\n'", true),
+            ("printf '1.5.25\\n'", true),
+            ("printf '1.5.25\\n'; exit 1", false),
+            ("printf '1.5.25-rc.1\\n'", false),
+            ("printf '1.5.25+build.1\\n'", false),
+            ("printf 'warning' >&2; printf '1.5.25\\n'", false),
+            ("printf 'agy 1.5.25\\n'", false),
+            ("printf '1.6.0\\n'", true),
             ("sleep 4", false),
         ] {
             std::fs::write(&executable, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -367,11 +421,14 @@ mod tests {
                         rejected.args.push("--unqualified-flag".into());
                     }
                     let unchanged = rejected.clone();
-                    assert!(
-                        prepare_qualified(proof, &mut rejected, platform, QUALIFIED_VERSIONS)
-                            .await
-                            .is_none()
-                    );
+                    assert!(prepare_qualified(
+                        proof,
+                        &mut rejected,
+                        platform,
+                        MIN_QUALIFIED_VERSION
+                    )
+                    .await
+                    .is_none());
                     assert_eq!(rejected, unchanged);
                 }
             } else {

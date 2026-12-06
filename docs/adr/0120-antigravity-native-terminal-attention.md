@@ -7,7 +7,7 @@ tags: [orkworks, architecture, antigravity, attention]
 
 # Antigravity native terminal attention
 
-- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27
+- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27; >= 1.5.16 stable release profile approved 2026-12-06
 - Deciders: Lars-Erik, Codex
 - Date: 2026-11-24
 - Extends: ADR 0093's terminal-status approach; Codex behavior remains unchanged.
@@ -115,3 +115,21 @@ submitted and Peon was disabled. This adds agent-observed cancellation UI
 evidence without changing eligibility or architecture. Published installers,
 human-operated confirmation, complete descendant cleanup and the other retained
 limits remain unqualified. Earlier evidence sections retain their original scope.
+
+
+## Amendment: minimum 1.5.16 release profile, 2026-12-06
+
+Following recurring auto-update drift beyond 1.5.18 (observed installed CLI
+1.5.25; [#3050](https://github.com/Rambolarsen/orkworks/issues/3050)), the owner
+directed admitting stable macOS arm64 Antigravity CLI releases `>= 1.5.16`
+through the existing bounded launch check instead of maintaining a per-patch
+exact-version allowlist. Compatible stable upgrades inherit the qualified macOS
+arm64 route backed by the retained 1.5.16–1.5.18 native and source-built desktop
+trials. The version probe continues to require clean exit status, empty stderr,
+and an entire trimmed `MAJOR.MINOR.PATCH` stable version token, rejecting
+versions below 1.5.16, prereleases, build metadata, and noisy banners. Built-in
+launch, exact-resume, canonical executable pinning, parser bounds, ownership,
+generation fencing, Peon preservation, and non-macOS-arm64 platform gates remain
+unchanged. This amendment does not claim per-release live qualification for
+1.5.19+, published-installer verification, human-operated confirmation, or
+complete descendant cleanup.
