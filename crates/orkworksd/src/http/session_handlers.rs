@@ -16,7 +16,7 @@ use crate::{harness, metadata, AppState};
 use crate::{workspace_runtime::WorkspaceIdentity, workspace_updates::MutationImpact};
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -396,6 +396,186 @@ fn active_harness_revision_conflict_response(state: &Arc<AppState>) -> axum::res
         }),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AttachSessionImagesRequest {
+    pub(crate) expected_workspace_path: String,
+    pub(crate) images: Vec<crate::image_context::ImageInput>,
+}
+
+fn check_live_image_target(
+    state: &Arc<AppState>,
+    id: &str,
+    expected_workspace_path: &str,
+) -> Result<
+    (
+        std::path::PathBuf,
+        Option<Arc<crate::workspace_runtime::WorkspaceLease>>,
+    ),
+    (StatusCode, &'static str),
+> {
+    let ws_guard = state.workspace.lock().unwrap();
+    let ws = ws_guard
+        .as_ref()
+        .ok_or((StatusCode::CONFLICT, "No workspace is open."))?;
+    if ws.path.display().to_string() != expected_workspace_path {
+        return Err((
+            StatusCode::CONFLICT,
+            "Workspace changed before images were attached.",
+        ));
+    }
+    let metadata_root = ws.metadata.root_path();
+    let lease = ws.lease.clone();
+    let sessions = state.sessions.lock().unwrap();
+    match sessions.get(id) {
+        Some(handle)
+            if handle.info.lifecycle == "alive"
+                && handle.info.lifecycle_phase == "active"
+                && handle.info.status == "running" =>
+        {
+            Ok((metadata_root, lease))
+        }
+        Some(_) => Err((
+            StatusCode::CONFLICT,
+            "Images can only be attached to a running session.",
+        )),
+        None => {
+            if ws.metadata.read_session(id).is_some() {
+                Err((
+                    StatusCode::CONFLICT,
+                    "Images can only be attached to a running session.",
+                ))
+            } else {
+                Err((StatusCode::NOT_FOUND, "Session not found."))
+            }
+        }
+    }
+}
+
+pub(crate) async fn attach_session_images(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<AttachSessionImagesRequest>,
+) -> axum::response::Response {
+    if let Err(status) = authorize_plan_request(&headers) {
+        return status.into_response();
+    }
+    if !crate::image_context::is_canonical_session_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid session ID." })),
+        )
+            .into_response();
+    }
+    if req.images.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Attach between one and eight images." })),
+        )
+            .into_response();
+    }
+    if let Err((status, message)) =
+        check_live_image_target(&state, &id, &req.expected_workspace_path)
+    {
+        return (status, Json(serde_json::json!({ "error": message }))).into_response();
+    }
+    let image_inputs = req.images;
+    let validated = match tokio::task::spawn_blocking(move || {
+        crate::image_context::validate(&image_inputs, "")
+    })
+    .await
+    {
+        Ok(Ok(images)) => images,
+        Ok(Err(message)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Could not validate session images." })),
+            )
+                .into_response();
+        }
+    };
+    let (metadata_root, lease) =
+        match check_live_image_target(&state, &id, &req.expected_workspace_path) {
+            Ok(target) => target,
+            Err((status, message)) => {
+                return (status, Json(serde_json::json!({ "error": message }))).into_response();
+            }
+        };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let namespace = match crate::workspace_runtime::pin_metadata_root(
+        &metadata_root,
+        lease.as_deref(),
+    ) {
+        Ok(namespace) => namespace,
+        Err(error) => {
+            tracing::warn!(%error, "Live image attachment lost its workspace binding");
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": "Workspace changed before images were attached." })),
+            )
+                .into_response();
+        }
+    };
+    let session_id = id.clone();
+    let appended = match tokio::task::spawn_blocking(move || {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let _namespace = namespace;
+        let _lease = lease;
+        crate::image_context::ImageBundle::append(&metadata_root, &session_id, validated)
+    })
+    .await
+    {
+        Ok(Ok(paths)) => paths,
+        Ok(Err(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response();
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Failed to save live session images");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Could not save session images." })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Could not save session images." })),
+            )
+                .into_response();
+        }
+    };
+    let mut path_strings = Vec::with_capacity(appended.len());
+    for path in appended {
+        let Some(text) = path.to_str() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Saved image path is not valid UTF-8." })),
+            )
+                .into_response();
+        };
+        path_strings.push(text.to_owned());
+    }
+    Json(serde_json::json!({ "paths": path_strings })).into_response()
 }
 
 pub(crate) async fn create_session(
@@ -10700,5 +10880,263 @@ mod startup_failure_response_tests {
             .await
             .unwrap()
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod live_session_images_http_tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    fn tiny_png_base64() -> String {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        STANDARD.encode(bytes)
+    }
+
+    fn auth_headers(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-orkworks-open-plan-token",
+            axum::http::HeaderValue::from_str(token).unwrap(),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn attach_session_images_enforces_auth_workspace_live_state_and_persists_ordered_paths() {
+        let _token_guard = crate::test_support::open_plan_token::set("live-image-secret").await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let workspace_path = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path
+            .display()
+            .to_string();
+        let png = tiny_png_base64();
+        let make_input = |name: &str| crate::image_context::ImageInput {
+            name: name.into(),
+            mime_type: "image/png".into(),
+            data_base64: png.clone(),
+        };
+
+        // 1. Missing main-only token -> 401 Unauthorized.
+        let unauth = attach_session_images(
+            State(state.clone()),
+            Path("11111111-1111-4111-8111-111111111111".into()),
+            HeaderMap::new(),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("a.png")],
+            }),
+        )
+        .await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Invalid non-UUID session id -> 400 Bad Request.
+        let bad_id = attach_session_images(
+            State(state.clone()),
+            Path("not-a-uuid".into()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("a.png")],
+            }),
+        )
+        .await;
+        assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Empty images -> 400 Bad Request.
+        let empty = attach_session_images(
+            State(state.clone()),
+            Path("11111111-1111-4111-8111-111111111111".into()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![],
+            }),
+        )
+        .await;
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Workspace mismatch -> 409 Conflict.
+        let wrong_ws = attach_session_images(
+            State(state.clone()),
+            Path("11111111-1111-4111-8111-111111111111".into()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: "/other/workspace".into(),
+                images: vec![make_input("a.png")],
+            }),
+        )
+        .await;
+        assert_eq!(wrong_ws.status(), StatusCode::CONFLICT);
+
+        // 5. Unknown session -> 404 Not Found.
+        let missing = attach_session_images(
+            State(state.clone()),
+            Path("11111111-1111-4111-8111-111111111111".into()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("a.png")],
+            }),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // Create a real session and wait until it is running.
+        let created = crate::session_application::SessionApplication::new(state.clone())
+            .create_session(crate::session_application::CreateSessionCommand {
+                harness_id: Some("generic-shell".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let id = created.id.clone();
+        let mut became_running = false;
+        for _ in 0..80 {
+            let running =
+                state.sessions.lock().unwrap().get(&id).is_some_and(|h| {
+                    h.info.status == "running" && h.info.lifecycle_phase == "active"
+                });
+            if running {
+                became_running = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            became_running,
+            "generic-shell fixture did not reach running/active state"
+        );
+
+        // 6. Corrupt image payload -> 400 Bad Request.
+        let corrupt = attach_session_images(
+            State(state.clone()),
+            Path(id.clone()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![crate::image_context::ImageInput {
+                    name: "bad.png".into(),
+                    mime_type: "image/png".into(),
+                    data_base64: STANDARD.encode(b"not-a-png"),
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(corrupt.status(), StatusCode::BAD_REQUEST);
+
+        // 7. Live running session succeeds and persists two ordered PNGs.
+        let ok = attach_session_images(
+            State(state.clone()),
+            Path(id.clone()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("first.png"), make_input("second.png")],
+            }),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(ok.into_body(), 16 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let paths = body["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        let p0 = std::path::PathBuf::from(paths[0].as_str().unwrap());
+        let p1 = std::path::PathBuf::from(paths[1].as_str().unwrap());
+        assert_ne!(p0, p1);
+        assert!(p0.exists() && p1.exists());
+        let expected_bytes = STANDARD.decode(&png).unwrap();
+        assert_eq!(std::fs::read(&p0).unwrap(), expected_bytes);
+        assert_eq!(std::fs::read(&p1).unwrap(), expected_bytes);
+
+        // 8. Second live attach appends into the same session bundle.
+        let second = attach_session_images(
+            State(state.clone()),
+            Path(id.clone()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("third.png")],
+            }),
+        )
+        .await;
+        assert_eq!(second.status(), StatusCode::OK);
+        let body2: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(second.into_body(), 16 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let p2 = std::path::PathBuf::from(body2["paths"][0].as_str().unwrap());
+        assert!(p2.exists());
+        assert!(p0.exists() && p1.exists());
+
+        // 9. Mark ended -> 409 Conflict.
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(&id).unwrap();
+            handle.info.status = "ended".into();
+            handle.info.lifecycle_phase = "ended".into();
+            handle.info.lifecycle = "dead".into();
+        }
+        let ended = attach_session_images(
+            State(state.clone()),
+            Path(id.clone()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("after-end.png")],
+            }),
+        )
+        .await;
+        assert_eq!(ended.status(), StatusCode::CONFLICT);
+
+        // 10. Disk-only historical session (not in live map, present in metadata) -> 409 Conflict.
+        let historical_id = "22222222-2222-4222-8222-222222222222";
+        {
+            let ws_guard = state.workspace.lock().unwrap();
+            let ws = ws_guard.as_ref().unwrap();
+            let record = crate::test_support::test_session_metadata(
+                historical_id,
+                "Historical session",
+                &workspace_path,
+                "ended",
+                "2026-12-06T00:00:00Z",
+                "2026-12-06T00:00:00Z",
+            );
+            ws.metadata.try_write_session(&record).unwrap();
+        }
+        let historical = attach_session_images(
+            State(state.clone()),
+            Path(historical_id.into()),
+            auth_headers("live-image-secret"),
+            Json(AttachSessionImagesRequest {
+                expected_workspace_path: workspace_path.clone(),
+                images: vec![make_input("historical.png")],
+            }),
+        )
+        .await;
+        assert_eq!(historical.status(), StatusCode::CONFLICT);
+
+        // Clean up spawned shell session.
+        let _ = crate::session_application::SessionApplication::new(state.clone())
+            .delete_session(&id)
+            .await;
     }
 }

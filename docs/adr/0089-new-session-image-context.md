@@ -122,6 +122,32 @@ image-only prompt from private `0700`/`0600` storage containing spaces and `é`;
 compatibility admission for newer stable versions does not claim every future
 release or model was visually tested.
 
+## Amendment — Live terminal file drop and clipboard image paste (2026-12-06)
+
+The owner approved
+[Live terminal image attachments and file drop](../superpowers/specs/2026-12-06-live-terminal-image-attachments-design.md)
+([#3098](https://github.com/Rambolarsen/orkworks/issues/3098)) on 2026-12-06 to
+enable terminal-native file drag-and-drop and clipboard image paste (`Cmd+V`,
+`Ctrl+Shift+V`, Edit → Paste, right-click Paste) for already-running sessions
+across all harnesses and generic shell without per-harness launch allowlists.
+Local file drops resolve paths via Electron preload (`webUtils.getPathForFile`),
+reject control characters (and `"` on Windows), apply OS-appropriate quoting
+(POSIX single quotes, Windows double quotes), and paste into the active PTY
+without pressing Enter. Normal text paste (including rich-app text+image
+clipboards) and macOS `Ctrl+V` passthrough remain unchanged. In-memory
+clipboard images validate and persist through main-only IPC
+(`attach-live-session-images`), a zero-probe capability check
+(`GET /session-image-context?scope=live`), and main-only authenticated
+`POST /sessions/:id/images` into the existing private
+`session-images/<session-id>/` store (`0700`/`0600` on Unix; fixed local NTFS
+owner-only ACLs on Windows x64) using locked leaf names
+`live-<canonical-lowercase-uuid>.{png,jpg,webp}` with a cumulative cap of 64
+images and 100 MiB per session. Bundle cleanup validators
+(`storage/windows.rs` and `storage/sql_cleanup.rs`) expand to accept this
+locked grammar and 64-image bound; rollback is forward-only (disable live
+attach while retaining the expanded cleanup validators so Forget and retention
+continue removing live-attached bundles cleanly).
+
 ## Amendment — macOS arm64 Claude Code delivery (2026-12-06)
 
 The owner authorized qualifying and enabling new-session image context for

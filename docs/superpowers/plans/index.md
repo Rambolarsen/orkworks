@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Live terminal image attachments and file drop implementation](2026-12-06-live-terminal-image-attachments.md) — Owner-approved #3098 terminal file drop, private clipboard image append, and expanded cleanup delivery plan.
+
 - [Qualify actual Ollama transport-write admission](2026-12-06-ollama-write-admission.md) — Owner-approved source-only #2174 strict direct transport prerequisite.
 
 - [Windows image attachment upgrade compatibility](2026-12-05-windows-image-compatibility.md) - Approved policy and native qualification for #2375 and #2990.

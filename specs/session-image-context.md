@@ -13,9 +13,14 @@ and Remove controls. The same images accompany the initial prompt. Image-only
 starts are allowed, with the fixed instruction “Describe the attached images.”
 The user explicitly requested all three input methods on 2026-10-23.
 
-This covers the transient New agent session composer only. Existing-session
-attachments, PDFs, remote URLs, screenshot capture, image editing, and automatic
-Taskmaster attachments are outside this change.
+This covers the transient New agent session composer only. PDFs, remote URLs,
+screenshot capture, image editing, and automatic Taskmaster attachments are
+outside this change. Live terminal file drop and clipboard image paste for
+already-running sessions across all harnesses are specified separately in
+[Live terminal image attachments and file drop](../docs/superpowers/specs/2026-12-06-live-terminal-image-attachments-design.md)
+([#3098](https://github.com/Rambolarsen/orkworks/issues/3098)), reusing the same
+private `session-images/<session-id>/` bundle store and Forget/retention
+lifecycle.
 
 ## Composer behavior
 

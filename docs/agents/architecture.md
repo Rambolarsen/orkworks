@@ -960,9 +960,21 @@ references through `--prompt=<prompt>` with queued PTY submission disabled). On
 Windows x64, image context requires fixed local NTFS and either a pinned native Codex 0.172.0 or
 newer executable advertising `--image <FILE>...` or a pinned native Antigravity
 CLI (`agy.exe`) 1.5.20 or newer advertising `--prompt-interactive`. Unqualified
-tool and platform routes remain disabled. See
-[image context](../../specs/session-image-context.md) and
-[ADR 0089](../adr/0089-new-session-image-context.md).
+tool and platform routes remain disabled. For already-running interactive
+sessions across all coding tools and shells, `CenterPanel` accepts local file
+drops (resolved via Electron `webUtils.getPathForFile` in preload) and clipboard
+image pastes (`Cmd+V`, `Ctrl+Shift+V`, Edit → Paste, right-click Paste),
+preserving normal text paste (including rich-app text+image clipboards) and
+macOS `Ctrl+V` passthrough. In-memory clipboard images route through main-only
+IPC (`attach-live-session-images`), the zero-probe capability check
+`GET /session-image-context?scope=live`, and main-only authenticated
+`POST /sessions/:id/images` (`BODY_LIMIT` = 28 MiB) into the existing
+`session-images/<session-id>/` bundle store (`live-<canonical-uuid>.<ext>`, up
+to 64 images and 100 MiB per session) before pasting quoted local paths into the
+PTY without pressing Enter. See
+[image context](../../specs/session-image-context.md),
+[live terminal image attachments](../superpowers/specs/2026-12-06-live-terminal-image-attachments-design.md),
+and [ADR 0089](../adr/0089-new-session-image-context.md).
 
 `POST /sessions` now accepts `{ harnessId, model, initialPrompt }`. The renderer's inline New agent session composer uses a model dropdown populated by the selected coding tool's resolved model capability, with a coding-tool-default option when no explicit model is selected or discovery is unavailable. Saved IDs absent from that catalog fall back to the coding tool default; pending or late results from another tool cannot supply its model selection. It labels harness choices as coding tools, can fall back to the default shell session if harness metadata is temporarily unavailable, and still sends the selected harness config id so session rows and remembered-session resume behavior remain compatible. The response returns as soon as the `"creating"` metadata record is persisted, before the harness has actually spawned — the PTY spawn runs as a detached background task, mirroring how `POST /sessions/:id/resume` and daemon-restart reconciliation already leave a session observable in `"creating"`. A spawn failure surfaces asynchronously as `status: "error"`, observed via the existing `GET /sessions` poll, rather than as a synchronous error response (issue #302).
 
@@ -2041,7 +2053,7 @@ IDs resolve no image paths.
 
 The image store's private SQL facade reuses its directory privacy checks and
 nonblocking global publication/recovery lock. It validates the captured workspace
-lease and bundle marker, bounds enumeration to eight images plus the marker,
+lease and bundle marker, bounds enumeration to 64 images plus the marker,
 and never follows leaf links or recurses. A replaced target or late-created
 captured-absent path fails closed. Parent handles remain pinned across path
 replacement. Ambiguous markers preserve payloads; an empty markerless directory

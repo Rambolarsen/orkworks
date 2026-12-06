@@ -28,7 +28,7 @@ export function validateImageDimensions(width: number, height: number, existingP
   if (pixels + existingPixels > 40_000_000) throw new Error("Images must total at most 40 megapixels.");
   return pixels;
 }
-function imageType(bytes: Uint8Array): string {
+export function imageType(bytes: Uint8Array): string {
   if (bytes.length >= 8 && [137,80,78,71,13,10,26,10].every((v,i) => bytes[i] === v)) return "image/png";
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
   if (new TextDecoder().decode(bytes.subarray(0,4)) === "RIFF" && new TextDecoder().decode(bytes.subarray(8,12)) === "WEBP") return "image/webp";

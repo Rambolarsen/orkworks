@@ -7,7 +7,7 @@ import type {
   SessionAttentionOverrideResult,
 } from "./sessionAttentionOverride";
 import type { StartupBugReportDiagnostics } from "./startupBugReportContext";
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
 import type { UpdateStatus } from "./updateService";
 import type { PeonSelectionSaveResult } from "./providerTypes";
@@ -33,6 +33,14 @@ contextBridge.exposeInMainWorld("orkworks", {
   getBackendUrl: (): Promise<string> => ipcRenderer.invoke("get-backend-url"),
   getBackendToken: (): string => ipcRenderer.sendSync("get-backend-token-sync"),
   createSessionWithImages: (baseUrl: string, options: unknown): Promise<unknown> => ipcRenderer.invoke("create-session-with-images", baseUrl, options),
+  attachLiveSessionImages: (baseUrl: string, options: unknown): Promise<{ paths: string[] }> => ipcRenderer.invoke("attach-live-session-images", baseUrl, options),
+  getPathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
   createManagedWorktreeSession: (baseUrl: string, options: unknown): Promise<unknown> => ipcRenderer.invoke("create-managed-worktree-session", baseUrl, options),
   removeManagedWorktree: (workspacePath: string, sessionId: string, token: string): Promise<unknown> => ipcRenderer.invoke("remove-managed-worktree", workspacePath, sessionId, token),
   retryBackend: (): Promise<BackendRetryResult> => ipcRenderer.invoke("retry-backend"),

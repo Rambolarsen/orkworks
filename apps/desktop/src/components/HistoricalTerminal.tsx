@@ -193,7 +193,16 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
       {replay.sessionId === sessionId && replay.state === "loaded" && replay.size && (
         <div key="cue" className="historical-terminal-size">Recorded at {replay.size.cols} × {replay.size.rows}</div>
       )}
-      <div key="terminal" ref={containerRef} className="terminal-container" aria-label={state === "loading" ? "Loading saved terminal output" : "Saved terminal output"} onContextMenuCapture={(event) => {
+      <div key="terminal" ref={containerRef} className="terminal-container" aria-label={state === "loading" ? "Loading saved terminal output" : "Saved terminal output"} onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "none";
+          }
+        }} onDrop={(event) => {
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+          }
+        }} onContextMenuCapture={(event) => {
           const active = terminalRef.current;
           if (!active) return;
           event.preventDefault();

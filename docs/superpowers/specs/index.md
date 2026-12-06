@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Live terminal image attachments and file drop](2026-12-06-live-terminal-image-attachments-design.md) — Owner-approved terminal-native file drop and private session-owned clipboard image paste across all harnesses for #3098.
+
 - [One-shot Peon evaluation capture](2026-12-04-peon-one-shot-evaluation-capture-design.md) — Accepted selected-session ephemeral capture; live privacy/dispatch qualification gated.
 
 - [Verified installed Codex reuse for Taskmaster](2026-12-02-taskmaster-installed-codex-design.md) — Proposed Windows app-package discovery and executable qualification for #2769.

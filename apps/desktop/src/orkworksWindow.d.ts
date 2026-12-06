@@ -150,6 +150,15 @@ declare global {
       /** Renderer credential for the sidecar API; absent in fixtures. */
       getBackendToken?: () => string;
       createSessionWithImages: (baseUrl: string, options: import("./harnessTypes").CreateSessionOptions) => Promise<import("./api").SessionInfo>;
+      attachLiveSessionImages?: (
+        baseUrl: string,
+        options: {
+          workspacePath: string;
+          sessionId: string;
+          images: Array<{ name: string; mimeType: string; dataBase64: string }>;
+        },
+      ) => Promise<{ paths: string[] }>;
+      getPathForFile?: (file: File) => string;
       createManagedWorktreeSession: (baseUrl: string, options: import("./harnessTypes").CreateSessionOptions) => Promise<import("./api").SessionInfo>;
       removeManagedWorktree: (workspacePath: string, sessionId: string, token: string) => Promise<unknown>;
       retryBackend: () => Promise<BackendRetryResult>;

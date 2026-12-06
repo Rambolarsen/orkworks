@@ -77,7 +77,7 @@ use crate::http::provider_handlers::{
 };
 use crate::http::retention_handlers::set_retention;
 use crate::http::session_handlers::{
-    apply_debug_attention, create_session, delete_session, forget_session,
+    apply_debug_attention, attach_session_images, create_session, delete_session, forget_session,
     get_workspace_git_branches, list_sessions, remove_managed_worktree, report_attention_http,
     report_harness_session_envelope_with_headers, report_session_plan_path, resume_session,
     select_terminal_plan, session_action, set_active_harnesses, set_active_session, set_workspace,
@@ -533,6 +533,10 @@ pub(crate) fn build_router_with_access(
             post(create_session).layer(DefaultBodyLimit::max(image_context::BODY_LIMIT)),
         )
         .route("/sessions", get(list_sessions))
+        .route(
+            "/sessions/:id/images",
+            post(attach_session_images).layer(DefaultBodyLimit::max(image_context::BODY_LIMIT)),
+        )
         .route("/sessions/:id", delete(delete_session))
         .route("/sessions/:id/forget", delete(forget_session))
         .route(
