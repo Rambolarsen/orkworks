@@ -102,11 +102,17 @@ trial; do not edit global hooks or another session to enable it.
 A successful HTTP response establishes the route response, not an applied
 attention mutation. The native Antigravity terminal profile can accept a late
 hook while preserving native attention. Pair receipts with independently
-retained own-session metadata/provenance and installed-hook evidence. Synthetic
-loopback tests qualify only reporter transport capture and file handling;
-[#1996](https://github.com/Rambolarsen/orkworks/issues/1996) remains open and
-Antigravity coverage remains limited. This diagnostic option grants no native
-launch budget or permission authority.
+retained own-session metadata/provenance and installed-hook evidence. An
+owner-authorized macOS arm64 CLI 1.5.25 live E2E trial
+([live hook E2E evidence](../validation/antigravity-live-hook-e2e.md)) retained
+five authenticated HTTP `200` transport receipts across a fresh launch
+(`SessionStart`, `PreInvocation`, `Stop`) and exact resume (`PreInvocation`,
+`Stop`) alongside persisted `antigravity_hook` (0.98) identity retention and
+matching native ID across resume. [#1996](https://github.com/Rambolarsen/orkworks/issues/1996)
+remains open and Antigravity coverage remains limited (native Windows client,
+published installers, disk-level attention provenance on fallback paths, and
+root/child/peer identity attribution in `#3043` remain open). This diagnostic
+option grants no native launch budget or permission authority.
 
 ### Short discovery probe ownership
 
