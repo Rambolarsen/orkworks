@@ -62,10 +62,10 @@ New-Item -ItemType Directory -Path $sdk | Out-Null
 Set-Content -LiteralPath (Join-Path $sdk 'package.json') -Encoding ascii -Value '{"private":true}'
 pnpm.cmd --dir $sdk add --save-exact --ignore-scripts --no-optional @microsoft/copilot-sdk@2.0.4
 $env:ORKWORKS_COPILOT_FIXTURE_PACKAGE = $sdk
-node --test docs/validation/copilot-plan-review-offline.test.mjs docs/validation/ordinary-review-source-components.test.mjs
+node --test docs/validation/copilot-plan-review-offline.test.mjs
 ~~~
 
-The seven new cases and 91 existing admission cases passed. A comparable
+The seven new cases passed (alongside the historical 91 admission cases in `ordinary-review-source-components.test.mjs`, which was retired and removed on 2026-12-06 with #66/#68/#1899). A comparable
 native trial still needs an authorized versioned profile, actual managed and
 provider settings, effective permission coverage, and observed settlement.
 

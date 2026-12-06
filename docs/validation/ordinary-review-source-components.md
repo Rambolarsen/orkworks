@@ -14,19 +14,21 @@ on 2026-11-19 with “keep going”. This evidence covers offline logical compon
 for [#1899](https://github.com/Rambolarsen/orkworks/issues/1899) and
 [#68](https://github.com/Rambolarsen/orkworks/issues/68), not production admission.
 
+> **Status: retired (2026-12-06).** The ordinary-session review-handoff chain (#66, #67, #68, #69, #1899, #2353) was closed as `not planned` (PR #3078, PR #3090), and the dormant offline JS/JSON fixtures referenced below were removed while keeping this report as historical provenance.
+
 ## Reproduction and independent expectations
 
-Under the pinned Node 22, run:
+Historical offline command (removed on 2026-12-06):
 
 ```sh
 node --test docs/validation/ordinary-review-source-components.test.mjs
 ```
 
-The implementation is [ordinary-review-source-components.mjs](ordinary-review-source-components.mjs).
-The [literal vectors](ordinary-review-source-vectors.json) retain independently
+The historical implementation lived in `ordinary-review-source-components.mjs`.
+The literal vectors (`ordinary-review-source-vectors.json`) retained independently
 hand-derived compact registry bytes and three original/retry/restart traces with
 expected states, record/envelope revisions and simulated invocation counts.
-The [tests](ordinary-review-source-components.test.mjs) also exercise mutations,
+The tests (`ordinary-review-source-components.test.mjs`) also exercised mutations,
 closed field/state domains and finite boundary constructions. No previous oracle
 or fixture bytes are changed. Initial tests failed with the implementation absent;
 later state/shape tests caught missing envelope increments, optimistic replay

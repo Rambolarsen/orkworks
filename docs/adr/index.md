@@ -169,7 +169,7 @@ Decision records and their original rationale and consequences.
 
 - [Recover gaps in live terminal output](0121-live-terminal-output-recovery.md) — Bounded catch-up and visible gaps for live PTY attachments.
 
-- [Keep Codex capture custody in startup-sealed workers](0122-startup-sealed-codex-custody.md) — Accepted macOS qualification scope for bounded persistent capture workers.
+- [Keep Codex capture custody in startup-sealed workers](0122-startup-sealed-codex-custody.md) — Retired (2026-12-06) macOS qualification scope for dormant persistent capture workers removed in PR #3090.
 
 - [Synthetic reader diagnostics](0123-synthetic-reader-diagnostics.md) — Accepted synthetic-only protocol and buffer comparison.
 

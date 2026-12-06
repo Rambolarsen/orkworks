@@ -16,15 +16,19 @@ not a production proposal producer or Start. Track
 [#68](https://github.com/Rambolarsen/orkworks/issues/68) and
 [#1899](https://github.com/Rambolarsen/orkworks/issues/1899).
 
+> **Status: retired (2026-12-06).** The ordinary-session review-handoff chain (#66, #67, #68, #69, #1899, #2353) was closed as `not planned` (PR #3078, PR #3090), and the dormant offline JS/JSON fixtures referenced below were removed while keeping this report as historical provenance.
+
 ## Reproduction
+
+Historical offline command (removed on 2026-12-06):
 
 ```sh
 node --test docs/validation/ordinary-review-launch-input-components.test.mjs
 ```
 
-Use the pinned Node 22. The [component](ordinary-review-launch-input-components.mjs),
-[tests](ordinary-review-launch-input-components.test.mjs) and
-[literal vectors](ordinary-review-launch-input-vectors.json) are isolated under
+Under pinned Node 22, the historical component (`ordinary-review-launch-input-components.mjs`),
+tests (`ordinary-review-launch-input-components.test.mjs`) and
+literal vectors (`ordinary-review-launch-input-vectors.json`) were isolated under
 docs/validation. Golden complete JSON strings and domain-separated SHA-256 were
 computed independently using Python standard-library JSON/hashlib, before the
 implementation existed. The vector retains both bytes and measured lengths.
