@@ -25,6 +25,13 @@ pub(crate) fn is_stock_antigravity_launch_command(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LaunchIntent<'a> {
+    Fresh { initial_prompt: Option<&'a str> },
+    ExactResume(&'a str),
+    ContinueResume,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LaunchRequest {
     command: CommandSpec,
@@ -34,8 +41,7 @@ impl LaunchRequest {
         harness: &ResolvedHarness,
         command: &CommandSpec,
         model: Option<&str>,
-        native_id: Option<&str>,
-        initial_prompt: Option<&str>,
+        intent: LaunchIntent<'_>,
     ) -> Option<Self> {
         if harness.definition.id != "antigravity" || harness.origin == DefinitionOrigin::Custom {
             return None;
@@ -50,21 +56,30 @@ impl LaunchRequest {
         {
             return None;
         }
-        let mut expected = match native_id {
-            Some(id) => harness.build_resume(
+        let mut expected = match intent {
+            LaunchIntent::Fresh { .. } => harness.build_launch(&command.cwd, model),
+            LaunchIntent::ExactResume(id) => harness.build_resume(
                 crate::harness::ResumeStrategy::Exact,
                 &command.cwd,
                 Some(id),
                 None,
                 model,
             )?,
-            None => harness.build_launch(&command.cwd, model),
+            LaunchIntent::ContinueResume => harness.build_resume(
+                crate::harness::ResumeStrategy::LatestCwd,
+                &command.cwd,
+                None,
+                None,
+                model,
+            )?,
         };
         // Mirror the existing source-owned initial-prompt route, comparing the
         // exact submitted prompt rather than allowing an arbitrary argv suffix.
-        if native_id.is_none() && is_stock_antigravity_launch_command(&expected, model) {
-            if let Some(prompt) = initial_prompt.filter(|text| !text.trim().is_empty()) {
-                expected.args.push(format!("--prompt-interactive={prompt}"));
+        if let LaunchIntent::Fresh { initial_prompt } = intent {
+            if is_stock_antigravity_launch_command(&expected, model) {
+                if let Some(prompt) = initial_prompt.filter(|text| !text.trim().is_empty()) {
+                    expected.args.push(format!("--prompt-interactive={prompt}"));
+                }
             }
         }
         (expected == *command).then(|| Self {
@@ -195,29 +210,23 @@ mod tests {
     fn antigravity_terminal_request_rejects_overrides_and_changed_argv() {
         let original = harness();
         let command = original.build_launch("/repo", Some("fixture-model"));
-        assert!(
-            LaunchRequest::new(&original, &command, Some("fixture-model"), None, None).is_some()
-        );
+        let fresh = LaunchIntent::Fresh {
+            initial_prompt: None,
+        };
+        assert!(LaunchRequest::new(&original, &command, Some("fixture-model"), fresh).is_some());
         let mut changed = original.clone();
         changed.origin = crate::harness::definition::DefinitionOrigin::Custom;
-        assert!(
-            LaunchRequest::new(&changed, &command, Some("fixture-model"), None, None).is_none()
-        );
+        assert!(LaunchRequest::new(&changed, &command, Some("fixture-model"), fresh).is_none());
         let mut command_override = command.clone();
         command_override.program = "/custom/agy".into();
-        assert!(LaunchRequest::new(
-            &original,
-            &command_override,
-            Some("fixture-model"),
-            None,
-            None
-        )
-        .is_none());
+        assert!(
+            LaunchRequest::new(&original, &command_override, Some("fixture-model"), fresh)
+                .is_none()
+        );
         let mut argv_override = command.clone();
         argv_override.args.push("--unqualified-flag".into());
         assert!(
-            LaunchRequest::new(&original, &argv_override, Some("fixture-model"), None, None)
-                .is_none()
+            LaunchRequest::new(&original, &argv_override, Some("fixture-model"), fresh).is_none()
         );
     }
 
@@ -234,19 +243,104 @@ mod tests {
                 Some("fixture-model"),
             )
             .unwrap();
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ExactResume(id),
+        )
+        .is_some());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::Fresh {
+                initial_prompt: None,
+            },
+        )
+        .is_none());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ContinueResume,
+        )
+        .is_none());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ExactResume("other"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn antigravity_terminal_request_accepts_built_in_continue_resume_only() {
+        let original = harness();
+        let command = original
+            .build_resume(
+                crate::harness::ResumeStrategy::LatestCwd,
+                "/repo",
+                None,
+                None,
+                Some("fixture-model"),
+            )
+            .unwrap();
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ContinueResume,
+        )
+        .is_some());
         assert!(
-            LaunchRequest::new(&original, &command, Some("fixture-model"), Some(id), None)
-                .is_some()
-        );
-        assert!(
-            LaunchRequest::new(&original, &command, Some("fixture-model"), None, None).is_none()
+            LaunchRequest::new(&original, &command, None, LaunchIntent::ContinueResume,).is_some()
         );
         assert!(LaunchRequest::new(
             &original,
             &command,
             Some("fixture-model"),
-            Some("other"),
-            None
+            LaunchIntent::Fresh {
+                initial_prompt: None,
+            },
+        )
+        .is_none());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ExactResume("12345678-1234-1234-1234-123456789abc"),
+        )
+        .is_none());
+
+        let mut custom = original.clone();
+        custom.origin = crate::harness::definition::DefinitionOrigin::Custom;
+        assert!(LaunchRequest::new(
+            &custom,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ContinueResume,
+        )
+        .is_none());
+
+        let mut overridden_resume = original.clone();
+        overridden_resume.definition.resume = None;
+        assert!(LaunchRequest::new(
+            &overridden_resume,
+            &command,
+            Some("fixture-model"),
+            LaunchIntent::ContinueResume,
+        )
+        .is_none());
+
+        let mut extra_arg = command.clone();
+        extra_arg.args.push("--unqualified-flag".into());
+        assert!(LaunchRequest::new(
+            &original,
+            &extra_arg,
+            Some("fixture-model"),
+            LaunchIntent::ContinueResume,
         )
         .is_none());
     }
@@ -258,11 +352,33 @@ mod tests {
         command
             .args
             .push("--prompt-interactive=fixture task".into());
-        assert!(
-            LaunchRequest::new(&original, &command, None, None, Some("fixture task")).is_some()
-        );
-        assert!(LaunchRequest::new(&original, &command, None, None, Some("other task")).is_none());
-        assert!(LaunchRequest::new(&original, &command, None, None, None).is_none());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            None,
+            LaunchIntent::Fresh {
+                initial_prompt: Some("fixture task"),
+            },
+        )
+        .is_some());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            None,
+            LaunchIntent::Fresh {
+                initial_prompt: Some("other task"),
+            },
+        )
+        .is_none());
+        assert!(LaunchRequest::new(
+            &original,
+            &command,
+            None,
+            LaunchIntent::Fresh {
+                initial_prompt: None,
+            },
+        )
+        .is_none());
 
         let mut command_with_model = original.build_launch("/repo", Some("fixture-model"));
         command_with_model
@@ -272,24 +388,27 @@ mod tests {
             &original,
             &command_with_model,
             Some("fixture-model"),
-            None,
-            Some("fixture task"),
+            LaunchIntent::Fresh {
+                initial_prompt: Some("fixture task"),
+            },
         )
         .is_some());
         assert!(LaunchRequest::new(
             &original,
             &command_with_model,
             Some("fixture-model"),
-            None,
-            Some("other task"),
+            LaunchIntent::Fresh {
+                initial_prompt: Some("other task"),
+            },
         )
         .is_none());
         assert!(LaunchRequest::new(
             &original,
             &command_with_model,
             Some("other-model"),
-            None,
-            Some("fixture task"),
+            LaunchIntent::Fresh {
+                initial_prompt: Some("fixture task"),
+            },
         )
         .is_none());
     }

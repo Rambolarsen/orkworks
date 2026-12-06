@@ -283,3 +283,21 @@ prereleases, build metadata, noisy version output, custom launch routes, and
 other platforms gated. Existing parser bounds, ownership, generation fencing,
 no-replay rules, and Peon preservation stand. No new native probe or
 per-release live qualification for 1.5.19+ is claimed.
+
+
+## Owner-accepted built-in `--continue` (`latest_cwd`) resume amendment, 2026-12-06
+
+For [#3077](https://github.com/Rambolarsen/orkworks/issues/3077), the owner
+directed admitting built-in Antigravity `--continue` (`ResumeStrategy::LatestCwd`)
+resumes alongside fresh launches and exact resumes (`--conversation=<id>`) on
+macOS arm64 CLI releases `>= 1.5.16`. `LaunchRequest::new` now validates an
+explicit `LaunchIntent` (`Fresh`, `ExactResume`, or `ContinueResume`) against
+the unmodified built-in definition and generated command, while
+`worktree_instruction_request` remains exact-resume-only. A bounded two-start
+live sidecar check on macOS arm64 CLI 1.5.25 with Peon disabled
+([validation record](../../validation/antigravity-native-status.md#source-built-continue-resume-native-attention-check-2026-12-06))
+established `working` → `needs_you` (`attentionReason: "question"`, persisted
+`attentionOrigin: "antigravity_terminal"`) → Escape → `working` → `idle`.
+`LatestRepo`, `None`, custom definitions, modified argv, other platforms,
+rendered `--continue` desktop UI confirmation, published installers,
+human-operated confirmation, and complete descendant cleanup remain unqualified.

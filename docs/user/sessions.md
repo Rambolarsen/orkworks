@@ -432,7 +432,7 @@ A status you set yourself, or one explicitly reported by an agent, remains
 protected. Peon still supplies summaries but does not infer **Needs You** from
 chat text for Codex and OpenCode.
 
-In current source builds, fresh built-in Antigravity CLI **1.5.16 or newer** (stable releases) sessions on
+In current source builds, fresh built-in Antigravity CLI **1.5.16 or newer** (stable releases) sessions and built-in exact or `--continue` resumes on
 **macOS arm64** use the tool’s native terminal status for **Needs You**. Native
 question and permission waits clear when the tool reports working or idle;
 typing alone does not clear them. This has limited coverage: native question
@@ -442,7 +442,9 @@ were agent-operated trials. Separate source-build checks exercised 1.5.17 startu
 attention, 1.5.17/1.5.18 question attention and clearing, plus 1.5.18 question
 cancellation and explicit command permission rejection with attention clearing
 for each in the desktop UI. One 1.5.18 exact-resume desktop check also exercised
-question cancellation and attention clearing with Peon disabled.
+question cancellation and attention clearing, and one 1.5.25 sidecar check
+exercised `--continue` resume question cancellation and attention clearing, both
+with Peon disabled.
 Published installers and human-operated confirmation remain unverified. Status is
 best effort and can miss or misread a wait. Explicit user/agent status stays protected.
 

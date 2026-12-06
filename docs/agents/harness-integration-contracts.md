@@ -325,13 +325,19 @@ full qualification, or a published-installer update. Versions below 1.5.16,
 prereleases, build-tagged versions, custom routes, and other platforms remain
 outside the source profile.
 
-The launch check admits only built-in command templates, exact resume and the
-source-owned initial-prompt argument. A canonical resolved executable and a
+The launch check admits only built-in command templates, exact resume
+(`--conversation=<id>`), built-in `--continue` (`latest_cwd`) resume
+([#3077](https://github.com/Rambolarsen/orkworks/issues/3077); verified on a
+1.5.25 macOS arm64 source-built sidecar with Peon disabled in the
+[continue-resume validation check](../validation/antigravity-native-status.md#source-built-continue-resume-native-attention-check-2026-12-06)),
+and the source-owned initial-prompt argument. `worktree_instruction_request`
+remains exact-resume-only. A canonical resolved executable and a
 successful bounded version probe returning an exact `MAJOR.MINOR.PATCH` release
-`>= 1.5.16` qualify fresh runtimes, then force
+`>= 1.5.16` qualify fresh and resumed runtimes, then force
 `AGY_CLI_OSC7501=on` and `AGY_CLI_OSC7501_MESSAGES=brief`. The diagnostic strict
 permission override is never applied to production launches. Existing sessions
-and user settings are not changed. Custom commands, changed argv, unsupported
+and user settings are not changed. Custom commands, `LatestRepo` / `None` resume
+strategies, changed argv, unsupported
 versions and other platforms remain legacy. No reporting capability or model
 request is sent by the version probe. Synthetic executable/PTY tests exercise
 successful qualification, nonzero/noisy/prerelease/timeout fallback, canonical

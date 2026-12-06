@@ -7394,33 +7394,45 @@ fn build_resumed_session_runtime(
         Some(prepared.meta.harness.as_str()),
         &prepared.command,
     );
-    if let (Some(native_id), Some(harness)) = (
-        resume_native_session_id,
-        registry.get(&prepared.meta.harness),
-    ) {
-        let enabled = harness
-            .integration_launch_enabled(Some(&prepared.resume_root))
-            .unwrap_or(false);
+    if let Some(harness) = registry.get(&prepared.meta.harness) {
         let model = (!prepared.meta.model.is_empty()).then_some(prepared.meta.model.as_str());
-        runtime.terminal_status_request =
+        let status_intent = match (&prepared.strategy, resume_native_session_id) {
+            (crate::harness::ResumeStrategy::Exact, Some(native_id)) => Some(
+                crate::runtime::terminal_status_launch::LaunchIntent::ExactResume(
+                    native_id.as_str(),
+                ),
+            ),
+            (crate::harness::ResumeStrategy::LatestCwd, None) => {
+                Some(crate::runtime::terminal_status_launch::LaunchIntent::ContinueResume)
+            }
+            _ => None,
+        };
+        runtime.terminal_status_request = status_intent.and_then(|intent| {
             crate::runtime::terminal_status_launch::LaunchRequest::new(
                 harness,
                 &prepared.command,
                 model,
-                Some(native_id),
-                None,
-            );
-        if prepared.managed_worktree_root.is_none() {
-            runtime.worktree_instruction_request =
-                crate::runtime::worktree_instructions::LaunchRequest::new(
-                    harness,
-                    crate::runtime::worktree_instructions::InstructionIntent::ExactResume(
-                        native_id.clone(),
-                    ),
-                    enabled,
-                    &prepared.command,
-                    model,
-                );
+                intent,
+            )
+        });
+        if prepared.strategy == crate::harness::ResumeStrategy::Exact {
+            if let Some(native_id) = resume_native_session_id {
+                if prepared.managed_worktree_root.is_none() {
+                    let enabled = harness
+                        .integration_launch_enabled(Some(&prepared.resume_root))
+                        .unwrap_or(false);
+                    runtime.worktree_instruction_request =
+                        crate::runtime::worktree_instructions::LaunchRequest::new(
+                            harness,
+                            crate::runtime::worktree_instructions::InstructionIntent::ExactResume(
+                                native_id.clone(),
+                            ),
+                            enabled,
+                            &prepared.command,
+                            model,
+                        );
+                }
+            }
         }
     }
     (runtime, control_rx)
@@ -8419,8 +8431,9 @@ async fn create_session_workflow(
                 harness,
                 &resolved_launch.command,
                 resolved_launch.model.as_deref(),
-                None,
-                initial_prompt.as_deref(),
+                crate::runtime::terminal_status_launch::LaunchIntent::Fresh {
+                    initial_prompt: initial_prompt.as_deref(),
+                },
             );
         if provisioned_worktree.is_none() {
             runtime.worktree_instruction_request =
@@ -14220,6 +14233,91 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         assert!(accepted);
         assert_eq!(observed.as_deref(), Some("working"));
+    }
+
+    #[test]
+    fn build_resumed_session_runtime_sets_terminal_status_request_for_antigravity_continue_resume()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let registry = state.harness_catalog.read().unwrap().clone();
+        let harness = registry.get("antigravity").unwrap();
+        let command = harness
+            .build_resume(
+                harness::ResumeStrategy::LatestCwd,
+                &root.path().display().to_string(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let mut meta = crate::test_support::test_session_metadata(
+            "antigravity-continue-resume",
+            "Antigravity continue",
+            root.path().display().to_string(),
+            "ended",
+            "before",
+            "before",
+        );
+        meta.harness = "antigravity".into();
+        let prepared = PreparedResumeLaunch {
+            meta,
+            command: command.clone(),
+            strategy: harness::ResumeStrategy::LatestCwd,
+            capacity_check_pending: false,
+            active_work_hook: false,
+            resume_root: root.path().to_path_buf(),
+            managed_worktree_root: None,
+        };
+
+        let (runtime, _control_rx) =
+            build_resumed_session_runtime(&registry, &prepared, None, None);
+        assert!(
+            runtime.terminal_status_request.is_some(),
+            "built-in Antigravity --continue resume must qualify for native terminal status"
+        );
+        assert!(
+            runtime.worktree_instruction_request.is_none(),
+            "--continue resume without exact native_id must keep worktree_instruction_request None"
+        );
+
+        let mut rejected = prepared;
+        rejected.strategy = harness::ResumeStrategy::LatestRepo;
+        let (latest_repo_runtime, _control_rx) =
+            build_resumed_session_runtime(&registry, &rejected, None, None);
+        assert!(
+            latest_repo_runtime.terminal_status_request.is_none(),
+            "LatestRepo resume must not qualify for native terminal status"
+        );
+
+        rejected.strategy = harness::ResumeStrategy::None;
+        let (none_strategy_runtime, _control_rx) =
+            build_resumed_session_runtime(&registry, &rejected, None, None);
+        assert!(
+            none_strategy_runtime.terminal_status_request.is_none(),
+            "None resume strategy must not qualify for native terminal status"
+        );
+
+        rejected.strategy = harness::ResumeStrategy::LatestCwd;
+        let stale_native_id = "12345678-1234-1234-1234-123456789abc".to_string();
+        let (stale_id_runtime, _control_rx) =
+            build_resumed_session_runtime(&registry, &rejected, Some(&stale_native_id), None);
+        assert!(
+            stale_id_runtime.terminal_status_request.is_none(),
+            "LatestCwd resume with a stale native_id must be rejected"
+        );
+        assert!(
+            stale_id_runtime.worktree_instruction_request.is_none(),
+            "LatestCwd resume must never enable worktree_instruction_request"
+        );
+
+        rejected.command.args.push("--unqualified-flag".into());
+        let (modified_runtime, _control_rx) =
+            build_resumed_session_runtime(&registry, &rejected, None, None);
+        assert!(
+            modified_runtime.terminal_status_request.is_none(),
+            "modified --continue argv must be rejected"
+        );
     }
 
     #[test]
