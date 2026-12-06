@@ -1162,7 +1162,7 @@ fn peon_review_queue_enforces_single_use_ttl_and_capacity() {
     assert!(queue
         .take_for_tests(
             tokens[2],
-            base + peon_route::PEON_REVIEW_TTL + Duration::from_secs(10)
+            base + peon_route::REVIEW_CHALLENGE_TTL + Duration::from_secs(10)
         )
         .is_none());
 

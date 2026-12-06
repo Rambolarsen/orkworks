@@ -957,3 +957,933 @@ fn taskmaster_settings_change_revokes_authority_before_durable_publication() {
         assert_eq!(stored_purposes(), vec![Purpose::Peon]);
     });
 }
+
+#[test]
+#[ignore = "child only: synthetic workspace and proxy-free Taskmaster consent approval"]
+fn taskmaster_consent_approval_child() {
+    assert_eq!(
+        std::env::var("ORKWORKS_TASKMASTER_CONSENT_TEST").as_deref(),
+        Ok("1")
+    );
+    use super::Store;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let store = Arc::new(Store::new(home.clone()));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    let workspace_key = canonical.to_str().unwrap().to_owned();
+    let runtime_root = {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity.clone());
+        let root = current.metadata.root_path();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &canonical);
+        root.join("taskmaster")
+    };
+    let runtime = TaskmasterRuntime::open(runtime_root.clone());
+    let selection = TaskmasterSelection {
+        provider: "ollama".into(),
+        model: "workspace-model".into(),
+        reasoning_effort: None,
+        ollama_base_url: Some("http://127.0.0.1:11435".into()),
+    };
+    let mut settings = TaskmasterSettings {
+        enabled: false,
+        selection: Some(selection.clone()),
+        context_level: ContextLevel::SourceCode,
+        excluded_paths: vec!["private.md".into()],
+        ..Default::default()
+    };
+    runtime.replace_settings(settings.clone()).unwrap();
+
+    let route_now =
+        PreparedTaskmasterRoute::capture(&state, &runtime, Purpose::TaskmasterManual).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _token =
+            crate::test_support::open_plan_token::set("taskmaster-consent-test-token").await;
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+        );
+        let desktop = Some((
+            "x-orkworks-open-plan-token",
+            "taskmaster-consent-test-token",
+        ));
+
+        let send = |method: &'static str,
+                    uri: &'static str,
+                    credential: Option<(&'static str, &'static str)>,
+                    origin: Option<&'static str>,
+                    body: Vec<u8>| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::builder().method(method).uri(uri);
+                if let Some((k, v)) = credential {
+                    req = req.header(k, v);
+                }
+                if let Some(o) = origin {
+                    req = req.header("origin", o);
+                }
+                if !body.is_empty() {
+                    req = req.header("content-type", "application/json");
+                }
+                let response = router
+                    .oneshot(req.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let cache_control = response
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let parsed = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                (status, cache_control, parsed)
+            }
+        };
+
+        // 1. Auth, origin, method, and strict JSON validation on review endpoint.
+        let manual_req = serde_json::to_vec(&json!({"purpose": "taskmaster_manual"})).unwrap();
+        let bg_req = serde_json::to_vec(&json!({"purpose": "taskmaster_background"})).unwrap();
+        let session = "taskmaster-consent-report-session";
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            session,
+            "taskmaster-consent-report-token".into(),
+        );
+        for cred in [
+            None,
+            Some(("x-orkworks-renderer-token", "renderer-token")),
+            Some(("authorization", "Bearer taskmaster-consent-report-token")),
+        ] {
+            assert_eq!(
+                send(
+                    "POST",
+                    "/settings/privacy/taskmaster-disclosure/review",
+                    cred,
+                    None,
+                    manual_req.clone()
+                )
+                .await
+                .0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        crate::runtime::terminal_runtime::clear_workflow_report_token(session);
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/taskmaster-disclosure/review",
+                desktop,
+                Some("https://foreign.example"),
+                manual_req.clone()
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                "GET",
+                "/settings/privacy/taskmaster-disclosure/review",
+                desktop,
+                None,
+                Vec::new()
+            )
+            .await
+            .0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        for bad in [
+            Vec::new(),
+            b"{}".to_vec(),
+            serde_json::to_vec(&json!({"purpose": "peon"})).unwrap(),
+            serde_json::to_vec(&json!({"purpose": "taskmaster_manual", "model": "evil"})).unwrap(),
+        ] {
+            assert_eq!(
+                send(
+                    "POST",
+                    "/settings/privacy/taskmaster-disclosure/review",
+                    desktop,
+                    None,
+                    bad
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+
+        // 2. Background disabled: background review fails closed (503); manual review succeeds (200).
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/taskmaster-disclosure/review",
+                desktop,
+                None,
+                bg_req.clone()
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let (status, cache_control, review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache_control.as_deref(), Some("no-store"));
+        let review_keys: BTreeSet<_> = review
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            review_keys,
+            BTreeSet::from([
+                "state",
+                "dispatchIntegration",
+                "workspace",
+                "purpose",
+                "automatic",
+                "provider",
+                "model",
+                "endpoint",
+                "execution",
+                "context",
+                "exclusions",
+                "disclosureVersion",
+                "includesSignedReferenceKnowledge",
+                "existingWorkflowApprovalGatesRetained",
+                "contextLimits",
+                "expectedRevision",
+                "reviewToken",
+            ])
+        );
+        assert_eq!(review["state"], "review-ready");
+        assert_eq!(review["dispatchIntegration"], "not-integrated");
+        assert_eq!(review["workspace"], workspace_key);
+        assert_eq!(review["purpose"], "taskmaster_manual");
+        assert_eq!(review["automatic"], false);
+        assert_eq!(review["context"], "source_code");
+        assert_eq!(review["exclusions"], json!(["private.md"]));
+        assert_eq!(review["expectedRevision"], Value::Null);
+        assert_eq!(review["reviewToken"].as_array().unwrap().len(), 32);
+        assert!(!review.to_string().contains("fingerprint"));
+        assert!(!review
+            .to_string()
+            .contains(route_now.transport_fingerprint()));
+        assert!(store.inspect().unwrap().grants.is_empty());
+
+        // 3. Cross-queue (`approvePeon`) and cross-purpose (`approveTaskmasterBackground`)
+        // redemptions are rejected (409); cross-purpose consumes the token (single-use).
+        let wrong_queue = serde_json::to_vec(&json!({
+            "action": "approvePeon",
+            "expectedRevision": review["expectedRevision"],
+            "reviewToken": review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                wrong_queue
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let wrong_purpose = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterBackground",
+            "expectedRevision": review["expectedRevision"],
+            "reviewToken": review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                wrong_purpose
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let consumed_retry = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": review["expectedRevision"],
+            "reviewToken": review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                consumed_retry
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert!(store.inspect().unwrap().grants.is_empty());
+
+        // 4. Unknown caller-supplied fields and omitted expectedRevision fail with 422.
+        let (_, _, review2) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        for bad_approve in [
+            serde_json::to_vec(&json!({
+                "action": "approveTaskmasterManual",
+                "expectedRevision": review2["expectedRevision"],
+                "reviewToken": review2["reviewToken"],
+                "model": "injected",
+            }))
+            .unwrap(),
+            serde_json::to_vec(&json!({
+                "action": "approveTaskmasterManual",
+                "reviewToken": review2["reviewToken"],
+            }))
+            .unwrap(),
+        ] {
+            assert_eq!(
+                send(
+                    "POST",
+                    "/settings/privacy/authority",
+                    desktop,
+                    None,
+                    bad_approve
+                )
+                .await
+                .0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+
+        // 5. Valid approveTaskmasterManual persists exact single-purpose grant and rejects replay.
+        let approve_manual = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": review2["expectedRevision"],
+            "reviewToken": review2["reviewToken"],
+        }))
+        .unwrap();
+        let (status, cache_control, approved) = send(
+            "POST",
+            "/settings/privacy/authority",
+            desktop,
+            None,
+            approve_manual.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache_control.as_deref(), Some("no-store"));
+        assert_eq!(approved["dispatchIntegration"], "not-integrated");
+        assert_eq!(approved["grants"].as_array().unwrap().len(), 1);
+        let grant = &approved["grants"][0];
+        assert_eq!(grant["purpose"], "taskmaster_manual");
+        assert_eq!(grant["workspace"], workspace_key);
+        assert_eq!(grant["provider"], "ollama");
+        assert_eq!(grant["model"], "workspace-model");
+        assert_eq!(grant["endpoint"], "http://127.0.0.1:11435");
+        assert_eq!(grant["execution"], "unknown");
+        assert_eq!(grant["context"], "source_code");
+        assert_eq!(grant["exclusions"], json!(["private.md"]));
+        assert_eq!(grant["disclosureVersion"], 1);
+        // Replay rejected.
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                approve_manual
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        // 6. Enable background via POST /settings/taskmaster (preserves manual grant) and approve background independently.
+        settings.enabled = true;
+        let enable_body = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(
+            send("POST", "/settings/taskmaster", desktop, None, enable_body)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (status, _, bg_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            bg_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bg_review["purpose"], "taskmaster_background");
+        assert_eq!(bg_review["automatic"], true);
+        assert_eq!(bg_review["contextLimits"]["maxSingleFileBytes"], 8192);
+        let approve_bg = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterBackground",
+            "expectedRevision": bg_review["expectedRevision"],
+            "reviewToken": bg_review["reviewToken"],
+        }))
+        .unwrap();
+        let (status, _, both_grants) = send(
+            "POST",
+            "/settings/privacy/authority",
+            desktop,
+            None,
+            approve_bg,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(both_grants["grants"].as_array().unwrap().len(), 2);
+
+        // 7. Settings drift invalidates pending review (409) without creating stale grant.
+        let (status, _, stale_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        settings.context_level = ContextLevel::WorkflowContext;
+        runtime.replace_settings(settings.clone()).unwrap();
+        let stale_approve = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": stale_review["expectedRevision"],
+            "reviewToken": stale_review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                stale_approve
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        // 8. Custom `"ollama"` harness override invalidates pending review (503) and blocks new reviews (503).
+        let (status, _, harness_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                document.custom.push(
+                    crate::harness::definition::parse_custom_definition(
+                        &serde_json::to_vec(&json!({
+                            "id": "ollama",
+                            "name": "Custom Ollama",
+                            "launch": {"kind": "platform-shell", "login": false},
+                            "inference": {
+                                "kind": "command",
+                                "command": std::env::current_exe().unwrap(),
+                                "args": ["{model}"],
+                                "input": "stdin",
+                                "output": "result-json-v1"
+                            }
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let harness_approve = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": harness_review["expectedRevision"],
+            "reviewToken": harness_review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                harness_approve
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/taskmaster-disclosure/review",
+                desktop,
+                None,
+                manual_req.clone()
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                document.custom.retain(|h| h.id != "ollama");
+                Ok(())
+            })
+            .unwrap();
+
+        // 8b. Deleting or corrupting settings.json after review fails closed without writing a grant,
+        // and `with_current_native_privacy_route` itself rejects missing settings.json and non-Ollama profiles.
+        let (status, _, missing_settings_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let rev_before_missing = store.inspect().unwrap().revision;
+        let snapshot_before_missing = runtime.manual_evaluation_snapshot(&canonical).unwrap();
+        let mut bound_snapshot = snapshot_before_missing.clone();
+        runtime
+            .bind_ready_evaluation_provider(&state.harness_store, &canonical, &mut bound_snapshot)
+            .unwrap();
+        let ollama_native = bound_snapshot.native_revision.unwrap();
+        // Direct guard check: non-Ollama profile is rejected even while settings.json exists.
+        let mut codex_native = ollama_native.clone();
+        codex_native.profile = crate::providers::native_inference::NativeProfile::Codex;
+        let codex_expected = crate::taskmaster::runtime::NativePrivacyRouteExpectation {
+            workspace: &canonical,
+            generation: bound_snapshot.generation,
+            settings: &bound_snapshot.settings,
+            native: &codex_native,
+            allow_disabled: true,
+        };
+        assert!(runtime
+            .with_current_native_privacy_route(&state.harness_store, &codex_expected, || ())
+            .unwrap()
+            .is_none());
+        // Now delete settings.json: both the direct locked guard and the HTTP approval fail closed.
+        std::fs::remove_file(runtime_root.join("settings.json")).unwrap();
+        let ollama_expected = crate::taskmaster::runtime::NativePrivacyRouteExpectation {
+            workspace: &canonical,
+            generation: bound_snapshot.generation,
+            settings: &bound_snapshot.settings,
+            native: &ollama_native,
+            allow_disabled: true,
+        };
+        assert!(runtime
+            .with_current_native_privacy_route(&state.harness_store, &ollama_expected, || ())
+            .unwrap()
+            .is_none());
+        let missing_approve = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": missing_settings_review["expectedRevision"],
+            "reviewToken": missing_settings_review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                missing_approve
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(store.inspect().unwrap().revision, rev_before_missing);
+        runtime.replace_settings(settings.clone()).unwrap();
+
+        // 9. Workspace path mismatch invalidates pending review (409).
+        let (status, _, ws_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        {
+            let mut guard = state.workspace.lock().unwrap();
+            guard.as_mut().unwrap().path = other;
+        }
+        let ws_approve = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": ws_review["expectedRevision"],
+            "reviewToken": ws_review["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                ws_approve
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        {
+            let mut guard = state.workspace.lock().unwrap();
+            guard.as_mut().unwrap().path = canonical.clone();
+        }
+
+        // 10. Workspace-adoption fence (`projection_lock`) serializes approval commit.
+        let (status, _, fenced_review) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let fence = state.projection_lock.lock().unwrap();
+        let bg_state = state.clone();
+        let rev: Option<super::Revision> =
+            serde_json::from_value(fenced_review["expectedRevision"].clone()).unwrap();
+        let tok: super::TaskmasterReviewToken =
+            serde_json::from_value(fenced_review["reviewToken"].clone()).unwrap();
+        let handle = std::thread::spawn(move || {
+            super::approve_taskmaster_review(&bg_state, Purpose::TaskmasterManual, rev, tok)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!handle.is_finished());
+        drop(fence);
+        assert!(handle.join().unwrap().is_ok());
+
+        // 11. Corrupt authority store rejects both review and approve with 409 Conflict.
+        let (status, _, pre_corrupt) = send(
+            "POST",
+            "/settings/privacy/taskmaster-disclosure/review",
+            desktop,
+            None,
+            manual_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        std::fs::write(home.join("privacy").join("authority.json"), b"corrupt").unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/taskmaster-disclosure/review",
+                desktop,
+                None,
+                manual_req.clone()
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let corrupt_approve = serde_json::to_vec(&json!({
+            "action": "approveTaskmasterManual",
+            "expectedRevision": pre_corrupt["expectedRevision"],
+            "reviewToken": pre_corrupt["reviewToken"],
+        }))
+        .unwrap();
+        assert_eq!(
+            send(
+                "POST",
+                "/settings/privacy/authority",
+                desktop,
+                None,
+                corrupt_approve
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    });
+}
+
+#[test]
+fn taskmaster_reviewed_disclosure_approval_enforces_auth_purpose_revalidation_and_atomicity() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "privacy_authority::taskmaster_route_tests::taskmaster_consent_approval_child",
+        "--ignored",
+    ]);
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ] {
+        child.env_remove(key);
+    }
+    let result = child
+        .env("ORKWORKS_TASKMASTER_CONSENT_TEST", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+#[test]
+#[ignore = "child only: proxy-free Taskmaster locked approval vs settings change race"]
+fn taskmaster_locked_approval_vs_settings_change_child() {
+    assert_eq!(
+        std::env::var("ORKWORKS_TASKMASTER_RACE_TEST").as_deref(),
+        Ok("1")
+    );
+    use super::Store;
+    use std::sync::{Arc, Barrier};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let store = Arc::new(Store::new(home));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    let (meta_root, runtime_root) = {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity.clone());
+        let root = current.metadata.root_path();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &canonical);
+        (root.clone(), root.join("taskmaster"))
+    };
+    let runtime = TaskmasterRuntime::open(runtime_root.clone());
+
+    // Seed an unrelated Peon grant to verify it survives every concurrent round.
+    let ws_scope = super::WorkspaceScope::capture(&identity, &meta_root).unwrap();
+    let peon_binding = super::Binding {
+        workspace: ws_scope,
+        purpose: Purpose::Peon,
+        provider: "ollama".into(),
+        transport_fingerprint: "c".repeat(64),
+        model: "peon-model".into(),
+        endpoint: Some("http://127.0.0.1:11434".into()),
+        execution: super::Execution::Unknown,
+        context: super::Context::PeonTerminal,
+        exclusions: Vec::new(),
+        disclosure_version: 1,
+    };
+    store.approve(None, peon_binding).unwrap();
+
+    for round in 0..8 {
+        let model_a = format!("model-a-{round}");
+        let model_b = format!("model-b-{round}");
+        let mut settings_a = TaskmasterSettings {
+            enabled: false,
+            selection: Some(TaskmasterSelection {
+                provider: "ollama".into(),
+                model: model_a.clone(),
+                reasoning_effort: None,
+                ollama_base_url: Some("http://127.0.0.1:11434".into()),
+            }),
+            context_level: ContextLevel::WorkflowContext,
+            ..Default::default()
+        };
+        runtime.replace_settings(settings_a.clone()).unwrap();
+        let review = super::prepare_taskmaster_review(&state, Purpose::TaskmasterManual).unwrap();
+        let rev: Option<super::Revision> =
+            serde_json::from_value(review["expectedRevision"].clone()).unwrap();
+        let tok: super::TaskmasterReviewToken =
+            serde_json::from_value(review["reviewToken"].clone()).unwrap();
+
+        settings_a.selection.as_mut().unwrap().model = model_b.clone();
+        let settings_b = settings_a;
+
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = barrier.clone();
+        let s1 = state.clone();
+        let approve_thread = std::thread::spawn(move || {
+            b1.wait();
+            super::approve_taskmaster_review(&s1, Purpose::TaskmasterManual, rev, tok)
+        });
+        let b2 = barrier.clone();
+        let s2 = state.clone();
+        let r2 = TaskmasterRuntime::open(runtime_root.clone());
+        let settings_thread = std::thread::spawn(move || {
+            b2.wait();
+            r2.replace_settings_with_durable_reconcile(settings_b, |previous, next| {
+                super::revoke_taskmaster_for_settings_change(&s2, previous, next).map_err(|_| {
+                    crate::taskmaster::runtime::SettingsReplaceError::Unavailable("revoked".into())
+                })
+            })
+        });
+
+        let approve_result = approve_thread.join().unwrap();
+        // `approve_taskmaster_review` may win the lock (`Ok`), lose after the
+        // concurrent settings change commits (`Conflict`), or fast-fail on the
+        // overlapping in-flight `DenialIntent` (`Unavailable`).
+        assert!(
+            matches!(
+                approve_result,
+                Ok(_) | Err(super::Error::Conflict) | Err(super::Error::Unavailable)
+            ),
+            "unexpected concurrent approve result: {approve_result:?}"
+        );
+        assert!(settings_thread.join().unwrap().is_ok());
+        assert!(!store.locally_denied());
+
+        // Invariant: after settings_b is persisted, NO stale model-a grant may exist,
+        // and the unrelated Peon grant must survive intact.
+        let snapshot = store.inspect().unwrap();
+        assert!(
+            snapshot.grants.iter().all(|g| g.binding.model != model_a),
+            "stale grant for {model_a} survived concurrent settings update to {model_b}"
+        );
+        assert!(
+            snapshot
+                .grants
+                .iter()
+                .any(|g| g.binding.purpose == Purpose::Peon),
+            "unrelated Peon grant was lost during concurrent Taskmaster approval/settings change"
+        );
+    }
+}
+
+#[test]
+fn taskmaster_review_queue_enforces_single_use_ttl_capacity_and_isolation() {
+    use super::peon_route::{MAX_PENDING_REVIEWS, REVIEW_CHALLENGE_TTL};
+    use super::taskmaster_route::{PendingTaskmasterReviews, TaskmasterReviewToken};
+    use std::time::{Duration, Instant};
+
+    let mut queue = PendingTaskmasterReviews::<u32>::default();
+    let base = Instant::now();
+    let mut tokens = Vec::new();
+    for index in 0..(MAX_PENDING_REVIEWS + 2) {
+        let token = TaskmasterReviewToken::generate().unwrap();
+        assert_eq!(format!("{token:?}"), "TaskmasterReviewToken([redacted])");
+        queue.insert(
+            token,
+            base + Duration::from_secs(index as u64),
+            index as u32,
+        );
+        tokens.push(token);
+    }
+    assert_eq!(queue.len(), MAX_PENDING_REVIEWS);
+    // Oldest entries beyond capacity were evicted.
+    assert_eq!(queue.take(tokens[0], base).0, None);
+    assert_eq!(queue.take(tokens[1], base).0, None);
+    // Single-use: first take succeeds, replay returns None.
+    assert_eq!(queue.take(tokens[2], base).0, Some(2));
+    assert_eq!(queue.take(tokens[2], base).0, None);
+    // TTL expiration (> 300s) evicts stale entries.
+    assert_eq!(
+        queue
+            .take(
+                tokens[3],
+                base + REVIEW_CHALLENGE_TTL + Duration::from_secs(10)
+            )
+            .0,
+        None
+    );
+    assert_eq!(queue.len(), 0);
+}
+
+#[test]
+fn taskmaster_locked_approval_and_settings_change_serialize_without_stale_grant() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "privacy_authority::taskmaster_route_tests::taskmaster_locked_approval_vs_settings_change_child",
+        "--ignored",
+    ]);
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ] {
+        child.env_remove(key);
+    }
+    let result = child
+        .env("ORKWORKS_TASKMASTER_RACE_TEST", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}

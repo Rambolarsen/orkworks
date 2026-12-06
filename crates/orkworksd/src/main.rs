@@ -538,6 +538,11 @@ pub(crate) fn build_router_with_access(
             "/settings/privacy/taskmaster-disclosure",
             get(http::privacy_authority_handlers::get_taskmaster_disclosure),
         )
+        .route(
+            "/settings/privacy/taskmaster-disclosure/review",
+            post(http::privacy_authority_handlers::post_taskmaster_disclosure_review)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/workspace", post(set_workspace))
         .route("/workspace/git/branches", get(get_workspace_git_branches))
         .route("/workspace/active-session", post(set_active_session))

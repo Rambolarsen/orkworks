@@ -268,9 +268,17 @@ and `TaskmasterBackground` (`Store::revoke_taskmaster`, preserving `Peon`), and
 failed revocation returns `503` while retaining the local denial fence without
 mutating durable Taskmaster state. Input validation failures (`422`) occur
 before revocation; any post-revocation reconciliation or persistence failure
-returns `503` and leaves authority revoked rather than reauthorized. No live
-dispatch route is activated; Taskmaster consent, desktop Taskmaster disclosure
-UI, remaining preference writers, supported-platform recovery and
+returns `503` and leaves authority revoked rather than reauthorized.
+Desktop-main-only `POST /settings/privacy/taskmaster-disclosure/review`
+prepares a single-purpose (`taskmaster_manual` or `taskmaster_background`),
+single-use, TTL-bounded, memory-only review challenge bound to the current
+`PreparedTaskmasterRoute` and observed authority revision; `POST
+/settings/privacy/authority` (`approveTaskmasterManual` /
+`approveTaskmasterBackground`) consumes that token once and atomically commits
+the single-purpose grant under `projection_lock -> HarnessStore ->
+PersistenceGuard -> TaskmasterRuntime.data -> innermost Store`. No live
+dispatch route is activated; desktop Taskmaster disclosure/consent UI,
+remaining preference writers, supported-platform recovery and
 transport-start/retry admission qualification remain gates. This does not
 replace custom adapter trust.
 

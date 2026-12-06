@@ -104,6 +104,14 @@ impl EvaluationSnapshot {
     }
 }
 
+pub(crate) struct NativePrivacyRouteExpectation<'a> {
+    pub workspace: &'a Path,
+    pub generation: u64,
+    pub settings: &'a super::TaskmasterSettings,
+    pub native: &'a super::super::provider_catalog::NativeRevision,
+    pub allow_disabled: bool,
+}
+
 impl TaskmasterRuntime {
     /// Hold the native harness revision and Taskmaster snapshot identity
     /// through a provider side effect such as process spawn or HTTP send.
@@ -160,6 +168,58 @@ impl TaskmasterRuntime {
                 }
                 apply(&mut data);
                 Ok(true)
+            })
+            .map_err(|_| "native inference configuration unavailable".to_string())?
+    }
+
+    /// Revalidate a captured native Ollama privacy route while holding
+    /// `HarnessStore -> PersistenceGuard -> RuntimeData`, then invoke `apply`
+    /// with those owners held so grant publication serializes against both
+    /// harness-catalog and Taskmaster settings mutations.
+    pub(crate) fn with_current_native_privacy_route<R>(
+        &self,
+        harnesses: &HarnessStore,
+        expected: &NativePrivacyRouteExpectation<'_>,
+        apply: impl FnOnce() -> R,
+    ) -> Result<Option<R>, String> {
+        let Some(selection) = expected.settings.selection.as_ref() else {
+            return Ok(None);
+        };
+        if expected.native.profile != NativeProfile::Ollama
+            || expected.native.profile.id() != selection.provider
+        {
+            return Ok(None);
+        }
+        let Some(workspace_key) = canonical_workspace_key(expected.workspace) else {
+            return Ok(None);
+        };
+        harnesses
+            .with_locked_snapshot(|current| {
+                if current.document_revision != expected.native.document_revision
+                    || NativeProfile::resolve(&current, &selection.provider)
+                        != Some(NativeProfile::Ollama)
+                {
+                    return Ok(None);
+                }
+                let _guard = PersistenceGuard::acquire(&self.root)?;
+                let mut data = self
+                    .data
+                    .lock()
+                    .map_err(|_| "taskmaster runtime lock unavailable".to_string())?;
+                reload_durable(&self.root, &mut data);
+                if !data.ledger_readable
+                    || !data.settings_durable
+                    || data.ledger.generation != expected.generation
+                {
+                    return Ok(None);
+                }
+                let current_effective = effective_settings(&data.settings, &workspace_key);
+                if current_effective != *expected.settings
+                    || (!expected.allow_disabled && !current_effective.enabled)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(apply()))
             })
             .map_err(|_| "native inference configuration unavailable".to_string())?
     }

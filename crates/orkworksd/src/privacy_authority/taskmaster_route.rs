@@ -1,9 +1,10 @@
-//! Source-only Taskmaster Ollama workspace/route/context candidate. Not a grant,
-//! disclosure approval or atomic live admission lease.
+//! Source-only Taskmaster Ollama workspace/route/context candidate,
+//! preference-revocation ordering, reviewed-disclosure challenges, and atomic
+//! single-purpose grant approval. Live Taskmaster dispatch remains unintegrated.
 use super::{
     ollama_route::QualifiedRoute,
-    peon_route::{route_error, AdoptedWorkspace},
-    safe_text, Context, Error, Execution, Purpose, WorkspaceScope,
+    peon_route::{route_error, AdoptedWorkspace, MAX_PENDING_REVIEWS, REVIEW_CHALLENGE_TTL},
+    safe_text, Binding, Context, Error, Execution, Purpose, Revision, Snapshot, WorkspaceScope,
 };
 use crate::{
     providers::native_inference::NativeProfile,
@@ -29,8 +30,133 @@ use crate::{
     },
     AppState,
 };
-use serde::Serialize;
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+/// Single-use, memory-only opaque challenge returned by
+/// `POST /settings/privacy/taskmaster-disclosure/review`. Never persisted or reused.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct TaskmasterReviewToken([u8; 32]);
+
+impl PartialEq for TaskmasterReviewToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.ct_eq(other)
+    }
+}
+
+impl Eq for TaskmasterReviewToken {}
+
+impl fmt::Debug for TaskmasterReviewToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TaskmasterReviewToken([redacted])")
+    }
+}
+
+impl TaskmasterReviewToken {
+    pub(super) fn generate() -> Result<Self, Error> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
+        Ok(Self(bytes))
+    }
+
+    fn ct_eq(&self, other: &Self) -> bool {
+        let mut diff = 0u8;
+        for (a, b) in self.0.iter().zip(other.0.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+}
+
+pub(super) struct PendingTaskmasterReview {
+    expected_revision: Option<Revision>,
+    route: PreparedTaskmasterRoute,
+    binding: Binding,
+}
+
+pub(super) struct PendingTaskmasterEntry<T> {
+    token: TaskmasterReviewToken,
+    created_at: Instant,
+    payload: T,
+}
+
+pub(super) struct PendingTaskmasterReviews<T = PendingTaskmasterReview> {
+    entries: Vec<PendingTaskmasterEntry<T>>,
+}
+
+impl<T> Default for PendingTaskmasterReviews<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<T> PendingTaskmasterReviews<T> {
+    pub(super) fn insert(
+        &mut self,
+        token: TaskmasterReviewToken,
+        now: Instant,
+        payload: T,
+    ) -> Vec<PendingTaskmasterEntry<T>> {
+        let mut evicted = Vec::new();
+        let mut kept = Vec::with_capacity(MAX_PENDING_REVIEWS);
+        for entry in self.entries.drain(..) {
+            if now.saturating_duration_since(entry.created_at) > REVIEW_CHALLENGE_TTL {
+                evicted.push(entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        while kept.len() >= MAX_PENDING_REVIEWS {
+            evicted.push(kept.remove(0));
+        }
+        kept.push(PendingTaskmasterEntry {
+            token,
+            created_at: now,
+            payload,
+        });
+        self.entries = kept;
+        evicted
+    }
+
+    pub(super) fn take(
+        &mut self,
+        token: TaskmasterReviewToken,
+        now: Instant,
+    ) -> (Option<T>, Vec<PendingTaskmasterEntry<T>>) {
+        let mut evicted = Vec::new();
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let mut matched = None;
+        for entry in self.entries.drain(..) {
+            let expired = now.saturating_duration_since(entry.created_at) > REVIEW_CHALLENGE_TTL;
+            let same = entry.token.ct_eq(&token);
+            if expired {
+                evicted.push(entry);
+            } else if same && matched.is_none() {
+                matched = Some(entry.payload);
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+        (matched, evicted)
+    }
+
+    pub(super) fn clear(&mut self) -> Vec<PendingTaskmasterEntry<T>> {
+        std::mem::take(&mut self.entries)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct EffectiveRoute {
@@ -181,6 +307,37 @@ impl PreparedTaskmasterRoute {
     pub(crate) fn exclusions(&self) -> &[String] {
         &self.effective.settings.excluded_paths
     }
+
+    fn runtime_root(&self) -> &Path {
+        &self.effective.runtime_root
+    }
+
+    fn check_route_current(&self) -> Result<(), Error> {
+        self.route.check_current().map_err(route_error)
+    }
+
+    fn check_workspace_owner(&self, state: &AppState) -> Result<(), Error> {
+        self.workspace.check_same_owner(state)
+    }
+
+    pub(crate) fn binding(&self) -> Result<Binding, Error> {
+        let binding = Binding {
+            workspace: self.workspace.scope().clone(),
+            purpose: self.purpose,
+            provider: "ollama".into(),
+            transport_fingerprint: self.route.transport_fingerprint().into(),
+            model: self.effective.selection.model.clone(),
+            endpoint: Some(self.route.origin().into()),
+            execution: self.route.execution(),
+            context: self.context(),
+            exclusions: self.effective.settings.excluded_paths.clone(),
+            disclosure_version: TASKMASTER_DISCLOSURE_VERSION,
+        };
+        if !binding.valid() {
+            return Err(Error::Invalid);
+        }
+        Ok(binding)
+    }
 }
 
 /// Version 1 reflects the code-owned Taskmaster workspace-observation,
@@ -318,6 +475,18 @@ struct TaskmasterDisclosurePreview<'a> {
     background: Option<TaskmasterPurposeDisclosure<'a>>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterReviewChallengeView<'a> {
+    state: &'static str,
+    dispatch_integration: &'static str,
+    workspace: &'a str,
+    #[serde(flatten)]
+    disclosure: TaskmasterPurposeDisclosure<'a>,
+    expected_revision: Option<Revision>,
+    review_token: TaskmasterReviewToken,
+}
+
 fn taskmaster_runtime_for_privacy(state: &AppState) -> Result<TaskmasterRuntime, Error> {
     #[cfg(test)]
     let root = {
@@ -406,6 +575,138 @@ fn preview_taskmaster_with_runtime(
         route.revalidate(state, runtime)?;
     }
     Ok(preview)
+}
+
+/// Prepare a single-use, memory-only Taskmaster reviewed-disclosure challenge
+/// for exactly one Taskmaster purpose (`TaskmasterManual` or
+/// `TaskmasterBackground`), bound to the current adopted workspace, qualified
+/// Ollama route, effective settings, and authority document revision. Does not
+/// create a grant or activate live dispatch.
+pub(crate) fn prepare_taskmaster_review(
+    state: &AppState,
+    purpose: Purpose,
+) -> Result<serde_json::Value, Error> {
+    if !matches!(
+        purpose,
+        Purpose::TaskmasterManual | Purpose::TaskmasterBackground
+    ) {
+        return Err(Error::Invalid);
+    }
+    let store = state
+        .providers
+        .privacy_authority()
+        .ok_or(Error::Unavailable)?;
+    if store.locally_denied() {
+        return Err(Error::Unavailable);
+    }
+    let snapshot = match store.inspect() {
+        Ok(snapshot) => snapshot,
+        Err(Error::Invalid) => return Err(Error::Conflict),
+        Err(error) => return Err(error),
+    };
+    let runtime = taskmaster_runtime_for_privacy(state)?;
+    let route = PreparedTaskmasterRoute::capture(state, &runtime, purpose)?;
+    let binding = route.binding()?;
+    let token = TaskmasterReviewToken::generate()?;
+    let view = serde_json::to_value(TaskmasterReviewChallengeView {
+        state: "review-ready",
+        dispatch_integration: "not-integrated",
+        workspace: route.workspace_scope().canonical_path(),
+        disclosure: TaskmasterPurposeDisclosure::from_route(&route),
+        expected_revision: snapshot.revision,
+        review_token: token,
+    })
+    .map_err(|_| Error::Invalid)?;
+    route.revalidate(state, &runtime)?;
+    if store.locally_denied() {
+        return Err(Error::Unavailable);
+    }
+    let rechecked = match store.inspect() {
+        Ok(snapshot) => snapshot,
+        Err(Error::Invalid) => return Err(Error::Conflict),
+        Err(error) => return Err(error),
+    };
+    if rechecked.revision != snapshot.revision {
+        return Err(Error::Conflict);
+    }
+    store.insert_pending_taskmaster_review(
+        token,
+        Instant::now(),
+        PendingTaskmasterReview {
+            expected_revision: snapshot.revision,
+            route,
+            binding,
+        },
+    )?;
+    Ok(view)
+}
+
+/// Consume a single-use Taskmaster reviewed-disclosure challenge and atomically
+/// write the single-purpose Taskmaster grant under `projection_lock ->
+/// HarnessStore -> PersistenceGuard -> TaskmasterRuntime.data -> innermost
+/// Store`. Live Taskmaster dispatch remains unintegrated.
+pub(crate) fn approve_taskmaster_review(
+    state: &AppState,
+    expected_purpose: Purpose,
+    expected_revision: Option<Revision>,
+    review_token: TaskmasterReviewToken,
+) -> Result<Snapshot, Error> {
+    if !matches!(
+        expected_purpose,
+        Purpose::TaskmasterManual | Purpose::TaskmasterBackground
+    ) {
+        return Err(Error::Invalid);
+    }
+    let store = state
+        .providers
+        .privacy_authority()
+        .ok_or(Error::Unavailable)?;
+    if store.locally_denied() {
+        store.clear_pending_taskmaster_reviews();
+        return Err(Error::Unavailable);
+    }
+    let pending = store
+        .take_pending_taskmaster_review(review_token, Instant::now())?
+        .ok_or(Error::Conflict)?;
+    if pending.expected_revision != expected_revision || pending.route.purpose() != expected_purpose
+    {
+        return Err(Error::Conflict);
+    }
+    let runtime = taskmaster_runtime_for_privacy(state)?;
+    if runtime.root_path() != pending.route.runtime_root() {
+        return Err(Error::Conflict);
+    }
+    // Hold the workspace-adoption fence across Taskmaster owner revalidation
+    // and authority commit so a concurrent workspace switch/reopen, harness
+    // override, or Taskmaster settings mutation cannot race with `store.approve`.
+    let _projection = state
+        .projection_lock
+        .lock()
+        .map_err(|_| Error::Unavailable)?;
+    pending.route.revalidate(state, &runtime)?;
+    let binding = pending.binding;
+    let expected = crate::taskmaster::runtime::NativePrivacyRouteExpectation {
+        workspace: Path::new(pending.route.workspace_scope().canonical_path()),
+        generation: pending.route.effective.generation,
+        settings: &pending.route.effective.settings,
+        native: &pending.route.effective.native,
+        allow_disabled: expected_purpose == Purpose::TaskmasterManual,
+    };
+    let locked = runtime
+        .with_current_native_privacy_route(&state.harness_store, &expected, || {
+            pending.route.check_route_current()?;
+            pending.route.check_workspace_owner(state)?;
+            match store.approve(expected_revision, binding.clone()) {
+                Ok(snapshot) => Ok(snapshot),
+                // `binding` was already validated at review capture time;
+                // `Error::Invalid` here indicates corrupt on-disk authority
+                // state requiring recovery rather than a bad request payload.
+                Err(Error::Invalid) => Err(Error::Conflict),
+                Err(error) => Err(error),
+            }
+        })
+        .map_err(|_| Error::Unavailable)?;
+    locked.ok_or(Error::Conflict)?
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

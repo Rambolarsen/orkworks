@@ -15,7 +15,7 @@ use std::{
 };
 
 pub(super) const MAX_PENDING_REVIEWS: usize = 4;
-pub(super) const PEON_REVIEW_TTL: Duration = Duration::from_secs(300);
+pub(super) const REVIEW_CHALLENGE_TTL: Duration = Duration::from_secs(300);
 
 /// Single-use, memory-only opaque challenge returned by
 /// `POST /settings/privacy/peon-disclosure/review`. Never persisted or reused.
@@ -87,7 +87,7 @@ impl<T> PendingReviews<T> {
         let mut evicted = Vec::new();
         let mut kept = Vec::with_capacity(MAX_PENDING_REVIEWS);
         for entry in self.entries.drain(..) {
-            if now.saturating_duration_since(entry.created_at) > PEON_REVIEW_TTL {
+            if now.saturating_duration_since(entry.created_at) > REVIEW_CHALLENGE_TTL {
                 evicted.push(entry);
             } else {
                 kept.push(entry);
@@ -114,7 +114,7 @@ impl<T> PendingReviews<T> {
         let mut kept = Vec::with_capacity(self.entries.len());
         let mut matched = None;
         for entry in self.entries.drain(..) {
-            let expired = now.saturating_duration_since(entry.created_at) > PEON_REVIEW_TTL;
+            let expired = now.saturating_duration_since(entry.created_at) > REVIEW_CHALLENGE_TTL;
             let same = entry.token.ct_eq(&token);
             if expired {
                 evicted.push(entry);
