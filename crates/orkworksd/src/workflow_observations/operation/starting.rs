@@ -1,4 +1,4 @@
-//! Source-only existing-store starting proof for ADR 0130.
+//! Source-only ordinary starting proof and bound accepted writes for ADR 0130.
 //!
 //! A reserved bound generation owns at most one strictly reconstructed
 //! StoreInner. Neither a pending reservation nor a failed proof is usable.
@@ -33,6 +33,25 @@ fn bounded_deadline(deadline: Instant) -> Instant {
     deadline.min(Instant::now() + Duration::from_secs(2))
 }
 
+fn qualified_state(
+    counter: u64,
+    idempotency: HashMap<(String, String), IdempotencyEntry>,
+    session_cache: HashMap<String, SessionCache>,
+) -> StartingState {
+    StartingState::Qualified(StoreInner {
+        permits: HashMap::new(),
+        #[cfg(test)]
+        capture_gate: None,
+        last_issued_sequence: counter,
+        degraded: false,
+        idempotency,
+        diagnostics: HashMap::new(),
+        session_cache,
+        #[cfg(test)]
+        clock_override: None,
+    })
+}
+
 impl StartingDomain {
     /// Inert marker/physical preflight before reserving; no creation or
     /// recovery. Reservation is not a successful starting proof.
@@ -50,6 +69,20 @@ impl StartingDomain {
         })
     }
 
+    /// Exclusive new lifetime, not reconstruction or recovery. No cache is
+    /// shared or published until the original admitted initialization settles.
+    pub(in crate::workflow_observations) fn create_new(
+        root: &Path,
+        lease: Arc<WorkspaceLease>,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let domain = BoundDomain::create_new(root, lease, bounded_deadline(deadline))?;
+        Ok(Self {
+            domain,
+            state: Mutex::new(qualified_state(0, HashMap::new(), HashMap::new())),
+        })
+    }
+
     /// Attempt exactly once under original admission and the unique inner
     /// synchronization. Every fallible step after pending-to-unavailable
     /// leaves the lifetime unavailable, with no partial cache.
@@ -64,18 +97,11 @@ impl StartingDomain {
         let now = Utc::now();
         let candidate = admission.reconstruct_starting(now, deadline)?;
         admission.verify_counter(candidate.counter, deadline)?;
-        *state = StartingState::Qualified(StoreInner {
-            permits: HashMap::new(),
-            #[cfg(test)]
-            capture_gate: None,
-            last_issued_sequence: candidate.counter,
-            degraded: false,
-            idempotency: candidate.idempotency,
-            diagnostics: HashMap::new(),
-            session_cache: candidate.session_cache,
-            #[cfg(test)]
-            clock_override: None,
-        });
+        *state = qualified_state(
+            candidate.counter,
+            candidate.idempotency,
+            candidate.session_cache,
+        );
         Ok(())
     }
 
@@ -130,3 +156,6 @@ mod tests;
 mod write;
 #[cfg(test)]
 use write::{AFTER_RECORD_COUNTER, AFTER_RECORD_SEGMENT};
+
+#[cfg(test)]
+mod new_store_tests;

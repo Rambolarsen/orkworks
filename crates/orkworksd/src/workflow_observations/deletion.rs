@@ -87,12 +87,19 @@ impl Anchor {
     // Retain original directories for the shared store lifetime, even if their
     // paths are renamed/replaced. An error disables only this new durable path.
     pub(super) fn open(root: &std::path::Path) -> std::io::Result<Self> {
-        use std::os::fd::{AsRawFd, FromRawFd};
+        Self::from_pinned_root(Self::open_root(root)?)
+    }
+
+    pub(super) fn open_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
-        let root = std::fs::OpenOptions::new()
+        std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(root)?;
+            .open(root)
+    }
+
+    pub(super) fn from_pinned_root(root: std::fs::File) -> std::io::Result<Self> {
+        use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new("workflow-observations").unwrap();
         // SAFETY: live directory FD and fixed NUL-terminated basename.
         let fd = unsafe {

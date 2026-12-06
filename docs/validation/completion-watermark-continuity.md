@@ -1027,3 +1027,101 @@ anchored trim/deletion/recovery, application adoption/retirement and coherent
 owner-bound window/capture/publication remain unqualified. No receipt, expiry,
 SQL activation, Windows qualification, format or retention policy change, or
 new authority. Keep #2763 open and the pilot inactive.
+
+## Exclusive new-store zero proof - 2026-12-06
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7452742097),
+merged base `18a5116b6e3d5b798991814ae0c5236d396b7a05`.
+The preceding accepted-write slice [#3035](https://github.com/Rambolarsen/orkworks/pull/3035)
+merged after explicit owner authorization of its medium in-session review
+substitute. All 20 applicable hosted checks passed; its
+[Linux Rust job](https://github.com/Rambolarsen/orkworks/actions/runs/47565461556/job/145816137747)
+passed 4,140 bulk tests and all 11 new controls, verified individually in the
+actual log (zero failed, 32 ignored). The new slice does not select any
+production writer.
+
+A new zero is a positive exclusive-creation proof, never an inference from a
+missing counter or empty existing observation directory. Preflight pins the
+current canonical metadata root and exact held workspace lease, checks SQL
+marker absence and proves the observation child is absent. Enroll the exact
+root-only physical registration with the checked/unresolved fence. Refuse
+other live physical claims of the same owner, including a previously
+observed child that has gone missing, before and again after reserving
+the generation; do not nest registry/owner-state locks. The original
+admission and root fence govern exclusive descriptor-relative mkdir
+(ordinary mode/umask; no adoption on EEXIST), immediate non-following
+child pin, and exact same-owner root/child enrollment. SQL and legacy
+admission remain excluded throughout initialization. POSIX mkdirat does
+not atomically return a child descriptor; the proof applies under managed
+exclusion, with observed physical/lease changes refused, not a guarantee
+against arbitrary external edits.
+
+Before a counter effect, validate the bound root/child/lease and marker
+absence, sync the original root and verify a complete empty inventory.
+Exclusively create the existing ordinary `sequence` file (ordinary mode,
+umask), check the initial empty stamp and binding before writing canonical
+`0`, then sync the file and original observation directory. Carry the exact
+definitive post-file-sync stamp (including original identity/mode/UID/GID)
+through directory settlement, bounded complete one-counter/no-segments
+inventory and final physical/marker/deadline checks. Failure retires the
+reservation after releasing its original operation while retaining the
+registration/fence, never rolls back or reuses partial storage. A new
+empty cache is published only after successful definitive settlement.
+
+The exclusive generation privately retains the exact zero proof. A checked
+zero currentness or first reservation must reverify its exact stamp and
+empty manifest; the native first effect still compares the exact prior
+stamp before reserving slot 1 and uses the existing checked durable
+counter replacement. Ordinary existing-store reconstruction and ordinary
+native existing-counter reservation still refuse zero; replacement
+generations cannot inherit this proof. No 0-to-0 legitimate rewrite.
+Repeated requests and first-slot gaps preserve the existing accepted-write
+policy/invalidation, not a reset. No persistent epoch or receipt.
+
+Local macOS arm64 TDD RED: missing constructor and test hooks (E0432/E0599).
+Initial 11 controls passed. Independent review drove precise initial
+metadata and definitive settlement checks, plus the live prior storage
+claim regression; the latter failed at the expected refusal assertion on
+the pre-fix code. Check prior live claims inside root-only checked enrollment
+and again under the reserved domain before mkdir. Independent final
+re-review found no required findings. No native review gate claimed.
+
+Final focused command, exit 0: 228 passed, zero failed, including 19 new
+exclusive-zero fixture tests. These cover the exclusive empty proof and
+first accepted/duplicate slot, rejection of existing/missing-counter
+children and zero reopen/replacement, same-byte zero replacement before
+publication and first issuance, concurrent initializers and legacy/SQL
+exclusion, child appearing before mkdir, root/child/lease replacement,
+preexisting/appearing markers, wrong lease/symlink, deadline, extra segment
+before publication or first issuance, settlement metadata, prior-live
+storage and first-issued gap. All use synthetic temporary stores.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested new-store file SHA-256:
+`b77c2410101523520a2dfb222e34b22a39d05a4233f948c616a8d9914c0c51d3`;
+counter module:
+`c9b5dc8a78f336ad56383b65b0b186ef09de5e7bb59dd403181d5d39633301f6`;
+registry module:
+`926a03c7dfbaa9b77370118043a25c990261ee215535cd2ba27968340b1b68a2`;
+new synthetic controls:
+`c56f174f31fce91f070cd9e2a79f1bb95972ab7c186ea0f3369b6b78d02230f5`.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting, policy graph,
+Rust build, 4,186 bulk Rust tests passed (zero failed, 34 ignored) plus
+isolated/integration controls; OpenCode reporter 59 passed; desktop type
+and native checks, 2,120 desktop passed (five skipped); desktop and docs
+builds, docs 1 + 2,798 passed, diff and currency checks. Public-doc currency
+warning reviewed: no production caller or released behavior changed.
+Other-worktree warnings left untouched.
+
+Disposition: source-only exclusive-zero qualification evidence; Linux
+fixture execution and applicable current-diff review remain gates.
+Existing ordinary recovery and all existing disk/wire formats and retention
+policy remain unchanged. Anchored maintenance/deletion/recovery, application
+adoption/retirement, coherent window/capture/publication, receipts and
+expiry remain gated. Windows qualification, SQL activation, new access and
+pilot activation remain excluded. Keep #2763 open.

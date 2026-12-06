@@ -69,6 +69,10 @@ impl OrdinaryIo {
     pub(super) fn open(root: &Path, lease: Arc<WorkspaceLease>) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         let anchor = Anchor::open(&root)?;
+        Self::from_anchor(root, lease, anchor)
+    }
+
+    fn from_anchor(root: PathBuf, lease: Arc<WorkspaceLease>, anchor: Anchor) -> io::Result<Self> {
         anchor.checked_current_directory(&root, &lease)?;
         let (root_id, directory) = anchor.physical_identity()?;
         Ok(Self {
@@ -106,20 +110,7 @@ impl OrdinaryIo {
     pub(super) fn reject_sql_markers(&self, deadline: Instant) -> io::Result<()> {
         check_starting_deadline(deadline)?;
         let root = self.anchor.checked_current_root(&self.root, &self.lease)?;
-        check_starting_deadline(deadline)?;
-        for name in [c"format.json", c"session-store"] {
-            let result = classify_existing(&root, name);
-            check_starting_deadline(deadline)?;
-            match result {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "SQL observation evidence requires checked opening",
-                    ))
-                }
-            }
-        }
+        reject_markers(&root, deadline)?;
         self.validate()?;
         check_starting_deadline(deadline)
     }
@@ -198,6 +189,24 @@ impl OrdinaryIo {
         verify(&dir, &name, None)?;
         self.validate()
     }
+}
+
+fn reject_markers(root: &File, deadline: Instant) -> io::Result<()> {
+    check_starting_deadline(deadline)?;
+    for name in [c"format.json", c"session-store"] {
+        let result = classify_existing(root, name);
+        check_starting_deadline(deadline)?;
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "SQL observation evidence requires checked opening",
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 fn append_at(
@@ -697,3 +706,10 @@ mod counter;
 
 mod segment;
 pub(super) use segment::PreparedSegment;
+
+mod new_store;
+pub(super) use new_store::{NewStoreRoot, ZeroProof};
+#[cfg(test)]
+pub(super) use new_store::{
+    AFTER_NEW_DIRECTORY, AFTER_ZERO_FILE_SYNC, AFTER_ZERO_PUBLICATION, BEFORE_NEW_DIRECTORY,
+};
