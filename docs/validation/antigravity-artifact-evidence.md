@@ -336,6 +336,80 @@ trust state must not be modified by cleanup. The local private collector
 directory is disposable; retain only the derived receipt and remove its
 private key, tags and temporary observers after verification.
 
+## Focused follow-up: distinct child identity and exact resume
+
+The owner separately authorized a fresh disposable fixture with at most three
+native starts, four harmless prompt requests, one child request, 90 seconds
+per observation, and one trust action for that workspace if required. The
+native version and executable fingerprint matched the preceding trial both
+before and after. The [derived receipt](antigravity-artifact-child-resume-1525-2026-12-06.json)
+retains only equality and context booleans, field types and event counts.
+
+| Start | Observation | Result and limit |
+| --- | --- | --- |
+| 1 | Blank interactive launch | The observer received stdin EOF before sending a prompt. No hook receipts or trust action; root exited with signal status -2, owned group absent. Conservatively charge the start. |
+| 2 | Blank interactive launch in the same new fixture; approved trust once; explicit root-only marker prompt followed by one native child request | Root marker appeared in the native artifact picker and its exact body and adjacent metadata independently matched the event's verified artifact directory. Twelve hook receipts, including three events from one distinct active conversation after the child request; no exact child marker/body/panel proof by the deadline. |
+| 3 | Exact native resume of the privately established root identity, no-tool prompt, then native `/new` | Two resume receipts; both active and root identities matched the previously verified root. The `/new` request was charged as the fourth prompt by the approval check; the subsequent reset-marker prompt was denied and not sent. No reset-phase receipt or independent identity proof. |
+
+The temporary silent Stop verifier used the prepared marker and directory
+checks and retained the exact synthetic root UUID only in owner-private
+fixture state for the native exact-resume operation. It did not scan other
+native conversations or disclose the UUID. The operator matched the unique
+root marker in newly opened native picker output (with open/approve/reject
+controls) to the body proof at the validated event directory; no artifact
+approval was submitted. The verifier observed exactly three metadata keys:
+`summary` and `updatedAt` as strings, `userFacing` as a boolean with value
+true, and no `requestFeedback` field or additional keys. Thus absence of
+`requestFeedback` must not by itself imply absence of a valid user-facing
+marker in this pinned native build. This is still a fixture observation, not
+a general schema guarantee.
+
+### Root-field and resume observations
+
+Of the twelve fresh-session events, nine carried the verified root as the
+active conversation. Three carried a single distinct active identity:
+SessionStart, first PreInvocation, and later PreInvocation. All twelve
+carried `rootConversationId` equal to the independently marked root and
+shared the synthetic reporting session identity. A not-fully-idle root
+Stop was interleaved between the distinct identity's first and later
+PreInvocation. This is concrete evidence for the candidate's ability to
+distinguish the active descendant from its root, including an interleaved
+root/child lifecycle. The collector phase was still the operator's root
+phase, not a child identity authority. The distinct identity appeared
+after the single requested native child; its own exact artifact and
+independent child-panel membership were not established, and no child Stop
+was observed. Do not infer that an arbitrary event possessing the candidate
+field is an authorized root report.
+
+The two exact-resume events (first PreInvocation and fully idle Stop)
+carried the prior marked root as both active and root. The resumed reporting
+session tag differed from the fresh launch's synthetic reporting tag. All
+fourteen events had exact fixture workspace, cwd, event name and active
+artifact-directory agreement. Neither `parentConversationId` nor
+`isSubagent` was present. The fixture did not exercise actual authenticated
+sidecar transport, child-first delivery, stale delivery after reset, or
+production root replacement.
+
+### Disposition
+
+**Investigate, with stronger candidate evidence.** The independent exact
+root artifact join, distinct active-versus-root observations, exact resume
+identity, and bounded metadata field types narrow the remaining
+qualification. The reset identity transition and exact child artifact/panel
+membership remain unverified; do not promote the candidate field to
+production authority or activate the read route. Any subsequent native
+test needs a new explicitly bounded allowance; all three starts and four
+counted requests are consumed, and no further child request is authorized.
+
+Both later observations ended at the 90-second deadline plus bounded
+cleanup. Their root exit status and owned group status could not be
+independently retained (do not claim successful group termination). After
+each, a bounded open-file inventory found no PID holding the fixture
+workspace; the executable inventory found no matching recent native
+processes. These checks do not prove complete descendant cleanup. Native
+artifacts and trust state remain native-owned; the local private collector
+directory, key, tags, and synthetic resume identity are disposable.
+
 The owner approved the read-only UX/access design on 2026-12-06 in connection
 with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
 **Disposition: Investigate.** Root attribution and version/platform gates
