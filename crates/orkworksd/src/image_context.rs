@@ -116,6 +116,35 @@ pub(crate) struct WindowsExecutable {
     _file: std::fs::File,
 }
 
+/// Convert a Windows verbatim local drive path (`\\?\C:\...`) to an ordinary
+/// drive-letter path (`C:\...`) when it fits within `MAX_PATH` and has no
+/// verbatim-only components that Win32 path normalization would rewrite.
+/// Leaves UNC, volume-GUID, long, or non-ordinary paths unchanged.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn windows_launch_program_path(raw: &str) -> &str {
+    // Win32 `MAX_PATH` (260) includes the terminating UTF-16 NUL.
+    const WINDOWS_MAX_PATH: usize = 260;
+
+    let Some(stripped) = raw.strip_prefix(r"\\?\") else {
+        return raw;
+    };
+    let bytes = stripped.as_bytes();
+    if bytes.len() <= 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\'
+    {
+        return raw;
+    }
+    if stripped.encode_utf16().count() >= WINDOWS_MAX_PATH || stripped.contains('/') {
+        return raw;
+    }
+    let relative = &stripped[3..];
+    if relative.split('\\').any(|segment| {
+        segment.is_empty() || matches!(segment, "." | "..") || segment.ends_with([' ', '.'])
+    }) {
+        return raw;
+    }
+    stripped
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl WindowsExecutable {
     fn pin(executable: &Path) -> Option<Self> {
@@ -124,20 +153,39 @@ impl WindowsExecutable {
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
         };
 
+        let open_pinned_file = |path: &Path| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .ok()?;
+            let metadata = file.metadata().ok()?;
+            if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return None;
+            }
+            Some(file)
+        };
+
         let parents =
             crate::workspace_runtime::pin_windows_directory_path(executable.parent()?).ok()?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(executable)
-            .ok()?;
-        let metadata = file.metadata().ok()?;
-        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
-        }
+        let file = open_pinned_file(executable)?;
+        let raw = executable.to_str()?;
+        let candidate = windows_launch_program_path(raw);
+        let program = if candidate != raw {
+            let same_file = (|| {
+                let normalized = open_pinned_file(Path::new(candidate))?;
+                let expected = crate::windows_fs::file_identity(&file).ok()?;
+                let actual = crate::windows_fs::file_identity(&normalized).ok()?;
+                (actual == expected).then_some(candidate)
+            })();
+            same_file.unwrap_or(raw).to_owned()
+        } else {
+            raw.to_owned()
+        };
         Some(Self {
-            program: executable.to_str()?.to_owned(),
+            program,
             _parents: parents,
             _file: file,
         })
@@ -249,7 +297,8 @@ fn pin_windows_executable(command: &str) -> Option<(PathBuf, WindowsExecutable)>
         return None;
     }
     let qualified = WindowsExecutable::pin(&executable)?;
-    Some((executable, qualified))
+    let launch_path = PathBuf::from(&qualified.program);
+    Some((launch_path, qualified))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -2055,6 +2104,114 @@ mod tests {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_executable_pin_normalizes_verbatim_drive_program_while_pinning_handles() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("install");
+        let program = parent.join("agy.exe");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&program, b"disposable executable fixture").unwrap();
+
+        let canonical = std::fs::canonicalize(&program).unwrap();
+        let canonical_str = canonical.to_str().unwrap();
+        let expected = canonical_str
+            .strip_prefix(r"\\?\")
+            .expect("Windows canonicalize must return a verbatim device path");
+
+        let pin = WindowsExecutable::pin(&canonical).unwrap();
+        assert_eq!(pin.program, expected);
+        assert!(!pin.program.starts_with(r"\\?\"));
+        assert!(std::fs::write(&program, b"replacement").is_err());
+        assert!(std::fs::rename(&program, parent.join("renamed.exe")).is_err());
+        assert!(std::fs::rename(&parent, root.path().join("renamed-install")).is_err());
+        drop(pin);
+
+        let (_, qualified) = pin_windows_executable(program.to_str().unwrap()).unwrap();
+        assert_eq!(qualified.program, expected);
+        assert!(std::fs::write(&program, b"replacement").is_err());
+        drop(qualified);
+
+        std::fs::rename(&parent, root.path().join("renamed-install")).unwrap();
+    }
+
+    #[test]
+    fn windows_launch_program_path_normalizes_safe_drive_paths_and_falls_back_safely() {
+        assert_eq!(
+            windows_launch_program_path(r"\\?\C:\Users\alice\.local\bin\agy.exe"),
+            r"C:\Users\alice\.local\bin\agy.exe"
+        );
+        assert_eq!(
+            windows_launch_program_path(r"\\?\c:\Program Files\Codex\codex.exe"),
+            r"c:\Program Files\Codex\codex.exe"
+        );
+        assert_eq!(
+            windows_launch_program_path(r"\\?\D:\café\agy.exe"),
+            r"D:\café\agy.exe"
+        );
+        assert_eq!(
+            windows_launch_program_path(r"C:\Users\alice\agy.exe"),
+            r"C:\Users\alice\agy.exe"
+        );
+
+        let prefix = r"C:\";
+        let suffix = r"\agy.exe";
+        let fit_fill = "a".repeat(259 - prefix.len() - suffix.len());
+        let fit_ordinary = format!("{prefix}{fit_fill}{suffix}");
+        assert_eq!(fit_ordinary.encode_utf16().count(), 259);
+        let fit_verbatim = format!(r"\\?\{fit_ordinary}");
+        assert_eq!(windows_launch_program_path(&fit_verbatim), fit_ordinary);
+
+        let over_fill = "a".repeat(260 - prefix.len() - suffix.len());
+        let over_verbatim = format!(r"\\?\{prefix}{over_fill}{suffix}");
+        assert_eq!(
+            over_verbatim
+                .strip_prefix(r"\\?\")
+                .unwrap()
+                .encode_utf16()
+                .count(),
+            260
+        );
+        assert_eq!(windows_launch_program_path(&over_verbatim), over_verbatim);
+
+        // A supplementary scalar uses 2 UTF-16 code units, pushing length to 260.
+        let surrogate_fill = format!("{}😀", "a".repeat(258 - prefix.len() - suffix.len()));
+        let surrogate_verbatim = format!(r"\\?\{prefix}{surrogate_fill}{suffix}");
+        assert_eq!(
+            surrogate_verbatim
+                .strip_prefix(r"\\?\")
+                .unwrap()
+                .encode_utf16()
+                .count(),
+            260
+        );
+        assert_eq!(
+            windows_launch_program_path(&surrogate_verbatim),
+            surrogate_verbatim
+        );
+
+        for unchanged in [
+            r"\\?\UNC\server\share\agy.exe",
+            r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\agy.exe",
+            r"\\?\C:relative\agy.exe",
+            r"\\?\C:\",
+            r"\\?\C:\dir/sub\agy.exe",
+            r"\\?\C:\dir\\agy.exe",
+            r"\\?\C:\dir\.\agy.exe",
+            r"\\?\C:\dir\..\agy.exe",
+            r"\\?\C:\dir \agy.exe",
+            r"\\?\C:\dir.\agy.exe",
+            r"\\?\C:\dir\agy.exe ",
+            r"\\?\C:\dir\agy.exe.",
+        ] {
+            assert_eq!(
+                windows_launch_program_path(unchanged),
+                unchanged,
+                "path must keep safe verbatim fallback: {unchanged}"
+            );
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[tokio::test]
     #[ignore = "requires the installed native Antigravity CLI executable"]
     async fn qualify_windows_antigravity_production_delivery_resolves_the_native_executable() {
@@ -2064,11 +2221,14 @@ mod tests {
                 .expect("set ORKWORKS_IMAGE_FIXTURE_ANTIGRAVITY"),
         );
         let command = executable.to_str().unwrap();
+        let canonical = std::fs::canonicalize(&executable).unwrap();
+        let expected = windows_launch_program_path(canonical.to_str().unwrap());
         let route = delivery("antigravity", command, Some(root.path())).await;
         assert!(matches!(
             route,
             Some(ImageDelivery::NativeWindowsAntigravity(qualified))
-                if Path::new(&qualified.program) == std::fs::canonicalize(&executable).unwrap()
+                if qualified.program == expected
+                    && std::fs::canonicalize(&qualified.program).unwrap() == canonical
         ));
         assert!(delivery("antigravity", command, None).await.is_none());
         assert!(
@@ -2097,11 +2257,14 @@ mod tests {
                 .expect("set ORKWORKS_IMAGE_FIXTURE_CODEX"),
         );
         let command = executable.to_str().unwrap();
+        let canonical = std::fs::canonicalize(&executable).unwrap();
+        let expected = windows_launch_program_path(canonical.to_str().unwrap());
         let route = delivery("codex", command, Some(root.path())).await;
         assert!(matches!(
             route,
             Some(ImageDelivery::NativeWindowsCodex(qualified))
-                if Path::new(&qualified.program) == std::fs::canonicalize(&executable).unwrap()
+                if qualified.program == expected
+                    && std::fs::canonicalize(&qualified.program).unwrap() == canonical
         ));
         assert!(delivery("codex", command, None).await.is_none());
         assert!(
