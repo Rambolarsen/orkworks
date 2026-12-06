@@ -9,7 +9,7 @@ status: draft
 # Antigravity CLI artifact source and identity evidence
 
 Supports [#3043](https://github.com/Rambolarsen/orkworks/issues/3043) and the
-[proposed native artifact preview](../../specs/session-plan-review.md#proposed-antigravity-cli-native-artifact-preview).
+[accepted, gated native artifact preview](../../specs/session-plan-review.md#antigravity-cli-native-artifact-preview).
 This is a read-only host observation on 2026-12-06, not a version-pinned
 native qualification or a retained copy of the user's design.
 
@@ -96,7 +96,48 @@ metadata, creation/replacement and removal. Test supported host platforms
 independently before enabling them. Never collect raw transcripts or model
 content beyond synthetic fixture artifacts.
 
-**Disposition:** evidence supports a narrowly scoped proposal, but root
-attribution and version/platform gates remain open. Existing artifact files
-must not become readable by a new OrkWorks route until the owner approves the
-read contract and the independent root join is proven.
+## Owner-started qualification handoff
+
+Use a fresh private disposable Git workspace and the built-in CLI; never
+inspect or resume the production session from the screenshot. The owner
+starts the native runs separately. Before the first run, agree to a bounded
+budget and capture plan (suggested: macOS first, four starts at most,
+one child, up to five harmless fixture prompts, 90 seconds per observation).
+This suggestion is not authorization to start a tool or consume model calls.
+
+- Pin the actual executable/version and exact fixture-only diagnostics.
+  Collect only event names, known field presence and equality comparisons
+  against a privately identified root/child/peer, and exact native panel
+  membership. Do not retain raw hook payloads, native IDs, file paths, prompts,
+  transcripts, or credentials. Keep all diagnostics silent and scoped to the
+  disposable environment; do not edit production hooks or inject decisions.
+- Establish an independent ground truth for the selected root: in the
+  top-level native artifact panel create/view one harmless fixture Markdown
+  artifact and identify the matching conversation directory privately.
+  Compare the root lifecycle events and the reported artifact directory with
+  that exact root. If panel-to-conversation identity cannot be established,
+  stop rather than substituting a workspace or first-event guess.
+- In that root context, use one native child with a distinguishable synthetic
+  artifact, then a separately owner-started peer context in the same
+  disposable workspace. Derive whether root and child/peer reports can share
+  the parent runtime's authority and which exact native fields independently
+  distinguish them. Replay delayed/reordered derived fixture events against
+  the candidate rule; a child-first or equal-confidence replacement must
+  never change the verified root. A missing discriminator is a negative
+  result, not an invitation to infer a root from timing.
+- Exercise a deliberate native reset in the fixture and an exact resume of
+  its privately retained root. Confirm old selection revocation, generation
+  fencing and independent root proof, or leave the unqualified mode
+  unavailable. Verify artifact creation, replacement, removal and native
+  panel membership for the paired sidecars without opening unrelated files.
+- Record the version/host, bounded results and unsupported cases in a
+  validation receipt. Propose the concrete root producer only from confirmed
+  evidence. Any new start, extra prompt, additional version/host or production
+  observation needs its own authorized scope.
+
+The owner approved the read-only UX/access design on 2026-12-06 in connection
+with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
+**Disposition: Investigate.** Root attribution and version/platform gates
+remain open. Existing artifact files must not become readable by a new
+OrkWorks route until the independent root join and concrete producer design
+are qualified and approved.

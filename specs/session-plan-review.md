@@ -437,9 +437,12 @@ runtime or authorize implementation.
   attributed saved review.
 
 
-## Proposed Antigravity CLI native artifact preview
+## Antigravity CLI native artifact preview
 
-Status: proposed for owner review; not runtime-authorized.
+Status: read-only UX/access contract accepted by the owner on 2026-12-06
+under draft PR [#3060](https://github.com/Rambolarsen/orkworks/pull/3060).
+Root-source qualification, concrete producer design and runtime activation
+remain gated; no runtime implementation is authorized by this acceptance.
 [#3043](https://github.com/Rambolarsen/orkworks/issues/3043) tracks the
 owner's missing native design document. The
 [host evidence](../docs/validation/antigravity-artifact-evidence.md) records
@@ -580,9 +583,10 @@ session storage or Git document records.
    native fixture must distinguish root, child, peer, reset, and resumed
    identities, and establish the artifact shape against the native panel.
    If no root-authoritative signal is qualified, stop with unavailable.
-2. **Design approval.** With the owner, approve the concrete root proof
-   producer, release/rollback and platform qualification, and this read-only
-   UX/access contract. Record the decision in the applicable ADR, plan the
+2. **Design approval.** This read-only UX/access contract is approved.
+   With the owner, separately approve the concrete root proof producer,
+   release/rollback and platform qualification. Record that decision in the
+   applicable ADR, plan the
    exact Rust owner, typed authenticated endpoints, Electron IPC boundary and
    selected-inspector integration. No executable implementation plan is
    authorized until the root source is resolved. Risk review: known
