@@ -231,21 +231,37 @@ and macOS native proof jobs require this test; no real model send,
 installed app, real crash or packaged recovery qualification is claimed.
 The dependent admission and packaged native tests remain gates.
 
-The owner-approved initial Ollama qualification policy permits only a fixed
-canonical origin and direct application-level POST `/api/generate` transport.
-The reviewed locked reqwest/hyper-util graph supports ambient environment
-proxy matching only. A local/CI preflight rejects unreviewed versions or
-OS-level proxy discovery; preserve frozen dependency inputs. The initial
-policy rejects every nonempty conventional proxy setting (including NO_PROXY
-exemptions) rather than bypassing it. The qualified client disallows redirects and reqwest request-policy retries; underlying
-pre-transmission connection recovery remains an activation qualification gate.
-The sidecar captures the
-versioned transport fingerprint with the exact origin and treats execution as
-unknown, even on loopback. Future admission must recheck current qualification
-at each guarded start/poll and use this same transport owner. The policy is
-source-only until those gates are wired; existing live calls and setup probes
-remain unchanged. More nuanced proxy support requires explicit qualification
-and disclosure, not a silent direct fallback.
+The owner-approved Ollama qualification policy permits only a fixed canonical
+origin and direct application-level POST `/api/generate` transport. Every
+nonempty conventional proxy candidate is rejected; `NO_PROXY` never exempts
+one, and by itself names no proxy. The original reqwest/hyper-util request
+future could enqueue work for an independently scheduled connection driver.
+The owner approved a stricter transport-write boundary on December 6, 2026.
+The source-only v2 route creates a single direct TCP connection (pre-content
+address selection may try resolved addresses before one successful connection),
+with hostname- and chain-verified rustls HTTPS using fixed WebPKI roots if
+selected. No TLS early data/resumption, redirect, request retry, pooled
+connection, alternate provider or proxy fallback is available. Existing
+locked Hyper HTTP/1, Tokio adapter, body and TLS dependencies are direct
+edges without upgraded packages; local and hosted preflight require the
+reviewed transport and TLS version/feature graph and no OS proxy discovery.
+
+The sole Hyper HTTP/1 connection driver is polled in the same task, never
+spawned. Each synchronous poll that can write, flush or read executes under
+outer workspace/provider/input admission, current route policy and the
+innermost exact Store grant revision. No locks span `.await`; on denial,
+cancellation, timeout or terminal result, the entire connection is dropped
+without a drain. Recheck before connecting and before exposing bounded response
+bytes. The application-level write is the admission boundary; bytes already
+accepted by the OS cannot be recalled. DNS/TCP/TLS setup carries no prompt
+and remains within the total timeout; this does not claim packet-delivery
+control. The versioned fingerprint changes, so v1 grants cannot authorize
+v2 transport; explicit review is required. Execution remains unknown even
+on loopback. This is source-only qualification; existing live calls and setup
+probes remain unchanged, and future callers must compose all current owners,
+revalidate result publication, and qualify remaining preference writers before
+activation. More nuanced proxy support requires explicit qualification and
+disclosure, not a silent direct fallback.
 
 The source-only Peon route candidate retains the actual adopted workspace's
 native directory identity and live instance. It derives an exact explicit
@@ -386,7 +402,8 @@ only the privacy owner and must never call back into existing owners. Verify
 this order against every current transport variant during the first slice. Hold only a
 short admission/revoke serialization across the start/poll decision, never
 across model execution, external I/O completion or process drain. For a pending
-HTTP send, recheck before each existing guarded poll; process launch admission
+HTTP send, recheck before each poll of the actual connection driver, not an
+independently queued application request; process launch admission
 must cover the actual start. A stale/cancelled/revoked attempt cannot dispatch
 again or publish output after its authority is invalidated. Once data has
 already crossed the boundary it cannot be recalled: stop later sends, discard

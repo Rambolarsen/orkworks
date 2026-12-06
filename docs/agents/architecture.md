@@ -231,9 +231,18 @@ one store across its clones; desktop-main-only `GET/POST /settings/privacy/autho
 allow stored-grant inspection, exact revision-bound removal, explicit empty
 recovery, and single-use reviewed Peon grant approval. The API does not enforce
 live inference admission. The source-only `privacy_authority/ollama_route.rs` owner
-qualifies a fixed canonical direct Ollama origin, rejects configured proxies
-under a verified ambient-env-only dependency graph, and pins a client without
-redirects or reqwest request-policy retries. Execution classification remains
+qualifies a fixed canonical direct Ollama origin and rejects configured proxy
+candidates, even with `NO_PROXY`. The owner-approved v2 transport
+(`ollama_route/direct.rs`) uses one explicitly driven Hyper HTTP/1 connection,
+no spawned connection writer, retries, redirects or pooling; HTTPS uses the
+reviewed ring/WebPKI trust and disables early data and resumption. A synchronous
+driver poll (including actual underlying writes/flush) is admitted by the
+outer gate and innermost current grant, with no locks across waits. Denial or
+completion drops the owner without draining buffered ciphertext; response
+bytes require final admission. The changed fingerprint invalidates v1 route
+bindings and the native synthetic HTTP/TLS tests and dependency guard require
+the reviewed graph; no actual provider account is tested. Bytes already
+accepted by the OS cannot be recalled. Execution classification remains
 unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
 `WorkspaceState`; `privacy_authority/peon_route.rs`
 joins that retained workspace/instance with the matching saved and applied
@@ -278,8 +287,8 @@ single-use, TTL-bounded, memory-only review challenge bound to the current
 the single-purpose grant under `projection_lock -> HarnessStore ->
 PersistenceGuard -> TaskmasterRuntime.data -> innermost Store`. No live
 dispatch route is activated; desktop Taskmaster disclosure/consent UI,
-remaining preference writers, supported-platform recovery and
-transport-start/retry admission qualification remain gates. This does not
+remaining preference writers, packaged recovery and live caller admission/
+publication qualification remain gates. This does not
 replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

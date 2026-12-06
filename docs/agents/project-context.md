@@ -254,7 +254,12 @@ The full Linux Rust jobs in `pr-ci.yml` and `main-ci.yml` also install frozen
 desktop dependencies with pnpm for the real Electron knowledge synchronization,
 cache and authenticated-route tests. These jobs use `.nvmrc` host Node and do not
 run the Electron native rebuild before Rust tests, preserving `fs-ext`'s host ABI.
-The focused Windows inference filters remain unchanged.
+The focused Windows inference job and macOS arm64 listener-proof job, as well
+as the Linux Rust job, require and execute the exact synthetic direct Ollama
+transport-write qualification tests via `scripts/test-ollama-write-admission.sh`.
+The route policy preflight pins the reviewed HTTP/1, TLS and proxy-related
+package versions and selected features. The fixtures use isolated local
+receivers and a deliberately synthetic trust root, not actual model accounts.
 Every PR also builds
 the documentation site and tests generated-fact filtering. `pr-ci.yml` runs a
 `doc-drift` job on every pull request using the same checks as

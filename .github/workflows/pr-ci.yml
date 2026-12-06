@@ -465,6 +465,9 @@ jobs:
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 
+      - name: Require and run native Ollama write admission proof on Linux
+        run: bash scripts/test-ollama-write-admission.sh
+
       - name: Require and run native desktop recovery proof on Linux
         run: |
           test_name=privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication
@@ -636,6 +639,9 @@ jobs:
         run: bash scripts/check-ollama-route-policy.sh
       - name: Test private provider authorization on Windows
         run: 'cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::'
+      - name: Require and run native Ollama write admission proof on Windows
+        shell: bash
+        run: bash scripts/test-ollama-write-admission.sh
       - name: Run exact native desktop recovery proof on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication --include-ignored
       - name: Test Peon applied preference revocation on Windows

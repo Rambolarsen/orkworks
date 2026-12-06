@@ -1,0 +1,32 @@
+---
+type: Implementation Plan
+title: Qualify actual Ollama transport-write admission
+description: Owner-approved source-only single-connection write admission before Peon or Taskmaster dispatch activation.
+tags: [orkworks, privacy, ollama, transport, verification]
+status: draft
+workflow_status: active
+---
+
+# Qualify actual Ollama transport-write admission
+
+Issue [#2174](https://github.com/Rambolarsen/orkworks/issues/2174), [provider controls](../../../specs/gdpr-provider-controls.md), claim [7453155231](https://github.com/Rambolarsen/orkworks/issues/2174#issuecomment-7453155231). Scope: source-only route owner; no caller activation, consent/UI or preference changes.
+
+## Decision
+
+The prior qualified reqwest request-future poll does not fence the actual write: the locked hyper-util legacy client schedules a separate connection driver. The owner approved enforcing the actual transport-write boundary on December 6, 2026. Use one explicitly driven Hyper HTTP/1 client connection, direct TCP and (for HTTPS) normal hostname-verified rustls with the already-locked WebPKI roots. The connection future is never spawned; each synchronous poll that can write is admitted under the existing outer gate, current proxy policy and innermost Store grant revision. Polling does not hold locks across awaits. A single fixed POST, no pooled connections, redirects, HTTP retry or fallback. Transport errors never log content. DNS/TCP/TLS establishment sends no prompt and is not inference authorization; bound it by the entire timeout/cancellation, admit before connecting and recheck before the first application connection poll. Pre-content address selection may try resolved addresses before one successful connection; no HTTP retry or second established application connection. Keep the existing proxy policy (NO_PROXY never exempts an ambient proxy; NO_PROXY alone does not specify one). Disable TLS early data and resumption; validate certificates and hostname with reviewed roots. Drive every connection poll, including TLS flush, under admission; on denial, cancel, timeout, or terminal result, drop the driver and socket without graceful drain. Once bytes enter the OS they cannot be recalled; the claim is about application writes, not packet-delivery timing.
+
+Expose the existing `QualifiedRoute`/`GuardedRequest`/`GuardedResponse` interface; version the fingerprint to invalidate v1 bindings. Add only direct dependency edges to versions and features already in the locked graph (no package/version upgrades or OS proxy discovery). Disable TLS dependency default features; explicitly select the already-reviewed ring and TLS 1.2 features. Enforce revised exact transport/TLS versions and features in the route preflight. The live legacy clients and setup probes remain unchanged. Existing independent consent work can merge without changing its API.
+
+## Delivery and checks
+
+- Write failing synthetic connection-driver tests using the same real exchange owner: assert transport writes/flushes happen only during an admitted driver poll; pause prior to first application write, revoke and resume, then verify no body bytes cross; deny after a partial write and verify no later writes and result discarded. Exercise TLS through the same guarded driver with a synthetic test CA/server: observe the underlying I/O below TLS, deny while ciphertext is buffered, verify no subsequent write; trusted success, hostname mismatch and untrusted certificate denial. Assert exact HTTP Host authority (including IPv6/non-default port), origin-form target, JSON headers and single POST framing. Preserve pending cancellation/timeout with no later write. Preserve and require exact native execution of existing real loopback denial, redirect, timeout, missing/stale/ABA grant, body limit, proxy, cancellation and response tests. Require positive application-write and flush witnesses for successful HTTP and TLS exchanges. Explicit TCP receiver remains accepting through client termination, verifies no second connection/request after close/error. No real account/profile/provider content.
+- Replace the private request execution owner in `privacy_authority/ollama_route.rs` with an unspawned driver, preserve error distinction and bounded response; check both current authority before execution and before returning response bytes. Keep test-only connection injection private. Run the new and existing focused authority tests with exact Windows/macOS/Linux CI discovery.
+- Version binding, adjust frozen-policy check and tests for direct dependencies at existing versions, verify Cargo.lock differs only at the root direct edges. Update spec and architecture to qualify source behavior accurately; do not claim live wiring or packaged evidence. Complete full repository verifier, current-diff independent review, hosted CI and merge gate.
+
+## Review disposition
+
+Dependencies 3/5 (direct pinned transitive edges and common route), blast radius 3/5 (shared source-only route, no live callers), state 3/5 (v2 fingerprint denies old grants), reversibility 3/5 (never restore an invalidated v1 grant as authorization), uncertainty 4/5 (single-driver poll and native TLS proof required). Key acceptance: no independent HTTP connection writer, no write after denial, no second POST, exact prior-grant rejection, normal TLS verification, final response recheck. Earlier adversarial review identified the separate driver; stricter design approved. Fresh plan review revised TLS below-stream proof, terminal driver drop, exact framing, address selection, and pinned graph. Ready for bounded test-first implementation, not activation. Remaining catalogue ABA, title/final scan capture, publication, UI and packaged gates stay separate.
+
+## Hosted qualification tooling correction
+
+The completed November 26 metadata-only experiment was bound to immutable head `d5dfcc676ee0a605da1fb073f2135095026babf2`. Its offline Git-filter test compared current `HEAD` Cargo inputs to that historical digest, so the explicitly approved new root dependency edges triggered false drift in normal PR CI. Keep all acquisition pins and historical evidence unchanged; preserve the exact four original blobs in an LF-pinned offline fixture, check their historical hashes through real Git filters in a disposable repository, and separately check current HEAD raw/filtered byte equality. No acquisition, experiment dispatch, renewed allowance, re-pin or change to the spent execution guard is authorized.
