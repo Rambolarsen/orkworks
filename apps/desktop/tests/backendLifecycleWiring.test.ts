@@ -115,7 +115,22 @@ test("picker failures keep the switch diagnostic and Retry above the shell", () 
 test("workspace picker exposes connecting progress above the shell", () => {
   const start = appSource.indexOf('<div className="workspace-picker-screen">');
   const end = appSource.indexOf('</section>', start);
-  assert.match(appSource.slice(start, end), /role="status"[^>]*>\{backendStatus\}/);
+  const picker = appSource.slice(start, end);
+  assert.match(picker, /<WorkspacePickerConnecting\s+pendingWorkspacePath=\{pendingWorkspacePath\}\s*\/>/);
+  assert.match(picker, /role="status"/);
+  assert.match(appSource, /shouldShowWorkspacePickerConnecting\(backendStatus, workspaceSwitchDiagnostic\)/);
+  assert.match(appSource, /nextPendingWorkspacePath\(current, event\.state\)/);
+  const connectingSource = readFileSync(new URL("../src/components/WorkspacePickerConnecting.tsx", import.meta.url), "utf8");
+  assert.match(connectingSource, /role="status"\s+aria-live="polite"/);
+});
+
+test("handleOpenRememberedWorkspace preserves unresolved switch diagnostic until an opening lifecycle starts", () => {
+  const start = appSource.indexOf("const handleOpenRememberedWorkspace = useCallback");
+  const end = appSource.indexOf("const handleWorkspaceHistoryError = useCallback", start);
+  assert.ok(start !== -1 && end > start, "handleOpenRememberedWorkspace block not found");
+  const handler = appSource.slice(start, end);
+  assert.doesNotMatch(handler, /setWorkspaceSwitchDiagnostic\(null\)/);
+  assert.match(appSource, /event\.state === "opening" \|\| event\.state === "closing"[\s\S]{0,160}if \(event\.state === "opening"\) setWorkspaceSwitchDiagnostic\(null\);/);
 });
 
 test("active workspace history warnings remain visible above hidden sidebar controls", () => {
