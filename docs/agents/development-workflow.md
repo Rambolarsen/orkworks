@@ -224,6 +224,53 @@ preserve it and report the path. When the owned worktree is clean, rerun
 
 Because parallel agents each see only their own worktree, none of them individually notices the fleet-wide sprawl this creates — see the [worktree currency check](#worktree-currency-check) below, which runs at the end of every session and reports on all worktrees, not just the current one.
 
+### When worktree reporting fails
+
+Reporting an owned task worktree via `session-metadata.py worktree` is
+cooperative and optional; see
+[starting-work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#report-the-task-worktree-to-orkworks)
+and [explicit task-worktree reporting](runtime-contracts.md#explicit-task-worktree-reporting).
+When reporting fails, keep three independent states separate:
+
+- **Actual checkout location:** determined locally from Git and the filesystem
+  in the actual tool context (for example `git rev-parse --show-toplevel` and
+  the resolved working path). A reporting failure never implies the session is
+  in a different checkout or invalidates the owned worktree.
+- **Cooperative reporting:** an unsuccessful helper run establishes only that
+  OrkWorks did not record an update from that attempt. Repeated failures across
+  sessions are a shared symptom, not proof of a single root cause or an active
+  runtime defect.
+- **Authoritative session binding:** sidecar-owned `worktreeBinding` (including
+  an active OrkWorks-managed worktree pin), session identity, authorization,
+  and transport rules remain unchanged and fail-closed.
+
+Retain the exact exit code and sanitized helper error before deciding how to
+proceed, and avoid conflating distinct failure categories:
+
+- **Missing or rejected session environment / capability** (absent
+  `ORKWORKS_SESSION_ID`, `ORKWORKS_PORT`, or `ORKWORKS_REPORT_TOKEN`, or exit 2
+  with `invalid metadata session environment`, `invalid metadata port environment`,
+  or `invalid metadata reporting capability`): the current execution environment
+  lacks a valid inherited reporting capability; treat reporting as unavailable
+  in that context rather than inferring a checkout mismatch or runtime bug.
+- **Revision conflict or pinned managed binding** (HTTP `409`, exit 3
+  `metadata revision conflict`): do not retry blindly. Check whether an
+  OrkWorks-managed worktree (`ORKWORKS_MANAGED_WORKTREE=1`) intentionally pins
+  `worktreeBinding`; otherwise reread and reconsider before retrying.
+- **Transport, proxy, or unspecified registration failure** (exit 2 such as
+  `metadata API transport or response failed`, `invalid HTTP proxy`,
+  `inconsistent managed HTTP proxy environment`, or another non-200 HTTP
+  status): establishes only that registration did not succeed under the current
+  transport and sandbox constraints. Record the observed symptom as unresolved
+  without inferring a common cause.
+
+Confirm the owned checkout locally, report that OrkWorks could not be updated
+(never claim OrkWorks follows the worktree), and continue the authorized task.
+Never print or persist inherited credentials, edit session metadata files
+directly, modify another session, fall back to unqualified ambient proxies, or
+weaken sandbox or transport policy to force reporting to succeed. Do not change
+runtime reporting behavior based on reporting-failure observations alone.
+
 ### When worktree cleanup fails
 
 Retain the exact error and exit status from `finish-pr.sh` or `git worktree

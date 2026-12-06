@@ -133,6 +133,9 @@ the skill's residue check and explicit confirmation that it stays unshared. Do
 not commit on another owner's branch without authorization. Only the primary
 checkout may
 hold `main`; never detach or force another worktree to recover it.
+When cooperative task-worktree reporting fails, keep actual checkout location,
+unsuccessful reporting, and authoritative session binding separate using the
+[worktree reporting failure guidance](docs/agents/development-workflow.md#when-worktree-reporting-fails).
 
 One session owns at most one active logical task through its PR's terminal
 state or a bounded, explicit handoff. After completion or handoff, a user may
