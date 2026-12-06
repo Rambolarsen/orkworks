@@ -172,3 +172,17 @@ rendered desktop UI in-conversation question/approval clearing (`Attention 1` �
 `0`) on `--continue`, human-operated confirmation, published installers,
 non-macOS-arm64 platforms, and complete descendant cleanup remain unqualified.
 No runtime behavior or source eligibility changed.
+
+
+## Later desktop continue-resume question cancellation evidence, 2026-12-06
+
+The [source-build 1.5.25 `--continue` desktop question check](../validation/antigravity-native-status.md#source-built-continue-resume-desktop-question-cancellation-check-2026-12-06)
+observed **Resume latest in folder** (`latest_cwd` / `agy --continue`) move
+from `Resuming…` / `Idle` / `Working` (`Attention 0`) to rendered `Question`
+(`Needs you — question`) and `Attention 1` (held 3.5s, with persisted
+`attentionOrigin: "antigravity_terminal"`), then clear after Escape through
+`Working` (`Attention 0`) to `Idle` (`Attention 0`) with Peon disabled.
+Continue-resume question answering/command rejection in the desktop UI,
+human-operated confirmation, published installers, non-macOS-arm64 platforms,
+and complete descendant cleanup remain unqualified. No runtime behavior or
+source eligibility changed.

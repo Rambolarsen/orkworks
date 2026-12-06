@@ -332,7 +332,10 @@ The launch check admits only built-in command templates, exact resume
 [continue-resume validation check](../validation/antigravity-native-status.md#source-built-continue-resume-native-attention-check-2026-12-06),
 plus rendered `Needs approval` / `Attention 1` startup-approval evidence in an
 isolated source-built desktop in the
-[continue-resume desktop check](../validation/antigravity-native-status.md#source-built-continue-resume-desktop-startup-approval-check-2026-12-06)),
+[continue-resume desktop check](../validation/antigravity-native-status.md#source-built-continue-resume-desktop-startup-approval-check-2026-12-06)
+and rendered `Question` / `Attention 1` → Escape → `Working` / `Idle` /
+`Attention 0` clearing in the
+[continue-resume desktop question check](../validation/antigravity-native-status.md#source-built-continue-resume-desktop-question-cancellation-check-2026-12-06)),
 and the source-owned initial-prompt argument. `worktree_instruction_request`
 remains exact-resume-only. A canonical resolved executable and a
 successful bounded version probe returning an exact `MAJOR.MINOR.PATCH` release

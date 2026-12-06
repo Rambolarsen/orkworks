@@ -893,4 +893,60 @@ persisted `antigravity_terminal` provenance on a built-in macOS arm64
 hooks installed. Rendered desktop UI in-conversation question/approval clearing
 (`Attention 1` → `0`) on `--continue`, human-operated confirmation, Windows or
 other platforms, published installers, and complete descendant cleanup remain
-unqualified.
+unqualified in that startup-approval check.
+
+
+## Source-built continue-resume desktop question cancellation check, 2026-12-06
+
+Following the startup-approval check in [PR #3094](https://github.com/Rambolarsen/orkworks/pull/3094),
+the owner authorized a bounded two-start retry with the corrected rendered
+`needs-you` / `Needs approval` selector on macOS arm64 CLI **1.5.25** for
+[#1996](https://github.com/Rambolarsen/orkworks/issues/1996). An isolated
+Electron desktop and `orkworksd` built from source commit `97963531` loaded
+built renderer files directly (`ORKWORKS_DEV_PORT=59308` isolated `userData`,
+`PEON_ENABLED=false`, process-only `AGY_CLI_DISABLE_AUTO_UPDATE=true`, and
+inherited reporting/model/proxy environment stripped) against an empty
+disposable Git workspace whose `.agents/` directory was gitignored. Before
+launching Electron, a temporary sidecar enabled Antigravity and installed
+`.agents/hooks.json` (`registration: "installed"`, `ownership: "ork_works"`)
+through the normal workspace integration API so no native OS modal blocked
+automation. The existing user desktop and live sessions were not restarted or
+touched.
+
+Start 1 created a fresh seed conversation from the New session composer
+(`Working` / `Attention 0` at 0.84s → `Needs approval` / `Attention 1` at
+2.87s), accepted disposable workspace trust once (`Enter`), progressed through
+`Working` / `Attention 0` (4.53s) to `Idle` / `Attention 0` (6.56s), and closed
+via its row menu. Start 2 opened the Resume chooser, selected **Resume latest
+in folder** (`latest_cwd` / `agy --continue`), confirmed the **"This may open a
+different session"** modal dialog, submitted one structured-question prompt
+through the rendered xterm terminal, held the resulting wait for 3.5 seconds,
+and sent Escape without answering:
+
+| Elapsed after `latest_cwd` resume | Rendered session row | Action bar | Persisted metadata / operator action |
+| --- | --- | --- | --- |
+| 0.73s → 1.13s | `Resuming…` → `Idle` | `Attention 0` | Resumed conversation ready |
+| 5.17s | `Working` | `Attention 0` | Single structured-question prompt submitted |
+| 15.35s | `Question` (`data-attention="needs-you"`, `Needs you — question`, title `Needs you — awaiting answer`) | `Attention 1` | Native question wait displayed in desktop UI |
+| 18.86s | `Question` (`Needs you — question`) | `Attention 1` | Held 3.5s; persisted record confirmed `attention: "needs_you"`, `attentionSource: "backend_inference"`, `attentionOrigin: "antigravity_terminal"`, `attentionConfidence: 0.8` |
+| 19.27s | `Working` | `Attention 0` | Escape sent without answering; attention cleared |
+| 29.44s | `Idle` | `Attention 0` | Turn completed with `attentionOrigin: "antigravity_terminal"` retained |
+
+Start 2 was closed via its row menu, the isolated desktop process group was
+stopped, the installed `agy` 1.5.25 SHA-256 was unchanged, zero lingering
+processes matched the unique worktree path, and the disposable workspace,
+metadata directory, and isolated Electron `dev-*` profile were removed. Native
+root exit codes were not retained by the UI launcher and complete descendant
+cleanup remains unproven.
+
+The [sanitized `--continue` question UI record](antigravity-continue-question-ui-1525-2026-12-06.json)
+retains derived DOM/ARIA observations, persisted provenance, hashes, and
+cleanup status without raw screenshots, raw terminal output, native IDs,
+filesystem paths, prompts, replies, account data, or reporting credentials.
+This establishes rendered desktop UI **`Question` (`Needs you — question`) /
+`Attention 1`** and clearing through **`Working` / `Attention 0`** to
+**`Idle` / `Attention 0`** with persisted `antigravity_terminal` provenance on
+a built-in macOS arm64 **Resume latest in folder** (`--continue`) resume with
+Peon disabled. Continue-resume question answering and command rejection in the
+desktop UI, human-operated confirmation, Windows or other platforms, published
+installers, and complete descendant cleanup remain unqualified.
