@@ -16029,86 +16029,91 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         application.persist_test_output_recency("missing", "2026-07-29T10:00:01Z".into());
     }
 
-    #[test]
-    fn output_recency_publication_revalidates_ownership_and_retries_revision_conflicts() {
+    fn assert_output_recency_publication_case(change: &str) {
         use crate::metadata::atomic_write::testing::{install, SyncPoint};
         use std::time::Duration;
 
         const ID: &str = "staged-output-recency";
         const TIMESTAMP: &str = "2026-11-19T08:00:00Z";
         const NEWER: &str = "2026-11-19T09:00:00Z";
-        for change in ["reopen", "resume", "delete", "revision", "newer"] {
-            let root = tempfile::tempdir().unwrap();
-            let state = crate::test_support::test_app_state_with_workspace(root.path());
-            let metadata = crate::test_support::test_session_metadata(
-                ID, "Original", ".", "running", "now", "now",
-            );
-            state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .write_session(&metadata);
-            let app = SessionApplication::new(state.clone());
-            let target = app.capture_test_output_recency(ID).unwrap();
-            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-            let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let write = std::thread::spawn(move || {
-                let mut entered_tx = Some(entered_tx);
-                let _hook = install(move |event, _| {
-                    if event == SyncPoint::File {
-                        if let Some(tx) = entered_tx.take() {
-                            let _ = tx.send(());
-                            let _ = release_rx.recv_timeout(Duration::from_secs(10));
-                        }
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let metadata = crate::test_support::test_session_metadata(
+            ID, "Original", ".", "running", "now", "now",
+        );
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&metadata);
+        let app = SessionApplication::new(state.clone());
+        let target = app.capture_test_output_recency(ID).unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let write = std::thread::spawn(move || {
+            let mut entered_tx = Some(entered_tx);
+            let _hook = install(move |event, _| {
+                if event == SyncPoint::File {
+                    if let Some(tx) = entered_tx.take() {
+                        let _ = tx.send(());
+                        let _ = release_rx.recv_timeout(Duration::from_secs(10));
                     }
-                    Ok(())
-                });
-                app.persist_output_recency(target, TIMESTAMP.into());
+                }
+                Ok(())
             });
-            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            {
-                let mut workspace = state.workspace.lock().unwrap();
-                let ws = workspace.as_mut().unwrap();
-                match change {
-                    "reopen" => ws.metadata = ws.metadata.reopen_with_shared_workspace_memory(),
-                    "resume" => {
-                        state.sessions.lock().unwrap().get_mut(ID).unwrap().runtime =
-                            crate::runtime::session_runtime::SessionRuntime::detached_test();
-                    }
-                    "delete" => ws.metadata.delete_session(ID).unwrap(),
-                    "revision" | "newer" => {
-                        ws.metadata
-                            .mutate_session(ID, WriteScope::NONE, |record| {
-                                record.label = "Concurrent change".into();
-                                if change == "newer" {
-                                    record.last_output_at = Some(NEWER.into());
-                                }
-                                Ok(())
-                            })
-                            .unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            release_tx.send(()).unwrap();
-            write.join().unwrap();
-            let workspace = state.workspace.lock().unwrap();
-            let record = workspace.as_ref().unwrap().metadata.read_session(ID);
+            app.persist_output_recency(target, TIMESTAMP.into());
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        {
+            let mut workspace = state.workspace.lock().unwrap();
+            let ws = workspace.as_mut().unwrap();
             match change {
-                "delete" => assert!(record.is_none()),
-                "revision" | "newer" => {
-                    let record = record.unwrap();
-                    assert_eq!(record.label, "Concurrent change");
-                    assert_eq!(
-                        record.last_output_at.as_deref(),
-                        Some(if change == "newer" { NEWER } else { TIMESTAMP })
-                    );
+                "reopen" => ws.metadata = ws.metadata.reopen_with_shared_workspace_memory(),
+                "resume" => {
+                    state.sessions.lock().unwrap().get_mut(ID).unwrap().runtime =
+                        crate::runtime::session_runtime::SessionRuntime::detached_test();
                 }
-                _ => assert_eq!(record.unwrap().last_output_at, None, "{change}"),
+                "delete" => ws.metadata.delete_session(ID).unwrap(),
+                "revision" | "newer" => {
+                    ws.metadata
+                        .mutate_session(ID, WriteScope::NONE, |record| {
+                            record.label = "Concurrent change".into();
+                            if change == "newer" {
+                                record.last_output_at = Some(NEWER.into());
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+                _ => unreachable!(),
             }
+        }
+        release_tx.send(()).unwrap();
+        write.join().unwrap();
+        let workspace = state.workspace.lock().unwrap();
+        let record = workspace.as_ref().unwrap().metadata.read_session(ID);
+        match change {
+            "delete" => assert!(record.is_none()),
+            "revision" | "newer" => {
+                let record = record.unwrap();
+                assert_eq!(record.label, "Concurrent change");
+                assert_eq!(
+                    record.last_output_at.as_deref(),
+                    Some(if change == "newer" { NEWER } else { TIMESTAMP })
+                );
+            }
+            _ => assert_eq!(record.unwrap().last_output_at, None, "{change}"),
+        }
+    }
+
+    #[test]
+    fn output_recency_publication_revalidates_ownership_and_retries_revision_conflicts() {
+        for change in ["reopen", "resume", "delete", "revision", "newer"] {
+            assert_output_recency_publication_case(change);
         }
     }
 
@@ -23194,6 +23199,249 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         crate::runtime::terminal_runtime::clear_workflow_report_token(id);
     }
 
+    fn assert_prompt_wait_provenance_case(queued: bool, source: &str, confidence: f64) {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = format!("prompt-provenance-{queued}-{source}");
+        let mut metadata = crate::test_support::test_session_metadata(
+            &id,
+            "Prompt provenance",
+            root.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        metadata.harness = "claude-code".into();
+        metadata.lifecycle = "alive".into();
+        metadata.lifecycle_phase = "active".into();
+        metadata.metadata_source = "agent".into();
+        metadata.metadata_confidence = 0.6;
+        metadata.provenance.attention_source = Some(source.into());
+        metadata.provenance.attention_confidence = Some(confidence);
+        metadata.provenance.attention_origin = Some("direct_agent".into());
+        metadata.provenance.attention_updated_at = Some("2026-10-03T11:59:00Z".into());
+        metadata.observed_status = Some("working".into());
+        metadata.attention = Some("working".into());
+        if source == "user" {
+            metadata.needs_user_input = Some(true);
+            metadata.detected_question = Some("Keep the user override?".into());
+            metadata.suggested_options = Some(vec!["Yes".into()]);
+        }
+        metadata.resume = Some(harness::ResumeMemory {
+            state: harness::ResumeState::Available,
+            preferred_strategy: harness::ResumeStrategy::Exact,
+            harness_session_id: Some("native-session".into()),
+            latest_fallback: false,
+            last_seen_at: Some("now".into()),
+        });
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&metadata);
+        let mut handle = attention_test_handle(&id, root.path());
+        handle.info.harness = Some("claude-code".into());
+        handle.info.harness_id = Some("claude-code".into());
+        handle.info.lifecycle = "alive".into();
+        handle.info.lifecycle_phase = "active".into();
+        handle.info.metadata_source = Some(metadata.metadata_source.clone());
+        handle.info.metadata_confidence = Some(metadata.metadata_confidence);
+        handle.info.provenance = metadata.provenance.clone();
+        handle.info.observed_status = metadata.observed_status.clone();
+        handle.info.attention = metadata.attention.clone();
+        handle.info.needs_user_input = metadata.needs_user_input;
+        handle.info.detected_question = metadata.detected_question.clone();
+        handle.info.suggested_options = metadata.suggested_options.clone();
+        handle.info.resume = metadata.resume.clone();
+        state.sessions.lock().unwrap().insert(id.clone(), handle);
+        let authority = crate::runtime::prompt_authority::registry();
+        authority.issue_with_native_id(
+            &id,
+            "claude-code",
+            "generation",
+            Some(if queued {
+                "old-native"
+            } else {
+                "native-session"
+            }),
+        );
+        crate::runtime::terminal_runtime::set_workflow_report_token(&id, "token".into());
+        let application = SessionApplication::new(state.clone());
+        let sessions_dir = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .sessions_dir();
+        let path = sessions_dir.join(format!("{id}.json"));
+        let failed_write_path = sessions_dir.join(format!("{id}.json.write-blocked"));
+        let before_bytes = std::fs::read(&path).unwrap();
+        let assert_failed_write = || {
+            assert!(!authority.is_active(&id));
+            assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
+            let sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get(&id).unwrap();
+            assert_eq!(handle.info.observed_status, metadata.observed_status);
+            assert_eq!(
+                handle.info.provenance.attention_source,
+                metadata.provenance.attention_source
+            );
+            assert_eq!(
+                handle.info.provenance.attention_confidence,
+                metadata.provenance.attention_confidence
+            );
+            assert!(handle.runtime.active_prompt_kind.is_none());
+        };
+        if !queued && source != "user" {
+            std::fs::create_dir(&failed_write_path).unwrap();
+            assert_eq!(
+                application.report_prompt_attention(PromptAttentionRequest {
+                    id: &id,
+                    source: "claude_hook",
+                    event: Some("Notification"),
+                    notification_type: Some("permission_prompt"),
+                    native_session_id: "native-session",
+                    status: "waiting_for_input",
+                    generation: Some("generation"),
+                    observed_at: Some("2026-10-03T12:00:00.000000Z"),
+                    cwd: None,
+                    token: Some("token"),
+                }),
+                Err(SessionError::Internal("application operation failed"))
+            );
+            assert_failed_write();
+            std::fs::remove_dir(&failed_write_path).unwrap();
+        }
+        if queued {
+            assert!(authority.reserve_reset(&id, "claude-code", "/clear"));
+            assert_eq!(
+                authority.register_native_id(
+                    &id,
+                    "claude-code",
+                    "generation",
+                    "native-session",
+                    true,
+                    None
+                ),
+                crate::runtime::prompt_authority::BindResult::Held
+            );
+        }
+        let result = application.report_prompt_attention(PromptAttentionRequest {
+            id: &id,
+            source: "claude_hook",
+            event: Some("Notification"),
+            notification_type: Some("permission_prompt"),
+            native_session_id: "native-session",
+            status: "waiting_for_input",
+            generation: Some("generation"),
+            observed_at: Some("2026-10-03T12:00:00.000000Z"),
+            cwd: None,
+            token: Some("token"),
+        });
+        if queued {
+            assert_eq!(result, Err(SessionError::Accepted));
+            assert!(authority.acknowledge_reset(&id).is_some());
+            let commit = authority.complete_reset(&id).unwrap();
+            let wait = commit.queued_prompt_wait.unwrap();
+            if source != "user" {
+                std::fs::create_dir(&failed_write_path).unwrap();
+                assert!(!application.apply_queued_prompt_wait(&id, &wait, None));
+                assert_failed_write();
+                std::fs::remove_dir(&failed_write_path).unwrap();
+            }
+            assert!(application.apply_queued_prompt_wait(&id, &wait, None));
+            authority.finish_queued_prompt_wait(&id, wait.receipt_sequence);
+        } else {
+            assert_eq!(result, Ok(()));
+        }
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(&id)
+            .unwrap();
+        let inference = peon::PeonInference {
+            observed_status: Some("blocked".into()),
+            phase: None,
+            summary: None,
+            next_action: None,
+            needs_user_input: Some(true),
+            detected_question: None,
+            suggested_options: None,
+            blocker_description: None,
+            failed_command: None,
+            failed_test: None,
+            capacity_hints: None,
+            confidence: 0.8,
+            detected_harness: None,
+            detected_model: None,
+            harness_session_id: None,
+            workflow_observations: Vec::new(),
+        };
+        application.persist_peon_observation_for_test(&id, Some(&inference), None, None, "later");
+        let after = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(&id)
+            .unwrap();
+        assert_eq!(
+            after.observed_status, saved.observed_status,
+            "queued={queued}, source={source}"
+        );
+        assert_eq!(after.attention, saved.attention);
+        assert_eq!(after.needs_user_input, saved.needs_user_input);
+        assert_eq!(after.detected_question, saved.detected_question);
+        assert_eq!(after.suggested_options, saved.suggested_options);
+        assert_eq!(
+            after.provenance.attention_source,
+            saved.provenance.attention_source
+        );
+        assert_eq!(
+            after.observed_status.as_deref(),
+            Some(if source == "user" {
+                "working"
+            } else {
+                "waiting_for_input"
+            })
+        );
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let info = &sessions.get(&id).unwrap().info;
+            assert_eq!(
+                info.provenance.attention_source,
+                saved.provenance.attention_source
+            );
+            assert_eq!(
+                info.provenance.attention_confidence,
+                saved.provenance.attention_confidence
+            );
+            assert_eq!(
+                info.provenance.attention_origin,
+                saved.provenance.attention_origin
+            );
+            assert_eq!(
+                info.provenance.attention_updated_at,
+                saved.provenance.attention_updated_at
+            );
+            assert_eq!(info.metadata_source.as_deref(), Some("agent"));
+            assert_eq!(info.metadata_confidence, Some(0.6));
+        }
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
+        authority.remove(&id);
+    }
+
     fn prompt_wait_provenance_survives_peon(queued: bool) {
         for (source, confidence) in [
             ("peon", 0.8),
@@ -23201,252 +23449,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             ("process", 0.4),
             ("user", 0.9),
         ] {
-            let root = tempfile::tempdir().unwrap();
-            let state = crate::test_support::test_app_state_with_workspace(root.path());
-            let id = format!("prompt-provenance-{queued}-{source}");
-            let mut metadata = crate::test_support::test_session_metadata(
-                &id,
-                "Prompt provenance",
-                root.path().display().to_string(),
-                "running",
-                "now",
-                "now",
-            );
-            metadata.harness = "claude-code".into();
-            metadata.lifecycle = "alive".into();
-            metadata.lifecycle_phase = "active".into();
-            metadata.metadata_source = "agent".into();
-            metadata.metadata_confidence = 0.6;
-            metadata.provenance.attention_source = Some(source.into());
-            metadata.provenance.attention_confidence = Some(confidence);
-            metadata.provenance.attention_origin = Some("direct_agent".into());
-            metadata.provenance.attention_updated_at = Some("2026-10-03T11:59:00Z".into());
-            metadata.observed_status = Some("working".into());
-            metadata.attention = Some("working".into());
-            if source == "user" {
-                metadata.needs_user_input = Some(true);
-                metadata.detected_question = Some("Keep the user override?".into());
-                metadata.suggested_options = Some(vec!["Yes".into()]);
-            }
-            metadata.resume = Some(harness::ResumeMemory {
-                state: harness::ResumeState::Available,
-                preferred_strategy: harness::ResumeStrategy::Exact,
-                harness_session_id: Some("native-session".into()),
-                latest_fallback: false,
-                last_seen_at: Some("now".into()),
-            });
-            state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .write_session(&metadata);
-            let mut handle = attention_test_handle(&id, root.path());
-            handle.info.harness = Some("claude-code".into());
-            handle.info.harness_id = Some("claude-code".into());
-            handle.info.lifecycle = "alive".into();
-            handle.info.lifecycle_phase = "active".into();
-            handle.info.metadata_source = Some(metadata.metadata_source.clone());
-            handle.info.metadata_confidence = Some(metadata.metadata_confidence);
-            handle.info.provenance = metadata.provenance.clone();
-            handle.info.observed_status = metadata.observed_status.clone();
-            handle.info.attention = metadata.attention.clone();
-            handle.info.needs_user_input = metadata.needs_user_input;
-            handle.info.detected_question = metadata.detected_question.clone();
-            handle.info.suggested_options = metadata.suggested_options.clone();
-            handle.info.resume = metadata.resume.clone();
-            state.sessions.lock().unwrap().insert(id.clone(), handle);
-            let authority = crate::runtime::prompt_authority::registry();
-            authority.issue_with_native_id(
-                &id,
-                "claude-code",
-                "generation",
-                Some(if queued {
-                    "old-native"
-                } else {
-                    "native-session"
-                }),
-            );
-            crate::runtime::terminal_runtime::set_workflow_report_token(&id, "token".into());
-            let application = SessionApplication::new(state.clone());
-            let sessions_dir = state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .sessions_dir();
-            let path = sessions_dir.join(format!("{id}.json"));
-            let failed_write_path = sessions_dir.join(format!("{id}.json.write-blocked"));
-            let before_bytes = std::fs::read(&path).unwrap();
-            let assert_failed_write = || {
-                assert!(!authority.is_active(&id));
-                assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
-                let sessions = state.sessions.lock().unwrap();
-                let handle = sessions.get(&id).unwrap();
-                assert_eq!(handle.info.observed_status, metadata.observed_status);
-                assert_eq!(
-                    handle.info.provenance.attention_source,
-                    metadata.provenance.attention_source
-                );
-                assert_eq!(
-                    handle.info.provenance.attention_confidence,
-                    metadata.provenance.attention_confidence
-                );
-                assert!(handle.runtime.active_prompt_kind.is_none());
-            };
-            if !queued && source != "user" {
-                std::fs::create_dir(&failed_write_path).unwrap();
-                assert_eq!(
-                    application.report_prompt_attention(PromptAttentionRequest {
-                        id: &id,
-                        source: "claude_hook",
-                        event: Some("Notification"),
-                        notification_type: Some("permission_prompt"),
-                        native_session_id: "native-session",
-                        status: "waiting_for_input",
-                        generation: Some("generation"),
-                        observed_at: Some("2026-10-03T12:00:00.000000Z"),
-                        cwd: None,
-                        token: Some("token"),
-                    }),
-                    Err(SessionError::Internal("application operation failed"))
-                );
-                assert_failed_write();
-                std::fs::remove_dir(&failed_write_path).unwrap();
-            }
-            if queued {
-                assert!(authority.reserve_reset(&id, "claude-code", "/clear"));
-                assert_eq!(
-                    authority.register_native_id(
-                        &id,
-                        "claude-code",
-                        "generation",
-                        "native-session",
-                        true,
-                        None
-                    ),
-                    crate::runtime::prompt_authority::BindResult::Held
-                );
-            }
-            let result = application.report_prompt_attention(PromptAttentionRequest {
-                id: &id,
-                source: "claude_hook",
-                event: Some("Notification"),
-                notification_type: Some("permission_prompt"),
-                native_session_id: "native-session",
-                status: "waiting_for_input",
-                generation: Some("generation"),
-                observed_at: Some("2026-10-03T12:00:00.000000Z"),
-                cwd: None,
-                token: Some("token"),
-            });
-            if queued {
-                assert_eq!(result, Err(SessionError::Accepted));
-                assert!(authority.acknowledge_reset(&id).is_some());
-                let commit = authority.complete_reset(&id).unwrap();
-                let wait = commit.queued_prompt_wait.unwrap();
-                if source != "user" {
-                    std::fs::create_dir(&failed_write_path).unwrap();
-                    assert!(!application.apply_queued_prompt_wait(&id, &wait, None));
-                    assert_failed_write();
-                    std::fs::remove_dir(&failed_write_path).unwrap();
-                }
-                assert!(application.apply_queued_prompt_wait(&id, &wait, None));
-                authority.finish_queued_prompt_wait(&id, wait.receipt_sequence);
-            } else {
-                assert_eq!(result, Ok(()));
-            }
-            let saved = state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .read_session(&id)
-                .unwrap();
-            let inference = peon::PeonInference {
-                observed_status: Some("blocked".into()),
-                phase: None,
-                summary: None,
-                next_action: None,
-                needs_user_input: Some(true),
-                detected_question: None,
-                suggested_options: None,
-                blocker_description: None,
-                failed_command: None,
-                failed_test: None,
-                capacity_hints: None,
-                confidence: 0.8,
-                detected_harness: None,
-                detected_model: None,
-                harness_session_id: None,
-                workflow_observations: Vec::new(),
-            };
-            application.persist_peon_observation_for_test(
-                &id,
-                Some(&inference),
-                None,
-                None,
-                "later",
-            );
-            let after = state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .read_session(&id)
-                .unwrap();
-            assert_eq!(
-                after.observed_status, saved.observed_status,
-                "queued={queued}, source={source}"
-            );
-            assert_eq!(after.attention, saved.attention);
-            assert_eq!(after.needs_user_input, saved.needs_user_input);
-            assert_eq!(after.detected_question, saved.detected_question);
-            assert_eq!(after.suggested_options, saved.suggested_options);
-            assert_eq!(
-                after.provenance.attention_source,
-                saved.provenance.attention_source
-            );
-            assert_eq!(
-                after.observed_status.as_deref(),
-                Some(if source == "user" {
-                    "working"
-                } else {
-                    "waiting_for_input"
-                })
-            );
-            {
-                let sessions = state.sessions.lock().unwrap();
-                let info = &sessions.get(&id).unwrap().info;
-                assert_eq!(
-                    info.provenance.attention_source,
-                    saved.provenance.attention_source
-                );
-                assert_eq!(
-                    info.provenance.attention_confidence,
-                    saved.provenance.attention_confidence
-                );
-                assert_eq!(
-                    info.provenance.attention_origin,
-                    saved.provenance.attention_origin
-                );
-                assert_eq!(
-                    info.provenance.attention_updated_at,
-                    saved.provenance.attention_updated_at
-                );
-                assert_eq!(info.metadata_source.as_deref(), Some("agent"));
-                assert_eq!(info.metadata_confidence, Some(0.6));
-            }
-            crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
-            authority.remove(&id);
+            assert_prompt_wait_provenance_case(queued, source, confidence);
         }
     }
 
