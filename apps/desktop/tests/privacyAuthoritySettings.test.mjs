@@ -59,22 +59,138 @@ const approvedGrant = {
   exclusions: [],
   disclosureVersion: 1,
 };
+const taskmasterManualLimits = {
+  maxWorkflowObservations: 128,
+  maxProposedRecommendations: 16,
+  includesRollupSnapshots: true,
+  maxRollupInputBytes: 131072,
+  repositoryFilesEnabled: true,
+  maxFiles: 32,
+  maxSingleFileBytes: 65536,
+  maxRangeBytes: 8192,
+  maxRanges: 32,
+  maxTotalBytes: 65536,
+  maxDepth: 5,
+  maxPaths: 2000,
+  maxCatalogPaths: 512,
+  maxCatalogBytes: 16384,
+};
+const taskmasterBackgroundLimits = {
+  maxWorkflowObservations: 16,
+  maxProposedRecommendations: 16,
+  includesRollupSnapshots: true,
+  maxRollupInputBytes: 131072,
+  repositoryFilesEnabled: true,
+  maxFiles: 32,
+  maxSingleFileBytes: 8192,
+  maxRangeBytes: 8192,
+  maxRanges: 32,
+  maxTotalBytes: 65536,
+  maxDepth: 5,
+  maxPaths: 2000,
+  maxCatalogPaths: 0,
+  maxCatalogBytes: 0,
+};
+const taskmasterPreview = {
+  state: "preview-only",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-preview-workspace",
+  manual: {
+    purpose: "taskmaster_manual",
+    automatic: false,
+    provider: "ollama",
+    model: "qwen-tm",
+    endpoint: "http://127.0.0.1:11435",
+    execution: "unknown",
+    context: "source_code",
+    exclusions: ["private.md"],
+    disclosureVersion: 1,
+    includesSignedReferenceKnowledge: true,
+    existingWorkflowApprovalGatesRetained: true,
+    contextLimits: taskmasterManualLimits,
+  },
+  background: {
+    purpose: "taskmaster_background",
+    automatic: true,
+    provider: "ollama",
+    model: "qwen-tm",
+    endpoint: "http://127.0.0.1:11435",
+    execution: "unknown",
+    context: "workflow",
+    exclusions: ["private.md"],
+    disclosureVersion: 1,
+    includesSignedReferenceKnowledge: true,
+    existingWorkflowApprovalGatesRetained: true,
+    contextLimits: taskmasterBackgroundLimits,
+  },
+};
+const tmToken = Array.from({length:32},(_,i)=>((i*7+13)&0xff));
+const taskmasterManualReview = {
+  state: "review-ready",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-review-workspace",
+  ...taskmasterPreview.manual,
+  model: "qwen-tm-reviewed",
+  expectedRevision: revision,
+  reviewToken: tmToken,
+};
+const taskmasterBackgroundReview = {
+  state: "review-ready",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-review-workspace",
+  ...taskmasterPreview.background,
+  model: "qwen-tm-bg-reviewed",
+  expectedRevision: revision,
+  reviewToken: tmToken,
+};
+const approvedTaskmasterManualGrant = {
+  grantRevision: revision.map((v,i)=>i===0?101:v),
+  workspace: "/tm-review-workspace",
+  purpose: "taskmaster_manual",
+  provider: "ollama",
+  model: "qwen-tm-reviewed",
+  endpoint: "http://127.0.0.1:11435",
+  execution: "unknown",
+  context: "source_code",
+  exclusions: ["private.md"],
+  disclosureVersion: 1,
+};
+const approvedTaskmasterBackgroundGrant = {
+  grantRevision: revision.map((v,i)=>i===0?102:v),
+  workspace: "/tm-review-workspace",
+  purpose: "taskmaster_background",
+  provider: "ollama",
+  model: "qwen-tm-bg-reviewed",
+  endpoint: "http://127.0.0.1:11435",
+  execution: "unknown",
+  context: "workflow",
+  exclusions: ["private.md"],
+  disclosureVersion: 1,
+};
 function nodes(tree) { if(Array.isArray(tree)) return tree.flatMap(nodes); return tree && typeof tree==="object" ? [tree,...nodes(tree.props?.children)] : []; }
 function text(tree) { return Array.isArray(tree)?tree.map(text).join(""):tree&&typeof tree==="object"?text(tree.props?.children):typeof tree==="string"?tree:typeof tree==="number"?String(tree):""; }
-async function fixture(t, view=stored, fail=false, pending=null, previewOpts={}, reviewOpts={}) {
- const prev=globalThis.window; const calls=[]; const previewCalls=[]; const reviewCalls=[]; const values=[]; let index=0; let effect; let cleanup; let nextView=view;
+async function fixture(t, view=stored, fail=false, pending=null, previewOpts={}, reviewOpts={}, tmPreviewOpts={}, tmReviewOpts={}) {
+ const prev=globalThis.window; const calls=[]; const previewCalls=[]; const reviewCalls=[]; const tmPreviewCalls=[]; const tmReviewCalls=[]; const values=[]; let index=0; let effect; let cleanup; let nextView=view;
  let previewNext = "preview" in previewOpts ? previewOpts.preview : peonPreview;
  let previewErr = previewOpts.error ?? null;
  let previewPending = previewOpts.pending ?? null;
  let reviewNext = "review" in reviewOpts ? reviewOpts.review : peonReview;
  let reviewErr = reviewOpts.error ?? null;
  let reviewPending = reviewOpts.pending ?? null;
+ let tmPreviewNext = "preview" in tmPreviewOpts ? tmPreviewOpts.preview : taskmasterPreview;
+ let tmPreviewErr = tmPreviewOpts.error ?? null;
+ let tmPreviewPending = tmPreviewOpts.pending ?? null;
+ let tmReviewNext = "review" in tmReviewOpts ? tmReviewOpts.review : null;
+ let tmReviewErr = tmReviewOpts.error ?? null;
+ let tmReviewPending = tmReviewOpts.pending ?? null;
  let mutateFail = fail;
  globalThis.window={orkworks:{
   getPrivacyAuthority:async()=>structuredClone(nextView),
-  mutatePrivacyAuthority:async request=>{calls.push(structuredClone(request));if(mutateFail)throw Error("conflict");if(pending)await pending;if(request.action==="approvePeon")return {...stored,revision:revision.map((v,i)=>i===0?55:v),grants:[...stored.grants,approvedGrant]};return {...stored,grants:request.action==="revokeGrant"?stored.grants.filter(g=>JSON.stringify(g.grantRevision)!==JSON.stringify(request.grantRevision)):[]};},
+  mutatePrivacyAuthority:async request=>{calls.push(structuredClone(request));if(mutateFail)throw Error("conflict");if(pending)await pending;if(request.action==="approvePeon")return {...stored,revision:revision.map((v,i)=>i===0?55:v),grants:[...stored.grants,approvedGrant]};if(request.action==="approveTaskmasterManual")return {...stored,revision:revision.map((v,i)=>i===0?56:v),grants:[...stored.grants,approvedTaskmasterManualGrant]};if(request.action==="approveTaskmasterBackground")return {...stored,revision:revision.map((v,i)=>i===0?57:v),grants:[...stored.grants,approvedTaskmasterBackgroundGrant]};return {...stored,grants:request.action==="revokeGrant"?stored.grants.filter(g=>JSON.stringify(g.grantRevision)!==JSON.stringify(request.grantRevision)):[]};},
   getPeonDisclosure:async()=>{previewCalls.push(1);if(previewPending)await previewPending;if(previewErr)throw previewErr;return structuredClone(previewNext);},
   preparePeonDisclosureReview:async()=>{reviewCalls.push(1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
+  getTaskmasterDisclosure:async()=>{tmPreviewCalls.push(1);if(tmPreviewPending)await tmPreviewPending;if(tmPreviewErr)throw tmPreviewErr;return structuredClone(tmPreviewNext);},
+  prepareTaskmasterDisclosureReview:async purpose=>{tmReviewCalls.push(purpose);if(tmReviewPending)await tmReviewPending;if(tmReviewErr)throw tmReviewErr;return structuredClone(tmReviewNext ?? (purpose==="taskmaster_background"?taskmasterBackgroundReview:taskmasterManualReview));},
  }};
  t.after(()=>{cleanup?.();globalThis.window=prev;});
  const hooks={...React,useState(initial){const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=v;}];},useRef(initial){return hooks.useState({current:initial})[0];},useEffect(fn){if(!effect)effect=fn;}};
@@ -82,13 +198,19 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  const render=()=>{index=0;return mod.exports.default({settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
  const click=async label=>{const btn=nodes(render()).find(x=>x.type==="button"&&text(x)===label);assert.ok(btn,label);assert.equal(!!btn.props.disabled,false);btn.props.onClick();await new Promise(setImmediate);};
  return {
-  render,click,calls,previewCalls,reviewCalls,
+  render,click,calls,previewCalls,reviewCalls,tmPreviewCalls,tmReviewCalls,
   setPreview:next=>{previewNext=next;previewErr=null;previewPending=null;},
   setPreviewError:err=>{previewErr=err;previewPending=null;},
   setPreviewPending:p=>{previewPending=p;},
   setReview:next=>{reviewNext=next;reviewErr=null;reviewPending=null;},
   setReviewError:err=>{reviewErr=err;reviewPending=null;},
   setReviewPending:p=>{reviewPending=p;},
+  setTmPreview:next=>{tmPreviewNext=next;tmPreviewErr=null;tmPreviewPending=null;},
+  setTmPreviewError:err=>{tmPreviewErr=err;tmPreviewPending=null;},
+  setTmPreviewPending:p=>{tmPreviewPending=p;},
+  setTmReview:next=>{tmReviewNext=next;tmReviewErr=null;tmReviewPending=null;},
+  setTmReviewError:err=>{tmReviewErr=err;tmReviewPending=null;},
+  setTmReviewPending:p=>{tmReviewPending=p;},
   setMutateFail:v=>{mutateFail=v;},
   unmount:()=>cleanup?.(),
   reopen:async()=>{cleanup=effect();await new Promise(setImmediate);},
@@ -327,4 +449,134 @@ test("pending desktop settings recovery disables Peon review while stored grant 
   assert.equal(f.reviewCalls.length, 0);
   await f.click("Revoke stored grant");
   assert.equal(f.calls[0].action, "revokeGrant");
+});
+
+test("taskmaster disclosure preview renders independent manual and background bounds without grant controls", async t => {
+  const f = await fixture(t);
+  const rendered = text(f.render());
+  assert.match(rendered, /Current Taskmaster disclosure preview/i);
+  assert.match(rendered, /\/tm-preview-workspace/);
+  assert.match(rendered, /qwen-tm/);
+  assert.match(rendered, /http:\/\/127\.0\.0\.1:11435/);
+  assert.match(rendered, /128/);
+  assert.match(rendered, /65536/);
+  assert.match(rendered, /512/);
+  assert.match(rendered, /8192/);
+  assert.match(rendered, /private\.md/);
+  const tmFieldset = nodes(f.render()).find(x => x.type === "fieldset" && x.props?.["aria-labelledby"] === "taskmaster-disclosure-preview-heading");
+  assert.ok(tmFieldset);
+  const tmButtons = nodes(tmFieldset).filter(x => x.type === "button").map(text);
+  assert.deepEqual(tmButtons, ["Refresh Taskmaster preview"]);
+
+  // Background disabled omits background details cleanly while keeping manual.
+  f.setTmPreview({ ...taskmasterPreview, background: null });
+  await f.click("Refresh Taskmaster preview");
+  const afterDisable = text(nodes(f.render()).find(x => x.type === "fieldset" && x.props?.["aria-labelledby"] === "taskmaster-disclosure-preview-heading"));
+  assert.match(afterDisable, /disabled/i);
+  assert.match(afterDisable, /Taskmaster explicit analysis/i);
+});
+
+test("taskmaster disclosure preview surfaces 409 and 503 errors without leaking raw text", async t => {
+  const f = await fixture(t, stored, false, null, {}, {}, { error: Error("Taskmaster disclosure request failed (503) secret-leak") });
+  const rendered503 = text(f.render());
+  assert.match(rendered503, /No qualified Taskmaster Ollama route preview/i);
+  assert.doesNotMatch(rendered503, /secret-leak/);
+
+  f.setTmPreviewError(Error("Taskmaster disclosure request failed (409) internal-body"));
+  await f.click("Refresh Taskmaster preview");
+  const rendered409 = text(f.render());
+  assert.match(rendered409, /Taskmaster route changed/i);
+  assert.doesNotMatch(rendered409, /internal-body/);
+});
+
+test("taskmaster two-step consent review approves manual and background independently and clears failed token", async t => {
+  const f = await fixture(t);
+  await f.click("Review Taskmaster explicit analysis");
+  assert.deepEqual(f.tmReviewCalls, ["taskmaster_manual"]);
+  const manualReviewText = text(f.render());
+  assert.match(manualReviewText, /qwen-tm-reviewed/);
+  assert.match(manualReviewText, /\/tm-review-workspace/);
+  await f.click("Confirm Taskmaster explicit analysis approval");
+  assert.deepEqual(f.calls, [{ action: "approveTaskmasterManual", expectedRevision: revision, reviewToken: tmToken }]);
+  const afterManual = text(f.render());
+  assert.match(afterManual, /Taskmaster explicit analysis authorization stored/i);
+  assert.match(afterManual, /not integrated yet/i);
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
+
+  await f.click("Review Taskmaster automatic analysis");
+  assert.deepEqual(f.tmReviewCalls, ["taskmaster_manual", "taskmaster_background"]);
+  assert.match(text(f.render()), /qwen-tm-bg-reviewed/);
+  await f.click("Confirm Taskmaster automatic analysis approval");
+  assert.deepEqual(f.calls[1], { action: "approveTaskmasterBackground", expectedRevision: revision, reviewToken: tmToken });
+  assert.match(text(f.render()), /Taskmaster automatic analysis authorization stored/i);
+
+  // Failed approval clears single-use review so stale token cannot be re-submitted.
+  f.setMutateFail(true);
+  await f.click("Review Taskmaster explicit analysis");
+  await f.click("Confirm Taskmaster explicit analysis approval");
+  assert.match(text(f.render()), /Taskmaster authorization was not confirmed/i);
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
+});
+
+test("pending Peon settings recovery does not disable Taskmaster review while locallyDenied disables it", async t => {
+  const f = await fixture(t, stored, false, null, {}, { settingsRecoveryRequired: true });
+  const manualBtn = nodes(f.render()).find(n => n.type === "button" && text(n) === "Review Taskmaster explicit analysis");
+  const bgBtn = nodes(f.render()).find(n => n.type === "button" && text(n) === "Review Taskmaster automatic analysis");
+  assert.ok(manualBtn && bgBtn);
+  assert.equal(!!manualBtn.props.disabled, false);
+  assert.equal(!!bgBtn.props.disabled, false);
+
+  const denied = await fixture(t, { ...stored, locallyDenied: true });
+  const deniedManual = nodes(denied.render()).find(n => n.type === "button" && text(n) === "Review Taskmaster explicit analysis");
+  const deniedBg = nodes(denied.render()).find(n => n.type === "button" && text(n) === "Review Taskmaster automatic analysis");
+  assert.equal(deniedManual.props.disabled, true);
+  assert.equal(deniedBg.props.disabled, true);
+});
+
+test("taskmaster preview and review coalesce duplicate clicks, clear on refresh/cancel, and ignore late settlement after reopen", async t => {
+  const f = await fixture(t);
+
+  // Start review, then cancel cleanly.
+  await f.click("Review Taskmaster explicit analysis");
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), true);
+  await f.click("Cancel Taskmaster review");
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
+
+  // Active review clears when Taskmaster preview refreshes.
+  await f.click("Review Taskmaster explicit analysis");
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), true);
+  await f.click("Refresh Taskmaster preview");
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
+
+  // Duplicate clicks on review coalesce and late resolution after unmount/reopen is ignored.
+  let finishReview;
+  f.setTmReviewPending(new Promise(resolve => { finishReview = resolve; }));
+  const reviewBtn = nodes(f.render()).find(n => n.type === "button" && text(n) === "Review Taskmaster explicit analysis");
+  const beforeCalls = f.tmReviewCalls.length;
+  reviewBtn.props.onClick();
+  reviewBtn.props.onClick();
+  assert.equal(f.tmReviewCalls.length, beforeCalls + 1);
+  f.unmount();
+  f.setTmReviewPending(null);
+  await f.reopen();
+  finishReview();
+  await new Promise(setImmediate);
+  assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
+
+  // Duplicate clicks on preview refresh coalesce and late preview after reopen is ignored.
+  let finishPreview;
+  f.setTmPreview({ ...taskmasterPreview, workspace: "/stale-tm-workspace" });
+  f.setTmPreviewPending(new Promise(resolve => { finishPreview = resolve; }));
+  const refreshBtn = nodes(f.render()).find(n => n.type === "button" && text(n) === "Refresh Taskmaster preview");
+  const beforePreviewCalls = f.tmPreviewCalls.length;
+  refreshBtn.props.onClick();
+  refreshBtn.props.onClick();
+  assert.equal(f.tmPreviewCalls.length, beforePreviewCalls + 1);
+  f.unmount();
+  f.setTmPreview({ ...taskmasterPreview, workspace: "/fresh-tm-workspace" });
+  await f.reopen();
+  finishPreview();
+  await new Promise(setImmediate);
+  assert.match(text(f.render()), /\/fresh-tm-workspace/);
+  assert.doesNotMatch(text(f.render()), /\/stale-tm-workspace/);
 });

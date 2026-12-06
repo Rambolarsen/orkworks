@@ -19,6 +19,8 @@ export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
 );
 export type PrivacyAuthorityMutation =
   | { action: "approvePeon"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
+  | { action: "approveTaskmasterManual"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
+  | { action: "approveTaskmasterBackground"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
   | { action: "revokeGrant"; expectedRevision: PrivacyRevision | null; grantRevision: PrivacyRevision }
   | { action: "revokeAll"; expectedRevision: PrivacyRevision | null }
   | { action: "recoverPending"; pendingId: string }
@@ -67,6 +69,56 @@ export interface PeonDisclosureReview {
   disclosureVersion: number;
   terminalMayContainPrivateContent: true;
   contextLimits: PeonDisclosureContextLimits;
+  expectedRevision: PrivacyRevision | null;
+  reviewToken: number[];
+}
+
+export type TaskmasterReviewPurpose = "taskmaster_manual" | "taskmaster_background";
+
+export interface TaskmasterContextLimits {
+  maxWorkflowObservations: number;
+  maxProposedRecommendations: number;
+  includesRollupSnapshots: true;
+  maxRollupInputBytes: number;
+  repositoryFilesEnabled: boolean;
+  maxFiles: number;
+  maxSingleFileBytes: number;
+  maxRangeBytes: number;
+  maxRanges: number;
+  maxTotalBytes: number;
+  maxDepth: number;
+  maxPaths: number;
+  maxCatalogPaths: number;
+  maxCatalogBytes: number;
+}
+
+export interface TaskmasterPurposeDisclosure {
+  purpose: TaskmasterReviewPurpose;
+  automatic: boolean;
+  provider: "ollama";
+  model: string;
+  endpoint: string;
+  execution: "local" | "external" | "unknown";
+  context: "session_observations" | "workflow" | "source_code";
+  exclusions: string[];
+  disclosureVersion: number;
+  includesSignedReferenceKnowledge: true;
+  existingWorkflowApprovalGatesRetained: true;
+  contextLimits: TaskmasterContextLimits;
+}
+
+export interface TaskmasterDisclosurePreview {
+  state: "preview-only";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  manual: TaskmasterPurposeDisclosure | null;
+  background: TaskmasterPurposeDisclosure | null;
+}
+
+export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
+  state: "review-ready";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
   expectedRevision: PrivacyRevision | null;
   reviewToken: number[];
 }

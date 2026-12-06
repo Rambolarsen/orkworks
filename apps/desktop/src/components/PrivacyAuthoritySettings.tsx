@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { PeonDisclosurePreview, PeonDisclosureReview, PrivacyAuthorityMutation, PrivacyAuthorityView, PrivacyGrantView } from "../privacyAuthority";
+import type {
+  PeonDisclosurePreview,
+  PeonDisclosureReview,
+  PrivacyAuthorityMutation,
+  PrivacyAuthorityView,
+  PrivacyGrantView,
+  TaskmasterDisclosurePreview,
+  TaskmasterDisclosureReview,
+  TaskmasterPurposeDisclosure,
+  TaskmasterReviewPurpose,
+} from "../privacyAuthority";
 
 const purposes: Record<PrivacyGrantView["purpose"], string> = {
   peon: "Peon automatic observation",
@@ -38,6 +48,46 @@ function peonReviewFailureMessage(err: unknown): string {
   return "Peon disclosure review is currently unavailable. Retry when ready.";
 }
 
+function taskmasterPreviewFailureMessage(err: unknown): string {
+  const detail = err instanceof Error ? err.message : "";
+  if (detail.includes("(409)")) {
+    return "Taskmaster route changed while reading the preview. Refresh Taskmaster preview to inspect the current disclosure.";
+  }
+  if (detail.includes("(503)")) {
+    return "No qualified Taskmaster Ollama route preview is available for the current workspace. Configure a direct Ollama Taskmaster route without a proxy to preview what Taskmaster analysis would send.";
+  }
+  return "Taskmaster disclosure preview is currently unavailable. Refresh Taskmaster preview to retry.";
+}
+
+function taskmasterReviewFailureMessage(err: unknown): string {
+  const detail = err instanceof Error ? err.message : "";
+  if (detail.includes("(409)")) {
+    return "Taskmaster route or stored authority changed, or authority requires recovery. Refresh and start a new Taskmaster review.";
+  }
+  if (detail.includes("(503)")) {
+    return "Taskmaster approval is unavailable for this purpose in the current workspace. Verify a direct Ollama Taskmaster route without a proxy (and enable background evaluation for automatic analysis), and resolve any local denial, before starting a review.";
+  }
+  return "Taskmaster disclosure review is currently unavailable. Retry when ready.";
+}
+
+function renderTaskmasterDisclosureFacts(disclosure: TaskmasterPurposeDisclosure, workspace: string) {
+  const limits = disclosure.contextLimits;
+  return <dl className="recommendation-facts" style={{ overflowWrap: "anywhere" }}>
+    <div><dt>Workspace</dt><dd>{workspace}</dd></div>
+    <div><dt>Purpose</dt><dd>{purposes[disclosure.purpose]}</dd></div>
+    <div><dt>Trigger</dt><dd>{disclosure.automatic ? "Automatic background evaluation" : "Explicit user-triggered analysis"}</dd></div>
+    <div><dt>Provider / model</dt><dd>{disclosure.provider} / {disclosure.model}</dd></div>
+    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint}</dd></div>
+    <div><dt>Execution</dt><dd>{execution[disclosure.execution]}</dd></div>
+    <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}</dd></div>
+    <div><dt>Excluded paths</dt><dd>{disclosure.exclusions.length ? <ul>{disclosure.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
+    <div><dt>Workspace observation & recommendation limits</dt><dd>Up to {limits.maxWorkflowObservations} workflow observations, up to {limits.maxProposedRecommendations} proposed recommendations, and rollup snapshots up to {limits.maxRollupInputBytes} bytes.</dd></div>
+    <div><dt>Repository file limits</dt><dd>{limits.repositoryFilesEnabled ? `Up to ${limits.maxFiles} files, ${limits.maxSingleFileBytes} bytes per file (${limits.maxRanges} ranges of up to ${limits.maxRangeBytes} bytes), ${limits.maxTotalBytes} total bytes, depth ${limits.maxDepth}, ${limits.maxPaths} traversed paths${limits.maxCatalogPaths > 0 ? `; path catalog up to ${limits.maxCatalogPaths} paths (${limits.maxCatalogBytes} bytes)` : "; no path catalog"}.` : "Repository files disabled (0 files, 0 bytes)."}</dd></div>
+    <div><dt>Reference knowledge & gates</dt><dd>Includes signed reference knowledge; existing workflow approval gates are retained.</dd></div>
+    <div><dt>Disclosure version</dt><dd>{disclosure.disclosureVersion}</dd></div>
+  </dl>;
+}
+
 function renderPeonDisclosureFacts(disclosure: PeonDisclosurePreview | PeonDisclosureReview) {
   return <dl className="recommendation-facts" style={{ overflowWrap: "anywhere" }}>
     <div><dt>Workspace</dt><dd>{disclosure.workspace}</dd></div>
@@ -63,12 +113,22 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
   const [review, setReview] = useState<PeonDisclosureReview | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [tmPreview, setTmPreview] = useState<TaskmasterDisclosurePreview | null>(null);
+  const [tmPreviewBusy, setTmPreviewBusy] = useState(true);
+  const [tmPreviewError, setTmPreviewError] = useState<string | null>(null);
+  const [tmReview, setTmReview] = useState<TaskmasterDisclosureReview | null>(null);
+  const [tmReviewBusy, setTmReviewBusy] = useState(false);
+  const [tmReviewError, setTmReviewError] = useState<string | null>(null);
   const generation = useRef(0);
   const inFlight = useRef(false);
   const previewGeneration = useRef(0);
   const previewInFlight = useRef(false);
   const reviewGeneration = useRef(0);
   const reviewInFlight = useRef(false);
+  const tmPreviewGeneration = useRef(0);
+  const tmPreviewInFlight = useRef(false);
+  const tmReviewGeneration = useRef(0);
+  const tmReviewInFlight = useRef(false);
 
   function clearReview() {
     reviewGeneration.current += 1;
@@ -78,10 +138,19 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     setReviewError(null);
   }
 
+  function clearTaskmasterReview() {
+    tmReviewGeneration.current += 1;
+    tmReviewInFlight.current = false;
+    setTmReview(null);
+    setTmReviewBusy(false);
+    setTmReviewError(null);
+  }
+
   async function update(request?: PrivacyAuthorityMutation) {
     if (inFlight.current) return;
     inFlight.current = true;
     clearReview();
+    clearTaskmasterReview();
     const current = ++generation.current;
     setBusy(true); setError(null); setMessage(null);
     try {
@@ -91,7 +160,11 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (request) {
         setMessage(request.action === "approvePeon"
           ? "Peon authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
-          : "Stored authority updated. Live dispatch enforcement is not integrated yet.");
+          : request.action === "approveTaskmasterManual"
+            ? "Taskmaster explicit analysis authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
+            : request.action === "approveTaskmasterBackground"
+              ? "Taskmaster automatic analysis authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
+              : "Stored authority updated. Live dispatch enforcement is not integrated yet.");
       }
     } catch {
       if (generation.current !== current) return;
@@ -99,7 +172,9 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       setError(request
         ? request.action === "approvePeon"
           ? "Peon authorization was not confirmed. Refresh and start a new Peon disclosure review before retrying; live dispatch is not affected by this control yet."
-          : "Stored authority update not confirmed. Refresh before retrying; live dispatch is not affected by this control yet."
+          : (request.action === "approveTaskmasterManual" || request.action === "approveTaskmasterBackground")
+            ? "Taskmaster authorization was not confirmed. Refresh and start a new Taskmaster disclosure review before retrying; live dispatch is not affected by this control yet."
+            : "Stored authority update not confirmed. Refresh before retrying; live dispatch is not affected by this control yet."
         : "Stored authorizations unavailable. Refresh to retry.");
     } finally {
       if (generation.current === current) { inFlight.current = false; setBusy(false); }
@@ -140,17 +215,56 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (reviewGeneration.current === current) { reviewInFlight.current = false; setReviewBusy(false); }
     }
   }
+  async function refreshTaskmasterPreview() {
+    if (tmPreviewInFlight.current) return;
+    tmPreviewInFlight.current = true;
+    clearTaskmasterReview();
+    const current = ++tmPreviewGeneration.current;
+    setTmPreviewBusy(true); setTmPreviewError(null);
+    try {
+      const next = await window.orkworks.getTaskmasterDisclosure();
+      if (tmPreviewGeneration.current !== current) return;
+      setTmPreview(next);
+    } catch (err) {
+      if (tmPreviewGeneration.current !== current) return;
+      setTmPreview(null);
+      setTmPreviewError(taskmasterPreviewFailureMessage(err));
+    } finally {
+      if (tmPreviewGeneration.current === current) { tmPreviewInFlight.current = false; setTmPreviewBusy(false); }
+    }
+  }
+  async function startTaskmasterReview(purpose: TaskmasterReviewPurpose) {
+    if (tmReviewInFlight.current || inFlight.current) return;
+    tmReviewInFlight.current = true;
+    const current = ++tmReviewGeneration.current;
+    setTmReviewBusy(true); setTmReviewError(null);
+    try {
+      const next = await window.orkworks.prepareTaskmasterDisclosureReview(purpose);
+      if (tmReviewGeneration.current !== current) return;
+      setTmReview(next);
+    } catch (err) {
+      if (tmReviewGeneration.current !== current) return;
+      setTmReview(null);
+      setTmReviewError(taskmasterReviewFailureMessage(err));
+    } finally {
+      if (tmReviewGeneration.current === current) { tmReviewInFlight.current = false; setTmReviewBusy(false); }
+    }
+  }
   useEffect(() => {
     void update();
     void refreshPreview();
+    void refreshTaskmasterPreview();
     return () => {
       generation.current += 1; inFlight.current = false;
       previewGeneration.current += 1; previewInFlight.current = false;
       reviewGeneration.current += 1; reviewInFlight.current = false;
+      tmPreviewGeneration.current += 1; tmPreviewInFlight.current = false;
+      tmReviewGeneration.current += 1; tmReviewInFlight.current = false;
     };
   }, []);
 
   const canStartPeonReview = !settingsRecoveryRequired && !busy && !reviewBusy && view?.state === "stored" && !view.locallyDenied;
+  const canStartTaskmasterReview = !busy && !tmReviewBusy && view?.state === "stored" && !view.locallyDenied;
 
   return <section aria-labelledby="privacy-authority-heading" className="settings-section">
     <h3 id="privacy-authority-heading">Stored provider authorizations</h3>
@@ -200,6 +314,46 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
         <p className="settings-section-copy">Review a fresh sidecar disclosure before storing a Peon automatic-observation authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>
         {reviewError && <p role="alert">{reviewError}</p>}
         <button type="button" disabled={!canStartPeonReview} onClick={() => void startPeonReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
+      </>}
+    </fieldset>
+
+    <fieldset aria-labelledby="taskmaster-disclosure-preview-heading">
+      <legend id="taskmaster-disclosure-preview-heading">Current Taskmaster disclosure preview</legend>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic Ollama routes and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+      {tmPreview && <>
+        {tmPreview.manual && renderTaskmasterDisclosureFacts(tmPreview.manual, tmPreview.workspace)}
+        {tmPreview.background
+          ? renderTaskmasterDisclosureFacts(tmPreview.background, tmPreview.workspace)
+          : <p>Background automatic analysis is currently disabled for this workspace.</p>}
+      </>}
+      {tmPreviewError && <p role="status">{tmPreviewError}</p>}
+      <button type="button" disabled={tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
+    </fieldset>
+
+    <fieldset aria-labelledby="taskmaster-consent-review-heading">
+      <legend id="taskmaster-consent-review-heading">Approve Taskmaster analysis</legend>
+      {tmReview ? <>
+        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving stores a single-purpose Taskmaster grant for this workspace only; live dispatch enforcement is not integrated yet.</p>
+        {renderTaskmasterDisclosureFacts(tmReview, tmReview.workspace)}
+        <button
+          type="button"
+          disabled={busy || tmReviewBusy}
+          onClick={() => void update({
+            action: tmReview.purpose === "taskmaster_background" ? "approveTaskmasterBackground" : "approveTaskmasterManual",
+            expectedRevision: tmReview.expectedRevision,
+            reviewToken: tmReview.reviewToken,
+          })}
+        >
+          {tmReview.purpose === "taskmaster_background"
+            ? "Confirm Taskmaster automatic analysis approval"
+            : "Confirm Taskmaster explicit analysis approval"}
+        </button>
+        <button type="button" disabled={busy} onClick={clearTaskmasterReview}>Cancel Taskmaster review</button>
+      </> : <>
+        <p className="settings-section-copy">Review a fresh sidecar disclosure before storing an explicit or automatic Taskmaster authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+        {tmReviewError && <p role="alert">{tmReviewError}</p>}
+        <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
+        <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
       </>}
     </fieldset>
   </section>;
