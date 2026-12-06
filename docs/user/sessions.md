@@ -69,15 +69,16 @@ returns it to the control you launched from, or to the prompt if that control
 is no longer available.
 
 Current source builds can include images on macOS arm64 when starting Codex
-0.163.0 or later or Antigravity CLI (`agy`) 1.5.25 or later. On Windows x64,
-image attachments require a workspace metadata directory on fixed local NTFS
-and either stable native Codex 0.172.0 or later or stable native Antigravity
-CLI (`agy.exe`) 1.5.20 or later. The installed CLI must pass its startup
-capability checks. macOS Antigravity delivery was verified with `agy` 1.5.25,
-and Windows delivery was verified with Codex 0.174.0 and Antigravity 1.5.25;
-newer stable versions are admitted by compatibility evidence, not by a claim
-about every model or release. Antigravity image attachments require the
-standard launch arguments, which allow an optional model selection.
+0.163.0 or later, Antigravity CLI (`agy`) 1.5.25 or later, or Claude Code
+(`claude`) 2.1.332 or later. On Windows x64, image attachments require a
+workspace metadata directory on fixed local NTFS and either stable native Codex
+0.172.0 or later or stable native Antigravity CLI (`agy.exe`) 1.5.20 or later.
+The installed CLI must pass its startup capability checks. macOS delivery was
+verified with Antigravity `agy` 1.5.25 and Claude Code `claude` 2.1.332, and
+Windows delivery was verified with Codex 0.174.0 and Antigravity 1.5.25; newer
+stable versions are admitted by compatibility evidence, not by a claim about
+every model or release. Antigravity and Claude Code image attachments require
+the standard launch arguments, which allow an optional model selection.
 On Windows, shorten the prompt or remove attachments if Antigravity image
 delivery exceeds the operating system's command-line limit.
 Paste a screenshot, drop image files onto the highlighted composer, or choose

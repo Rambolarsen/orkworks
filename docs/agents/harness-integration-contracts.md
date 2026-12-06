@@ -785,11 +785,32 @@ then using the queued PTY text creates two turns. The qualified route passes ima
 paths and literal text together in argv and disables the queued prompt for that
 start. No shell interpolation or permission changes are used.
 
-Claude Code 2.1.292 reached its external CLAUDE.md-import approval chooser and did
-not qualify; the fixture did not automate that approval. Claude, OpenCode, Copilot,
-custom tools and platforms outside the qualified profiles remain unsupported
-for new-session image context. Existing text-only startup is unchanged. A capability
-response or synthetic argv test alone cannot qualify another delivery route.
+Claude Code 2.1.292 previously reached its external CLAUDE.md-import approval
+chooser in an untrusted temporary directory and did not qualify; the fixture
+did not automate that approval. On 2026-12-06, the macOS arm64 source route
+qualified installed Claude Code `claude` 2.1.332 (Sonnet 5.5, medium effort)
+using the existing private Unix (`0700`/`0600`) bundle store
+([#3058](https://github.com/Rambolarsen/orkworks/issues/3058)). The opt-in
+`image_context::tests::qualify_installed_image_delivery` fixture ran against a
+trusted workspace with separate private metadata storage containing spaces and
+`é`. Claude Code read the attached PNGs directly through its `Read` tool
+without widening permissions or prompting for approval, returned `Red, green,
+blue, orange` in order for the two-image prompt, and described the solid red
+circle and solid green square in a single turn for the image-only prompt. macOS
+arm64 admits installed `claude` when stock startup arguments (with optional
+model selection) are configured and bounded three-second, 64 KiB per-stream
+probes (rejecting overflow) report a complete single-stream stable version
+banner `MAJOR.MINOR.PATCH (Claude Code)` at or above `2.1.332` and `Usage:
+claude ... [prompt]` in a single stream. OrkWorks passes explicit local image
+paths inside `-- <prompt>`, disables queued PTY prompt submission, and keeps
+session labels and Peon hints bound to the clean user prompt. This is source
+delivery compatibility evidence, not qualification of all later releases or a
+claim about published installers.
+
+OpenCode, Copilot, custom tools and platforms outside the qualified profiles
+remain unsupported for new-session image context. Existing text-only startup is
+unchanged. A capability response or synthetic argv test alone cannot qualify
+another delivery route.
 
 ## Ordinary storage reporting preparation
 
