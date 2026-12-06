@@ -134,6 +134,8 @@ impl<'de> Deserialize<'de> for SelectionOverride {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskmasterSettings {
     pub enabled: bool,
+    #[serde(default)]
+    pub background_brain_analysis: bool,
     pub selection: Option<TaskmasterSelection>,
     pub context_level: ContextLevel,
     pub excluded_paths: Vec<String>,
@@ -147,6 +149,7 @@ impl Default for TaskmasterSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            background_brain_analysis: false,
             selection: None,
             context_level: ContextLevel::WorkflowContext,
             excluded_paths: Vec::new(),
@@ -479,6 +482,19 @@ impl TaskmasterRuntime {
 
     pub(crate) fn root_path(&self) -> &Path {
         &self.root
+    }
+
+    /// Global opt-in flag for automatic background Brain analysis (#3045).
+    #[allow(dead_code)] // Consumed by Task 4 (brain_analysis.rs).
+    pub(crate) fn is_background_brain_analysis_enabled(&self) -> bool {
+        let Ok(_guard) = PersistenceGuard::acquire(&self.root) else {
+            return false;
+        };
+        let Ok(mut data) = self.data.lock() else {
+            return false;
+        };
+        reload_durable(&self.root, &mut data);
+        data.settings.background_brain_analysis
     }
 
     pub(crate) fn status(&self, workspace: Option<&Path>) -> TaskmasterStatus {
@@ -1582,6 +1598,7 @@ mod tests {
     fn settings_default_to_a_safe_unconfigured_runtime() {
         let settings = TaskmasterSettings::default();
         assert!(settings.enabled);
+        assert!(!settings.background_brain_analysis);
         assert!(settings.selection.is_none());
         assert_eq!(settings.daily_evaluation_limit, 8);
         assert_eq!(settings.min_interval_minutes, 60);
@@ -2270,5 +2287,83 @@ mod tests {
         assert!(!runtime
             .with_current_generation(generation, || panic!("stale output applied"))
             .unwrap());
+    }
+
+    #[test]
+    fn legacy_settings_json_without_background_brain_analysis_defaults_to_false() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("runtime");
+        fs::create_dir_all(&root).unwrap();
+        let workspace = directory.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let key = workspace.canonicalize().unwrap().display().to_string();
+        fs::write(
+            root.join("settings.json"),
+            serde_json::json!({
+                "enabled": true,
+                "selection": { "provider": "codex", "model": "gpt-6-luna" },
+                "contextLevel": "session_observations",
+                "excludedPaths": ["dist"],
+                "dailyEvaluationLimit": 6,
+                "minIntervalMinutes": 45,
+                "automaticKnowledgeUpdates": false,
+                "workspaceOverrides": { (key): { "enabled": true } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let runtime = TaskmasterRuntime::open(root);
+        let status = runtime.status(Some(&workspace));
+        assert!(status.settings.enabled);
+        assert!(!status.settings.background_brain_analysis);
+        assert!(!status.effective_settings.background_brain_analysis);
+        assert!(!runtime.is_background_brain_analysis_enabled());
+    }
+
+    #[test]
+    fn saving_background_brain_analysis_round_trips_while_preserving_existing_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("runtime");
+        let workspace = directory.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let key = workspace.canonicalize().unwrap().display().to_string();
+
+        let runtime = TaskmasterRuntime::open(root.clone());
+        let mut settings = TaskmasterSettings::default();
+        settings.enabled = false;
+        settings.background_brain_analysis = true;
+        settings.selection = Some(TaskmasterSelection {
+            provider: "codex".into(),
+            model: "gpt-6-luna".into(),
+            reasoning_effort: Some("medium".into()),
+            ollama_base_url: None,
+        });
+        settings.context_level = ContextLevel::SourceCode;
+        settings.excluded_paths = vec!["target".into(), "dist".into()];
+        settings.daily_evaluation_limit = 5;
+        settings.min_interval_minutes = 30;
+        settings.automatic_knowledge_updates = false;
+        settings.workspace_overrides.insert(
+            key.clone(),
+            serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap(),
+        );
+        runtime.replace_settings(settings.clone()).unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(raw["backgroundBrainAnalysis"], serde_json::json!(true));
+        assert_eq!(raw["enabled"], serde_json::json!(false));
+        assert_eq!(raw["dailyEvaluationLimit"], serde_json::json!(5));
+
+        let reopened = TaskmasterRuntime::open(root);
+        assert!(reopened.is_background_brain_analysis_enabled());
+        let status = reopened.status(Some(&workspace));
+        assert_eq!(status.settings, settings);
+        assert!(status.effective_settings.background_brain_analysis);
+
+        settings.background_brain_analysis = false;
+        reopened.replace_settings(settings).unwrap();
+        assert!(!runtime.is_background_brain_analysis_enabled());
     }
 }

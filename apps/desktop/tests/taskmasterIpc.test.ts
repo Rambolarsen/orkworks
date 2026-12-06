@@ -237,3 +237,38 @@ test('lifecycle inbox applies the existing bounded response ceiling and preserve
   await assert.rejects(huge.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),/too large|limit|bound/i);
   assert.equal(huge.calls.length,1);
 });
+
+test('settings IPC preserves backgroundBrainAnalysis on read and save', async () => {
+  let savedPayload: Record<string, unknown> | undefined;
+  const handlers = new Map<string, (...args: any[]) => Promise<unknown>>();
+  installTaskmasterIpc({
+    handle: (name, handler) => handlers.set(name, handler),
+    withReady: async operation => operation(1234, 'test-authority', new AbortController().signal),
+    workspaceIdentity: () => '/repo',
+    getGeneration: () => 1,
+    getReadiness: async () => 1234,
+    getToken: () => 'test-authority',
+    setKnowledgeUpdatesEnabled: () => {},
+    getKnowledgeUpdateStatus: () => ({ version: '1.0', lastSuccessfulUpdate: null, lastError: null }),
+    refreshKnowledge: () => {},
+    enqueueSettingsWrite: async (operation) => operation(),
+    confirmInferenceApproval: async () => true,
+    fetcher: async (_url, init) => {
+      if (init?.method === 'POST') {
+        savedPayload = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ settings: savedPayload, effectiveSettings: savedPayload }));
+      }
+      return new Response(JSON.stringify({
+        settings: { enabled: true, backgroundBrainAnalysis: false, automaticKnowledgeUpdates: true },
+        effectiveSettings: { enabled: true, backgroundBrainAnalysis: false, automaticKnowledgeUpdates: true },
+      }));
+    },
+  });
+  const invoke = async (name: string, ...args: unknown[]) => handlers.get(name)!(undefined, ...args);
+  const loaded = await invoke('get-taskmaster-settings') as { settings: { backgroundBrainAnalysis?: boolean } };
+  assert.equal(loaded.settings.backgroundBrainAnalysis, false);
+
+  const saved = await invoke('save-taskmaster-settings', { enabled: true, backgroundBrainAnalysis: true }) as { settings: { backgroundBrainAnalysis?: boolean } };
+  assert.equal(savedPayload?.backgroundBrainAnalysis, true);
+  assert.equal(saved.settings.backgroundBrainAnalysis, true);
+});

@@ -19,9 +19,14 @@ export interface TaskmasterOverride {
   excludedPaths?: string[]; minIntervalMinutes?: number;
 }
 export interface TaskmasterSettings {
-  enabled: boolean; selection: TaskmasterSelection | null; contextLevel: AnalysisContext;
+  enabled: boolean; backgroundBrainAnalysis?: boolean; selection: TaskmasterSelection | null; contextLevel: AnalysisContext;
   excludedPaths: string[]; dailyEvaluationLimit: number; minIntervalMinutes: number;
   automaticKnowledgeUpdates: boolean; workspaceOverrides: Record<string, TaskmasterOverride>;
+}
+export function isBackgroundBrainAnalysisEnabled(
+  settings: Pick<TaskmasterSettings, "backgroundBrainAnalysis"> | null | undefined,
+): boolean {
+  return settings?.backgroundBrainAnalysis === true;
 }
 export interface TaskmasterSettingsStatus {
   providers: TaskmasterProvider[];
