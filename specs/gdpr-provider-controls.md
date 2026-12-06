@@ -335,8 +335,15 @@ single-purpose grant under `projection_lock` -> `HarnessStore` ->
 `PersistenceGuard` -> `TaskmasterRuntime.data` -> innermost `Store` after
 revalidating the adopted workspace, harness catalog revision, Taskmaster
 settings/generation, and ambient proxy policy. Any authority mutation or
-recovery clears pending challenges. Desktop Taskmaster disclosure/consent UI
-and live admission remain separate gates.
+recovery clears pending challenges. The desktop-main bridge (`electron/privacyAuthority.ts`),
+narrow preload methods (`getTaskmasterDisclosure`, `prepareTaskmasterDisclosureReview`,
+and `mutatePrivacyAuthority` with `approveTaskmasterManual` / `approveTaskmasterBackground`),
+and `PrivacyAuthoritySettings` UI expose the read-only Taskmaster preview and
+independent two-step explicit/automatic review and confirmation flow while
+validating exact sidecar bounds, queuing reviews behind desktop settings writes,
+keeping Peon desktop settings recovery scoped strictly to Peon, and reporting
+`dispatchIntegration: "not-integrated"`. Remaining preference writers, packaged
+recovery, and live admission/publication wiring remain separate gates.
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1

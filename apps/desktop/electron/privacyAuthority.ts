@@ -1,4 +1,4 @@
-/** Fixed desktop-main transport for stored provider authority and reviewed Peon grant approval. */
+/** Fixed desktop-main transport for stored provider authority and reviewed Peon/Taskmaster grant approval. */
 import { sidecarUrl, type SidecarFetchImpl } from "./sidecarClient.ts";
 
 export type PrivacyRevision = number[];
@@ -21,10 +21,62 @@ export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
 );
 export type PrivacyAuthorityMutation =
   | { action: "approvePeon"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
+  | { action: "approveTaskmasterManual"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
+  | { action: "approveTaskmasterBackground"; expectedRevision: PrivacyRevision | null; reviewToken: number[] }
   | { action: "revokeGrant"; expectedRevision: PrivacyRevision | null; grantRevision: PrivacyRevision }
   | { action: "revokeAll"; expectedRevision: PrivacyRevision | null }
   | { action: "recoverPending"; pendingId: string }
   | { action: "recoverCorrupt"; recoveryToken: number[] };
+
+export type TaskmasterReviewPurpose = "taskmaster_manual" | "taskmaster_background";
+
+export interface TaskmasterContextLimits {
+  maxWorkflowObservations: number;
+  maxProposedRecommendations: number;
+  includesRollupSnapshots: true;
+  maxRollupInputBytes: number;
+  repositoryFilesEnabled: boolean;
+  maxFiles: number;
+  maxSingleFileBytes: number;
+  maxRangeBytes: number;
+  maxRanges: number;
+  maxTotalBytes: number;
+  maxDepth: number;
+  maxPaths: number;
+  maxCatalogPaths: number;
+  maxCatalogBytes: number;
+}
+
+export interface TaskmasterPurposeDisclosure {
+  purpose: TaskmasterReviewPurpose;
+  automatic: boolean;
+  provider: "ollama";
+  model: string;
+  endpoint: string;
+  execution: "local" | "external" | "unknown";
+  context: "session_observations" | "workflow" | "source_code";
+  exclusions: string[];
+  disclosureVersion: number;
+  includesSignedReferenceKnowledge: true;
+  existingWorkflowApprovalGatesRetained: true;
+  contextLimits: TaskmasterContextLimits;
+}
+
+export interface TaskmasterDisclosurePreview {
+  state: "preview-only";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  manual: TaskmasterPurposeDisclosure | null;
+  background: TaskmasterPurposeDisclosure | null;
+}
+
+export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
+  state: "review-ready";
+  dispatchIntegration: "not-integrated";
+  workspace: string;
+  expectedRevision: PrivacyRevision | null;
+  reviewToken: number[];
+}
 
 export interface PeonDisclosureContextLimits {
   outputPrefixMaxScalars: number;
@@ -98,7 +150,10 @@ const oneOf = <T extends string>(value: unknown, options: readonly T[]): value i
 
 function mutation(raw: unknown): PrivacyAuthorityMutation {
   if (record(raw)) {
-    if (raw.action === "approvePeon" && exactKeys(raw, ["action", "expectedRevision", "reviewToken"]) && expectedRevision(raw.expectedRevision) && bytes(raw.reviewToken, 32))
+    if ((raw.action === "approvePeon" || raw.action === "approveTaskmasterManual" || raw.action === "approveTaskmasterBackground")
+      && exactKeys(raw, ["action", "expectedRevision", "reviewToken"])
+      && expectedRevision(raw.expectedRevision)
+      && bytes(raw.reviewToken, 32))
       return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], reviewToken: [...raw.reviewToken] };
     if (raw.action === "revokeAll" && exactKeys(raw, ["action", "expectedRevision"]) && expectedRevision(raw.expectedRevision))
       return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision] };
@@ -114,6 +169,7 @@ function mutation(raw: unknown): PrivacyAuthorityMutation {
 
 function invalidResponse(label = "Invalid privacy authority response"): never { throw Error(label); }
 const positiveInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+const nonNegativeInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 function canonicalOrigin(value: unknown): value is string {
   return typeof value === "string" && endpoint(value) && !value.endsWith("/") && !value.includes("?") && !value.includes("#");
 }
@@ -228,6 +284,149 @@ function peonDisclosureReview(raw: unknown): PeonDisclosureReview {
   };
 }
 
+const TASKMASTER_PURPOSE_KEYS = [
+  "purpose", "automatic", "provider", "model", "endpoint", "execution",
+  "context", "exclusions", "disclosureVersion", "includesSignedReferenceKnowledge",
+  "existingWorkflowApprovalGatesRetained", "contextLimits",
+];
+const TASKMASTER_LIMIT_KEYS = [
+  "maxWorkflowObservations", "maxProposedRecommendations", "includesRollupSnapshots",
+  "maxRollupInputBytes", "repositoryFilesEnabled", "maxFiles", "maxSingleFileBytes",
+  "maxRangeBytes", "maxRanges", "maxTotalBytes", "maxDepth", "maxPaths",
+  "maxCatalogPaths", "maxCatalogBytes",
+];
+
+function taskmasterReviewPurpose(raw: unknown): TaskmasterReviewPurpose {
+  if (raw === "taskmaster_manual" || raw === "taskmaster_background") return raw;
+  throw Error("Invalid Taskmaster disclosure review request");
+}
+
+function taskmasterPurposeDisclosure(
+  raw: unknown,
+  expectedPurpose: TaskmasterReviewPurpose,
+  invalidMessage: string,
+  allowExtraTopLevel = false,
+): TaskmasterPurposeDisclosure {
+  if (!record(raw)
+    || (!allowExtraTopLevel && !exactKeys(raw, TASKMASTER_PURPOSE_KEYS))
+    || raw.purpose !== expectedPurpose
+    || raw.automatic !== (expectedPurpose === "taskmaster_background")
+    || raw.provider !== "ollama"
+    || !text(raw.model, 512)
+    || !canonicalOrigin(raw.endpoint)
+    || !oneOf(raw.execution, ["local", "external", "unknown"] as const)
+    || !oneOf(raw.context, ["session_observations", "workflow", "source_code"] as const)
+    || !Array.isArray(raw.exclusions) || raw.exclusions.length > 64
+    || !raw.exclusions.every(item => text(item, 512))
+    || !positiveInt(raw.disclosureVersion)
+    || raw.includesSignedReferenceKnowledge !== true
+    || raw.existingWorkflowApprovalGatesRetained !== true
+    || !record(raw.contextLimits)
+    || !exactKeys(raw.contextLimits, TASKMASTER_LIMIT_KEYS)) invalidResponse(invalidMessage);
+  const limits = raw.contextLimits;
+  if (!positiveInt(limits.maxWorkflowObservations)
+    || !positiveInt(limits.maxProposedRecommendations)
+    || limits.includesRollupSnapshots !== true
+    || !positiveInt(limits.maxRollupInputBytes)
+    || typeof limits.repositoryFilesEnabled !== "boolean"
+    || !nonNegativeInt(limits.maxFiles)
+    || !nonNegativeInt(limits.maxSingleFileBytes)
+    || !nonNegativeInt(limits.maxRangeBytes)
+    || !nonNegativeInt(limits.maxRanges)
+    || !nonNegativeInt(limits.maxTotalBytes)
+    || !nonNegativeInt(limits.maxDepth)
+    || !nonNegativeInt(limits.maxPaths)
+    || !nonNegativeInt(limits.maxCatalogPaths)
+    || !nonNegativeInt(limits.maxCatalogBytes)) invalidResponse(invalidMessage);
+  if (raw.context === "session_observations") {
+    if (limits.repositoryFilesEnabled !== false
+      || limits.maxFiles !== 0 || limits.maxSingleFileBytes !== 0
+      || limits.maxRangeBytes !== 0 || limits.maxRanges !== 0
+      || limits.maxTotalBytes !== 0 || limits.maxDepth !== 0
+      || limits.maxPaths !== 0 || limits.maxCatalogPaths !== 0
+      || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
+  } else {
+    if (limits.repositoryFilesEnabled !== true
+      || !positiveInt(limits.maxFiles) || !positiveInt(limits.maxSingleFileBytes)
+      || !positiveInt(limits.maxRangeBytes) || !positiveInt(limits.maxRanges)
+      || !positiveInt(limits.maxTotalBytes) || !positiveInt(limits.maxDepth)
+      || !positiveInt(limits.maxPaths)) invalidResponse(invalidMessage);
+    if (expectedPurpose === "taskmaster_background") {
+      if (limits.maxCatalogPaths !== 0 || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
+    } else if (!positiveInt(limits.maxCatalogPaths) || !positiveInt(limits.maxCatalogBytes)) {
+      invalidResponse(invalidMessage);
+    }
+  }
+  return {
+    purpose: expectedPurpose,
+    automatic: raw.automatic,
+    provider: raw.provider,
+    model: raw.model,
+    endpoint: raw.endpoint,
+    execution: raw.execution,
+    context: raw.context,
+    exclusions: [...raw.exclusions],
+    disclosureVersion: raw.disclosureVersion,
+    includesSignedReferenceKnowledge: raw.includesSignedReferenceKnowledge,
+    existingWorkflowApprovalGatesRetained: raw.existingWorkflowApprovalGatesRetained,
+    contextLimits: {
+      maxWorkflowObservations: limits.maxWorkflowObservations,
+      maxProposedRecommendations: limits.maxProposedRecommendations,
+      includesRollupSnapshots: limits.includesRollupSnapshots,
+      maxRollupInputBytes: limits.maxRollupInputBytes,
+      repositoryFilesEnabled: limits.repositoryFilesEnabled,
+      maxFiles: limits.maxFiles,
+      maxSingleFileBytes: limits.maxSingleFileBytes,
+      maxRangeBytes: limits.maxRangeBytes,
+      maxRanges: limits.maxRanges,
+      maxTotalBytes: limits.maxTotalBytes,
+      maxDepth: limits.maxDepth,
+      maxPaths: limits.maxPaths,
+      maxCatalogPaths: limits.maxCatalogPaths,
+      maxCatalogBytes: limits.maxCatalogBytes,
+    },
+  };
+}
+
+function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
+  const invalidMessage = "Invalid Taskmaster disclosure response";
+  if (!record(raw)
+    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", "manual", "background"])
+    || raw.state !== "preview-only"
+    || raw.dispatchIntegration !== "not-integrated"
+    || !text(raw.workspace, 4096)) invalidResponse(invalidMessage);
+  const manual = raw.manual === null ? null : taskmasterPurposeDisclosure(raw.manual, "taskmaster_manual", invalidMessage);
+  const background = raw.background === null ? null : taskmasterPurposeDisclosure(raw.background, "taskmaster_background", invalidMessage);
+  if (manual === null && background === null) invalidResponse(invalidMessage);
+  return {
+    state: raw.state,
+    dispatchIntegration: raw.dispatchIntegration,
+    workspace: raw.workspace,
+    manual,
+    background,
+  };
+}
+
+function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterReviewPurpose): TaskmasterDisclosureReview {
+  const invalidMessage = "Invalid Taskmaster disclosure review response";
+  if (!record(raw)
+    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", ...TASKMASTER_PURPOSE_KEYS, "expectedRevision", "reviewToken"])
+    || raw.state !== "review-ready"
+    || raw.dispatchIntegration !== "not-integrated"
+    || !text(raw.workspace, 4096)
+    || !expectedRevision(raw.expectedRevision)
+    || !bytes(raw.reviewToken, 32)) invalidResponse(invalidMessage);
+  const disclosure = taskmasterPurposeDisclosure(raw, expectedPurpose, invalidMessage, true);
+  return {
+    state: raw.state,
+    dispatchIntegration: raw.dispatchIntegration,
+    workspace: raw.workspace,
+    ...disclosure,
+    expectedRevision: raw.expectedRevision && [...raw.expectedRevision],
+    reviewToken: [...raw.reviewToken],
+  };
+}
+
 function current(context: PrivacyContext): void {
   context.assertCurrent();
   if (context.signal.aborted) throw Error("Sidecar changed; refresh stored provider authority");
@@ -305,6 +504,38 @@ async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: Sid
   current(context);
   return result;
 }
+async function requestTaskmasterDisclosure(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<TaskmasterDisclosurePreview> {
+  current(context);
+  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Taskmaster disclosure unavailable");
+  const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure"), {
+    method: "GET",
+    headers: { "x-orkworks-open-plan-token": context.token },
+    redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
+  });
+  const result = taskmasterDisclosure(await readJsonBody(response, context, "Taskmaster disclosure request failed", "Invalid Taskmaster disclosure response"));
+  current(context);
+  return result;
+}
+async function requestTaskmasterDisclosureReview(
+  context: PrivacyContext,
+  purpose: TaskmasterReviewPurpose,
+  fetcher: SidecarFetchImpl,
+): Promise<TaskmasterDisclosureReview> {
+  current(context);
+  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Taskmaster disclosure review unavailable");
+  const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure/review"), {
+    method: "POST",
+    headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ purpose }),
+    redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
+  });
+  const result = taskmasterDisclosureReview(
+    await readJsonBody(response, context, "Taskmaster disclosure review request failed", "Invalid Taskmaster disclosure review response"),
+    purpose,
+  );
+  current(context);
+  return result;
+}
 
 // Internal desktop preference transaction only, never accepted by renderer IPC.
 export async function revokePeonBeforePreferenceChange(context: PrivacyContext, fetcher: SidecarFetchImpl = fetch): Promise<void> {
@@ -325,6 +556,11 @@ export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies
       deps.assertPeonSettingsRestored();
       return requestPeonDisclosureReview(context, fetcher);
     })));
+  deps.handle("get-taskmaster-disclosure", async () => deps.withReady(context => requestTaskmasterDisclosure(context, fetcher)));
+  deps.handle("prepare-taskmaster-disclosure-review", async (_event, rawPurpose) => {
+    const purpose = taskmasterReviewPurpose(rawPurpose);
+    return deps.withReady(context => deps.enqueueSettingsWrite(() => requestTaskmasterDisclosureReview(context, purpose, fetcher)));
+  });
   deps.handle("mutate-privacy-authority", async (_event, raw) => {
     const payload = mutation(raw);
     // Capture the ready generation before waiting on the settings queue.

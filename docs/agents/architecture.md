@@ -286,9 +286,8 @@ single-use, TTL-bounded, memory-only review challenge bound to the current
 `approveTaskmasterBackground`) consumes that token once and atomically commits
 the single-purpose grant under `projection_lock -> HarnessStore ->
 PersistenceGuard -> TaskmasterRuntime.data -> innermost Store`. No live
-dispatch route is activated; desktop Taskmaster disclosure/consent UI,
-remaining preference writers, packaged recovery and live caller admission/
-publication qualification remain gates. This does not
+dispatch route is activated; remaining preference writers, packaged recovery
+and live caller admission/publication qualification remain gates. This does not
 replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
@@ -719,16 +718,21 @@ is rejected with `403`. Renderer code calls the sidecar through
 
 The stored provider authority bridge in `electron/privacyAuthority.ts` uses
 only the fixed desktop-private sidecar routes (`/settings/privacy/authority`,
-`/settings/privacy/peon-disclosure`, and `/settings/privacy/peon-disclosure/review`).
-Narrow preload methods inspect stored grants and Peon disclosure previews,
-prepare single-use Peon reviewed-disclosure challenges, or submit
-revision-bound approval/removal/recovery actions through the ready-runtime and
-settings-write owners. Main validates bounded requests and responses, omits
+`/settings/privacy/peon-disclosure`, `/settings/privacy/peon-disclosure/review`,
+`/settings/privacy/taskmaster-disclosure`, and
+`/settings/privacy/taskmaster-disclosure/review`).
+Narrow preload methods inspect stored grants and read-only Peon or Taskmaster
+disclosure previews, prepare single-use Peon or single-purpose Taskmaster
+reviewed-disclosure challenges, or submit revision-bound
+approval/removal/recovery actions through the ready-runtime and settings-write
+owners (keeping Peon desktop settings recovery scoped strictly to Peon review
+and `approvePeon`). Main validates bounded requests and responses, omits
 unknown response fields, rejects redirects and stale generations, and does not
 expose credentials or a generic privileged fetch. The Recommendations settings
 section consumes this bridge for profile-wide stored grant inspection, exact
-revocation, explicit empty recovery, read-only Peon disclosure preview, and
-explicit two-step Peon disclosure review/approval; it states that live dispatch
+revocation, explicit empty recovery, read-only Peon and Taskmaster disclosure
+previews, and explicit two-step Peon and independent manual/background
+Taskmaster disclosure review/approval; it states that live dispatch
 enforcement is not integrated. The internal Peon Save
 transaction also uses the fixed bridge to revoke Peon grants at the observed
 authority revision before persisting a changed selection, under the existing

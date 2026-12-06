@@ -205,6 +205,8 @@ declare global {
       getPrivacyAuthority: () => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getPeonDisclosure: () => Promise<import("./privacyAuthority").PeonDisclosurePreview>;
       preparePeonDisclosureReview: () => Promise<import("./privacyAuthority").PeonDisclosureReview>;
+      getTaskmasterDisclosure: () => Promise<import("./privacyAuthority").TaskmasterDisclosurePreview>;
+      prepareTaskmasterDisclosureReview: (purpose: import("./privacyAuthority").TaskmasterReviewPurpose) => Promise<import("./privacyAuthority").TaskmasterDisclosureReview>;
       mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation) => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getInferenceTrust: () => Promise<import("./inferenceTrust").InferenceAdapterView[]>;
       approveInferenceAdapter: (request: import("./inferenceTrust").InferenceTrustRequest) => Promise<boolean>;

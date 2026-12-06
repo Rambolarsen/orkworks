@@ -442,3 +442,255 @@ test("pending settings recovery blocks review and approval but not authority ins
   assert.deepEqual(await f.invoke("mutate-privacy-authority", { action: "revokeAll", expectedRevision: null }), mutated);
   assert.equal(f.calls.length, 2);
 });
+
+const taskmasterManualLimits = {
+  maxWorkflowObservations: 128,
+  maxProposedRecommendations: 16,
+  includesRollupSnapshots: true,
+  maxRollupInputBytes: 131072,
+  repositoryFilesEnabled: true,
+  maxFiles: 32,
+  maxSingleFileBytes: 65536,
+  maxRangeBytes: 8192,
+  maxRanges: 32,
+  maxTotalBytes: 65536,
+  maxDepth: 5,
+  maxPaths: 2000,
+  maxCatalogPaths: 512,
+  maxCatalogBytes: 16384,
+};
+const taskmasterBackgroundLimits = {
+  maxWorkflowObservations: 16,
+  maxProposedRecommendations: 16,
+  includesRollupSnapshots: true,
+  maxRollupInputBytes: 131072,
+  repositoryFilesEnabled: true,
+  maxFiles: 32,
+  maxSingleFileBytes: 8192,
+  maxRangeBytes: 8192,
+  maxRanges: 32,
+  maxTotalBytes: 65536,
+  maxDepth: 5,
+  maxPaths: 2000,
+  maxCatalogPaths: 0,
+  maxCatalogBytes: 0,
+};
+const taskmasterObsOnlyLimits = {
+  maxWorkflowObservations: 16,
+  maxProposedRecommendations: 16,
+  includesRollupSnapshots: true,
+  maxRollupInputBytes: 131072,
+  repositoryFilesEnabled: false,
+  maxFiles: 0,
+  maxSingleFileBytes: 0,
+  maxRangeBytes: 0,
+  maxRanges: 0,
+  maxTotalBytes: 0,
+  maxDepth: 0,
+  maxPaths: 0,
+  maxCatalogPaths: 0,
+  maxCatalogBytes: 0,
+};
+const taskmasterManualDisclosure = {
+  purpose: "taskmaster_manual",
+  automatic: false,
+  provider: "ollama",
+  model: "qwen-tm",
+  endpoint: "http://127.0.0.1:11435",
+  execution: "unknown",
+  context: "source_code",
+  exclusions: ["private.md"],
+  disclosureVersion: 1,
+  includesSignedReferenceKnowledge: true,
+  existingWorkflowApprovalGatesRetained: true,
+  contextLimits: taskmasterManualLimits,
+};
+const taskmasterBackgroundDisclosure = {
+  purpose: "taskmaster_background",
+  automatic: true,
+  provider: "ollama",
+  model: "qwen-tm",
+  endpoint: "http://127.0.0.1:11435",
+  execution: "unknown",
+  context: "workflow",
+  exclusions: ["private.md"],
+  disclosureVersion: 1,
+  includesSignedReferenceKnowledge: true,
+  existingWorkflowApprovalGatesRetained: true,
+  contextLimits: taskmasterBackgroundLimits,
+};
+const taskmasterPreview = {
+  state: "preview-only",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-workspace",
+  manual: taskmasterManualDisclosure,
+  background: taskmasterBackgroundDisclosure,
+};
+const taskmasterManualReview = {
+  state: "review-ready",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-workspace",
+  ...taskmasterManualDisclosure,
+  expectedRevision: revision,
+  reviewToken,
+};
+const taskmasterBackgroundReview = {
+  state: "review-ready",
+  dispatchIntegration: "not-integrated",
+  workspace: "/tm-workspace",
+  ...taskmasterBackgroundDisclosure,
+  expectedRevision: null,
+  reviewToken,
+};
+
+test("taskmaster disclosure preview uses fixed desktop-main route, validates exact bounds, and fails closed", async () => {
+  const f = fixture(taskmasterPreview);
+  const result = await f.invoke("get-taskmaster-disclosure", { workspace: "/ignored" });
+  assert.deepEqual(result, taskmasterPreview);
+  assert.equal(f.queued(), 0);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, "http://127.0.0.1:1234/settings/privacy/taskmaster-disclosure");
+  assert.equal(f.calls[0].init?.method, "GET");
+  assert.equal(f.calls[0].init?.body, undefined);
+  assert.equal(f.calls[0].init?.redirect, "error");
+  assert.equal(f.calls[0].init?.cache, "no-store");
+  assert.deepEqual(f.calls[0].init?.headers, { "x-orkworks-open-plan-token": "synthetic-desktop-token" });
+
+  // Background disabled (background: null) and session_observations (zero repo/catalog bounds) are valid.
+  const manualOnly = {
+    ...taskmasterPreview,
+    manual: { ...taskmasterManualDisclosure, context: "session_observations", contextLimits: taskmasterObsOnlyLimits },
+    background: null,
+  };
+  assert.deepEqual(await fixture(manualOnly).invoke("get-taskmaster-disclosure"), manualOnly);
+
+  for (const invalid of [
+    null,
+    { ...taskmasterPreview, state: "stored" },
+    { ...taskmasterPreview, dispatchIntegration: "integrated" },
+    { ...taskmasterPreview, manual: null, background: null },
+    { ...taskmasterPreview, extraField: true },
+    { ...taskmasterPreview, reviewToken },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, automatic: true } },
+    { ...taskmasterPreview, background: { ...taskmasterBackgroundDisclosure, automatic: false } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, purpose: "taskmaster_background" } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, provider: "codex" } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, endpoint: "http://127.0.0.1:11435/" } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, context: "peon_terminal" } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, includesSignedReferenceKnowledge: false } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, existingWorkflowApprovalGatesRetained: false } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, context: "session_observations", contextLimits: taskmasterManualLimits } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, context: "session_observations", contextLimits: { ...taskmasterObsOnlyLimits, maxFiles: 1 } } },
+    { ...taskmasterPreview, background: { ...taskmasterBackgroundDisclosure, contextLimits: { ...taskmasterBackgroundLimits, maxCatalogPaths: 1 } } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, contextLimits: { ...taskmasterManualLimits, extra: 1 } } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, exclusions: Array(65).fill("a.md") } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, exclusions: ["bad\npath"] } },
+  ]) {
+    await assert.rejects(fixture(invalid).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster disclosure response/);
+  }
+
+  for (const status of [409, 503]) {
+    await assert.rejects(
+      fixture(new Response("raw-sidecar-secret-body", { status })).invoke("get-taskmaster-disclosure"),
+      (err: unknown) => err instanceof Error && err.message.includes(String(status)) && !err.message.includes("raw-sidecar-secret-body"),
+    );
+  }
+  await assert.rejects(
+    fixture(new Response("x".repeat(2 * 1024 * 1024 + 1))).invoke("get-taskmaster-disclosure"),
+    /too large/,
+  );
+
+  const inFlightStale = fixture(taskmasterPreview, "fetch");
+  await assert.rejects(inFlightStale.invoke("get-taskmaster-disclosure"), /Sidecar changed/);
+  const aborted = fixture(taskmasterPreview);
+  aborted.abort.abort();
+  await assert.rejects(aborted.invoke("get-taskmaster-disclosure"), /Sidecar changed/);
+  assert.equal(aborted.calls.length, 0);
+});
+
+test("prepare-taskmaster-disclosure-review validates purpose strictly, queues behind settings writes, parses review challenge, and ignores Peon recovery gate", async () => {
+  const f = fixture(taskmasterManualReview, undefined, () => { throw Error("Settings recovery required"); });
+  const manualResult = await f.invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual");
+  assert.deepEqual(manualResult, taskmasterManualReview);
+  assert.equal(f.queued(), 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, "http://127.0.0.1:1234/settings/privacy/taskmaster-disclosure/review");
+  assert.equal(f.calls[0].init?.method, "POST");
+  assert.deepEqual(f.calls[0].init?.headers, {
+    "x-orkworks-open-plan-token": "synthetic-desktop-token",
+    "Content-Type": "application/json",
+  });
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), { purpose: "taskmaster_manual" });
+  assert.equal(f.calls[0].init?.redirect, "error");
+  assert.equal(f.calls[0].init?.cache, "no-store");
+
+  const bgResult = await fixture(taskmasterBackgroundReview).invoke("prepare-taskmaster-disclosure-review", "taskmaster_background");
+  assert.deepEqual(bgResult, taskmasterBackgroundReview);
+
+  for (const badArg of [undefined, null, "", "peon", { purpose: "taskmaster_manual" }, 42]) {
+    await assert.rejects(f.invoke("prepare-taskmaster-disclosure-review", badArg), /Invalid Taskmaster disclosure review request/);
+  }
+  assert.equal(f.calls.length, 1);
+
+  for (const invalid of [
+    null,
+    { ...taskmasterManualReview, state: "preview-only" },
+    { ...taskmasterManualReview, purpose: "taskmaster_background", automatic: true },
+    { ...taskmasterManualReview, expectedRevision: [1, 2, 3] },
+    { ...taskmasterManualReview, reviewToken: Array(31).fill(1) },
+    { ...taskmasterManualReview, extraKey: true },
+  ]) {
+    await assert.rejects(
+      fixture(invalid).invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"),
+      /Invalid Taskmaster disclosure review response/,
+    );
+  }
+
+  for (const status of [409, 503]) {
+    await assert.rejects(
+      fixture(new Response("raw-review-secret", { status })).invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"),
+      (err: unknown) => err instanceof Error && err.message.includes(String(status)) && !err.message.includes("raw-review-secret"),
+    );
+  }
+  await assert.rejects(
+    fixture(new Response("x".repeat(2 * 1024 * 1024 + 1))).invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"),
+    /too large/,
+  );
+
+  const staleQueue = fixture(taskmasterManualReview, "queue");
+  await assert.rejects(staleQueue.invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"), /Sidecar changed/);
+  assert.equal(staleQueue.calls.length, 0);
+  const staleFetch = fixture(taskmasterManualReview, "fetch");
+  await assert.rejects(staleFetch.invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"), /Sidecar changed/);
+  const aborted = fixture(taskmasterManualReview);
+  aborted.abort.abort();
+  await assert.rejects(aborted.invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"), /Sidecar changed/);
+  assert.equal(aborted.calls.length, 0);
+});
+
+test("approveTaskmasterManual and approveTaskmasterBackground enforce strict allowlist and ignore Peon settings recovery gate", async () => {
+  const f = fixture(mutated, undefined, () => { throw Error("Settings recovery required"); });
+  const manualReq = { action: "approveTaskmasterManual", expectedRevision: [...revision], reviewToken: [...reviewToken] };
+  assert.deepEqual(await f.invoke("mutate-privacy-authority", manualReq), mutated);
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), { action: "approveTaskmasterManual", expectedRevision: revision, reviewToken });
+
+  const bgReq = { action: "approveTaskmasterBackground", expectedRevision: null, reviewToken: [...reviewToken] };
+  assert.deepEqual(await f.invoke("mutate-privacy-authority", bgReq), mutated);
+  assert.deepEqual(JSON.parse(f.calls[1].init?.body as string), { action: "approveTaskmasterBackground", expectedRevision: null, reviewToken });
+
+  for (const action of ["approveTaskmasterManual", "approveTaskmasterBackground"]) {
+    for (const invalid of [
+      { action, reviewToken },
+      { action, expectedRevision: null },
+      { action, expectedRevision: [1], reviewToken },
+      { action, expectedRevision: null, reviewToken: Array(31).fill(1) },
+      { action, expectedRevision: null, reviewToken, workspace: "/evil" },
+      { action, expectedRevision: null, reviewToken, model: "evil" },
+      { action, expectedRevision: null, reviewToken, context: "source_code" },
+      { action, expectedRevision: null, reviewToken, exclusions: [] },
+    ]) {
+      await assert.rejects(f.invoke("mutate-privacy-authority", invalid), /Invalid privacy authority request/);
+    }
+  }
+  assert.equal(f.calls.length, 2);
+});
