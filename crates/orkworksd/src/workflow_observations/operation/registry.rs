@@ -226,6 +226,28 @@ mod native {
         pub(super) fn identity(&self) -> Option<(Identity, Identity)> {
             Some((self.root.as_ref()?.0, self.child.as_ref()?.0))
         }
+
+        pub(super) fn root_only_identity(&self) -> Option<Identity> {
+            if self.child.is_some() {
+                return None;
+            }
+            Some(self.root.as_ref()?.0)
+        }
+    }
+
+    /// A live previous pin on the same owner is positive evidence of an
+    /// earlier storage identity, not an exclusively fresh root-only claim.
+    pub(super) fn has_other_claim(
+        physical: &HashMap<Identity, Weak<Claim>>,
+        owner: &Arc<Owner>,
+        root: Identity,
+    ) -> bool {
+        physical.iter().any(|(identity, claim)| {
+            *identity != root
+                && claim
+                    .upgrade()
+                    .is_some_and(|claim| Arc::ptr_eq(&claim.owner, owner))
+        })
     }
 
     fn match_owner(
@@ -307,9 +329,41 @@ impl Registration {
         if self.unresolved || self.native.identity().is_none() {
             return Err(domain_conflict());
         }
+        self.checked_fence(None)
+    }
+
+    fn checked_new_root(&self, expected: native::Identity) -> io::Result<Self> {
+        if self.unresolved || self.native.root_only_identity() != Some(expected) {
+            return Err(domain_conflict());
+        }
+        self.checked_fence(Some(expected))
+    }
+
+    fn verify_new_root_claims(&self, expected: native::Identity) -> io::Result<()> {
+        let registry = registry()
+            .lock()
+            .map_err(|_| io::Error::other("observation registry unavailable"))?;
+        self.require_only_root_claim(&registry, expected)
+    }
+
+    fn require_only_root_claim(
+        &self,
+        registry: &Registry,
+        expected: native::Identity,
+    ) -> io::Result<()> {
+        if native::has_other_claim(&registry.physical, &self.owner, expected) {
+            return Err(domain_conflict());
+        }
+        Ok(())
+    }
+
+    fn checked_fence(&self, new_root: Option<native::Identity>) -> io::Result<Self> {
         let mut registry = registry()
             .lock()
             .map_err(|_| io::Error::other("observation registry unavailable"))?;
+        if let Some(expected) = new_root {
+            self.require_only_root_claim(&registry, expected)?;
+        }
         let fence = registry.fences.enroll(true, false)?;
         let mut result = self.clone();
         result._fence = fence;
@@ -354,6 +408,7 @@ pub(super) struct BoundDomain {
     domain: Domain,
     registration: Registration,
     io: Arc<ordinary_io::OrdinaryIo>,
+    zero: Option<ordinary_io::ZeroProof>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -363,6 +418,7 @@ pub(super) struct BoundAdmission {
     _permit: Legacy,
     _registration: Registration,
     io: Arc<ordinary_io::OrdinaryIo>,
+    zero: Option<ordinary_io::ZeroProof>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -385,6 +441,59 @@ impl BoundDomain {
             domain,
             registration,
             io: Arc::new(io),
+            zero: None,
+        })
+    }
+
+    /// Root-only preflight must prove physical absence before reservation.
+    /// Keep the same checked owner and its admission across exclusive mkdir,
+    /// full child enrollment and zero settlement. Never start another domain.
+    pub(super) fn create_new(
+        root: &Path,
+        lease: Arc<crate::workspace_runtime::WorkspaceLease>,
+        deadline: std::time::Instant,
+    ) -> io::Result<Self> {
+        let prepared = ordinary_io::NewStoreRoot::prepare(root, lease, deadline)?;
+        let original =
+            for_root(prepared.canonical_root())?.checked_new_root(prepared.identity())?;
+        let domain = original.owner.begin_domain()?;
+        let permit = domain.legacy()?;
+        // No owner-state lock is held during the registry recheck. Now that
+        // legacy admits are fenced, refuse any prior pin enrolled before
+        // reservation completed rather than resetting missing live storage.
+        if let Err(error) = original.verify_new_root_claims(prepared.identity()) {
+            return fail_new(&domain, permit, error);
+        }
+        let created = match prepared.create(deadline) {
+            Ok(created) => created,
+            Err(error) => return fail_new(&domain, permit, error),
+        };
+        // Pin the child before touching its counter. Preserve the old root
+        // reservation and checked fence until publication or retirement.
+        let registered = match for_root(created.io().canonical_root()) {
+            Ok(registered) => registered,
+            Err(error) => return fail_new(&domain, permit, error),
+        };
+        let result = (|| {
+            let identity = created.io().identity();
+            registered.check_identity((identity.root, identity.directory))?;
+            if !Arc::ptr_eq(&original.owner, &registered.owner) {
+                return Err(domain_conflict());
+            }
+            let registration = registered.checked()?;
+            let proof = created.initialize(deadline)?;
+            Ok((registration, proof))
+        })();
+        let (registration, proof) = match result {
+            Ok(result) => result,
+            Err(error) => return fail_new(&domain, permit, error),
+        };
+        drop(permit);
+        Ok(Self {
+            domain,
+            registration,
+            io: Arc::new(created.into_io()),
+            zero: Some(proof),
         })
     }
 
@@ -395,6 +504,7 @@ impl BoundDomain {
             _permit: self.domain.legacy()?,
             _registration: self.registration.clone(),
             io: self.io.clone(),
+            zero: self.zero,
         })
     }
 
@@ -413,8 +523,18 @@ impl BoundDomain {
             domain,
             registration: self.registration.clone(),
             io: self.io.clone(),
+            zero: None,
         })
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fail_new<T>(domain: &Domain, permit: Legacy, error: io::Error) -> io::Result<T> {
+    // Retirement cannot run with an outstanding admission. The caller still
+    // owns the original registration and any enrolled child until this returns.
+    drop(permit);
+    domain.try_retire()?;
+    Err(error)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -450,7 +570,12 @@ impl BoundAdmission {
         counter: u64,
         deadline: std::time::Instant,
     ) -> io::Result<()> {
-        self.io.verify_counter(counter, deadline)
+        if counter == 0 {
+            self.io
+                .verify_zero(self.zero.ok_or_else(domain_conflict)?, deadline)
+        } else {
+            self.io.verify_counter(counter, deadline)
+        }
     }
 
     pub(super) fn supports_segment(&self, session: &str) -> io::Result<bool> {
@@ -471,7 +596,12 @@ impl BoundAdmission {
         deadline: std::time::Instant,
     ) -> io::Result<u64> {
         self.io.reject_sql_markers(deadline)?;
-        self.io.reserve_counter(expected, deadline)
+        if expected == 0 {
+            self.io
+                .reserve_first_counter(self.zero.ok_or_else(domain_conflict)?, deadline)
+        } else {
+            self.io.reserve_counter(expected, deadline)
+        }
     }
 
     pub(super) fn persist_prepared(

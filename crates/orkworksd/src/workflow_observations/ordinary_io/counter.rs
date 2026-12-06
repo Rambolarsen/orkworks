@@ -24,16 +24,39 @@ impl OrdinaryIo {
         expected: u64,
         deadline: Instant,
     ) -> io::Result<u64> {
+        self.reserve_counter_inner(expected, None, deadline)
+    }
+
+    /// Only an exclusive new-store generation can supply the original
+    /// definitive zero proof. The ordinary existing-counter API still refuses zero.
+    pub(in crate::workflow_observations) fn reserve_first_counter(
+        &self,
+        proof: ZeroProof,
+        deadline: Instant,
+    ) -> io::Result<u64> {
+        self.verify_zero(proof, deadline)?;
+        self.reserve_counter_inner(0, Some(proof), deadline)
+    }
+
+    fn reserve_counter_inner(
+        &self,
+        expected: u64,
+        initial: Option<ZeroProof>,
+        deadline: Instant,
+    ) -> io::Result<u64> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
         let next = expected
             .checked_add(1)
-            .filter(|next| expected != 0 && *next < u64::MAX)
+            .filter(|next| (expected != 0 || initial.is_some()) && *next < u64::MAX)
             .ok_or_else(|| invalid("ordinary counter cannot advance within qualified range"))?;
         check(deadline)?;
         let dir = self.directory()?;
         check(deadline)?;
         let prior =
             inspect(&dir, c"sequence")?.ok_or_else(|| invalid("ordinary counter missing"))?;
+        if initial.is_some_and(|proof| proof.identity != self.identity() || proof.stamp != prior) {
+            return Err(invalid("exclusive zero proof changed"));
+        }
         let bytes = read_checked(
             &dir,
             c"sequence",
