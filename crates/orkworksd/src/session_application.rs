@@ -2952,13 +2952,90 @@ impl SessionApplication {
         self.commit_prompt_identity_reset_under_transition_with_retry(id, true);
     }
 
+    fn prompt_identity_candidate_is_persisted(&self, id: &str, native_session_id: &str) -> bool {
+        self.state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|workspace| workspace.metadata.read_session(id))
+            .and_then(|metadata| metadata.resume)
+            .and_then(|resume| resume.harness_session_id)
+            .is_some_and(|persisted_id| persisted_id == native_session_id)
+    }
+
+    fn persist_prompt_identity_reset_candidate(
+        &self,
+        id: &str,
+        candidate: Option<&str>,
+        source: &str,
+        event: &str,
+        lifecycle_source: &str,
+    ) -> bool {
+        let Some(native_session_id) = candidate else {
+            let result = self
+                .state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|workspace| workspace.metadata.retire_prompt_authority_native_id(id));
+            if !matches!(
+                result,
+                Some(
+                    metadata::AttentionMergeResult::Accepted
+                        | metadata::AttentionMergeResult::Ignored
+                )
+            ) {
+                return false;
+            }
+            if let Some(resume) = self
+                .state
+                .sessions
+                .lock()
+                .unwrap()
+                .get_mut(id)
+                .and_then(|handle| handle.info.resume.as_mut())
+            {
+                resume.harness_session_id = None;
+            }
+            return true;
+        };
+        if self.prompt_identity_candidate_is_persisted(id, native_session_id) {
+            return true;
+        }
+        let _ = self.report_harness_session_with_codex_context(
+            id,
+            metadata::HarnessSessionReport {
+                harness_session_id: native_session_id.to_string(),
+                source: source.into(),
+                confidence: 0.98,
+            },
+            Some(lifecycle_source),
+            Some(event),
+            true,
+        );
+        self.prompt_identity_candidate_is_persisted(id, native_session_id)
+    }
+
+    fn apply_reset_prompt_tuple_clear(&self, id: &str, schedule_retry: bool) -> bool {
+        if self.clear_prompt_authority_tuple(id).is_err() {
+            self.mark_prompt_identity_reset_pending(id, schedule_retry);
+            return false;
+        }
+        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
+            handle.runtime.prompt_tuple_clear_pending = false;
+        }
+        crate::runtime::prompt_authority::registry().mark_reset_prompt_tuple_clear_applied(id)
+    }
+
     fn commit_prompt_identity_reset_under_transition_with_retry(
         &self,
         id: &str,
         schedule_retry: bool,
     ) {
-        let Some(candidate) = crate::runtime::prompt_authority::registry().acknowledge_reset(id)
-        else {
+        let authority = crate::runtime::prompt_authority::registry();
+        let Some(candidate) = authority.acknowledge_reset(id) else {
             return;
         };
         let harness_id = self
@@ -2974,87 +3051,31 @@ impl SessionApplication {
             Some("copilot") => ("copilot_hook", "sessionStart", "new"),
             _ => return,
         };
-        if let Some(native_session_id) = candidate.as_deref() {
-            let candidate_is_persisted = || {
-                self.state
-                    .workspace
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .and_then(|workspace| workspace.metadata.read_session(id))
-                    .and_then(|metadata| metadata.resume)
-                    .and_then(|resume| resume.harness_session_id)
-                    .is_some_and(|persisted_id| persisted_id == native_session_id)
-            };
-            if !candidate_is_persisted() {
-                let _ = self.report_harness_session_with_codex_context(
-                    id,
-                    metadata::HarnessSessionReport {
-                        harness_session_id: native_session_id.to_string(),
-                        source: source.into(),
-                        confidence: 0.98,
-                    },
-                    Some(lifecycle_source),
-                    Some(event),
-                    true,
-                );
-                if !candidate_is_persisted() {
-                    self.mark_prompt_identity_reset_pending(id, schedule_retry);
-                    return;
-                }
-            }
-        } else {
-            let result = self
-                .state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|workspace| workspace.metadata.retire_prompt_authority_native_id(id));
-            if !matches!(
-                result,
-                Some(
-                    metadata::AttentionMergeResult::Accepted
-                        | metadata::AttentionMergeResult::Ignored
-                )
-            ) {
-                self.mark_prompt_identity_reset_pending(id, schedule_retry);
-                return;
-            }
-            if let Some(resume) = self
-                .state
-                .sessions
-                .lock()
-                .unwrap()
-                .get_mut(id)
-                .and_then(|handle| handle.info.resume.as_mut())
-            {
-                resume.harness_session_id = None;
-            }
+        if !self.persist_prompt_identity_reset_candidate(
+            id,
+            candidate.as_deref(),
+            source,
+            event,
+            lifecycle_source,
+        ) {
+            self.mark_prompt_identity_reset_pending(id, schedule_retry);
+            return;
         }
-        let authority = crate::runtime::prompt_authority::registry();
-        if !authority.reset_prompt_tuple_clear_applied(id) {
-            if self.clear_prompt_authority_tuple(id).is_err() {
-                self.mark_prompt_identity_reset_pending(id, schedule_retry);
-                return;
-            }
-            if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-                handle.runtime.prompt_tuple_clear_pending = false;
-            }
-            if !authority.mark_reset_prompt_tuple_clear_applied(id) {
-                return;
-            }
+        if !authority.reset_prompt_tuple_clear_applied(id)
+            && !self.apply_reset_prompt_tuple_clear(id, schedule_retry)
+        {
+            return;
         }
         let Some(commit) = authority.complete_reset(id) else {
             return;
         };
-        if let Some(queued) = commit.queued_prompt_wait {
-            if self.apply_queued_prompt_wait(id, &queued, commit.reset_submission_input_sequence) {
-                crate::runtime::prompt_authority::registry()
-                    .finish_queued_prompt_wait(id, queued.receipt_sequence);
-            } else if schedule_retry {
-                self.schedule_prompt_identity_reset_retry(id);
-            }
+        let Some(queued) = commit.queued_prompt_wait else {
+            return;
+        };
+        if self.apply_queued_prompt_wait(id, &queued, commit.reset_submission_input_sequence) {
+            authority.finish_queued_prompt_wait(id, queued.receipt_sequence);
+        } else if schedule_retry {
+            self.schedule_prompt_identity_reset_retry(id);
         }
     }
 
@@ -3068,11 +3089,16 @@ impl SessionApplication {
             .as_ref()
             .and_then(|workspace| workspace.metadata.read_session(id))
             .is_some_and(|metadata| metadata.attention_source() == "user");
-        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-            if !preserve_user_tuple {
-                handle.runtime.prompt_tuple_clear_pending = true;
-                crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
-            }
+        if let Some(handle) = self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .filter(|_| !preserve_user_tuple)
+        {
+            handle.runtime.prompt_tuple_clear_pending = true;
+            crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
         }
         if schedule_retry {
             self.schedule_prompt_identity_reset_retry(id);
