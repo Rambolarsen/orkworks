@@ -1153,3 +1153,101 @@ test("cards mark aria-busy and disable Fix with AI and Dismiss during background
     "CSS must not hide .recommendation-card-footer (which contains .recommendation-expand) during refresh",
   );
 });
+
+test("startingRun uses configured provider label instead of stale prior run and disables Cancel until active", async (t) => {
+  let releaseStart = null;
+  let runState = {
+    id: "brain-run-prior",
+    state: "failed",
+    isManual: true,
+    provider: "claude-code",
+    model: "claude-sonnet-4-5",
+    reasoningEffort: null,
+    startedAt: "2026-12-06T07:00:00Z",
+    completedAt: "2026-12-06T07:01:00Z",
+    error: "Previous run failed",
+    snapshotId: null,
+  };
+
+  const view = await mountPanel(t, {
+    onRunBrainAnalysis: async () => {
+      await new Promise((resolve) => {
+        releaseStart = resolve;
+      });
+      runState = {
+        id: "brain-run-next",
+        state: "running",
+        isManual: true,
+        provider: "codex",
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+        startedAt: new Date(Date.now() - 1000).toISOString(),
+        completedAt: null,
+        error: null,
+        snapshotId: null,
+      };
+      return { outcome: "started", runId: "brain-run-next", reason: null };
+    },
+    onGetBrainAnalysis: async (ws) => ({
+      workspacePath: ws,
+      configured: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      reasoningEffort: "medium",
+      backgroundEnabled: false,
+      unavailableReason: null,
+      bundleVersion: "brain-5",
+      run: runState,
+      latestSnapshot: makeSnapshot({ overallScore: 74, coverage: 14 }),
+      previousSnapshot: null,
+      snapshots: [makeSnapshot({ overallScore: 74, coverage: 14 })],
+    }),
+  });
+
+  const analyzeBtn = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Analyze repo");
+  assert.ok(analyzeBtn);
+  const startPromise = analyzeBtn.props.onClick();
+  await view.settle(2);
+  assert.ok(typeof releaseStart === "function", "expected runBrainAnalysis call to be in flight");
+
+  const startingTree = view.render();
+  const startingText = text(startingTree);
+  assert.match(startingText, /Inspecting repository with Codex…/, "startingRun must show configured provider, not stale prior run provider");
+  assert.doesNotMatch(startingText, /Inspecting repository with Claude Code…/);
+
+  const startingCancelBtn = nodes(startingTree).find((n) => n.type === "button" && text(n).trim() === "Cancel");
+  assert.ok(startingCancelBtn, "expected Cancel button while starting");
+  assert.equal(startingCancelBtn.props.disabled, true, "Cancel must be disabled while startingRun is in flight");
+  await startingCancelBtn.props.onClick();
+  assert.deepEqual(view.calls.cancelBrainAnalysis, [], "clicking Cancel while startingRun must not call cancelBrainAnalysis");
+
+  releaseStart();
+  await startPromise;
+  await view.settle();
+
+  const activeCancelBtn = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Cancel");
+  assert.ok(activeCancelBtn);
+  assert.equal(Boolean(activeCancelBtn.props.disabled), false, "Cancel must be enabled once run is actively running");
+  await activeCancelBtn.props.onClick();
+  await view.settle();
+  assert.deepEqual(view.calls.cancelBrainAnalysis, ["/workspace"]);
+});
+
+test("App.css guards disabled header button hover and scopes recommendation-summary inside recommendation-card", () => {
+  const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    css,
+    /\.recommendations-panel-header button:hover(?![:\w-])/,
+    ".recommendations-panel-header button:hover must exclude :disabled buttons",
+  );
+  assert.match(
+    css,
+    /\.recommendations-panel-header button:hover:not\(:disabled\)/,
+    "expected :not(:disabled) on .recommendations-panel-header button:hover",
+  );
+  assert.match(
+    css,
+    /\.recommendation-card\s+\.recommendation-summary\s*\{/,
+    "expected .recommendation-card .recommendation-summary selector to outrank .recommendation-card p",
+  );
+});

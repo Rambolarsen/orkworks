@@ -305,7 +305,9 @@ function BrainReadinessCard({
   }, [activeSnapshot]);
 
   const run = status?.run ?? null;
-  const activeProviderLabel = formatProviderLabel(run?.provider ?? status?.provider);
+  const activeProviderLabel = formatProviderLabel(
+    run?.state === "running" ? run.provider : status?.provider,
+  );
   const failedError = !isRunning && run?.state === "failed"
     ? (run.error || "Brain analysis failed.")
     : null;
@@ -1340,7 +1342,14 @@ function RecommendationsPanel({
   }
 
   async function handleCancel() {
-    if (!hasWorkspace || !taskmasterReady || !workspacePath || cancellingRun) return;
+    if (
+      !hasWorkspace
+      || !taskmasterReady
+      || !workspacePath
+      || cancellingRun
+      || startingRun
+      || brainStatus?.run?.state !== "running"
+    ) return;
     const isCurrent = captureWorkspaceGuard();
     setCancellingRun(true);
     setBrainActionError(undefined);
@@ -1450,7 +1459,7 @@ function RecommendationsPanel({
             <button
               type="button"
               className="recommendation-cancel"
-              disabled={cancellingRun}
+              disabled={cancellingRun || startingRun || brainStatus?.run?.state !== "running"}
               onClick={() => void handleCancel()}
             >
               {cancellingRun ? "Cancelling…" : "Cancel"}

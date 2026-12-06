@@ -95,7 +95,6 @@ mod tests {
     use crate::taskmaster::runtime::{TaskmasterRuntime, TaskmasterSelection, TaskmasterSettings};
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
-    use sha2::{Digest, Sha256};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -123,7 +122,6 @@ mod tests {
                 })
             }).collect::<Vec<_>>()
         });
-        let _ = Sha256::digest(b"");
         bundle
     }
 

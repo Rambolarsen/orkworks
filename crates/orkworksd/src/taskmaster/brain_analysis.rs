@@ -65,6 +65,13 @@ pub(crate) struct BrainAnalysisAdmission {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BackgroundTriggerOutcome {
+    Started { git_head: Option<String> },
+    UpToDate { git_head: Option<String> },
+    Blocked,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BrainAnalysisCancelResponse {
@@ -319,18 +326,26 @@ impl BrainAnalysisManager {
         state: Arc<AppState>,
         runtime_root: PathBuf,
     ) -> BrainAnalysisAdmission {
-        self.admit_run(state, runtime_root, true)
+        self.admit_run_internal(state, runtime_root, true).0
     }
 
-    pub(crate) fn maybe_trigger_background(&self, state: Arc<AppState>, runtime_root: PathBuf) {
+    pub(crate) fn maybe_trigger_background(
+        &self,
+        state: Arc<AppState>,
+        runtime_root: PathBuf,
+    ) -> BackgroundTriggerOutcome {
+        let runtime = self.open_runtime(&runtime_root);
+        if !runtime.is_background_brain_analysis_enabled() {
+            return BackgroundTriggerOutcome::Blocked;
+        }
+        self.admit_run_internal(state, runtime_root, false).1
+    }
+
+    pub(crate) fn notify_workspace_selected(&self, state: Arc<AppState>, runtime_root: PathBuf) {
         let runtime = self.open_runtime(&runtime_root);
         if !runtime.is_background_brain_analysis_enabled() {
             return;
         }
-        let _ = self.admit_run(state, runtime_root, false);
-    }
-
-    pub(crate) fn notify_workspace_selected(&self, state: Arc<AppState>, runtime_root: PathBuf) {
         let workspace_path = {
             state
                 .workspace
@@ -342,11 +357,15 @@ impl BrainAnalysisManager {
             return;
         };
         let key = workspace_key(&workspace_path);
-        let head = read_git_head(&workspace_path);
-        if let Ok(mut observed) = self.observed_git_heads.lock() {
-            observed.insert(key, head);
+        match self.maybe_trigger_background(state, runtime_root) {
+            BackgroundTriggerOutcome::Started { git_head }
+            | BackgroundTriggerOutcome::UpToDate { git_head } => {
+                if let Ok(mut observed) = self.observed_git_heads.lock() {
+                    observed.insert(key, git_head);
+                }
+            }
+            BackgroundTriggerOutcome::Blocked => {}
         }
-        self.maybe_trigger_background(state, runtime_root);
     }
 
     pub(crate) fn observe_workspace_git_head(
@@ -354,6 +373,10 @@ impl BrainAnalysisManager {
         state: Arc<AppState>,
         runtime_root: PathBuf,
     ) -> bool {
+        let runtime = self.open_runtime(&runtime_root);
+        if !runtime.is_background_brain_analysis_enabled() {
+            return false;
+        }
         let workspace_path = {
             state
                 .workspace
@@ -366,20 +389,30 @@ impl BrainAnalysisManager {
         };
         let key = workspace_key(&workspace_path);
         let current_head = read_git_head(&workspace_path);
-        let changed = match self.observed_git_heads.lock() {
-            Ok(mut observed) => match observed.get(&key) {
-                Some(previous) if previous == &current_head => false,
-                _ => {
-                    observed.insert(key, current_head);
-                    true
-                }
-            },
-            Err(_) => false,
+        let already_latched = match self.observed_git_heads.lock() {
+            Ok(observed) => {
+                matches!(observed.get(&key), Some(previous) if previous == &current_head)
+            }
+            Err(_) => return false,
         };
-        if changed {
-            self.maybe_trigger_background(state, runtime_root);
+        if already_latched {
+            return false;
         }
-        changed
+        match self.maybe_trigger_background(state, runtime_root) {
+            BackgroundTriggerOutcome::Started { git_head } => {
+                if let Ok(mut observed) = self.observed_git_heads.lock() {
+                    observed.insert(key, git_head);
+                }
+                true
+            }
+            BackgroundTriggerOutcome::UpToDate { git_head } => {
+                if let Ok(mut observed) = self.observed_git_heads.lock() {
+                    observed.insert(key, git_head);
+                }
+                false
+            }
+            BackgroundTriggerOutcome::Blocked => false,
+        }
     }
 
     pub(crate) fn cancel(&self, workspace_path: &Path) -> BrainAnalysisCancelResponse {
@@ -437,35 +470,38 @@ impl BrainAnalysisManager {
         }
     }
 
-    fn admit_run(
+    fn admit_run_internal(
         &self,
         state: Arc<AppState>,
         runtime_root: PathBuf,
         is_manual: bool,
-    ) -> BrainAnalysisAdmission {
+    ) -> (BrainAnalysisAdmission, BackgroundTriggerOutcome) {
+        let blocked = |admission| (admission, BackgroundTriggerOutcome::Blocked);
         let Some(workspace) = capture_workspace(&state) else {
-            return unavailable("No workspace is selected");
+            return blocked(unavailable("No workspace is selected"));
         };
 
         let runtime = self.open_runtime(&runtime_root);
         if !is_manual && !runtime.is_background_brain_analysis_enabled() {
-            return unavailable("Automatic background Brain analysis is disabled");
+            return blocked(unavailable(
+                "Automatic background Brain analysis is disabled",
+            ));
         }
 
         let settings = runtime.status(None).settings;
         let config = match resolve_config(&state, settings.selection.as_ref()) {
             Ok(config) => config,
-            Err(reason) => return unavailable(reason),
+            Err(reason) => return blocked(unavailable(reason)),
         };
 
         let executable = match self.resolve_executable(config.profile) {
             Ok(path) => path,
-            Err(reason) => return unavailable(reason),
+            Err(reason) => return blocked(unavailable(reason)),
         };
 
         let (bundle, rubric) = match load_verified_bundle_and_rubric(&runtime) {
             Ok(pair) => pair,
-            Err(reason) => return unavailable(reason),
+            Err(reason) => return blocked(unavailable(reason)),
         };
 
         let git_head = read_git_head(&workspace.workspace_path);
@@ -493,31 +529,42 @@ impl BrainAnalysisManager {
 
         {
             let Ok(mut runs) = self.active_runs.lock() else {
-                return unavailable("Brain analysis runner lock unavailable");
+                return blocked(unavailable("Brain analysis runner lock unavailable"));
             };
             if let Some(existing) = runs.get(&workspace.workspace_key) {
-                return BrainAnalysisAdmission {
+                return blocked(BrainAnalysisAdmission {
                     outcome: "already_running".into(),
                     run_id: Some(existing.run.id.clone()),
                     reason: Some("Brain analysis is already running for this workspace".into()),
-                };
+                });
             }
 
             if !is_manual {
                 let stored = store.load().unwrap_or_default();
-                if let Err(reason) = check_background_guardrails(
+                if let Err(rejection) = evaluate_background_guardrails(
                     &stored,
                     &runtime_root,
                     &today_utc,
                     git_head.as_deref(),
                     &bundle.version,
                 ) {
-                    return unavailable(reason);
+                    return match rejection {
+                        BackgroundGuardrailRejection::Unchanged(reason) => (
+                            unavailable(reason),
+                            BackgroundTriggerOutcome::UpToDate { git_head },
+                        ),
+                        BackgroundGuardrailRejection::Cooldown(reason)
+                        | BackgroundGuardrailRejection::DailyCap(reason) => {
+                            blocked(unavailable(reason))
+                        }
+                    };
                 }
             }
 
             if let Err(error) = store.save_run(run_record) {
-                return unavailable(format!("Failed to persist Brain analysis run: {error}"));
+                return blocked(unavailable(format!(
+                    "Failed to persist Brain analysis run: {error}"
+                )));
             }
 
             if !is_manual {
@@ -528,15 +575,16 @@ impl BrainAnalysisManager {
                         &active,
                         format!("Failed to record background Brain analysis budget: {error}"),
                     );
-                    return unavailable(format!(
+                    return blocked(unavailable(format!(
                         "Failed to record background Brain analysis budget: {error}"
-                    ));
+                    )));
                 }
             }
 
             runs.insert(workspace.workspace_key.clone(), active.clone());
         }
 
+        let latched_head = git_head.clone();
         let timeout = self.timeout();
         let task_state = state.clone();
         tokio::spawn(async move {
@@ -547,11 +595,16 @@ impl BrainAnalysisManager {
             .await;
         });
 
-        BrainAnalysisAdmission {
-            outcome: "started".into(),
-            run_id: Some(run_id),
-            reason: None,
-        }
+        (
+            BrainAnalysisAdmission {
+                outcome: "started".into(),
+                run_id: Some(run_id),
+                reason: None,
+            },
+            BackgroundTriggerOutcome::Started {
+                git_head: latched_head,
+            },
+        )
     }
 
     fn release_active_run(&self, workspace_key: &str, active: &Arc<ActiveRun>) {
@@ -974,6 +1027,22 @@ async fn read_bounded_stream<R: AsyncRead + Unpin>(
     Ok(output)
 }
 
+enum BackgroundGuardrailRejection {
+    Cooldown(String),
+    DailyCap(String),
+    Unchanged(String),
+}
+
+impl BackgroundGuardrailRejection {
+    #[cfg(test)]
+    fn into_message(self) -> String {
+        match self {
+            Self::Cooldown(msg) | Self::DailyCap(msg) | Self::Unchanged(msg) => msg,
+        }
+    }
+}
+
+#[cfg(test)]
 fn check_background_guardrails(
     stored: &BrainAnalysisFile,
     runtime_root: &Path,
@@ -981,31 +1050,56 @@ fn check_background_guardrails(
     current_git_head: Option<&str>,
     current_bundle_version: &str,
 ) -> Result<(), String> {
+    evaluate_background_guardrails(
+        stored,
+        runtime_root,
+        today_utc,
+        current_git_head,
+        current_bundle_version,
+    )
+    .map_err(BackgroundGuardrailRejection::into_message)
+}
+
+fn evaluate_background_guardrails(
+    stored: &BrainAnalysisFile,
+    runtime_root: &Path,
+    today_utc: &str,
+    current_git_head: Option<&str>,
+    current_bundle_version: &str,
+) -> Result<(), BackgroundGuardrailRejection> {
+    if let Some(latest) = stored.latest_snapshot() {
+        let same_head = latest.git_head.as_deref() == current_git_head;
+        let same_bundle = latest.bundle_version == current_bundle_version;
+        if same_head && same_bundle {
+            return Err(BackgroundGuardrailRejection::Unchanged(
+                "Repository HEAD and Brain bundle are unchanged since last analysis".into(),
+            ));
+        }
+    }
+
     let now = chrono::Utc::now();
     if let Some(last_attempt) = latest_attempt_timestamp(stored) {
         if now.signed_duration_since(last_attempt)
             < chrono::Duration::minutes(BACKGROUND_COOLDOWN_MINUTES)
         {
-            return Err("Workspace background Brain analysis cooldown is active".into());
+            return Err(BackgroundGuardrailRejection::Cooldown(
+                "Workspace background Brain analysis cooldown is active".into(),
+            ));
         }
     }
 
     let usage = BackgroundUsageStore::open(runtime_root);
     let can_run = usage
         .can_run_background(today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
-        .map_err(|error| format!("Background usage budget unavailable: {error}"))?;
+        .map_err(|error| {
+            BackgroundGuardrailRejection::DailyCap(format!(
+                "Background usage budget unavailable: {error}"
+            ))
+        })?;
     if !can_run {
-        return Err("Daily background Brain analysis limit reached".into());
-    }
-
-    if let Some(latest) = stored.latest_snapshot() {
-        let same_head = latest.git_head.as_deref() == current_git_head;
-        let same_bundle = latest.bundle_version == current_bundle_version;
-        if same_head && same_bundle {
-            return Err(
-                "Repository HEAD and Brain bundle are unchanged since last analysis".into(),
-            );
-        }
+        return Err(BackgroundGuardrailRejection::DailyCap(
+            "Daily background Brain analysis limit reached".into(),
+        ));
     }
 
     Ok(())
@@ -2832,6 +2926,180 @@ mod tests {
         assert_eq!(
             stored.current_run.unwrap().state,
             BrainAnalysisRunState::Cancelled
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enabling_background_after_workspace_select_triggers_on_next_head_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+
+        let output_json = valid_analysis_json(&[Some(3); 14], "Post-toggle background analysis");
+        let payload_file = dir.path().join("post-toggle-payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let stub = dir.path().join("post-toggle-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        // Open workspace while backgroundBrainAnalysis is disabled (default).
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        state
+            .brain_analysis
+            .notify_workspace_selected(state.clone(), runtime_root.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            state
+                .brain_analysis
+                .status(&state, &runtime_root)
+                .run
+                .is_none(),
+            "disabled workspace selection must not start a background run"
+        );
+
+        // User enables backgroundBrainAnalysis later without creating a new commit.
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-5", 1);
+        let triggered = state
+            .brain_analysis
+            .observe_workspace_git_head(state.clone(), runtime_root.clone());
+        assert!(
+            triggered,
+            "next observe_workspace_git_head tick at the same HEAD must trigger after enabling background analysis"
+        );
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            status.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            status.latest_snapshot.as_ref().unwrap().git_head.as_deref(),
+            Some(head.as_str())
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commit_observed_during_cooldown_is_not_latched_and_triggers_after_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let first_head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+
+        let output_json = valid_analysis_json(&[Some(3); 14], "Post-cooldown background analysis");
+        let payload_file = dir.path().join("post-cooldown-payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let stub = dir.path().join("post-cooldown-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-5", 1);
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        // Initial workspace selection runs and completes for first_head.
+        state
+            .brain_analysis
+            .notify_workspace_selected(state.clone(), runtime_root.clone());
+        let first = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            first.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            first.latest_snapshot.as_ref().unwrap().git_head.as_deref(),
+            Some(first_head.as_str())
+        );
+        let first_run_id = first.run.as_ref().unwrap().id.clone();
+
+        // Commit a second HEAD during the 60-minute cooldown and observe it.
+        let second_head = commit_file(&workspace, "second.txt", "second\n", "second commit");
+        assert_ne!(second_head, first_head);
+        let triggered_during_cooldown = state
+            .brain_analysis
+            .observe_workspace_git_head(state.clone(), runtime_root.clone());
+        assert!(
+            !triggered_during_cooldown,
+            "second commit observed during cooldown must not start a run yet"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            state
+                .brain_analysis
+                .status(&state, &runtime_root)
+                .run
+                .unwrap()
+                .id,
+            first_run_id
+        );
+
+        // Expire the 60-minute cooldown without advancing HEAD again.
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let store = BrainAnalysisStore::open(&metadata_root);
+        let old_ts = (chrono::Utc::now() - chrono::Duration::minutes(65))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut file = store.load().unwrap();
+        if let Some(run) = file.current_run.as_mut() {
+            run.started_at = old_ts.clone();
+            run.completed_at = Some(old_ts.clone());
+        }
+        for snap in &mut file.snapshots {
+            snap.started_at = old_ts.clone();
+            snap.completed_at = old_ts.clone();
+        }
+        fs::write(store.path(), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+
+        // Next observation at the SAME second_head must now trigger because cooldown did not latch it.
+        let triggered_after_cooldown = state
+            .brain_analysis
+            .observe_workspace_git_head(state.clone(), runtime_root.clone());
+        assert!(
+            triggered_after_cooldown,
+            "second commit must trigger once cooldown expires without requiring another commit"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let second =
+            loop {
+                let status = state.brain_analysis.status(&state, &runtime_root);
+                if status.run.as_ref().is_some_and(|r| {
+                    r.id != first_run_id && r.state != BrainAnalysisRunState::Running
+                }) {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected post-cooldown background run to complete"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+        assert_eq!(
+            second.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            second.latest_snapshot.as_ref().unwrap().git_head.as_deref(),
+            Some(second_head.as_str())
         );
     }
 }
