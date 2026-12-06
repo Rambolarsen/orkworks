@@ -199,7 +199,8 @@ For each approved observation, from a separate operator terminal:
    itself as diagnostic-only with root scope unverified.
 
 The private helper retains at most 128 receipts (2 KiB each; bounded 64 KiB
-input) and uses a random per-fixture key for equality tags. Only a sanitized
+input) and uses a random per-fixture key and domain-separated PBKDF2-derived
+equality tags. Only a sanitized
 report is suitable for review. Keep the key, local tags, control records and
 native UUIDs out of repository evidence; discard the private fixture
 directory after its owned sessions have stopped. Native artifact files remain

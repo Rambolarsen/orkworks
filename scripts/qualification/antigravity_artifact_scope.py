@@ -3,7 +3,6 @@
 import argparse
 import getpass
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -55,7 +54,10 @@ def native_uuid(value):
 
 
 def tag(key, value, domain=b"native:"):
-    return hmac.new(key, domain + native_uuid(value).encode(), hashlib.sha256).hexdigest()
+    # UUIDs are not passwords, but the operator's non-echoing input is private.
+    # Use a slow, domain-separated derivation even for these equality-only tags.
+    return hashlib.pbkdf2_hmac("sha256", native_uuid(value).encode(),
+                               key + domain, 600_000).hex()
 
 
 def optional_tag(key, value, domain=b"native:"):

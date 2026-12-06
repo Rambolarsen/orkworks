@@ -39,6 +39,14 @@ class ArtifactScopeTests(unittest.TestCase):
             Path("/fixture-workspace"), Path("/fixture-home"),
         )
 
+    def test_private_tags_are_repeatable_only_with_same_key_and_domain(self):
+        first = scope.tag(KEY, ROOT)
+        self.assertEqual(first, scope.tag(KEY, ROOT))
+        self.assertNotEqual(first, scope.tag(b"y" * 32, ROOT))
+        self.assertNotEqual(first, scope.tag(KEY, ROOT, b"report-session:"))
+        self.assertNotEqual(first, scope.tag(KEY, CHILD))
+        self.assertNotIn(ROOT, first)
+
     def test_known_ids_are_equality_tags_never_root_authority(self):
         root = self.record(ROOT, invocationNum=0)
         child = self.record(CHILD, "child", invocationNum=0, parentConversationId=ROOT)
