@@ -726,7 +726,6 @@ pub(crate) async fn probe_tool_help(executable: &Path) -> Option<String> {
     probe_tool_output(executable, "--help", Duration::from_secs(3), true).await
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) async fn probe_image_output(
     executable: &Path,
     argument: &str,
@@ -736,7 +735,6 @@ pub(crate) async fn probe_image_output(
     run_image_probe(&mut command).await
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 async fn run_image_probe(
     command: &mut std::process::Command,
 ) -> Option<crate::probe_process::CapturedOutput> {

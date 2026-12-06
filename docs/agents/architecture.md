@@ -922,14 +922,17 @@ publication and cleanup to the active workspace lease. Native Codex image starts
 pass both image paths and the text in argv, and skip PTY prompt submission because
 Codex automatically submits startup images. Other qualified image readers receive
 explicit file references through the existing readiness-gated prompt owner.
-The qualified macOS arm64 Codex route accepts stable versions 0.163.0 and newer
-when the installed CLI advertises native `--image` support. On Windows x64,
-image context requires fixed local NTFS and either a pinned native Codex 0.172.0
-executable advertising `--image <FILE>...` or a pinned native Antigravity CLI
-(`agy.exe`) 1.5.20 advertising `--prompt-interactive` (delivering
-explicit image path references through `--prompt-interactive=<prompt>` with
-queued PTY submission disabled). Unqualified tool and platform routes remain
-disabled. See [image context](../../specs/session-image-context.md) and
+The qualified macOS arm64 routes accept stable Codex 0.163.0 and newer when
+the installed CLI advertises native `--image` support, and stable Antigravity
+CLI (`agy`) 1.5.25 and newer when stock startup arguments are configured and
+strict bounded single-stream version/help probes advertise
+`--prompt-interactive` (delivering explicit image path references through
+`--prompt-interactive=<prompt>` with queued PTY submission disabled). On
+Windows x64, image context requires fixed local NTFS and either a pinned native
+Codex 0.172.0 or newer executable advertising `--image <FILE>...` or a pinned
+native Antigravity CLI (`agy.exe`) 1.5.20 or newer advertising
+`--prompt-interactive`. Unqualified tool and platform routes remain disabled.
+See [image context](../../specs/session-image-context.md) and
 [ADR 0089](../adr/0089-new-session-image-context.md).
 
 `POST /sessions` now accepts `{ harnessId, model, initialPrompt }`. The renderer's inline New agent session composer uses a model dropdown populated by the selected coding tool's resolved model capability, with a coding-tool-default option when no explicit model is selected or discovery is unavailable. Saved IDs absent from that catalog fall back to the coding tool default; pending or late results from another tool cannot supply its model selection. It labels harness choices as coding tools, can fall back to the default shell session if harness metadata is temporarily unavailable, and still sends the selected harness config id so session rows and remembered-session resume behavior remain compatible. The response returns as soon as the `"creating"` metadata record is persisted, before the harness has actually spawned — the PTY spawn runs as a detached background task, mirroring how `POST /sessions/:id/resume` and daemon-restart reconciliation already leave a session observable in `"creating"`. A spawn failure surfaces asynchronously as `status: "error"`, observed via the existing `GET /sessions` poll, rather than as a synchronous error response (issue #302).

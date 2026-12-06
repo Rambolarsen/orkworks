@@ -752,6 +752,24 @@ visual fixtures. Both refused locked images before launch. See the
 This is delivery compatibility, not qualification of all later versions
 or proof of every model's visual interpretation or installer availability.
 
+On 2026-12-06, the macOS arm64 source route qualified installed Antigravity
+CLI `agy` 1.5.25 (Gemini 4 Neon High) using the existing private Unix
+(`0700`/`0600`) bundle store ([#3044](https://github.com/Rambolarsen/orkworks/issues/3044)).
+The opt-in `image_context::tests::qualify_installed_image_delivery` fixture ran
+against a trusted workspace with separate private metadata storage containing
+spaces and `é`. Antigravity read the attached PNGs directly through `read_file`
+without widening permissions or prompting for approval, returned `red green` /
+`blue orange` in order for the two-image prompt, and described the red circle
+and green square in a single turn for the image-only prompt. macOS arm64 admits
+installed `agy` when stock startup arguments (with optional model selection) are
+configured and bounded three-second, 64 KiB per-stream probes (rejecting
+overflow) report a complete single-stream stable version banner at or above
+`1.5.25` and advertise `--prompt-interactive` in a single stream. OrkWorks
+passes explicit local image paths inside `--prompt-interactive=<prompt>`,
+disables queued PTY prompt submission, and keeps session labels and Peon hints
+bound to the clean user prompt. This is source delivery compatibility evidence,
+not qualification of all later releases or a claim about published installers.
+
 Native Codex `--image` auto-submits startup content. Supplying only image argv and
 then using the queued PTY text creates two turns. The qualified route passes image
 paths and literal text together in argv and disables the queued prompt for that
