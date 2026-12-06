@@ -1850,6 +1850,7 @@ mod integration_tests {
                             | "provider_unsupported"
                             | "provider_request"
                             | "provider_unavailable"
+                            | "provider_cli_unavailable"
                             | "invalid_prose"
                             | "invalid_citations"
                             | "invalid_rating"

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareReadiness, conceptIds, defaultBaseline, parseReadinessStatus, readinessQualification } from '../src/readiness.ts';
+import { compareReadiness, conceptIds, defaultBaseline, parseReadinessStatus, readinessFailureMessage, readinessFailureRecovery, readinessQualification } from '../src/readiness.ts';
 import { taskmasterRequest } from '../electron/taskmasterSettings.ts';
 const snapshot=(id:string,score:number,comparison='same',coverage=14)=>({id,startedAt:'2026-10-25T00:00:00.000Z',completedAt:'2026-10-25T00:00:00.000Z',redacted:false,data:{comparisonFingerprint:comparison,coverage,overallScore:score,concepts:[{conceptId:'verification',maturity:score/25,confidence:'medium'}]}} as any);
 test('readiness deltas use displayed complete totals and comparable conditions',()=>{
@@ -150,4 +150,13 @@ test('producer three history requires matching origin, identity and unverified p
  ]) {const bad=structuredClone(value);mutate(bad);assert.throws(()=>parseReadinessStatus(bad),/protocol|Unsupported|unverified/i);}
  saved.redacted=true;saved.data=null;
  assert.equal(parseReadinessStatus(value).snapshots[0].data,null);
+});
+
+// A missing version-probe executable is a setup problem, not a failed model answer.
+test('missing coding tool diagnostics explain the CLI and PATH recovery', () => {
+  const code = 'discovery_provider_cli_unavailable';
+  assert.match(readinessFailureMessage(code), /Selecting evidence:.*coding tool executable/i);
+  assert.match(readinessFailureRecovery(code), /PATH/);
+  assert.match(readinessFailureRecovery('discovery_provider_unavailable'), /PATH/);
+  assert.doesNotMatch(readinessFailureMessage('discovery_provider_unavailable'), /could not be found/);
 });

@@ -11,6 +11,15 @@ pub(super) fn provider_code(error: &ProviderOperationError) -> &'static str {
         Malformed => "provider_request",
         StaleGeneration | VerificationRequired => "inputs_changed",
         ProviderFailure
+            if matches!(
+                error.message.as_str(),
+                "CLI unavailable; check the installed coding tool"
+                    | "inference-only CLI invocation failed (CLI unavailable)"
+            ) =>
+        {
+            "provider_cli_unavailable"
+        }
+        ProviderFailure
             if error
                 .message
                 .starts_with("inference-only CLI invocation failed (request validation error") =>
@@ -36,6 +45,22 @@ pub(super) fn response_code(error: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_cli_is_distinct_from_generic_provider_failure() {
+        for message in [
+            "CLI unavailable; check the installed coding tool",
+            "inference-only CLI invocation failed (CLI unavailable)",
+        ] {
+            assert_eq!(
+                provider_code(&ProviderOperationError {
+                    code: ProviderOperationErrorCode::ProviderFailure,
+                    message: message.into(),
+                }),
+                "provider_cli_unavailable"
+            );
+        }
+    }
+
     #[test]
     fn provider_diagnostics_use_typed_codes_without_copying_private_messages() {
         for (code, expected) in [
