@@ -163,8 +163,11 @@ Agent reports do not permanently freeze an older automatic default; when the
 same chosen path has stronger reporting evidence, retain that provenance.
 
 Inspection is read-only and bounded: at most 10,000 visited file/tree/commit
-entries, 500 eligible documents, a five-second cooperative scan budget, 1 MiB
-per document read and 4 MiB aggregate document reads per scan. Report limits or
+entries, 500 distinct branch-local document candidates (committed net changes
+and dirty/untracked documents combined), a five-second cooperative scan
+budget, 1 MiB per document read and 4 MiB aggregate document reads per scan.
+Unchanged inherited paths consume inspection entries and any bytes needed to
+verify their content, but not candidate slots. Report limits or
 unavailable inspection explicitly; an incomplete scan cannot claim a latest
 winner or overwrite an established association. Failed scans still revalidate
 saved selections independently, so a readable pin remains accessible. Exclude
