@@ -948,8 +948,12 @@ bounded single-stream version/help probes advertise `--prompt-interactive`
 stable Claude Code (`claude`) 2.1.332 and newer when stock startup arguments
 are configured and strict bounded single-stream version/help probes advertise
 `Usage: claude ... [prompt]` (delivering explicit image path references through
-`-- <prompt>` with queued PTY submission disabled). On Windows x64, image
-context requires fixed local NTFS and either a pinned native Codex 0.172.0 or
+`-- <prompt>` with queued PTY submission disabled), and stable OpenCode 2
+(`opencode`) 2.4.5 and newer when stock startup arguments (`--standalone`
+and/or `--model {model}`) are configured and strict bounded single-stream
+version/help probes advertise `--prompt` (delivering explicit image path
+references through `--prompt=<prompt>` with queued PTY submission disabled). On
+Windows x64, image context requires fixed local NTFS and either a pinned native Codex 0.172.0 or
 newer executable advertising `--image <FILE>...` or a pinned native Antigravity
 CLI (`agy.exe`) 1.5.20 or newer advertising `--prompt-interactive`. Unqualified
 tool and platform routes remain disabled. See

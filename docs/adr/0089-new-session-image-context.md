@@ -143,3 +143,25 @@ workspace confirmed single-turn visual identification for both the two-image
 ordered prompt and the image-only prompt from private `0700`/`0600` storage
 containing spaces and `é`; compatibility admission for newer stable versions
 does not claim every future release or model was visually tested.
+
+## Amendment — macOS arm64 OpenCode 2 delivery (2026-12-06)
+
+The owner authorized qualifying and enabling new-session image context for
+OpenCode 2 (`opencode`) on macOS arm64
+([#3065](https://github.com/Rambolarsen/orkworks/issues/3065)). This route
+reuses the existing private Unix (`0700`/`0600`) session image bundle store and
+delivers explicit local image paths inside `--prompt=<prompt>` (instructing the
+agent to inspect each file in order using the `read` tool, with queued PTY
+prompt submission disabled and session labels/Peon hints bound to the clean
+user prompt), without widening filesystem permissions or automating
+trust/approval dialogs. Both capability discovery and session creation require
+stock startup arguments (allowing `--standalone` and/or `--model {model}`) plus
+successful three-second, 64 KiB per-stream `--version` and `--help` probes
+(rejecting overflow) that report a complete single-stream stable version banner
+`opencode vMAJOR.MINOR.PATCH` at or above `2.4.5` and advertise `--prompt` in a
+single stream. Live macOS arm64 OrkWorks PTY qualification against installed
+`opencode v2.4.5` (GLM-5.3-Flash) in a trusted workspace confirmed single-turn
+visual identification for both the two-image ordered prompt and the image-only
+prompt from private `0700`/`0600` storage containing spaces and `é`;
+compatibility admission for newer stable versions does not claim every future
+release or model was visually tested.
