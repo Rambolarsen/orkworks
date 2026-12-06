@@ -350,13 +350,15 @@ function BrainReadinessCard({
 
           {deltaText && <p className="brain-readiness-delta">{deltaText}</p>}
 
-          {activeSnapshot?.summary ? (
-            <p className="brain-readiness-summary">{activeSnapshot.summary}</p>
+          {activeSnapshot ? (
+            activeSnapshot.summary ? (
+              <p className="brain-readiness-summary">{activeSnapshot.summary}</p>
+            ) : null
           ) : !loading && !isRunning ? (
             <p className="brain-readiness-summary">
               No repo analysis yet. Run Analyze repo to score agent readiness and get improvement suggestions.
             </p>
-          ) : loading && !activeSnapshot ? (
+          ) : loading ? (
             <p className="brain-readiness-summary" role="status">Loading agent readiness…</p>
           ) : null}
         </div>
@@ -992,6 +994,7 @@ function RecommendationsPanel({
   const brainGenerationRef = useRef(0);
   const refreshGenerationRef = useRef(0);
   const prevRunStateRef = useRef<string | null>(null);
+  const attemptedFocusFetchRef = useRef<string | null>(null);
   const trackedScopeRef = useRef<{ path: string | null; scope: string }>({
     path: workspacePath,
     scope: source.scope,
@@ -1202,6 +1205,7 @@ function RecommendationsPanel({
     ++brainGenerationRef.current;
     ++refreshGenerationRef.current;
     prevRunStateRef.current = null;
+    attemptedFocusFetchRef.current = null;
 
     setActiveTab("analysis");
     setSelectedSnapshotId(null);
@@ -1249,29 +1253,63 @@ function RecommendationsPanel({
     };
   }, [isRunning, hasWorkspace, taskmasterReady, workspacePath, refreshBrainStatus]);
 
-  // Fetch history when switching to the History tab
-  const selectTab = useCallback(
-    (tab: PanelTab) => {
-      setActiveTab(tab);
-      if (tab === "history" && !historyLoaded && !legacyInbox && hasWorkspace && taskmasterReady) {
-        void refreshRecommendationsRef.current({ includeHistory: true });
-      }
-    },
-    [historyLoaded, legacyInbox, hasWorkspace, taskmasterReady],
-  );
+  const selectTab = useCallback((tab: PanelTab) => {
+    setActiveTab(tab);
+  }, []);
 
-  // Switch tab automatically if focusRecommendationId arrives for a loaded card
+  // Load full history whenever History tab becomes active (user click or programmatic deep-link switch)
   useEffect(() => {
-    if (!focusRecommendationId) return;
-    const activeMatch = activeRecommendations.find((item) => item.id === focusRecommendationId);
-    if (activeMatch) {
-      setActiveTab(recommendationOrigin(activeMatch.dedupeKey) === "observations" ? "observations" : "analysis");
+    if (
+      activeTab !== "history"
+      || historyLoaded
+      || legacyInbox
+      || !hasWorkspace
+      || !taskmasterReady
+      || !workspacePath
+    ) return;
+    void refreshRecommendationsRef.current({ includeHistory: true });
+  }, [activeTab, historyLoaded, legacyInbox, hasWorkspace, taskmasterReady, workspacePath]);
+
+  // Switch tab or fetch unloaded deep-linked card when focusedRecommendationId / focusRecommendationId changes while mounted
+  useEffect(() => {
+    const targetId = focusRecommendationId ?? focusedRecommendationId;
+    if (!targetId) {
+      attemptedFocusFetchRef.current = null;
       return;
     }
-    if (historyRecommendations.some((item) => item.id === focusRecommendationId)) {
-      setActiveTab("history");
+    const activeMatch = activeRecommendations.find((item) => item.id === targetId);
+    if (activeMatch) {
+      if (focusRecommendationId === targetId) {
+        setActiveTab(recommendationOrigin(activeMatch.dedupeKey) === "observations" ? "observations" : "analysis");
+      }
+      return;
     }
-  }, [focusRecommendationId, activeRecommendations, historyRecommendations]);
+    if (historyRecommendations.some((item) => item.id === targetId)) {
+      if (focusRecommendationId === targetId) {
+        setActiveTab("history");
+      }
+      return;
+    }
+    if (
+      listLoaded
+      && hasWorkspace
+      && taskmasterReady
+      && workspacePath
+      && attemptedFocusFetchRef.current !== targetId
+    ) {
+      attemptedFocusFetchRef.current = targetId;
+      void refreshRecommendationsRef.current({ includeHistory: activeTabRef.current === "history" });
+    }
+  }, [
+    focusRecommendationId,
+    focusedRecommendationId,
+    activeRecommendations,
+    historyRecommendations,
+    listLoaded,
+    hasWorkspace,
+    taskmasterReady,
+    workspacePath,
+  ]);
 
   const isUnavailable = Boolean(
     brainStatus && (!brainStatus.configured || Boolean(brainStatus.unavailableReason)),
@@ -1361,6 +1399,8 @@ function RecommendationsPanel({
       ? observationItems
       : historyRecommendations;
 
+  const tabLoaded = activeTab === "history" ? (historyLoaded || legacyInbox) : listLoaded;
+
   const historyBadgeCount = legacyInbox ? historyRecommendations.length : Math.max(historyTotal, historyRecommendations.length);
 
   function renderCard(recommendation: WorkflowRecommendation) {
@@ -1376,7 +1416,7 @@ function RecommendationsPanel({
         canFixWithAi={canFixWithAi}
         dismissing={dismissing === recommendation.id}
         error={dismissErrors[recommendation.id] || undefined}
-        refreshing={listRefreshing && !listLoaded}
+        refreshing={listRefreshing}
         evidenceRevision={evidenceRevision}
         focused={recommendation.id === focusedRecommendationId}
         expanded={recommendation.id === expandedRecommendationId}
@@ -1513,11 +1553,11 @@ function RecommendationsPanel({
             </p>
           )}
 
-          {!listLoaded && listRefreshing && !listError && (
+          {!tabLoaded && listRefreshing && !listError && (
             <p role="status">Loading recommendations…</p>
           )}
 
-          {listLoaded && !listError && visibleItems.length === 0 && (
+          {tabLoaded && !listError && visibleItems.length === 0 && (
             <EmptyState
               message={
                 activeTab === "analysis"

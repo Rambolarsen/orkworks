@@ -967,7 +967,7 @@ test("Empty tab state renders independently of observation diagnostics", () => {
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  const emptyIdx = panel.indexOf("listLoaded && !listError && visibleItems.length === 0");
+  const emptyIdx = panel.indexOf("tabLoaded && !listError && visibleItems.length === 0");
   assert.ok(emptyIdx >= 0, "expected empty tab state check");
   const emptyBlock = panel.slice(emptyIdx, panel.indexOf("visibleItems.length > 0", emptyIdx));
   assert.match(emptyBlock, /<EmptyState/);

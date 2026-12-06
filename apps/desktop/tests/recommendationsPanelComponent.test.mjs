@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -261,6 +262,7 @@ async function mountPanel(t, options = {}) {
     runBrainAnalysis: [],
     cancelBrainAnalysis: [],
     inboxViews: [],
+    detailReads: [],
     dismissed: [],
     fixed: [],
     settingsOpened: 0,
@@ -303,6 +305,9 @@ async function mountPanel(t, options = {}) {
       },
       getAdviceRecommendationInbox: async (ws, _baseUrl, view) => {
         calls.inboxViews.push(view);
+        if (options.onGetInboxView) {
+          await options.onGetInboxView(view);
+        }
         const map = {
           "to-review": toReviewItems,
           "in-progress": inProgressItems,
@@ -331,6 +336,7 @@ async function mountPanel(t, options = {}) {
         diagnostics: [],
       }),
       getAdviceRecommendation: async (_ws, _baseUrl, id) => {
+        calls.detailReads.push(id);
         const found = [...toReviewItems, ...inProgressItems, ...historyItems].find((item) => item.id === id);
         if (!found) return { protocolVersion: 3, requestError: { status: 404 } };
         return { protocolVersion: 3, ...structuredClone(found) };
@@ -990,4 +996,160 @@ test("polling refreshes recommendations automatically when Brain run transitions
   assert.ok(view.calls.inboxViews.length > inboxReadsBefore, "expected recommendation refresh on run completion");
   assert.match(updatedText, /82 \/ 100/);
   assert.match(updatedText, /Brand new Brain recommendation/);
+});
+
+test("History tab shows loading state instead of flashing empty state while loading on first click", async (t) => {
+  let releaseHistory = null;
+  const hist1 = makeBrainRecommendation({ id: "rec-hist-1", title: "Completed item 1", status: "completed" });
+  const hist2 = makeObservationRecommendation({ id: "rec-hist-2", title: "Dismissed item 2", status: "dismissed" });
+
+  const view = await mountPanel(t, {
+    history: [hist1, hist2],
+    onGetInboxView: async (viewName) => {
+      if (viewName === "history") {
+        await new Promise((resolve) => {
+          releaseHistory = resolve;
+        });
+      }
+    },
+  });
+
+  const histTab = nodes(view.render()).find(
+    (n) => n.type === "button" && n.props.role === "tab" && text(n).trim() === "History (2)",
+  );
+  assert.ok(histTab);
+  histTab.props.onClick();
+  await view.settle(2);
+
+  assert.ok(typeof releaseHistory === "function", "expected history fetch to be in flight");
+  const loadingText = text(view.render());
+  assert.match(loadingText, /Loading recommendations…/);
+  assert.doesNotMatch(loadingText, /No completed or dismissed recommendations yet\./);
+
+  releaseHistory();
+  await view.settle();
+  const settledText = text(view.render());
+  assert.doesNotMatch(settledText, /Loading recommendations…/);
+  assert.match(settledText, /Completed item 1/);
+  assert.match(settledText, /Dismissed item 2/);
+});
+
+test("deep-link focus to a terminal card loads the full History list and handles mounted-panel focus changes", async (t) => {
+  const hist1 = makeBrainRecommendation({ id: "rec-hist-1", title: "Focused history item 1", status: "completed" });
+  const hist2 = makeBrainRecommendation({ id: "rec-hist-2", title: "Sibling history item 2", status: "completed" });
+  const hist3 = makeObservationRecommendation({ id: "rec-hist-3", title: "Sibling history item 3", status: "dismissed" });
+
+  // (a) Initial mount with deep-link into History must load all 3 history cards, not just the 1 focused card
+  const initialFocusView = await mountPanel(t, {
+    toReview: [makeBrainRecommendation()],
+    history: [hist1, hist2, hist3],
+    focusedRecommendationId: "rec-hist-1",
+    focusRecommendationId: "rec-hist-1",
+  });
+  const initialFocusText = text(initialFocusView.render());
+  assert.match(initialFocusText, /Focused history item 1/);
+  assert.match(initialFocusText, /Sibling history item 2/);
+  assert.match(initialFocusText, /Sibling history item 3/);
+  assert.ok(initialFocusView.calls.inboxViews.includes("history"), "programmatic switch to History must load full history inbox");
+
+  // (b) Changing focusedRecommendationId while already mounted must fetch unloaded card and switch tabs
+  const mountedView = await mountPanel(t, {
+    toReview: [makeBrainRecommendation()],
+    history: [hist1, hist2, hist3],
+  });
+  assert.equal(mountedView.calls.detailReads.length, 0);
+  mountedView.render({
+    focusedRecommendationId: "rec-hist-2",
+    focusRecommendationId: "rec-hist-2",
+  });
+  await mountedView.settle();
+  assert.ok(mountedView.calls.detailReads.includes("rec-hist-2"), "mounted panel must fetch unloaded focused recommendation");
+  const afterFocusTree = mountedView.render();
+  const histTab = nodes(afterFocusTree).find(
+    (n) => n.type === "button" && n.props.role === "tab" && text(n).startsWith("History"),
+  );
+  assert.equal(histTab?.props["aria-selected"], true);
+  const afterFocusText = text(afterFocusTree);
+  assert.match(afterFocusText, /Sibling history item 2/);
+  assert.match(afterFocusText, /Sibling history item 3/);
+});
+
+test("existing snapshot with empty summary never displays 'No repo analysis yet'", async (t) => {
+  const emptySummarySnapshot = makeSnapshot({ overallScore: 74, coverage: 14, summary: "" });
+  const view = await mountPanel(t, {
+    brainStatus: {
+      workspacePath: "/workspace",
+      configured: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      reasoningEffort: "medium",
+      backgroundEnabled: false,
+      unavailableReason: null,
+      bundleVersion: "brain-5",
+      run: null,
+      latestSnapshot: emptySummarySnapshot,
+      previousSnapshot: null,
+      snapshots: [emptySummarySnapshot],
+    },
+  });
+
+  const fullText = text(view.render());
+  assert.match(fullText, /74 \/ 100/);
+  assert.match(fullText, /14\/14 areas/);
+  assert.doesNotMatch(fullText, /No repo analysis yet/);
+});
+
+test("cards mark aria-busy and disable Fix with AI and Dismiss during background refresh while keeping disclosure visible", async (t) => {
+  let holdToReview = false;
+  let releaseToReview = null;
+  const view = await mountPanel(t, {
+    onGetInboxView: async (viewName) => {
+      if (viewName === "to-review" && holdToReview) {
+        holdToReview = false;
+        await new Promise((resolve) => {
+          releaseToReview = resolve;
+        });
+      }
+    },
+  });
+
+  holdToReview = true;
+  view.render({
+    recommendationSource: {
+      scope: "/workspace:0",
+      revision: 2,
+      status: "ready",
+      refreshing: false,
+      items: [],
+      response: { recommendations: [], diagnostics: [] },
+      refresh: async () => ({ recommendations: [], diagnostics: [] }),
+    },
+  });
+  await view.settle(2);
+  assert.ok(typeof releaseToReview === "function", "expected background refresh to be in flight");
+
+  const refreshingTree = view.render();
+  const card = nodes(refreshingTree).find((n) => n.type === "article" && n.props["data-recommendation-id"] === "rec-brain-1");
+  assert.ok(card);
+  assert.equal(card.props["aria-busy"], true, "card must set aria-busy during background refresh");
+  assert.match(card.props.className, /recommendation-card--refreshing/);
+
+  const fixBtn = nodes(card).find((n) => n.type === "button" && n.props.className === "recommendation-fix");
+  const dismissBtn = nodes(card).find((n) => n.type === "button" && n.props.className === "recommendation-dismiss");
+  const expandBtn = nodes(card).find((n) => n.type === "button" && n.props.className === "recommendation-expand");
+  assert.equal(fixBtn?.props.disabled, true, "Fix with AI must be disabled during background refresh");
+  assert.equal(dismissBtn?.props.disabled, true, "Dismiss must be disabled during background refresh");
+  assert.equal(Boolean(expandBtn?.props.disabled), false, "Show details toggle stays enabled during refresh");
+
+  releaseToReview();
+  await view.settle();
+  const settledCard = nodes(view.render()).find((n) => n.type === "article" && n.props["data-recommendation-id"] === "rec-brain-1");
+  assert.equal(settledCard?.props["aria-busy"], false);
+
+  const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    css,
+    /\.recommendation-card--refreshing\s*>\s*:not\(\.recommendation-expand\)\s*\{\s*visibility:\s*hidden/,
+    "CSS must not hide .recommendation-card-footer (which contains .recommendation-expand) during refresh",
+  );
 });
