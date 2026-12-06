@@ -615,6 +615,13 @@ fn verify_managed_containment_existing(
     Ok(canonical_root)
 }
 
+fn git_cli_path(path: &Path) -> PathBuf {
+    match path.to_str() {
+        Some(text) => PathBuf::from(crate::session_location::normalize_windows_path(text)),
+        None => path.to_path_buf(),
+    }
+}
+
 fn map_probe_error(err: ProbeError) -> ManagedWorktreeError {
     match err {
         ProbeError::Timeout => {
@@ -640,7 +647,7 @@ async fn run_git_raw(
     let mut command = Command::new("git");
     command
         .arg("-C")
-        .arg(cwd)
+        .arg(git_cli_path(cwd))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
     let (output, ok) = probe_process::run_allowing_failure(
@@ -666,12 +673,18 @@ async fn run_git(
         .map_err(map_probe_error)
 }
 
+fn is_git_error_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("fatal:") || lower.starts_with("error:")
+}
+
 fn concise_stderr(stderr: &[u8], fallback: &str) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .find(|line| is_git_error_line(line))
+        .or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()))
         .unwrap_or(fallback);
     let mut summary: String = line.chars().take(240).collect();
     if summary.is_empty() {
@@ -749,7 +762,7 @@ pub(crate) async fn provision_managed_worktree_in(
     })
     .await
     .map_err(|err| ManagedWorktreeError::Io(format!("Worktree setup task failed: {err}")))??;
-    let target_str = target_path.to_string_lossy().into_owned();
+    let target_str = git_cli_path(&target_path).to_string_lossy().into_owned();
 
     let add_result = run_git(
         workspace_path,
@@ -795,11 +808,7 @@ pub(crate) async fn provision_managed_worktree_in(
         workspace_path,
         &target_path,
     ) {
-        Ok(root) => {
-            let normalized =
-                crate::session_location::normalize_windows_path(&root.to_string_lossy());
-            PathBuf::from(normalized)
-        }
+        Ok(root) => git_cli_path(&root),
         Err(err) => {
             let _ = rollback_unused_worktree_in(
                 worktrees_base_root,
@@ -2193,7 +2202,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
     #[cfg(test)]
     let git_remove_started =
         CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitWorktreeRemove);
-    let root_str = canonical_root.to_string_lossy().into_owned();
+    let root_str = git_cli_path(&canonical_root).to_string_lossy().into_owned();
     let git_remove_raw = {
         #[cfg(test)]
         {
@@ -2593,7 +2602,7 @@ mod tests {
         assert_eq!(provisioned.base_oid, oid.to_string());
         let wt_root = PathBuf::from(&provisioned.record.root);
         assert!(wt_root.is_dir());
-        assert!(wt_root.starts_with(fs::canonicalize(&worktrees_root).unwrap()));
+        assert!(wt_root.starts_with(git_cli_path(&fs::canonicalize(&worktrees_root).unwrap())));
         // Primary checkout remains untouched on `main`.
         assert_eq!(
             repo.head().unwrap().shorthand(),
@@ -4029,5 +4038,40 @@ mod tests {
                     .into(),
         };
         confirm_large_cache_cleanup_removed(&workspace, &wt, &outcome, &trace);
+    }
+
+    #[test]
+    fn git_cli_path_strips_windows_verbatim_and_unc_prefixes() {
+        assert_eq!(
+            git_cli_path(Path::new(r"\\?\C:\Users\dev\.orkworks\worktrees\abc\def")),
+            PathBuf::from(r"C:\Users\dev\.orkworks\worktrees\abc\def")
+        );
+        assert_eq!(
+            git_cli_path(Path::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+        assert_eq!(
+            git_cli_path(Path::new("/tmp/orkworks/wt")),
+            PathBuf::from("/tmp/orkworks/wt")
+        );
+    }
+
+    #[test]
+    fn concise_stderr_prefers_fatal_or_error_line_over_progress_output() {
+        let stderr = b"Preparing worktree (new branch 'orkworks/task-1234')\nfatal: could not create leading directories: Invalid argument\n";
+        assert_eq!(
+            concise_stderr(stderr, "fallback"),
+            "fatal: could not create leading directories: Invalid argument"
+        );
+        let error_stderr = b"Checking out files: 100%\nERROR: pathspec did not match\n";
+        assert_eq!(
+            concise_stderr(error_stderr, "fallback"),
+            "ERROR: pathspec did not match"
+        );
+        assert_eq!(
+            concise_stderr(b"\n  plain diagnostic line  \n", "fallback"),
+            "plain diagnostic line"
+        );
+        assert_eq!(concise_stderr(b"   \n\t ", "fallback"), "fallback");
     }
 }
