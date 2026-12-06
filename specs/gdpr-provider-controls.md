@@ -213,7 +213,23 @@ the separately reported synchronization succeeds. Other purpose grants are
 preserved; a supported backup/default/migration restore cannot renew Peon
 authority. External profile rollback and other preference writers and
 live admission remain separate gates; this is not dispatch qualification.
-Native Windows qualification and the dependent admission/UI tests remain gates.
+The native source-level recovery witness runs the real Node 22 desktop
+settings owner and private authority transport against the authenticated
+Rust router on disposable native filesystems. It creates synthetic stored
+grants, demonstrates an observed-revision conflict, then a fresh-process
+retry that commits the Peon-only denial before an injected settings
+publication error. A further process publishes a recovered primary via
+the real atomic writer (both replace-invalid and create-missing), and a
+subsequent ordinary restore does not advance the authority revision.
+Before releasing each successful revoke response, test-only router
+middleware independently opens the native store and checks both the
+absence of Peon grants/exact unrelated grant revision and the still
+unpublished settings file. An independent owner also checks the
+committed state after each desktop process; ordinary restore preserves
+a current synthetic Peon grant without another revocation. Linux Rust, Windows custom inference
+and macOS native proof jobs require this test; no real model send,
+installed app, real crash or packaged recovery qualification is claimed.
+The dependent admission and packaged native tests remain gates.
 
 The owner-approved initial Ollama qualification policy permits only a fixed
 canonical origin and direct application-level POST `/api/generate` transport.

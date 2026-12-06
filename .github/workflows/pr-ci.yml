@@ -465,6 +465,12 @@ jobs:
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 
+      - name: Require and run native desktop recovery proof on Linux
+        run: |
+          test_name=privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "$test_name" | grep -Fqx "$test_name: test"
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "$test_name" --include-ignored
+
       - name: Test OpenCode session reporter
         run: node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
 
@@ -481,6 +487,9 @@ jobs:
       RUST_TEST_THREADS: 4
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -538,6 +547,7 @@ jobs:
             "privacy_authority::tests::peon_reviewed_disclosure_approval_enforces_auth_revalidation_and_atomicity",
             "privacy_authority::tests::peon_locked_approval_and_preference_change_serialize_without_stale_grant",
             "privacy_authority::tests::changed_saved_peon_selection_revokes_before_publication",
+            "privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication",
             "providers::tests::changed_applied_peon_selection_requires_durable_revocation",
             "peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
@@ -623,6 +633,8 @@ jobs:
         run: bash scripts/check-ollama-route-policy.sh
       - name: Test private provider authorization on Windows
         run: 'cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::'
+      - name: Run exact native desktop recovery proof on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact privacy_authority::tests::native_recovery::real_desktop_recovery_revokes_before_native_settings_publication --include-ignored
       - name: Test Peon applied preference revocation on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact providers::tests::changed_applied_peon_selection_requires_durable_revocation
       - name: Test bounded Peon prompt context on Windows

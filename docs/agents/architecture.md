@@ -730,8 +730,16 @@ same queue. Provider synchronization has a separate generation-scoped pending
 status: a failed push after committed recovery still offers retry and blocks
 Peon mutation/approval, without disabling unrelated desktop preference writes.
 Authority inspection/removal/recovery remains available while pending.
-Remaining preference writers, supported-platform recovery and live admission
-remain separate activation gates.
+The cross-language native recovery fixture in
+`privacy_authority/tests/native_recovery.rs` calls the real Node desktop
+owner and authenticated router using only disposable settings and authority
+profiles. Linux, Windows and macOS CI exercise stale revision, injected
+post-denial publication failure, fresh-process retry, native create/replace
+and ordinary restart with an existing synthetic grant without another
+revocation. Test-only response-release middleware verifies native
+denial/unrelated grant identity and still-unpublished settings before
+the desktop receives each successful revoke. Remaining preference writers,
+packaged recovery and live admission remain separate activation gates.
 
 ### Startup failure responses
 
