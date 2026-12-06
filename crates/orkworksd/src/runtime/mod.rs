@@ -19,6 +19,8 @@ pub(crate) mod terminal_color;
 mod terminal_color_queries;
 #[cfg(all(test, unix))]
 mod terminal_color_write;
+#[cfg(all(test, windows))]
+mod terminal_color_write_windows;
 pub(crate) mod terminal_http;
 mod terminal_replay_modes;
 pub(crate) mod terminal_runtime;

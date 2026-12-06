@@ -61,11 +61,71 @@ recorded source SHA-256 was
 and the executable SHA-256 was
 `72dd46ad0a1cceb727eb8b0bae1e132d6ba1e5aae654197d5ffba15f6879906b`.
 
+## Portable-PTY identity and bounded writer qualification
+
+On Windows 11 x64 build `10.0.26300.9974` with `rustc 1.100.0 (0ef1bc386 2026-11-09)`
+and OrkWorks' locked `portable-pty 0.8.1`, the test-only Rust qualification suite
+(`crates/orkworksd/src/runtime/terminal_color_write_windows.rs`, compiled only under
+`#[cfg(all(test, windows))]`) ran three consecutive serial passes (`--test-threads=1`,
+6/6 tests passing per run) plus a parallel pass of all 15 `terminal_color` tests
+using test binary SHA-256
+`200b1e412bd651644b23bdef79c744ec3f12fa1a4a950ea6c1426bd2a32c5620`.
+
+### Portable-PTY console-host identity and ordinary I/O
+
+Each of the three runs snapshotted loaded process modules and direct console-host
+children around `portable_pty::native_pty_system().openpty(...)`, then verified
+ordinary output, ordinary input round-trip, clean child exit, and post-close write
+behavior with `cmd.exe`:
+
+| Identified file | Route role | File version | SHA-256 of the file on disk |
+| --- | --- | --- | --- |
+| `conpty.dll` | Optional loader override | Not loaded (`None`) | — |
+| `C:\WINDOWS\System32\KERNEL32.DLL` | System `CreatePseudoConsole` fallback | `10.0.26100.9974` | `970e5e15eed7d53c8b88e06ddc71884c31804f1cb5286abf01fbce39b7f0e29f` |
+| `C:\Windows\System32\conhost.exe` | Direct console-host child | `10.0.26100.1` | `dd5c3514132d92052004d302c66c756ffb6beef572de6538b4fc55f62579eb11` |
+
+These disk identities match the system `CreatePseudoConsole` control above,
+confirming that the pinned `portable-pty 0.8.1` route on this host did not load
+`conpty.dll` and ran against the system `kernel32.dll` / `conhost.exe` pair.
+Ordinary output (`OW_CONPTY_READY`) and input (`ow-input-ok` echoed back as
+`OW_GOT=ow-input-ok`) succeeded, `cmd.exe` exited with code `0`, and writing a
+25-byte OSC 11 reply to the detached PTY writer after `ClosePseudoConsole`
+failed closed immediately with Win32 error `232` (`ERROR_NO_DATA`).
+
+### Bounded single-reply writer qualification
+
+A test-only single-owner worker-thread writer (`BoundedWindowsColorWriter`) using
+Win32 `WriteFile` and `CancelSynchronousIo` established the following behavior on
+synchronous anonymous pipes (`CreatePipe`):
+
+- **Safety-check and pre-dispatch gating:** `GetConsoleMode` on the host pipe write
+  handle returned Win32 error `6` (`ERROR_INVALID_HANDLE`). Unavailable safety checks,
+  unsafe-mode checks, and pre-dispatch cancellation sent zero bytes (zero `WriteFile`
+  attempts). An eligible attempt wrote the exact 25-byte fixed reply once.
+- **Backpressure and in-flight cancellation:** On a single-owner pipe saturated to
+  zero free bytes (filled under temporary `PIPE_NOWAIT` and restored to blocking
+  `PIPE_WAIT`), both deadline expiry (`150 ms`) and in-flight cancellation aborted
+  the blocked `WriteFile` via `CancelSynchronousIo`, settled with Win32 error `995`
+  (`ERROR_OPERATION_ABORTED`), and poisoned the writer so subsequent attempts
+  returned `DroppedAfterAmbiguousWrite` with zero retries. During fixture diagnosis,
+  a second thread blocked on a duplicated handle to the same synchronous `FILE_OBJECT`
+  prevented `CancelSynchronousIo` from reaching an active IRP (`ERROR_NOT_FOUND`,
+  `1168`), confirming that single-owner serialized writes are required for cancellable
+  synchronous ConPTY writes.
+- **Peer exit / broken pipe:** Writing to a closed anonymous pipe returned
+  `PeerClosed` (`ERROR_NO_DATA = 232` or `ERROR_BROKEN_PIPE = 109`) and poisoned the
+  writer with zero retries. Closing the read end while `WriteFile` was blocked on a
+  saturated pipe unblocked promptly (well under the `2 s` deadline); on Windows NPFS,
+  read-end cleanup can drain the queued buffer before subsequent writes deterministically
+  fail with `PeerClosed` and poison the writer with zero retries.
+
 ## Remaining qualification evidence
 
-The system control establishes what the host pipe and child console input
-records exposed within the sample. The selected module and console-host
-file identity for the `portable-pty` route remain unverified. Windows
-managed replies still require a dispatch-time mode check and a bounded
-writer test under backpressure, cancellation and child exit. The legacy
-Windows route stays in use. [Issue #2599](https://github.com/Rambolarsen/orkworks/issues/2599)
+The `portable-pty 0.8.1` loaded module and console-host file identity, ordinary
+ConPTY I/O, and the test-only bounded single-reply writer under backpressure,
+cancellation, and peer/child exit are now verified on Windows 11 x64 build
+`10.0.26300.9974`. Windows managed replies remain unactivated and the legacy xterm
+reply path stays in use: host-side OSC 10/11 query visibility and a dispatch-time
+input-mode check remain unresolved on this ConPTY route, and any production writer
+or mode-inspection design requires separate owner review before activation.
+[Issue #2599](https://github.com/Rambolarsen/orkworks/issues/2599)
