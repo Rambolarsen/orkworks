@@ -216,6 +216,7 @@ the binding when appropriate. Do not change another session, print inherited
 credentials, edit metadata files, or weaken sandbox policy if reporting fails.
 If the helper or capability is unavailable, report that limitation and continue
 the authorized development work; do not claim OrkWorks has followed the worktree.
+When reporting fails, follow the [worktree reporting failure guidance](../../docs/agents/development-workflow.md#when-worktree-reporting-fails) to separate actual checkout location, cooperative reporting, and authoritative session binding.
 The current helper automatically selects Codex's runtime `HTTP_PROXY` for
 `worktree` only when `CODEX_NETWORK_PROXY_ACTIVE=1` qualifies it and the strict
 loopback URL validation passes. A present lowercase `http_proxy` must match.
