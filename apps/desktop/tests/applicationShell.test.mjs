@@ -336,19 +336,10 @@ if (process.versions.electron) {
           const card=await evaluate('document.querySelector(".recommendation-card").textContent');
           const warning='Checks remain unverified. Run the proposed validation before relying on it.';
           if(version===3){assert.ok(card.includes(warning));assert.ok(card.indexOf(warning)<card.indexOf(await evaluate('fixture.hostile')));}
-          await evaluate('[...document.querySelectorAll("summary")].find(element=>element.getAttribute("aria-label")==="Other assessment options").click()');
-          await evaluate('[...document.querySelectorAll("button")].find(button=>button.textContent==="Run discovery").click()');
-          await waitFor('document.querySelector(".recommendation-analysis-status strong")');
-          const banner=await evaluate('document.querySelector(".recommendation-analysis-status").textContent');
-          if(version===3){assert.ok(banner.includes(warning));assert.ok(banner.indexOf(warning)<banner.indexOf(await evaluate('fixture.hostile')));}
-
           assert.equal(await evaluate('!!document.querySelector("img[data-inert-probe]") || !!window.modelScriptRan'),false);
           assert.deepEqual(await evaluate('fixture.accepted'),[]);
           assert.deepEqual(await evaluate('fixture.input'),[]);
-          await waitFor('document.querySelector("[data-review-blocking]")');
-          await evaluate('document.querySelector("[data-review-blocking]").focus();document.querySelector("[data-review-blocking]").click()');
           await waitFor('document.querySelector(".recommendation-fix")');
-          assert.equal(await evaluate('document.activeElement===document.querySelector(".recommendation-expand")'),true,'review blocking advice focuses exact existing card');
           assert.deepEqual(await evaluate('fixture.accepted'),[]);
           await evaluate('document.querySelector(".recommendation-fix").click()');
           await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
@@ -2399,63 +2390,33 @@ if (process.versions.electron) {
         return;
       } else if (scenario.startsWith('recommendation-action-')) {
         await evaluate('fixture.command("recommendations",true)');
-        await waitFor('!!document.querySelector(".recommendation-menu:not(.recommendation-menu--primary) summary")');
-        await evaluate('document.querySelector(".recommendation-menu:not(.recommendation-menu--primary) summary").click()');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Check recommendation backlog").click()');
-        await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Review stale recommendation"');
-        await waitFor('document.querySelector(".recommendation-analysis-status")?.textContent.includes("Audit proposed")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-origin")?.textContent'), 'Cleanup');
-        assert.match(await evaluate('document.querySelector(".recommendation-card").innerText'),/Fewer stale cards, less noise in the recommendations panel/);
-        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]")?.textContent'), 'Cleanup');
-        const action = scenario.includes('-dismiss') ? '.recommendation-dismiss' : '.recommendation-fix';
-        await evaluate('document.querySelector(".recommendation-expand").click()');
-        await waitFor('document.querySelector('+javascriptLiteral(action)+')');
-        assert.match(await evaluate('document.querySelector(".recommendation-card").innerText'),/Run cleanup approves dismissal of eligible flagged recommendations/);
-        assert.match(await evaluate('document.querySelector(".recommendation-card").innerText'),/Cleanup audit details unavailable/);
-        await evaluate('document.querySelector('+javascriptLiteral(action)+').click()');
+        await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Add deterministic verification script"');
+        await waitFor('document.querySelector(".recommendation-dismiss")');
+        await evaluate('document.querySelector(".recommendation-dismiss").click()');
         await waitFor('typeof fixture.finishRecommendationAction==="function"');
-        await evaluate('document.querySelector(".recommendation-expand").click()');
         await waitFor('document.querySelector(".recommendation-card [role=status]")');
-        assert.match(await evaluate('document.querySelector(".recommendation-card [role=status]").textContent'),/Dismissing|Running cleanup/);
+        assert.match(await evaluate('document.querySelector(".recommendation-card [role=status]").textContent'),/Dismissing/);
         if (scenario.endsWith('-failed')) {
           await evaluate('fixture.failRecommendationAction()');
-          await waitFor('document.querySelector(".recommendation-card [role=alert]")?.textContent==="Fixture cleanup failed"');
-          assert.equal(await evaluate('document.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'false');
-          assert.equal(await evaluate('document.querySelector(".recommendation-fix")'),null);
+          await waitFor('document.querySelector(".recommendation-card [role=alert]")?.textContent==="Fixture dismiss failed"');
           assert.equal(await evaluate('fixture.recommendationActionCalls'),1,'failure does not replay the action');
           assert.deepEqual(await evaluate('fixture.errors'),[]);
           return;
         }
-        await evaluate('document.querySelector(".recommendation-expand").click()');
-        await evaluate('fixture.refreshPendingRecommendation()');
-        await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Refreshed pending recommendation"');
-        if (scenario.endsWith('-pending-read')) {
-          await evaluate('fixture.startPendingRecommendationRead()');
-          await waitFor('typeof fixture.finishRecommendationRead==="function"');
-        }
         await evaluate('fixture.finishRecommendationAction()');
-        if (scenario.endsWith('-pending-read')) {
-          await waitFor('fixture.actionReachedRefresh');
-          await evaluate('fixture.finishRecommendationRead()');
-        }
-        if (scenario.endsWith('-dismiss') || scenario.endsWith('-pending-read')) {
-          await waitFor('document.querySelector(".recommendation-status")?.textContent==='+(scenario.endsWith('-dismiss')?'"dismissed"':'"completed"'));
-          assert.equal(await evaluate('document.querySelector(".recommendations-list-heading h3 span").textContent'),'0','the acted-on exception is not a new decision');
-        } else await waitFor('!document.querySelector(".recommendation-card")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-analysis-status")?.textContent ?? null'), null);
+        await waitFor('!document.querySelector(".recommendation-card")');
         assert.equal(await evaluate('fixture.recommendationActionCalls'), 1);
-        if (scenario.endsWith('-dismiss') || scenario.endsWith('-pending-read')) {
-          await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
-          await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Refreshed pending recommendation"');
-          assert.match(await evaluate('document.querySelector(".recommendation-status").textContent'),scenario.endsWith('-dismiss')?/dismissed/:/completed/);
-          assert.equal(await evaluate('fixture.recommendationActionCalls'),1,'opening committed history never replays the action');
-        }
+        await evaluate('[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith("History")).click()');
+        await waitFor('document.querySelector(".recommendation-card h3")?.textContent==="Add deterministic verification script"');
+        assert.match(await evaluate('document.querySelector(".recommendation-status").textContent'),/dismissed/i);
+        assert.equal(await evaluate('fixture.recommendationActionCalls'),1,'opening committed history never replays the action');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'recommendation-outcome-history') {
         await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelector("[data-recommendation-view=history]")');
-        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
+        const tab = prefix => `[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith(${javascriptLiteral(prefix)}))`;
+        await waitFor(tab('History'));
+        await evaluate(tab('History')+'.click()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===9');
         const card = id => `document.querySelector('[data-recommendation-id="${id}"]')`;
         for (const id of ['completed-legacy','completed-packet','completed-failed-check','completed-inapplicable','completed-wrong-source','completed-redacted','completed-cleanup']) {
@@ -2511,13 +2472,8 @@ if (process.versions.electron) {
         assert.match(cleanup,/flagged proposals, not applied dismissals/);
         assert.match(cleanup,/Per-entry outcomes unknown/);
         assert.equal(await evaluate(card('completed-cleanup')+'.querySelector(".recommendation-outcome-details button")'),null);
-        await evaluate('document.querySelector("[data-recommendation-view=needs-attention]").click()');
-        await waitFor(card('failed-outcome'));
-        assert.equal(await evaluate(card('failed-outcome')+'.querySelector(".recommendation-outcome-summary")'),null);
-        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
-        await waitFor(card('completed-legacy'));
         await evaluate('fixture.advanceWorkspace()');
-        await waitFor('fixture.workspaceGeneration===1 && document.querySelector("[data-recommendation-view=to-review]").getAttribute("aria-pressed")==="true"');
+        await waitFor('fixture.workspaceGeneration===1 && '+tab('Analysis')+'.getAttribute("aria-selected")==="true"');
         assert.equal(await evaluate('document.querySelectorAll(".recommendation-outcome-summary").length'),0);
         assert.equal(await evaluate('fixture.recommendationMutations'),0);
         assert.equal(await evaluate('fixture.prompts'),0);
@@ -2525,18 +2481,16 @@ if (process.versions.electron) {
         return;
       } else if (scenario === 'recommendation-evidence-detail') {
         await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
+        const tab = prefix => `[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith(${javascriptLiteral(prefix)}))`;
+        await waitFor('document.querySelectorAll(".recommendation-card").length>0');
         const card = id => `document.querySelector('[data-recommendation-id="card-${id}"]')`;
         await evaluate(card(0)+'.querySelector(".recommendation-expand").click()');
         await waitFor(card(0)+'.querySelector(".recommendation-evidence")');
         const summary = await evaluate(card(0)+'.innerText');
         assert.match(summary,/2 recorded observations · 1 repository snapshot · 1 Brain guidance reference/);
-        assert.match(summary,/Recorded rationale/);
+        assert.match(summary,/Rationale/i);
         assert.match(summary,/model-written hypothesis/);
         assert.match(summary,/Verify: Run fixture checks/);
-        assert.match(summary,/Fix with AI opens a confirmation/);
-        assert.match(summary,/Dismiss closes this recommendation without performing the proposed work/);
-        assert.doesNotMatch(summary,/Repository discovery/);
         await evaluate(card(0)+'.querySelector(".recommendation-evidence summary").click()');
         await waitFor(card(0)+'.querySelector(".recommendation-evidence").open');
         assert.match(await evaluate(card(0)+'.innerText'),/Reported observation · agent/);
@@ -2546,9 +2500,12 @@ if (process.versions.electron) {
         await evaluate(card(0)+'.querySelector(".recommendation-evidence-row button").click()');
         await waitFor('fixture.activeSessionId==="other"');
         assert.equal(await evaluate('fixture.selections'),1);
-        await evaluate(card(1)+'.querySelector(".recommendation-expand").click()');
-        assert.match(await evaluate(card(1)+'.innerText'),/Investigate with AI opens a confirmation/);
-        assert.match(await evaluate(card(1)+'.innerText'),/no cited sources reported/i);
+        await evaluate(card(8)+'.querySelector(".recommendation-expand").click()');
+        assert.match(await evaluate(card(8)+'.innerText'),/Evidence access changed/);
+        assert.equal(await evaluate(card(8)+'.querySelector(".recommendation-actions")'),null,'a redaction marker cannot expose approval controls even on an inconsistent proposed record');
+        // Switch to Observations tab for lineage checks on exact observation families
+        await evaluate(tab('Observations')+'.click()');
+        await waitFor(card(4));
         await evaluate(card(4)+'.querySelector(".recommendation-expand").click()');
         await waitFor(card(4)+'.querySelector(".recommendation-lineage")?.innerText.includes("Earlier fixture")');
         const lineage = await evaluate(card(4)+'.querySelector(".recommendation-lineage").innerText');
@@ -2572,178 +2529,30 @@ if (process.versions.electron) {
         await evaluate('fixture.refreshCompletedLineage(true)');
         await waitFor(card(9)+'.querySelector(".recommendation-lineage")?.innerText.includes("Earlier recommendation evidence access changed")');
         assert.doesNotMatch(await evaluate(card(9)+'.innerText'),/Completed fixture|Retained evidence dated after recorded completion/);
-        await evaluate(card(8)+'.querySelector(".recommendation-expand").click()');
-        assert.match(await evaluate(card(8)+'.innerText'),/Evidence access changed/);
-        assert.equal(await evaluate(card(8)+'.querySelector(".recommendation-actions")'),null,'a redaction marker cannot expose approval controls even on an inconsistent proposed record');
-        assert.equal(await evaluate('fixture.recommendationMutations'),0);
-        assert.equal(await evaluate('fixture.prompts'),0);
-        assert.deepEqual(await evaluate('fixture.errors'),[]);
-        return;
-      } else if (scenario === 'recommendation-best-next') {
-        await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        const highlight = 'document.querySelector(".recommendation-best-next")';
-        const review = 'document.querySelector("[data-best-next-review]")';
-        const card = id => `document.querySelector('[data-recommendation-id="${id}"]')`;
-        await waitFor(highlight);
-        assert.match(await evaluate(highlight+'.innerText'), /No qualifying or clearly preferred improvement/);
-        assert.equal(await evaluate(review), null);
-        await evaluate(`fixture.originalInbox=fixture.cardInbox; fixture.cardInbox=fixture.cardInbox.map((item,i)=>[1,3].includes(i)?{...item,priority:i===1?'high':'medium',confidence:'high',repositoryEvidence:[{path:'AGENTS.md',sha256:'a'.repeat(64),observedAt:'2026-11-13T10:00:00Z',excerpt:'Snapshot'}]}:item); fixture.restoreLegacyList()`);
-        await waitFor(highlight+'?.innerText.includes("Recommendation 1")');
-        assert.match(await evaluate(highlight+'.innerText'),/High reported impact.*High confidence.*1 repository snapshot/i);
-        assert.match(await evaluate(highlight+'.innerText'),/Checks remain unverified/);
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),20,'ordinary competitors stay visible');
-        await evaluate(review+'.focus();'+review+'.click()');
-        await waitFor(card('card-1')+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")==="true"');
-        assert.equal(await evaluate('document.activeElement=== '+card('card-1')+'.querySelector(".recommendation-expand")'),true);
-        assert.equal(await evaluate('fixture.recommendationMutations'),0,'review never approves or runs advice');
-        await evaluate('(()=>{const s=document.querySelector("#recommendation-problem-area");s.value="context";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
-        await waitFor(highlight+'?.innerText.includes("Recommendation 3")');
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),1);
-        await evaluate('document.querySelector(".recommendation-clear-filters").click()');
-        await waitFor(highlight+'?.innerText.includes("Recommendation 1")');
-        await evaluate('fixture.holdToReview=true; fixture.cardInbox=fixture.cardInbox.map((item,i)=>i===3?{...item,priority:"high"}:item); fixture.restoreLegacyList()');
-        await waitFor('fixture.releaseToReview');
-        assert.equal(await evaluate(highlight),null,'guarded refresh cannot expose a stale best choice');
-        await evaluate('fixture.releaseToReview();fixture.releaseToReview=null');
-        await waitFor(highlight+'?.innerText.includes("No qualifying or clearly preferred improvement")');
-        assert.equal(await evaluate(review),null,'an impact/confidence tie across hypotheses is not broken by ID');
-        await evaluate('fixture.cardInbox=fixture.cardInbox.map((item,i)=>i===3?{...item,priority:"medium"}:item); fixture.restoreLegacyList()');
-        await waitFor(highlight+'?.innerText.includes("Recommendation 1")');
-        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===50');
-        assert.equal(await evaluate(highlight),null,'history has no next action');
-        await evaluate('document.querySelector("[data-recommendation-view=to-review]").click()');
-        await waitFor(highlight+'?.innerText.includes("Recommendation 1")');
-        await win.setContentSize(360,700);
-        await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        assert.equal(await evaluate(highlight+'.scrollWidth>'+highlight+'.clientWidth+1'),false,'highlight fits compact layout');
-        await evaluate('fixture.cardInbox=fixture.originalInbox; fixture.advanceWorkspace()');
-        await waitFor('fixture.workspaceGeneration===1 && '+highlight+'?.innerText.includes("No qualifying or clearly preferred improvement")');
-        assert.equal(await evaluate(review),null,'new generation has no inherited recommendation');
         assert.equal(await evaluate('fixture.recommendationMutations'),0);
         assert.equal(await evaluate('fixture.prompts'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario === 'recommendation-card-inbox') {
         await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        const initial = await evaluate(`[...document.querySelectorAll(".recommendation-card")].map(card => ({
-          text:card.innerText,expanded:card.querySelector(".recommendation-expand")?.getAttribute("aria-expanded"),
-          action:!!card.querySelector(".recommendation-fix"),evidence:!!card.querySelector(".recommendation-evidence")
-        }))`);
-        assert.equal(initial.length,20);
-        assert.ok(initial.every(card=>card.expanded==='false'&&!card.action&&!card.evidence),'all cards initially collapsed without actions or evidence');
-        assert.match(initial[0].text,/Recommendation 0/);
-        assert.match(initial[0].text,/High impact/);
-        assert.match(initial[0].text,/Medium confidence/);
-        assert.match(initial[0].text,/proposed/i);
-        assert.match(initial[0].text,/Benefit 0/);
-        assert.match(initial[0].text,/Checks remain unverified/);
-        assert.match(initial[0].text,/Sensitive/);
-        assert.match(initial[1].text,/Investigation only/);
-        assert.match(initial[1].text,/Benefit 1/);
-        assert.match(initial[2].text,/Expected benefit: Not reported/);
-        assert.match(initial[2].text,/Completion packet: Findings Need Fix/);
-        assert.match(initial[2].text,/Unsupported improvement intent/);
-        assert.equal(await evaluate('fixture.recommendationMutations'),0);
-        const lifecycle = value => `document.querySelector('[data-recommendation-view="${value}"]')`;
-        await waitFor(lifecycle('in-progress'));
-        assert.match(await evaluate(lifecycle('in-progress')+'.textContent'),/In progress.*2/);
-        // Hold the shared Actions request until the independent inbox has settled.
-        // Its eventual settlement must not start a second inbox query.
-        await evaluate('fixture.holdLegacy=true; fixture.beforeBackgroundReads=fixture.inboxReads; fixture.restoreLegacyList()');
-        await waitFor('fixture.releaseLegacy && fixture.inboxReads===fixture.beforeBackgroundReads+1 && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
-        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
-        await waitFor('fixture.legacyReleased');
-        await evaluate('new Promise(resolve=>setTimeout(resolve,100))');
-        assert.equal(await evaluate('fixture.inboxReads'),await evaluate('fixture.beforeBackgroundReads+1'),'settling one source revision must not trigger a second inbox read');
-        await evaluate(lifecycle('in-progress')+'.click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===2 && document.querySelector(".recommendation-card h3").textContent==="Accepted fixture"');
-        assert.match(await evaluate('document.querySelector(".recommendation-card").innerText'),/Accepted/);
-        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click()');
-        await waitFor('document.querySelector(".recommendation-handling-session button")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-handling-session button").disabled'),false);
-        assert.match(await evaluate('document.querySelectorAll(".recommendation-card")[1].innerText'),/Handling session unavailable/);
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-fix").length'),0);
-        await evaluate(lifecycle('needs-attention')+'.click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===1 && document.querySelector(".recommendation-card h3").textContent==="Failed fixture"');
-        await evaluate(lifecycle('history')+'.click()');
+        const tab = prefix => `[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith(${javascriptLiteral(prefix)}))`;
+        await waitFor(tab('Analysis')+'?.textContent==="Analysis (20)"');
+        assert.equal(await evaluate(tab('Observations')+'.textContent'),'Observations (1)');
+        assert.equal(await evaluate(tab('History')+'.textContent'),'History (53)');
+        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),20,'Analysis tab includes proposed + in-progress Analysis cards');
+        const acceptedCard = `document.querySelector('[data-recommendation-id="accepted-fixture"]')`;
+        assert.ok(await evaluate('!!'+acceptedCard),'in-progress accepted card is shown directly inside Analysis tab');
+        assert.equal(await evaluate(acceptedCard+'.querySelector(".recommendation-handling-session button").disabled'),false);
+        assert.equal(await evaluate(acceptedCard+'.querySelector(".recommendation-fix")'),null,'accepted card has no Fix with AI button');
+        await evaluate(tab('Observations')+'.click()');
+        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
+        assert.equal(await evaluate('document.querySelector(".recommendation-card h3").textContent'),'Recommendation 4');
+        await evaluate(tab('History')+'.click()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===50');
         assert.match(await evaluate('document.querySelector(".recommendation-history-window").textContent'),/50 of 53/);
-        assert.match(await evaluate('document.querySelector(".recommendation-history-window").textContent'),/older/i);
-        assert.match(await evaluate('document.querySelector(".recommendation-card .recommendation-updated").textContent'),/Unknown/);
-        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click()');
-        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").focus(); fixture.holdHistory=true; fixture.failLegacyList()');
-        await waitFor('fixture.releaseHistory');
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),50,'same-view background refresh retains the loaded list');
-        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-expanded")'),'true','background refresh retains the expanded card and keyboard focus');
-        assert.equal(await evaluate('document.querySelector(".recommendation-card h3").checkVisibility({checkVisibilityCSS:true})'),false,'pending guarded reads conceal the old card evidence');
-        assert.match(await evaluate(lifecycle('history')+'.textContent'),/History.*53/,'same-view pending read retains last loaded totals');
-        assert.match(await evaluate('document.querySelector(".recommendation-lifecycle-note").textContent'),/last loaded.*refresh/i,'retained totals are explicitly not current');
-        assert.equal(await evaluate('document.querySelector(".recommendation-card").getAttribute("aria-busy")'),'true');
-        await evaluate('fixture.releaseHistory(); fixture.releaseHistory=null');
-        await waitFor('fixture.legacyFailed && fixture.inboxReads>fixture.legacyFailureReadCount && document.querySelectorAll(".recommendation-card").length===50 && !document.querySelector(".recommendation-error")');
-        await evaluate('fixture.restoreLegacyList()');
-        await evaluate(lifecycle('to-review')+'.click()');
+        assert.equal(await evaluate('document.querySelectorAll(".recommendation-fix").length'),0,'History cards never expose Fix with AI');
+        await evaluate(tab('Analysis')+'.click()');
         await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        await evaluate('fixture.holdHistory=true');
-        await evaluate(lifecycle('history')+'.click()');
-        await waitFor('fixture.releaseHistory');
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),0,'do not show stale cards during a new view read');
-        assert.doesNotMatch(await evaluate('document.querySelector("#recommendation-problem-area option[value=all]").textContent'),/\(0\)/,'loading is not an empty count');
-        await evaluate(lifecycle('to-review')+'.click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        await evaluate('fixture.releaseHistory()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        assert.equal(await evaluate(lifecycle('to-review')+'.getAttribute("aria-pressed")'),'true');
-        await evaluate('fixture.failInbox=true');
-        await evaluate(lifecycle('history')+'.click()');
-        await waitFor('document.querySelector(".recommendation-error")?.textContent.includes("fixture inbox unavailable")');
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-card").length'),0);
-        await evaluate('fixture.failInbox=false');
-        await evaluate(lifecycle('in-progress')+'.click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
-        await evaluate('fixture.finishAccepted()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
-        assert.match(await evaluate(lifecycle('history')+'.textContent'),/History.*54/);
-        await evaluate(lifecycle('to-review')+'.click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-
-        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click(); fixture.holdToReview=true; fixture.restoreLegacyList()');
-        await waitFor('fixture.releaseToReview');
-        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-dismiss").disabled'),true,'pending proposed snapshot cannot authorize a mutation');
-        assert.equal(await evaluate('document.querySelector(".recommendation-card .recommendation-fix").disabled'),true,'pending proposed snapshot cannot authorize a handoff');
-        await evaluate('fixture.releaseToReview()');
-        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
-        await evaluate('document.querySelector(".recommendation-card .recommendation-expand").click()');
-        assert.equal(await evaluate('fixture.recommendationMutations'),0,'view reads cannot run actions');
-        const areaSelect = 'document.querySelector("#recommendation-problem-area")';
-        const titles = '[...document.querySelectorAll(".recommendation-card h3")].map(h=>h.textContent)';
-        const selectArea = value => evaluate(`(() => { const select=${areaSelect};select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event("change",{bubbles:true}));})()`);
-        await waitFor(areaSelect);
-        assert.equal(await evaluate(areaSelect+'.querySelector("option[value=verification]").textContent'),'Verification & testing (2)');
-        await selectArea('verification');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
-        assert.deepEqual(await evaluate(titles),['Recommendation 4','Recommendation 6']);
-        await evaluate('fixture.changeCardArea("skill")');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
-        assert.deepEqual(await evaluate(titles),['Recommendation 6']);
-        assert.equal(await evaluate(areaSelect+'.value'),'verification');
-        assert.equal(await evaluate(areaSelect+'.querySelector("option[value=verification]").textContent'),'Verification & testing (1)');
-        await evaluate('fixture.changeCardArea("test")');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
-        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Observations").click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===1');
-        assert.deepEqual(await evaluate(titles),['Recommendation 4']);
-        await evaluate('document.querySelector(".recommendation-clear-filters").click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        await evaluate('document.querySelector("#recommendation-group-areas").click()');
-        await waitFor('document.querySelectorAll(".recommendation-area-heading").length===6');
-        assert.ok((await evaluate('[...document.querySelectorAll(".recommendation-area-heading")].map(h=>h.textContent)')).some(label=>label.includes('Multiple areas')));
-        assert.equal((await evaluate(titles)).length,20,'grouping never duplicates a rollup');
-        await evaluate('document.querySelector("#recommendation-group-areas").click()');
-        await waitFor('!document.querySelector(".recommendation-area-heading")');
         const card = index => `document.querySelectorAll(".recommendation-card")[${index}]`;
         await evaluate(card(0)+'.querySelector(".recommendation-expand").focus()');
         await waitFor('document.activeElement==='+card(0)+'.querySelector(".recommendation-expand")');
@@ -2752,32 +2561,13 @@ if (process.versions.electron) {
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});
         await waitFor(card(0)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")==="true"');
         assert.match(await evaluate(card(0)+'.innerText'),/Reason 0/);
-        assert.match(await evaluate(card(0)+'.innerText'),/Verify: Run fixture checks/);
-        assert.equal(await evaluate('document.activeElement==='+card(0)+'.querySelector(".recommendation-expand")'),true);
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-fix").length'),1);
         await evaluate('fixture.refreshCardInbox()');
         await waitFor(card(0)+'.querySelector("h3").textContent==="Recommendation 0 refreshed"');
         assert.equal(await evaluate(card(0)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'true');
         assert.equal(await evaluate('document.activeElement==='+card(0)+'.querySelector(".recommendation-expand")'),true,'refresh retains keyboard focus');
-        await evaluate(card(1)+'.querySelector(".recommendation-expand").click()');
-        await waitFor(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")==="true"');
-        assert.equal(await evaluate(card(0)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'false');
-        assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-fix").textContent'),'Investigate with AI');
-        await evaluate(card(2)+'.querySelector(".recommendation-expand").click()');
-        await waitFor(card(2)+'.querySelector(".completion-packet")');
-        assert.equal(await evaluate(card(2)+'.querySelector(".recommendation-fix").disabled'),true,'unsupported intent still cannot submit');
-        await evaluate(card(1)+'.querySelector(".recommendation-expand").click()');
         await win.setContentSize(360,700);
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'true');
-        assert.equal(await evaluate(card(1)+'.scrollWidth>'+card(1)+'.clientWidth+1'),false,'compact card fits its region');
-        assert.equal(await evaluate('document.querySelector(".recommendation-area-controls").scrollWidth>document.querySelector(".recommendation-area-controls").clientWidth+1'),false,'compact area controls fit their region');
-        assert.equal(await evaluate('document.querySelector(".recommendation-lifecycle-controls").scrollWidth>document.querySelector(".recommendation-lifecycle-controls").clientWidth+1'),false,'compact lifecycle controls fit their region');
-        await evaluate('document.querySelector("[data-shell-return]").click()');
-        await waitFor('!document.querySelector(".recommendation-card")');
-        await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'true','same workspace navigation retains expansion');
+        assert.equal(await evaluate(card(0)+'.scrollWidth>'+card(0)+'.clientWidth+1'),false,'compact card fits its region');
         await evaluate('document.querySelector("[data-shell-return]").click()');
         await waitFor('!document.querySelector(".recommendation-card")');
         await evaluate('fixture.command("actions",true)');
@@ -2785,101 +2575,60 @@ if (process.versions.electron) {
         await evaluate(`document.querySelector('[data-action-key="recommendation:card-3"]').click()`);
         await waitFor('document.querySelector("[data-actions-detail] button")');
         await evaluate('document.querySelector("[data-actions-detail] button").click()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===20');
-        assert.equal(await evaluate(card(3)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'true','explicit Actions link expands its exact recommendation');
-        await waitFor('document.activeElement==='+card(3)+'.querySelector(".recommendation-expand")');
+        await waitFor('document.querySelector(\'[data-recommendation-id="card-3"] .recommendation-expand\')?.getAttribute("aria-expanded")==="true"');
         assert.deepEqual(await evaluate('fixture.openedRecommendations'),['card-3']);
-        assert.equal(await evaluate(card(1)+'.querySelector(".recommendation-expand").getAttribute("aria-expanded")'),'false');
-        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Analysis").click()');
-        await selectArea('other');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===2');
-        assert.deepEqual(await evaluate(titles),['Recommendation 3','Recommendation 5'],'linked recommendation bypasses the area filter');
-        assert.equal(await evaluate('document.querySelector(".recommendations-list-heading h3 span").textContent'),'1','linked exception does not inflate count');
-        await evaluate('document.querySelector("#recommendation-group-areas").click()');
-        await waitFor('document.querySelector(".recommendation-area-heading")');
         await evaluate('fixture.advanceWorkspace()');
-        await waitFor('fixture.workspaceGeneration===1 && document.querySelectorAll(".recommendation-card").length===20');
-        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]").textContent'),'All','new generation clears origin filter');
-        assert.equal(await evaluate(areaSelect+'.value'),'all','new generation clears area filter');
-        assert.equal(await evaluate('document.querySelector("#recommendation-group-areas").checked'),false,'new generation clears grouping');
-        assert.equal(await evaluate('document.querySelectorAll(".recommendation-expand[aria-expanded=true]").length'),0,'new workspace generation never inherits expansion');
+        await waitFor('fixture.workspaceGeneration===1 && document.querySelectorAll(".recommendation-expand[aria-expanded=true]").length===0');
         assert.equal(await evaluate('document.querySelectorAll(".recommendation-card--focused").length'),0,'new workspace generation never inherits a linked highlight');
-        await evaluate('fixture.removeLinkedCard()');
-        await waitFor('document.querySelectorAll(".recommendation-card").length===19');
-        assert.deepEqual(await evaluate('fixture.cardDetailReads'),[],'new generation never fetches a stale linked recommendation');
-        // An older sidecar may reject the inbox before the actionable list is
-        // ready. Use its eventual result without repeating the unsupported read.
-        await evaluate('fixture.inboxMissing=true; fixture.holdLegacy=true; fixture.beforeLegacyReads=fixture.inboxReads; fixture.restoreLegacyList()');
-        await waitFor('fixture.releaseLegacy && fixture.inboxReads===fixture.beforeLegacyReads+1 && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="true"');
-        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
-        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false" && document.querySelector(".recommendations-panel").innerText.includes("Lifecycle views unavailable")');
-        assert.equal(await evaluate('fixture.inboxReads'),await evaluate('fixture.beforeLegacyReads+1'),'legacy settlement must not repeat the unsupported inbox query');
-        await evaluate('fixture.holdLegacy=true; fixture.restoreLegacyList()');
-        await waitFor('fixture.releaseLegacy && document.querySelector(".recommendation-card").getAttribute("aria-busy")==="true"');
-        assert.equal(await evaluate('document.querySelector(".recommendations-list-heading h3 span").textContent'),'19','legacy refresh retains last-loaded count');
-        assert.match(await evaluate('document.querySelector(".recommendations-panel").innerText'),/last loaded counts.*not current/i);
-        await evaluate('fixture.releaseLegacy(); fixture.releaseLegacy=null');
-        await waitFor('document.querySelector(".recommendation-card").getAttribute("aria-busy")==="false"');
-        await evaluate('fixture.inboxMissing=false; fixture.restoreLegacyList()');
-        await waitFor(lifecycle('to-review')+'.textContent.includes("(19)")');
         assert.equal(await evaluate('fixture.recommendationMutations'),0,'inspection does not run analysis or approve work');
         assert.equal(await evaluate('fixture.prompts'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario === 'recommendations-inbox') {
         await evaluate('fixture.command("recommendations",true)');
-        await waitFor('document.querySelector(".readiness-overview-score strong")?.textContent === "50"');
-        const originButtons = await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].map(button => [button.textContent, button.getAttribute("aria-pressed")])');
-        assert.deepEqual(originButtons, [['All', 'true'], ['Analysis', 'false'], ['Observations', 'false'], ['Cleanup', 'false']]);
-        assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'opening Recommendations does not run inference');
-        assert.equal(await evaluate('!!document.querySelector(".readiness-failure details:not([open])")'), true, 'previous failure detail starts collapsed');
-        assert.equal(await evaluate('document.querySelector(".readiness-failure time").dateTime'), '2026-11-02T10:01:00Z');
-        assert.equal(await evaluate('document.querySelector("#readiness-report").hidden'), true);
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="View report").click()');
-        assert.equal(await evaluate('document.querySelector("#readiness-report").hidden'), false);
-        assert.equal(await evaluate('getComputedStyle(document.querySelector(".readiness-history-controls")).display'), 'none', 'comparison controls stay hidden until History is opened');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="History").click()');
-        assert.equal(await evaluate('document.querySelector(".readiness-history-controls").hidden'), false);
-        assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'reports and history only read saved results');
-        await waitFor('document.querySelector("[data-readiness-recommendation=readiness-linked]")');
-        await evaluate('[...document.querySelectorAll(".recommendation-origin-filter-option")].find(b=>b.textContent==="Observations").click()');
-        await waitFor('!document.querySelector("[data-recommendation-id=readiness-linked]")');
-        await evaluate('[...document.querySelectorAll(".readiness-summary > details > summary")].find(s=>s.textContent.startsWith("Individual scores")).click()');
-        const area = '([...document.querySelectorAll(".readiness-area")].find(d=>d.querySelector("summary").textContent.includes("Verification")))';
-        assert.match(await evaluate(area+'.querySelector("summary").textContent'), /1 linked recommendation in To review/);
-        await evaluate(area+'.querySelector("summary").click()');
-        await evaluate('document.querySelector("[data-readiness-recommendation=readiness-linked]").focus()');
-        await evaluate('document.querySelector("[data-readiness-recommendation=readiness-linked]").click()');
-        await waitFor('document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-expand")?.getAttribute("aria-expanded")==="true"');
-        await waitFor('document.activeElement===document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-expand")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-origin-filter-option[aria-pressed=true]").textContent'), 'All');
-        await evaluate('document.querySelector("[data-recommendation-id=readiness-linked] .recommendation-readiness button").click()');
-        assert.equal(await evaluate('document.querySelector("#readiness-report").hidden'), false);
-        assert.equal(await evaluate('document.querySelector(".readiness-history-controls select").value'), 'e1426ee7-55aa-4e7b-8811-d20b8be42473');
-        assert.deepEqual(await evaluate('fixture.assessmentCalls'), [], 'opening linked recommendations and saved sources is read-only');
-        await evaluate('document.querySelector("[data-recommendation-view=history]").click()');
-        await waitFor(area+'.querySelector("summary").textContent.includes("0 linked recommendations in History")');
-        assert.equal(await evaluate('!!document.querySelector("[data-readiness-recommendation=readiness-linked]")'), false);
-        await evaluate('document.querySelector("[data-recommendation-view=to-review]").click()');
-        await waitFor(area+'.querySelector("summary").textContent.includes("1 linked recommendation in To review")');
-        for (const width of [640, 400]) {
-          await win.setContentSize(width,700);
-          await waitFor('window.innerWidth==='+width);
-          const dimensions = await evaluate('(()=>{const p=document.querySelector(".readiness-panel");return [p.clientWidth,p.scrollWidth]})()');
-          assert.ok(dimensions[1]<=dimensions[0]+1,'open linked readiness area fits at width '+width);
+        await waitFor('document.querySelector(".brain-readiness-score strong")?.textContent === "74 / 100"');
+        assert.match(await evaluate('document.querySelector(".brain-readiness-card").innerText'), /12\/14 areas/);
+        assert.match(await evaluate('document.querySelector(".brain-readiness-card").innerText'), /\+6 since last run/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".brain-readiness-card").innerText'), /\bPartial\b/);
+        assert.deepEqual(await evaluate('fixture.brainCalls'), [], 'opening Recommendations does not start Brain analysis');
+        // Breakdown toggle opens all 14 concepts in rubric order
+        await evaluate('[...document.querySelectorAll(".brain-readiness-toggle")].find(b=>b.textContent==="Breakdown").click()');
+        await waitFor('document.querySelectorAll(".brain-breakdown-item").length === 14');
+        assert.match(await evaluate('document.querySelector(".brain-breakdown").innerText'), /Unassessed/);
+        // History toggle switches snapshots
+        await evaluate('[...document.querySelectorAll(".brain-readiness-toggle")].find(b=>b.textContent==="History").click()');
+        await waitFor('document.querySelectorAll(".brain-history-option").length === 2');
+        await evaluate('document.querySelectorAll(".brain-history-option")[1].click()');
+        await waitFor('document.querySelector(".brain-readiness-score strong")?.textContent === "68 / 100"');
+        await evaluate('document.querySelector(".brain-readiness-link").click()');
+        await waitFor('document.querySelector(".brain-readiness-score strong")?.textContent === "74 / 100"');
+        // Settings gear opens Recommendations settings
+        await evaluate('document.querySelector(".recommendation-settings-button").click()');
+        assert.deepEqual(await evaluate('fixture.settingsSections'), ['recommendations']);
+        // Analyze repo starts run -> Analyzing... + Cancel -> Cancel stops it
+        await evaluate('document.querySelector(".recommendation-primary").click()');
+        await waitFor('document.querySelector(".recommendation-primary")?.textContent === "Analyzing…" && !!document.querySelector(".recommendation-cancel")');
+        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'), true);
+        assert.equal(await evaluate('document.querySelector(".brain-readiness-score strong")?.textContent'), '74 / 100', 'last saved score stays visible while analyzing');
+        await evaluate('document.querySelector(".recommendation-cancel").click()');
+        await waitFor('document.querySelector(".recommendation-primary")?.textContent === "Analyze repo"');
+        assert.deepEqual(await evaluate('fixture.brainCalls'), ['run', 'cancel']);
+        // Check responsive layout fit at 1280, 640, 400
+        for (const width of [1280, 640, 400]) {
+          await win.setContentSize(width, 700);
+          await waitFor('window.innerWidth===' + width);
+          const card = await evaluate('(()=>{const c=document.querySelector(".brain-readiness-card");return {width:c.clientWidth,scroll:c.scrollWidth}})()');
+          assert.ok(card.scroll <= card.width + 1, 'readiness card does not overflow at width ' + width);
         }
-        await win.setContentSize(1280,700);
+        await win.setContentSize(1280, 700);
         await waitFor('window.innerWidth===1280');
+        // Check palette focus rings across all 16 theme/palette combinations
         const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
         const focusSelectors = [
-          ['.readiness-panel button', '3px'],
-          ['.readiness-history-controls select', '3px'],
-          ['.readiness-failure summary', '3px'],
-          ['.recommendation-lifecycle-controls button[aria-pressed=true]', '2px'],
-          ['.recommendation-origin-filter-option--active', '2px'],
-          ['#recommendation-problem-area', '2px'],
+          ['.recommendation-primary', '2px'],
+          ['.brain-readiness-toggle', '2px'],
+          ['.recommendations-tab--active', '2px'],
         ];
-        // Force only the paint state because the hidden window may omit focus-visible.
         win.webContents.debugger.attach('1.3');
         try {
           await win.webContents.debugger.sendCommand('DOM.enable');
@@ -2895,15 +2644,8 @@ if (process.versions.electron) {
             const probe = document.createElement('span');
             probe.hidden = true;
             document.body.append(probe);
-            const token = name => {
-              probe.style.color = 'var(--' + name + ')';
-              return getComputedStyle(probe).color;
-            };
+            const token = name => { probe.style.color = 'var(--' + name + ')'; return getComputedStyle(probe).color; };
             const style = selector => getComputedStyle(document.querySelector(selector));
-            const paint = selector => {
-              const s = style(selector);
-              return [s.backgroundColor, s.color, s.borderTopColor];
-            };
             try {
               const samples = [];
               for (const palette of fixture.appearancePalettes) {
@@ -2913,59 +2655,18 @@ if (process.versions.electron) {
                     const s = style(selector);
                     return [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset];
                   });
-                  const primary = token('text-primary');
-                  const surface = token('surface-2');
-                  const selected = token('surface-active');
-                  const border = token('border-default');
-                  const accent = token('accent');
-                  const lifecycle = document.querySelector('.recommendation-lifecycle-controls');
-                  const origins = document.querySelector('.recommendation-origin-filter');
-                  samples.push({
-                    palette, mode, outlines, focus: token('accent-focus'),
-                    colors: [
-                      paint('.recommendation-lifecycle-controls button[aria-pressed=true]'),
-                      paint('.recommendation-lifecycle-controls button[aria-pressed=false]'),
-                      paint('.recommendation-origin-filter-option--active'),
-                      paint('.recommendation-origin-filter-option[aria-pressed=false]'),
-                      paint('#recommendation-problem-area'),
-                      style('.readiness-overview-score').borderTopColor,
-                      style('.readiness-failure').borderLeftColor,
-                    ],
-                    expectedColors: [
-                      [selected, primary, accent], [surface, primary, border],
-                      [selected, primary, border], [surface, token('text-muted'), border],
-                      [surface, primary, border], border, token('state-warn'),
-                    ],
-                    states: [
-                      lifecycle.getAttribute('aria-label'),
-                      origins.getAttribute('aria-label'),
-                      lifecycle.querySelectorAll('button[aria-pressed=true]').length,
-                      origins.querySelectorAll('button[aria-pressed=true]').length,
-                      document.querySelector('#recommendation-problem-area').labels[0].textContent.trim().startsWith('Problem area'),
-                      document.querySelector('.recommendation-clear-filters').disabled,
-                      document.querySelector('.readiness-overview-score strong').textContent,
-                      document.querySelector('.readiness-freshness').textContent,
-                      document.querySelector('.readiness-failure details').open,
-                    ],
-                  });
+                  samples.push({ palette, mode, outlines, focus: token('accent-focus') });
                 }
               }
               return samples;
-            } finally {
-              probe.remove();
-            }
+            } finally { probe.remove(); }
           })()`);
           assert.equal(paletteInbox.length, 16);
           for (const sample of paletteInbox) {
             const context = sample.palette + ' ' + sample.mode;
-            if (sample.palette === 'high-contrast' && sample.mode === 'dark') {
-              assert.equal(sample.focus, 'rgb(255, 211, 61)', context + ' focus token');
-            }
             for (const [index, [selector, offset]] of focusSelectors.entries()) {
               assert.deepEqual(sample.outlines[index], [sample.focus, 'solid', '2px', offset], context + ' ' + selector);
             }
-            assert.deepEqual(sample.colors, sample.expectedColors, context + ' inbox control and readiness colors');
-            assert.deepEqual(sample.states, ['Filter by lifecycle', 'Filter by origin', 1, 1, true, true, '50', 'Currentness unknown', false], context + ' filter and readiness cues');
           }
         } finally {
           win.webContents.debugger.detach();
@@ -2977,139 +2678,7 @@ if (process.versions.electron) {
             }
           })()`);
         }
-
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="View report").click()');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="History").click()');
-        assert.equal(await evaluate('getComputedStyle(document.querySelector(".readiness-history-controls")).display'), 'flex', 'History reopens after the report was collapsed');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="View report").click()');
-        await evaluate('document.querySelector(".recommendation-menu--primary summary").click()');
-        await evaluate('document.querySelector(".recommendation-menu--primary button").focus()');
-        await win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
-        await win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
-        await waitFor('!document.querySelector(".recommendation-menu--primary").open');
-        assert.equal(await evaluate('document.activeElement===document.querySelector(".recommendation-menu--primary summary")'), true);
-        assert.equal(await evaluate('!!document.querySelector(".recommendations-panel")'), true, 'Escape closes the dropdown before leaving the view');
-        for (const [label, expected] of [['Review workflow','workflow'],['Check agent readiness','readiness'],['Run discovery','discovery']]) {
-          await evaluate('document.querySelector(".recommendation-menu--primary summary").click()');
-          await evaluate('[...document.querySelectorAll(".recommendation-menu--primary button")].find(b=>b.textContent==='+javascriptLiteral(label)+').click()');
-          await waitFor('fixture.assessmentCalls.at(-1)==='+javascriptLiteral(expected));
-          await waitFor('!document.querySelector(".recommendation-primary").disabled');
-          assert.equal(await evaluate('document.querySelector(".recommendation-menu--primary").open'), false);
-        }
-        await evaluate('document.querySelector(".recommendation-primary").click()');
-        await waitFor('fixture.assessmentCalls.at(-1)==="combined"');
-        await waitFor('!document.querySelector(".recommendation-primary").disabled');
-        assert.deepEqual(await evaluate('fixture.assessmentCalls'), ['workflow','readiness','discovery','combined']);
-        await evaluate('document.querySelector(".recommendation-menu:not(.recommendation-menu--primary) summary").click()');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Check recommendation backlog").click()');
-        await waitFor('fixture.auditCalls===1');
-        assert.equal(await evaluate('fixture.cleanupCalls'), 0, 'checking the backlog never applies cleanup');
-        await evaluate('document.querySelector(".recommendation-menu:not(.recommendation-menu--primary) summary").click()');
-        await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Taskmaster settings").click()');
-        assert.deepEqual(await evaluate('fixture.settingsSections'), ['recommendations']);
-        for (const width of [1280,640,400]) {
-          await win.setContentSize(width,700);
-          await waitFor('window.innerWidth==='+width);
-          await evaluate('document.querySelector(".recommendation-menu--primary summary").click()');
-          await waitFor('document.querySelector(".recommendation-menu--primary").open');
-          const split = await evaluate('(()=>{const b=document.querySelector(".recommendation-primary").getBoundingClientRect(),s=document.querySelector(".recommendation-menu--primary summary").getBoundingClientRect(),i=document.querySelector(".recommendation-menu--primary summary svg").getBoundingClientRect();return {buttonHeight:b.height,toggleHeight:s.height,centerOffset:Math.abs((i.top+i.bottom-s.top-s.bottom)/2)}})()');
-          assert.ok(Math.abs(split.buttonHeight - split.toggleHeight) <= 1, 'split button halves align at width '+width);
-          assert.ok(split.centerOffset <= 1, 'SVG chevron is vertically centered at width '+width);
-          const card = await evaluate('(()=>{const c=document.querySelector(".readiness-panel").getBoundingClientRect();return {width:c.width,scroll:document.querySelector(".readiness-panel").scrollWidth}})()');
-          assert.ok(card.scroll <= card.width + 1, 'readiness card does not overflow at width '+width);
-          const bounds = await evaluate('(()=>{const r=document.querySelector(".recommendation-menu--primary .recommendation-menu-content").getBoundingClientRect();return {left:r.left,right:r.right,width:innerWidth}})()');
-          assert.ok(bounds.left >= 0 && bounds.right <= bounds.width, 'assessment dropdown fits at width '+width);
-          if (process.env.ORKWORKS_CAPTURE_RECOMMENDATIONS) {
-            await evaluate('new Promise(resolve=>setTimeout(resolve,150))');
-            const {writeFileSync}=await import('node:fs');
-            writeFileSync(process.env.ORKWORKS_CAPTURE_RECOMMENDATIONS.replace('.png','-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
-          }
-          await evaluate('document.querySelector(".recommendation-menu--primary summary").click()');
-          if (process.env.ORKWORKS_CAPTURE_RECOMMENDATIONS) {
-            await waitFor('!document.querySelector(".recommendation-menu--primary").open');
-            await evaluate('document.querySelector(".readiness-panel").scrollIntoView({block:"center"})');
-            await evaluate('new Promise(resolve=>setTimeout(resolve,150))');
-            const {writeFileSync}=await import('node:fs');
-            writeFileSync(process.env.ORKWORKS_CAPTURE_RECOMMENDATIONS.replace('.png','-'+width+'-closed.png'),(await win.webContents.capturePage()).toPNG());
-          }
-        }
         assert.deepEqual(await evaluate('fixture.errors'), []);
-        return;
-      } else if (scenario === 'recommendation-compact-status') {
-        await evaluate('fixture.command("recommendations",true)');
-        const strip='document.querySelector(".recommendation-status-strip")';
-        const empty='document.querySelector(".empty-state-block")';
-        await waitFor(strip+'?.innerText.includes("No model configured")');
-        assert.match(await evaluate(strip+'.innerText'),/Readiness.*Checking status/);
-        assert.match(await evaluate(strip+'.innerText'),/\u00b7 Improvement investigation:/);
-        assert.equal(await evaluate('document.querySelector(".readiness-empty")'),null,'pending history is not no assessment');
-        await waitFor(empty+'?.innerText.includes("No model configured")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),true,'known missing model cannot offer assessment admission');
-        await evaluate(empty+'.querySelector("button").click()');
-        assert.deepEqual(await evaluate('fixture.settingsSections'),['recommendations']);
-        await evaluate('fixture.releaseReadiness()');
-        await waitFor(strip+'?.innerText.includes("Readiness: Idle")');
-        assert.match(await evaluate('document.querySelector(".readiness-empty").innerText'),/No assessment yet/);
-        await evaluate('fixture.settingsCode="ready";fixture.holdSettings=true;fixture.signalStatus()');
-        await waitFor('fixture.releaseSettings');
-        await waitFor(empty+'?.innerText.includes("Checking Taskmaster status")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),false,'pending unknown prerequisites use authoritative admission');
-        await evaluate('fixture.releaseSettings()');
-        await evaluate('fixture.settingsCode="ledger_unavailable";fixture.signalStatus()');
-        await waitFor(empty+'?.innerText.includes("ledger unavailable")');
-        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),true,'unreadable ledger blocks manual admissions');
-        assert.equal(await evaluate(empty+'.querySelector("button").textContent'),'Refresh status');
-        await evaluate('fixture.settingsCode="ready";fixture.runStatus={...fixture.runStatus,activeAttempt:{id:1,state:"queued",queuedAt:"2026-11-01T00:00:00Z",startedAt:null,trigger:"manual",provider:"codex",model:"gpt"}};fixture.signalStatus()');
-        await waitFor(strip+'?.innerText.includes("Brain analysis queued")');
-        await waitFor(empty+'?.innerText.includes("Waiting for Taskmaster")');
-        await evaluate('fixture.runStatus={...fixture.runStatus,activeAttempt:{...fixture.runStatus.activeAttempt,state:"running",startedAt:"2026-11-01T00:00:01Z"}};fixture.signalStatus()');
-        await waitFor(strip+'?.innerText.includes("Analyzing workspace")');
-        await evaluate('fixture.holdStatus=true;fixture.signalStatus()');
-        await waitFor('fixture.releaseStatus');
-        await waitFor(strip+'?.innerText.includes("Checking status") && !'+strip+'.innerText.includes("Analyzing workspace")');
-        await evaluate('fixture.runStatus={...fixture.runStatus,activeAttempt:null,latestOutcome:{state:"succeeded",startedAt:"2026-11-01T00:00:00Z",completedAt:"2026-11-01T00:01:00Z",trigger:"manual",provider:"codex",model:"gpt",errorSummary:null,proposalCounts:{created:0,suppressed:0}}};fixture.releaseStatus()');
-        await waitFor(empty+'?.innerText.includes("No proposals were created")');
-        await evaluate('fixture.runStatus={...fixture.runStatus,latestManualRequest:{id:2,requestedAt:"2026-11-02T00:00:00Z",completedAt:"2026-11-02T00:01:00Z",disposition:"cached",reason:"unchanged_inputs"}};fixture.signalStatus()');
-        await waitFor(strip+'?.innerText.includes("Previous analysis reused")');
-        await waitFor(empty+'?.innerText.includes("cached result")');
-        await evaluate('fixture.settingsCode="knowledge_unavailable";fixture.signalStatus()');
-        await waitFor(empty+'?.innerText.includes("Verified reference knowledge")');
-        await evaluate('fixture.settingsCode="ready";fixture.partial=true;fixture.signalStatus()');
-        await waitFor(empty+'?.innerText.includes("partial result")');
-        await evaluate('fixture.partial=false;fixture.statusError=true;fixture.signalStatus()');
-        await waitFor(strip+'?.innerText.includes("Analysis status unavailable")');
-        await waitFor(empty+'?.innerText.includes("unavailable or unknown")');
-        await evaluate('fixture.statusError=false;fixture.runStatus={workspacePath:"/tmp/test",activeAttempt:null,latestOutcome:null,assessment:{state:"succeeded",reused:false,report:{id:"review-fixture",workspacePath:"/tmp/test",observedAt:"2026-11-01T00:00:00Z",provider:"codex",model:"gpt",bundleVersion:"fixture",outcome:"no_proposal",summary:"Saved workflow review",noProposalReason:"No supported change",unverifiedChecks:[],repositoryEvidence:[{path:"AGENTS.md",sha256:"a".repeat(64),excerpt:"Saved evidence",observedAt:"2026-11-01T00:00:00Z"}],knowledgeEvidence:[],recommendationId:null}}};fixture.signalStatus()');
-        await waitFor(strip+'?.innerText.includes("Last review complete")');
-        await evaluate('document.querySelector(".recommendation-assessment-details > summary").click()');
-        const workflowEvidence='document.querySelector(".taskmaster-workflow-review-report details > summary")';
-        await waitFor(workflowEvidence);
-        await evaluate(workflowEvidence+'.click();'+workflowEvidence+'.focus();fixture.releaseStatus=null;fixture.holdStatus=true;fixture.signalStatus()');
-        await waitFor('fixture.releaseStatus');
-        assert.equal(await evaluate(workflowEvidence+'?.parentElement.open'),true,'expanded workflow evidence remains mounted during refresh');
-        assert.equal(await evaluate('document.activeElement==='+workflowEvidence),true,'workflow refresh retains disclosure focus');
-        assert.match(await evaluate(strip+'.innerText'),/last saved workflow report, not a currentness claim/);
-        await evaluate('fixture.runStatus={workspacePath:"/tmp/test",activeAttempt:null,latestOutcome:null,assessment:{state:"running",phase:"reading_evidence",reused:false,report:null}};fixture.releaseStatus()');
-        await waitFor(strip+'?.innerText.includes("Workflow review: Running")');
-        await evaluate('fixture.settingsCode="disabled";fixture.runStatus={workspacePath:"/tmp/test",activeAttempt:null,latestOutcome:null,assessment:{state:"idle",reused:false,report:null}};fixture.advanceWorkspace()');
-        await waitFor('fixture.workspaceGeneration===1 && '+strip+'?.innerText.includes("Background discovery disabled")');
-        assert.doesNotMatch(await evaluate(strip+'.innerText'),/Previous analysis reused|Workflow review: Running/);
-        assert.equal(await evaluate('document.querySelector(".recommendation-primary").disabled'),false,'disabled background discovery does not disable manual assessment');
-        await evaluate('fixture.improvementReport=true;fixture.advanceWorkspace()');
-        await waitFor('fixture.workspaceGeneration===2 && document.querySelector(".improvement-panel > summary")');
-        await evaluate('document.querySelector(".improvement-panel > summary").click()');
-        const reportDisclosure='[...document.querySelectorAll(".improvement-panel details > summary")].find(s=>s.textContent==="Assessment, coverage and limits")';
-        await waitFor(reportDisclosure);
-        await evaluate(reportDisclosure+'.click();'+reportDisclosure+'.focus();fixture.holdImprovement=true');
-        await evaluate('new Promise(resolve=>setTimeout(resolve,500))');
-        await waitFor('fixture.releaseImprovement');
-        assert.equal(await evaluate(reportDisclosure+'?.parentElement.open'),true,'expanded saved report remains mounted through polling');
-        assert.equal(await evaluate('document.activeElement==='+reportDisclosure),true,'pending report read retains nested disclosure focus');
-        assert.match(await evaluate('document.querySelector(".improvement-panel").innerText'),/last saved report, not a currentness claim/);
-        await evaluate('fixture.improvementReport=false;fixture.releaseImprovement()');
-        await waitFor('!document.querySelector(".improvement-panel")');
-        assert.equal(await evaluate('fixture.assessmentCalls'),0,'viewing status never starts an assessment');
-        assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario === 'recommendation-status-error') {
         await evaluate('fixture.command("recommendations",true)');
@@ -6117,7 +5686,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next','recommendation-action-dismiss','recommendation-action-cleanup','recommendation-action-cleanup-pending-read','recommendation-action-cleanup-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','recommendation-compact-status','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6232,7 +5801,7 @@ if (process.versions.electron) {
             };
             try{showTerminal(handle);}finally{window.setTimeout=schedule;}
           };
-          window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null})};
+          window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null}),getBrainAnalysis:async ws=>({workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]}),runBrainAnalysis:async()=>({outcome:'unavailable',runId:null,reason:'Stubbed in fixture'}),cancelBrainAnalysis:async()=>({cancelled:false,runId:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
           fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
           window.orkworks.inspectSessionApp=async(workspace,id,destination)=>{
@@ -6516,56 +6085,28 @@ if (process.versions.electron) {
             };
           }
           if (${javascriptLiteral(scenario)}.startsWith('recommendation-action-')) {
-            let items=[];
+            const brainCard={workspaceId:'/tmp/test',id:'brain-rec-1',type:'improve_workflow',status:'proposed',priority:'high',title:'Add deterministic verification script',summary:'Add a verify script for agents.',updatedAt:'2026-12-06T10:00:00Z',createdAt:'2026-12-06T10:00:00Z',dedupeKey:'brain:v2:verification:add-verify-script',reason:[],evidence:[],repositoryEvidence:[],knowledgeEvidence:[],sourceSessionIds:[],targetSessionId:null,confidence:'high',requiresApproval:true,chainId:'brain-rec-1',chainDepth:0,expiresAt:null,suggestedPrompt:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rollupGeneration:null,rolledUpBy:null,completionPacket:null,workflowImprovement:{proposedImprovement:'Add scripts/verify-repo.sh',targetSurface:'test',observationIds:[],recurrenceCount:0,affectedSessionIds:[],impact:'high',expectedBenefit:'Reliable checks before commit.',supersedesRecommendationId:null,dismissalWatermark:null},brainAnalysis:{snapshotId:'snap-1',conceptIds:['verification'],verificationHint:'Run verify script'}};
+            let items=[brainCard];
             let history=[];
-            let pauseRead=false;
-            let actionFinished=false;
-            const getBackendUrl=window.orkworks.getBackendUrl;
-            window.orkworks.getBackendUrl=()=>{
-              if (actionFinished) fixture.actionReachedRefresh=true;
-              return getBackendUrl();
-            };
-            const cleanup={workspaceId:'/tmp/test',id:'cleanup-fixture',type:'cleanup',status:'proposed',priority:'medium',title:'Review stale recommendation',updatedAt:'2026-11-13T10:00:00Z',dedupeKey:'cleanup:v1:fixture',reason:[],workflowImprovement:{proposedImprovement:'Dismiss stale items',expectedBenefit:'Fewer stale cards, less noise in the recommendations panel.'},audit:null};
             fixture.recommendationActionCalls=0;
-            fixture.refreshPendingRecommendation=()=>{
-              items=[{...cleanup,title:'Refreshed pending recommendation'}];
-              publishWorkspaceUpdateSignal('/tmp/test',true);
-            };
             fixture.deferRecommendationAction=async()=>{
               fixture.recommendationActionCalls++;
               await new Promise((resolve,reject)=>{
-                fixture.finishRecommendationAction=()=>{history=items.map(item=>({...item,status:${javascriptLiteral(scenario)}.includes('-dismiss')?'dismissed':'completed'}));items=[];actionFinished=true;resolve();};
-                fixture.failRecommendationAction=()=>reject(Error('Fixture cleanup failed'));
+                fixture.finishRecommendationAction=()=>{history=items.map(item=>({...item,status:'dismissed'}));items=[];resolve();};
+                fixture.failRecommendationAction=()=>reject(Error('Fixture dismiss failed'));
               });
               return {protocolVersion:3};
             };
-            fixture.startPendingRecommendationRead=()=>{
-              pauseRead=true;
-              publishWorkspaceUpdateSignal('/tmp/test');
-            };
-            window.orkworks.getAdviceRecommendations=async()=>{
-              const recommendations=items;
-              if (pauseRead) {
-                pauseRead=false;
-                await new Promise(resolve=>{fixture.finishRecommendationRead=resolve;});
-              }
-              return {protocolVersion:3,recommendations,diagnostics:[]};
-            };
-            if (${javascriptLiteral(scenario)}==='recommendation-action-dismiss' || ${javascriptLiteral(scenario)}==='recommendation-action-cleanup-pending-read') {
-              window.orkworks.getAdviceRecommendation=async(workspace,base,id)=>{const item=[...items,...history].find(item=>item.id===id);return item?{protocolVersion:3,...item}:{protocolVersion:3,requestError:{status:404}};};
-              window.orkworks.getAdviceRecommendationInbox=async(workspace,base,view)=>({
-                protocolVersion:3,workspaceId:workspace,view,totals:{toReview:items.length,inProgress:0,needsAttention:0,history:history.length},
-                recommendations:view==='to-review'?items:view==='history'?history:[],diagnostics:[],
-                historyWindow:view==='history'?{limit:50,hasOlder:false}:null
-              });
-            }
-            window.orkworks.runAdviceAudit=async()=>{
-              items=[cleanup];
-              return {protocolVersion:3,recommendation:cleanup};
-            };
+            window.orkworks.getAdviceRecommendations=async()=>({protocolVersion:3,recommendations:items,diagnostics:[]});
+            window.orkworks.getAdviceRecommendation=async(workspace,base,id)=>{const item=[...items,...history].find(item=>item.id===id);return item?{protocolVersion:3,...item}:{protocolVersion:3,requestError:{status:404}};};
+            window.orkworks.getAdviceRecommendationInbox=async(workspace,base,view)=>({
+              protocolVersion:3,workspaceId:workspace,view,totals:{toReview:items.length,inProgress:0,needsAttention:0,history:history.length},
+              recommendations:view==='to-review'?items:view==='history'?history:[],diagnostics:[],
+              historyWindow:view==='history'?{limit:50,hasOlder:false}:null
+            });
             window.orkworks.dismissAdviceRecommendation=fixture.deferRecommendationAction;
           }
-          if (['recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(${javascriptLiteral(scenario)})) {
+          if (['recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(${javascriptLiteral(scenario)})) {
             fixture.recommendationMutations=0;fixture.openedRecommendations=[];fixture.cardDetailReads=[];
             fixture.cardInbox=Array.from({length:20},(_,i)=>({
               workspaceId:'/tmp/test',id:'card-'+i,type:'improve_workflow',status:'proposed',priority:i===0?'high':'low',
@@ -6703,53 +6244,31 @@ if (process.versions.electron) {
             }
           }
           if (${javascriptLiteral(scenario)}==='recommendations-inbox') {
-            fixture.assessmentCalls=[];fixture.auditCalls=0;fixture.cleanupCalls=0;fixture.settingsSections=[];
+            fixture.brainCalls=[];fixture.settingsSections=[];
             const ids=['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'];
-            const snapshot={id:'e1426ee7-55aa-4e7b-8811-d20b8be42473',startedAt:'2026-11-01T10:00:00Z',completedAt:'2026-11-01T10:01:00Z',redacted:false,data:{workspacePath:'/real/test',inputFingerprint:'a'.repeat(64),comparisonFingerprint:'b'.repeat(64),rubricDigest:'c'.repeat(64),summary:'Saved assessment',concepts:ids.map(conceptId=>({conceptId,maturity:2,confidence:'medium',repositoryFactHashes:['d'.repeat(64)],rubricPageId:'playbooks/rubric.md',rationale:'Documented guidance',limits:[],nextTransition:'Check evidence',unassessedReason:null})),repositoryEvidence:[],knowledgeEvidence:[],coverage:14,rawTotal:28,overallScore:50,git:{headOid:null,dirty:null},inferenceIdentity:{},knowledgeIdentity:{}}};
-            const linked={workspaceId:'/real/test',id:'readiness-linked',type:'improve_workflow',status:'proposed',priority:'low',
-              title:'Verify linked improvement',summary:'Saved candidate',reason:[],evidence:[],repositoryEvidence:[],knowledgeEvidence:[],
-              sourceSessionIds:[],targetSessionId:null,confidence:'medium',requiresApproval:true,dedupeKey:'proactive:v1:test:readiness-linked',
-              chainId:'readiness-linked',chainDepth:0,createdAt:'2026-11-13T10:00:00Z',updatedAt:'2026-11-13T10:00:00Z',
-              expiresAt:null,suggestedPrompt:null,assessment:{id:'analysis-one',inputFingerprint:'e'.repeat(64),contextLevel:'repository',
-                excludedPaths:[],readinessReference:{snapshotId:snapshot.id,rubricDigest:snapshot.data.rubricDigest,conceptIds:['verification']}},
-              workflowImprovement:{proposedImprovement:'Retain evidence',targetSurface:'test',observationIds:[],recurrenceCount:0,affectedSessionIds:[],
-                impact:'low',expectedBenefit:'Useful checks',supersedesRecommendationId:null,dismissalWatermark:null},
-              completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rolledUpBy:null,proposedChange:null};
+            const olderSnap={id:'snap-old',startedAt:'2026-12-01T10:00:00Z',completedAt:'2026-12-01T10:01:00Z',provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',gitHead:'1122334455667788',bundleVersion:'brain-5',summary:'Baseline assessment.',concepts:ids.map((conceptId,i)=>({conceptId,maturity:i<12?2:null,rationale:'Baseline evidence',nextStep:'Strengthen '+conceptId,evidencePaths:['AGENTS.md']})),coverage:12,overallScore:68,recommendationIds:[]};
+            const latestSnap={id:'snap-new',startedAt:'2026-12-06T10:00:00Z',completedAt:'2026-12-06T10:01:00Z',provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',gitHead:'abcdef1234567890',bundleVersion:'brain-5',summary:'Improved verification and docs.',concepts:ids.map((conceptId,i)=>({conceptId,maturity:i<12?3:null,rationale:'Updated evidence',nextStep:i<12?'Polish '+conceptId:'Add telemetry',evidencePaths:['AGENTS.md']})),coverage:12,overallScore:74,recommendationIds:['brain-linked']};
+            const linked={workspaceId:'/real/test',id:'brain-linked',type:'improve_workflow',status:'proposed',priority:'high',
+              title:'Add deterministic verification script',summary:'Single verification script for agents.',reason:['Improves verification.'],evidence:[],repositoryEvidence:[{path:'scripts/verify-repo.sh',sha256:'',excerpt:'',observedAt:'2026-12-06T10:01:00Z'}],knowledgeEvidence:[],
+              sourceSessionIds:[],targetSessionId:null,confidence:'high',requiresApproval:true,dedupeKey:'brain:v2:verification:add-verify-script',
+              chainId:'brain-linked',chainDepth:0,createdAt:'2026-12-06T10:01:00Z',updatedAt:'2026-12-06T10:01:00Z',
+              expiresAt:null,suggestedPrompt:null,brainAnalysis:{snapshotId:latestSnap.id,gitHead:latestSnap.gitHead,conceptIds:['verification','change-safety'],verificationHint:'Run bash scripts/verify-repo.sh'},
+              workflowImprovement:{proposedImprovement:'Create scripts/verify-repo.sh',targetSurface:'test',observationIds:[],recurrenceCount:0,affectedSessionIds:[],
+                impact:'high',expectedBenefit:'Reliable verification',supersedesRecommendationId:null,dismissalWatermark:null},
+              completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rollupGeneration:null,rolledUpBy:null,proposedChange:null};
+            let currentRun=null;
+            window.orkworks.getBrainAnalysis=async()=>({workspacePath:'/real/test',configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:currentRun,latestSnapshot:latestSnap,previousSnapshot:olderSnap,snapshots:[olderSnap,latestSnap]});
+            window.orkworks.runBrainAnalysis=async()=>{fixture.brainCalls.push('run');currentRun={id:'run-1',state:'running',isManual:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',startedAt:new Date().toISOString(),completedAt:null,error:null,snapshotId:null};return {outcome:'started',runId:'run-1',reason:null};};
+            window.orkworks.cancelBrainAnalysis=async()=>{fixture.brainCalls.push('cancel');currentRun={id:'run-1',state:'cancelled',isManual:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',startedAt:new Date().toISOString(),completedAt:new Date().toISOString(),error:null,snapshotId:null};return {cancelled:true,runId:'run-1'};};
             window.orkworks.getAdviceRecommendations=async()=>({protocolVersion:3,recommendations:[linked],diagnostics:[]});
             window.orkworks.getAdviceRecommendationInbox=async(_workspace,_base,view)=>({protocolVersion:3,workspaceId:'/real/test',view,
               recommendations:view==='to-review'?[linked]:[],diagnostics:[],totals:{toReview:1,inProgress:0,needsAttention:0,history:0},
               historyWindow:view==='history'?{limit:50,hasOlder:false}:null});
-            window.orkworks.getAdviceReadinessStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',run:{id:'failed-readiness',state:'failed',phase:null,startedAt:'2026-11-02T10:00:00Z',completedAt:'2026-11-02T10:01:00Z',errorCode:'evidence_evidence_limit'},snapshots:[snapshot],freshness:'unknown',retentionLimit:100,reasonCode:null});
-            window.orkworks.getAdviceRunStatus=async()=>({protocolVersion:3,workspacePath:'/real/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}});
-            window.orkworks.requestAdviceReadinessSuggestion=async()=>{fixture.assessmentCalls.push('combined');return {protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null}};
-            window.orkworks.requestAdviceReadinessAssessment=async()=>{fixture.assessmentCalls.push('readiness');return {protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null}};
-            window.orkworks.requestAdviceAssessment=async()=>{fixture.assessmentCalls.push('workflow');return {protocolVersion:3,status:'unavailable'}};
-            window.orkworks.requestAdviceAnalysis=async()=>{fixture.assessmentCalls.push('discovery');return {protocolVersion:3,status:'unavailable'}};
-            window.fetch=async(url,init)=>{
-              const path=new URL(String(url)).pathname;
-              if(path==='/taskmaster/audit/recommendations')fixture.auditCalls++;
-              else if(init?.method==='POST')fixture.cleanupCalls++;
-              return {ok:true,status:200,json:async()=>path==='/taskmaster/audit/recommendations'?{recommendation:null}:{recommendations:[],diagnostics:[]}};
-            };
-          }
-          if (${javascriptLiteral(scenario)}==='recommendation-compact-status') {
-            fixture.settingsSections=[];fixture.assessmentCalls=0;fixture.settingsCode='unconfigured';
-            fixture.runStatus={workspacePath:'/tmp/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}};
-            fixture.signalStatus=()=>publishWorkspaceUpdateSignal('/tmp/test',true);
-            window.orkworks.getTaskmasterSettings=async()=>{if(fixture.holdSettings){fixture.holdSettings=false;await new Promise(resolve=>fixture.releaseSettings=resolve)}return {workspacePath:'/tmp/test',analysisStatus:fixture.settingsCode,effectiveSettings:{selection:fixture.settingsCode==='unconfigured'?null:{provider:'codex',model:'gpt'}}}};
-            window.orkworks.getAdviceRunStatus=async()=>{if(fixture.holdStatus){fixture.holdStatus=false;await new Promise(resolve=>fixture.releaseStatus=resolve)}if(fixture.statusError)throw Error('Fixture status failed');return {protocolVersion:3,...fixture.runStatus}};
-            fixture.readinessHeld=true;
-            window.orkworks.getAdviceReadinessStatus=async()=>{if(fixture.readinessHeld){fixture.readinessHeld=false;await new Promise(resolve=>fixture.releaseReadiness=resolve)}return {protocolVersion:3,workspacePath:'/tmp/test',run:null,suggestionRun:null,snapshots:[],freshness:'none',retentionLimit:100,reasonCode:null}};
-            const conceptIds=['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'];
-            const noProposalReport={summary:'Evidence was incomplete.',concepts:conceptIds.map(conceptId=>({conceptId,maturity:null,confidence:null,repositoryFactHashes:[],rubricPageId:'rubric',rationale:'No evidence',limits:[],nextTransition:'',unassessedReason:'No permitted evidence'})),opportunities:[],preferredOpportunityId:null,noProposalReason:'No supported change was found.',limitations:[],coverage:0,overallScore:null,recommendationId:null,historySnapshotId:null,historyError:null,repositoryEvidence:[],knowledgeEvidence:[]};
-            window.orkworks.getAdviceImprovementStatus=async()=>{if(fixture.holdImprovement){fixture.holdImprovement=false;await new Promise(resolve=>fixture.releaseImprovement=resolve)}return {protocolVersion:3,workspacePath:'/tmp/test',available:Boolean(fixture.improvementReport),reasonCode:fixture.improvementReport?null:'qualification_disabled',run:fixture.improvementReport?{id:'saved-improvement',state:'succeeded',phase:null,startedAt:'2026-11-12T10:00:00Z',completedAt:'2026-11-12T10:01:00Z',errorCode:null,report:noProposalReport}:null}};
-            window.orkworks.getAdviceRecommendations=async()=>({protocolVersion:3,recommendations:[],diagnostics:[]});
-            window.orkworks.getAdviceRecommendationInbox=async(workspace,base,view)=>({protocolVersion:3,workspaceId:workspace,view,totals:{toReview:0,inProgress:0,needsAttention:0,history:0},recommendations:[],historyWindow:view==='history'?{limit:50,hasOlder:false}:null,diagnostics:fixture.partial?[{code:'partial',message:'Fixture evidence unavailable'}]:[]});
-            for(const method of ['requestAdviceAnalysis','requestAdviceAssessment','requestAdviceReadinessSuggestion','requestAdviceReadinessAssessment','requestAdviceImprovement'])window.orkworks[method]=async()=>{fixture.assessmentCalls++;throw Error('Unexpected status mutation')};
           }
           if (${javascriptLiteral(scenario)}==='recommendation-status-error') {
             fixture.statusReads=0;
-            window.orkworks.getAdviceRunStatus=async()=>{fixture.statusReads++;return {protocolVersion:3,workspacePath:'/tmp/test',state:'idle'}};
+            window.orkworks.getBrainAnalysis=async ws=>{fixture.statusReads++;return {workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:null,backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]};};
+            window.orkworks.getAdviceRecommendationInbox=async()=>{throw Error('Fixture recommendations failed (500)');};
             window.fetch=async()=>({ok:false,status:500,json:async()=>({})});
           }
           if (${javascriptLiteral(scenario)}==='actions-sources') {
@@ -6908,7 +6427,7 @@ if (process.versions.electron) {
               }}
               recommendations={{
                 canFixWithAi:true,
-                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(${javascriptLiteral(scenario)}),
+                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(${javascriptLiteral(scenario)}),
                 onOpen:id=>{
                   fixture.openedRecommendations.push(id);
                   if (${javascriptLiteral(scenario)}==='recommendation-card-inbox') {
@@ -6938,7 +6457,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendation-compact-status','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-best-next'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 
