@@ -90,6 +90,8 @@ pub(crate) enum ImageDelivery {
     NativeCodex,
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     NativeAntigravity,
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    NativeClaudeCode,
     #[cfg(all(windows, target_arch = "x86_64"))]
     NativeWindowsCodex(WindowsExecutable),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -168,6 +170,7 @@ async fn delivery(
         match harness {
             "codex" => macos_codex_delivery(command).await,
             "antigravity" => macos_antigravity_delivery(command).await,
+            "claude-code" => macos_claude_code_delivery(command).await,
             _ => None,
         }
     }
@@ -199,6 +202,20 @@ async fn macos_antigravity_delivery(command: &str) -> Option<ImageDelivery> {
     let help = probe_image_output(&tool.executable, "--help").await?;
     image_help_matches(&help, has_antigravity_prompt_interactive_option)
         .then_some(ImageDelivery::NativeAntigravity)
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+async fn macos_claude_code_delivery(command: &str) -> Option<ImageDelivery> {
+    use crate::harness::detect::probe_image_output;
+
+    let tool = crate::harness::detect::probe_installed_tool(command)?;
+    let version = probe_image_output(&tool.executable, "--version").await?;
+    if !is_qualified_claude_code_version(image_version_banner(&version)?) {
+        return None;
+    }
+    let help = probe_image_output(&tool.executable, "--help").await?;
+    image_help_matches(&help, has_claude_code_prompt_usage)
+        .then_some(ImageDelivery::NativeClaudeCode)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -265,6 +282,9 @@ const WINDOWS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 20);
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 const MACOS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 25);
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+const MACOS_CLAUDE_CODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 332);
+
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn is_antigravity_executable(executable: &Path) -> bool {
     executable
@@ -308,6 +328,14 @@ fn is_qualified_antigravity_version(raw: &str) -> bool {
     is_qualified_antigravity_version_at_least(raw, WINDOWS_ANTIGRAVITY_MIN_VERSION)
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn is_qualified_claude_code_version(raw: &str) -> bool {
+    raw.trim()
+        .strip_suffix(" (Claude Code)")
+        .and_then(stable_image_version)
+        .is_some_and(|version| version >= MACOS_CLAUDE_CODE_MIN_VERSION)
+}
+
 fn image_version_banner(output: &crate::probe_process::CapturedOutput) -> Option<&str> {
     let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
     let stderr = std::str::from_utf8(&output.stderr).ok()?.trim();
@@ -335,6 +363,16 @@ fn has_antigravity_prompt_interactive_option(help: &str) -> bool {
             && line
                 .split_whitespace()
                 .any(|word| word == "--prompt-interactive")
+    })
+}
+
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn has_claude_code_prompt_usage(help: &str) -> bool {
+    help.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("Usage:")
+            && words.next() == Some("claude")
+            && words.any(|word| word == "[prompt]")
     })
 }
 
@@ -367,7 +405,8 @@ pub(crate) async fn delivery_for_harness(
         return None;
     };
     if harness.definition.retired
-        || (id == "antigravity" && !supports_antigravity_image_args(args, model_prefix.as_deref()))
+        || (matches!(id, "antigravity" | "claude-code")
+            && !supports_antigravity_image_args(args, model_prefix.as_deref()))
     {
         return None;
     }
@@ -377,14 +416,21 @@ pub(crate) async fn delivery_for_harness(
 async fn supported_image_harnesses<T>(
     codex: impl std::future::Future<Output = Option<T>>,
     antigravity: impl std::future::Future<Output = Option<T>>,
+    claude_code: impl std::future::Future<Output = Option<T>>,
 ) -> Vec<&'static str> {
-    let (codex, antigravity) = tokio::join!(async { codex.await.is_some() }, async {
-        antigravity.await.is_some()
-    },);
-    [("codex", codex), ("antigravity", antigravity)]
-        .into_iter()
-        .filter_map(|(id, supported)| supported.then_some(id))
-        .collect()
+    let (codex, antigravity, claude_code) = tokio::join!(
+        async { codex.await.is_some() },
+        async { antigravity.await.is_some() },
+        async { claude_code.await.is_some() },
+    );
+    [
+        ("codex", codex),
+        ("antigravity", antigravity),
+        ("claude-code", claude_code),
+    ]
+    .into_iter()
+    .filter_map(|(id, supported)| supported.then_some(id))
+    .collect()
 }
 
 pub(crate) async fn capabilities(
@@ -404,6 +450,7 @@ pub(crate) async fn capabilities(
     let supported = supported_image_harnesses(
         delivery_for_harness(registry.get("codex"), metadata_root.as_deref()),
         delivery_for_harness(registry.get("antigravity"), metadata_root.as_deref()),
+        delivery_for_harness(registry.get("claude-code"), metadata_root.as_deref()),
     )
     .await;
     axum::Json(serde_json::json!({"version":1, "supportedHarnesses":supported}))
@@ -466,6 +513,28 @@ fn apply_antigravity_delivery(
     Ok(user_prompt.to_owned())
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn apply_claude_code_delivery(
+    command: &mut crate::harness::CommandSpec,
+    prompt: &str,
+    paths: &[PathBuf],
+) -> String {
+    use std::fmt::Write as _;
+
+    let user_prompt = effective_image_prompt(prompt);
+    let mut delivered = String::from(
+        "Inspect the attached local image files in order using the Read tool before answering:\n",
+    );
+    for (index, path) in paths.iter().enumerate() {
+        let _ = writeln!(delivered, "{}. {}", index + 1, path.display());
+    }
+    delivered.push('\n');
+    delivered.push_str(user_prompt);
+    command.args.push("--".into());
+    command.args.push(delivered);
+    user_prompt.to_owned()
+}
+
 pub(crate) fn apply_delivery(
     route: &ImageDelivery,
     command: &mut crate::harness::CommandSpec,
@@ -477,6 +546,8 @@ pub(crate) fn apply_delivery(
         ImageDelivery::NativeCodex => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         ImageDelivery::NativeAntigravity => apply_antigravity_delivery(command, prompt, paths),
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        ImageDelivery::NativeClaudeCode => Ok(apply_claude_code_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
         ImageDelivery::NativeWindowsCodex(_) => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -684,6 +755,283 @@ mod tests {
 
     #[tokio::test]
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_claude_code_image_delivery_checks_minimum_version_streams_and_prompt_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        let write_script = |script: &str| {
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        let command = bin.to_str().unwrap();
+
+        for (label, script, expected) in [
+            (
+                "2.1.332 stdout version + stdout help (matches real claude)",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "2.2.0 upgrade accepted",
+                "case \"$1\" in\n--version) printf '2.2.0 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [prompt]\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "2.1.331 below floor rejected",
+                "case \"$1\" in\n--version) printf '2.1.331 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "prerelease rejected",
+                "case \"$1\" in\n--version) printf '2.1.332-beta.1 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "missing Claude Code suffix rejected",
+                "case \"$1\" in\n--version) printf '2.1.332\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "dual-stream version rejected",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n'; printf 'warning\\n' >&2;;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "missing [prompt] in help rejected",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command]\\n';;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "split-stream help rejected",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n';;\n--help) printf 'Usage: claude '; printf '[prompt]\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help non-zero exit rejected",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n'; exit 1;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help overflow rejected",
+                "case \"$1\" in\n--version) printf '2.1.332 (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n'; dd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' 'x';;\n*) exit 2;;\nesac",
+                false,
+            ),
+        ] {
+            write_script(script);
+            assert_eq!(
+                delivery("claude-code", command, None).await.is_some(),
+                expected,
+                "{label}"
+            );
+        }
+
+        assert!(delivery("claude-code", "/nonexistent/claude", None)
+            .await
+            .is_none());
+    }
+
+    #[test]
+    fn claude_code_delivery_requires_qualified_version_and_prompt_usage() {
+        for version in [
+            "2.1.332 (Claude Code)",
+            "2.1.332 (Claude Code)\n",
+            "2.2.0 (Claude Code)",
+            "3.0.0 (Claude Code)",
+        ] {
+            assert!(
+                is_qualified_claude_code_version(version),
+                "expected qualified Claude Code version for {version:?}"
+            );
+        }
+        for version in [
+            "2.1.331 (Claude Code)",
+            "2.1.292 (Claude Code)",
+            "2.1.332-beta (Claude Code)",
+            "2.1.332+meta (Claude Code)",
+            "2.1.332",
+            "warning\n2.1.332 (Claude Code)",
+            "",
+        ] {
+            assert!(
+                !is_qualified_claude_code_version(version),
+                "expected rejected Claude Code version for {version:?}"
+            );
+        }
+        for help in [
+            "Usage: claude [options] [command] [prompt]",
+            "Usage: claude [options] [prompt]",
+        ] {
+            assert!(
+                has_claude_code_prompt_usage(help),
+                "expected Claude Code help match for {help:?}"
+            );
+        }
+        for help in [
+            "Usage: claude [options] [command]",
+            "Usage: other [options] [prompt]",
+            "  prompt   Your prompt",
+            "",
+        ] {
+            assert!(
+                !has_claude_code_prompt_usage(help),
+                "expected Claude Code help rejection for {help:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn unix_claude_code_image_delivery_builds_positional_prompt_and_returns_clean_label() {
+        let paths = [
+            PathBuf::from("/tmp/image qualification é/0.png"),
+            PathBuf::from("/tmp/image qualification é/1.jpg"),
+        ];
+        let mut command = crate::harness::CommandSpec {
+            program: "claude".into(),
+            args: vec!["--model".into(), "sonnet".into()],
+            cwd: "/tmp/repo".into(),
+        };
+        let label_prompt = apply_delivery(
+            &ImageDelivery::NativeClaudeCode,
+            &mut command,
+            "--literal compare these images",
+            &paths,
+        )
+        .unwrap();
+        assert_eq!(label_prompt, "--literal compare these images");
+        assert_eq!(command.args.len(), 4);
+        assert_eq!(command.args[0], "--model");
+        assert_eq!(command.args[1], "sonnet");
+        assert_eq!(command.args[2], "--");
+        let delivered = &command.args[3];
+        let first = delivered
+            .find("/tmp/image qualification é/0.png")
+            .expect("first image path present verbatim");
+        let second = delivered
+            .find("/tmp/image qualification é/1.jpg")
+            .expect("second image path present verbatim");
+        assert!(first < second, "image paths must remain in order");
+        assert!(delivered.contains("Read"));
+        assert!(delivered.ends_with("--literal compare these images"));
+
+        let mut image_only_command = crate::harness::CommandSpec {
+            program: "claude".into(),
+            args: vec![],
+            cwd: "/tmp/repo".into(),
+        };
+        let image_only_label = apply_delivery(
+            &ImageDelivery::NativeClaudeCode,
+            &mut image_only_command,
+            "   ",
+            &paths[..1],
+        )
+        .unwrap();
+        assert_eq!(image_only_label, "Describe the attached images.");
+        assert_eq!(image_only_command.args[0], "--");
+        assert!(image_only_command.args[1].ends_with("Describe the attached images."));
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_claude_code_discovery_and_start_recheck_stock_args_and_eligibility() {
+        use crate::harness::{
+            definition::{
+                BuiltinDocument, HarnessUserDocument, LaunchCapability, EMBEDDED_BUILTINS,
+            },
+            registry::resolve_document,
+        };
+        use crate::session_application::{CreateSessionCommand, SessionApplication, SessionError};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("claude");
+        let write_claude = |version: &str| {
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\ncase \"$1\" in\n--version) printf '{version} (Claude Code)\\n';;\n--help) printf 'Usage: claude [options] [command] [prompt]\\n';;\n*) exit 2;;\nesac\n"
+                ),
+            )
+            .unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        write_claude("2.1.332");
+
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let configure = |extra_args: Option<Vec<String>>, prefix: Option<String>| {
+            let mut builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+            let tool = builtins
+                .builtins
+                .iter_mut()
+                .find(|tool| tool.id == "claude-code")
+                .unwrap();
+            let LaunchCapability::CommandTemplate {
+                command,
+                args,
+                model_prefix,
+            } = &mut tool.launch
+            else {
+                panic!("claude-code builtin must use CommandTemplate");
+            };
+            *command = bin.to_str().unwrap().to_owned();
+            if let Some(custom_args) = extra_args {
+                *args = custom_args;
+            }
+            *model_prefix = prefix;
+            let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+            *state.harness_catalog.write().unwrap() = Arc::new(registry);
+        };
+
+        configure(None, None);
+        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        assert!(discovered["supportedHarnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "claude-code"));
+
+        for (extra_args, prefix) in [
+            (Some(vec!["--print".into()]), None),
+            (None, Some("prefix/".into())),
+        ] {
+            configure(extra_args, prefix);
+            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            assert!(!discovered["supportedHarnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "claude-code"));
+            let rejected = SessionApplication::new(state.clone())
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("claude-code".into()),
+                    expected_workspace_path: Some(root.path().display().to_string()),
+                    initial_images: vec![png()],
+                    ..Default::default()
+                })
+                .await;
+            assert!(
+                matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+            );
+        }
+
+        configure(None, None);
+        write_claude("2.1.331");
+        let rejected = SessionApplication::new(state.clone())
+            .create_session(CreateSessionCommand {
+                harness_id: Some("claude-code".into()),
+                expected_workspace_path: Some(root.path().display().to_string()),
+                initial_images: vec![png()],
+                ..Default::default()
+            })
+            .await;
+        assert!(
+            matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+        );
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(!root.path().join(".orkworks-test/session-images").exists());
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     async fn macos_antigravity_discovery_and_start_recheck_stock_args_and_eligibility() {
         use crate::harness::{
             definition::{
@@ -835,11 +1183,11 @@ mod tests {
         };
         let supported = tokio::time::timeout(
             Duration::from_secs(10),
-            supported_image_harnesses(probe(), probe()),
+            supported_image_harnesses(probe(), probe(), probe()),
         )
         .await
         .expect("independent probes must finish before the client deadline");
-        assert_eq!(supported, ["codex", "antigravity"]);
+        assert_eq!(supported, ["codex", "antigravity", "claude-code"]);
     }
 
     #[test]

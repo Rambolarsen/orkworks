@@ -121,3 +121,25 @@ single-turn visual identification for both the two-image ordered prompt and the
 image-only prompt from private `0700`/`0600` storage containing spaces and `é`;
 compatibility admission for newer stable versions does not claim every future
 release or model was visually tested.
+
+## Amendment — macOS arm64 Claude Code delivery (2026-12-06)
+
+The owner authorized qualifying and enabling new-session image context for
+Claude Code (`claude`) on macOS arm64
+([#3058](https://github.com/Rambolarsen/orkworks/issues/3058)). This route
+reuses the existing private Unix (`0700`/`0600`) session image bundle store and
+delivers explicit local image paths inside the initial positional argv prompt
+(`-- <prompt>`, instructing the agent to inspect each file in order using the
+`Read` tool, with queued PTY prompt submission disabled and session labels/Peon
+hints bound to the clean user prompt), without widening filesystem permissions
+or automating trust/approval dialogs. Both capability discovery and session
+creation require stock startup arguments (with an optional model selection)
+plus successful three-second, 64 KiB per-stream `--version` and `--help` probes
+(rejecting overflow) that report a complete single-stream stable version banner
+`MAJOR.MINOR.PATCH (Claude Code)` at or above `2.1.332` and `Usage: claude ...
+[prompt]` in a single stream. Live macOS arm64 OrkWorks PTY qualification
+against installed `claude` 2.1.332 (Sonnet 5.5, medium effort) in a trusted
+workspace confirmed single-turn visual identification for both the two-image
+ordered prompt and the image-only prompt from private `0700`/`0600` storage
+containing spaces and `é`; compatibility admission for newer stable versions
+does not claim every future release or model was visually tested.
