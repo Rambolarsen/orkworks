@@ -1453,7 +1453,11 @@ fn publish_brain_analysis_recommendations_with_hook(
             .cloned()
             .map(|item| (item.id.clone(), item))
             .collect();
-        let mut expected: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut expected: BTreeMap<String, Option<String>> = existing_hashes
+            .iter()
+            .map(|(id, hash)| (id.clone(), Some(hash.clone())))
+            .collect();
+        let mut has_changes = false;
         let mut published_ids = Vec::with_capacity(batch.len());
 
         for (dedupe_key, rec) in &batch {
@@ -1504,6 +1508,7 @@ fn publish_brain_analysis_recommendations_with_hook(
                     updated.id.clone(),
                     existing_hashes.get(&updated.id).cloned(),
                 );
+                has_changes = true;
                 published_ids.push(updated.id.clone());
                 next_by_id.insert(updated.id.clone(), updated);
                 continue;
@@ -1586,6 +1591,7 @@ fn publish_brain_analysis_recommendations_with_hook(
                 proposed_change: None,
             };
             expected.insert(id.clone(), existing_hashes.get(&id).cloned());
+            has_changes = true;
             published_ids.push(id.clone());
             next_by_id.insert(id, candidate);
         }
@@ -1603,13 +1609,14 @@ fn publish_brain_analysis_recommendations_with_hook(
                     superseded.id.clone(),
                     existing_hashes.get(&superseded.id).cloned(),
                 );
+                has_changes = true;
                 next_by_id.insert(superseded.id.clone(), superseded);
             }
         }
 
         before_write(attempt);
 
-        if expected.is_empty() {
+        if !has_changes {
             return Ok(published_ids);
         }
 
@@ -3577,6 +3584,110 @@ mod tests {
             drop_after.target_session_id.as_deref(),
             Some("sess-live"),
             "executing card delivery target must remain intact"
+        );
+    }
+
+    #[test]
+    fn brain_analysis_publish_preserves_untouched_peon_concurrent_begin_execution_and_dismiss() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::RecommendationStore::open(dir.path().to_path_buf()).unwrap();
+
+        let peon_exec = sample_recommendation(
+            "rec-peon-exec",
+            "improve_workflow:v1:tooling:peon-exec",
+            RecommendationStatus::Proposed,
+        );
+        let peon_dismiss = sample_recommendation(
+            "rec-peon-dismiss",
+            "improve_workflow:v1:tooling:peon-dismiss",
+            RecommendationStatus::Proposed,
+        );
+        store.put(&peon_exec).unwrap();
+        store.put(&peon_dismiss).unwrap();
+
+        // Case 1: ONLY begin_execution happens on an untouched Peon Proposed card.
+        // Without seeding `expected` with all read-time hashes, the stale Proposed snapshot
+        // would silently overwrite the concurrent Executing state back to Proposed.
+        let rec_brain_1 = sample_proposed_brain_rec("Add Verify Script", "verification");
+        let mut exec_attempts = 0usize;
+        let published_1 = publish_brain_analysis_recommendations_with_hook(
+            &store,
+            "workspace-1",
+            "snap-001",
+            Some("head-1"),
+            true,
+            &[rec_brain_1],
+            |attempt| {
+                exec_attempts += 1;
+                if attempt == 0 {
+                    store
+                        .begin_execution(
+                            "rec-peon-exec",
+                            "sess-peon".into(),
+                            "2026-12-06T00:15:00Z".into(),
+                        )
+                        .unwrap();
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(
+            exec_attempts >= 2,
+            "concurrent begin_execution on untouched Peon card must trigger StaleExpectedHash retry"
+        );
+        assert_eq!(published_1.len(), 1);
+        assert!(store.get(&published_1[0]).unwrap().is_some());
+
+        let peon_exec_after = store.get("rec-peon-exec").unwrap().unwrap();
+        assert_eq!(
+            peon_exec_after.status,
+            RecommendationStatus::Executing,
+            "untouched Peon card's Executing state must not be overwritten back to Proposed"
+        );
+        assert_eq!(
+            peon_exec_after.target_session_id.as_deref(),
+            Some("sess-peon")
+        );
+
+        // Case 2: dismiss happens on an untouched Peon Proposed card.
+        // Must detect StaleExpectedHash and retry instead of failing with InvalidTransition.
+        let rec_brain_2 = sample_proposed_brain_rec("Add Observability Check", "observability");
+        let mut dismiss_attempts = 0usize;
+        let published_2 = publish_brain_analysis_recommendations_with_hook(
+            &store,
+            "workspace-1",
+            "snap-002",
+            Some("head-2"),
+            true,
+            &[rec_brain_2],
+            |attempt| {
+                dismiss_attempts += 1;
+                if attempt == 0 {
+                    store
+                        .dismiss(
+                            "rec-peon-dismiss",
+                            "2026-12-06T00:15:01Z".into(),
+                            Some("user dismissed".into()),
+                        )
+                        .unwrap();
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(
+            dismiss_attempts >= 2,
+            "concurrent dismiss on untouched Peon card must trigger StaleExpectedHash retry"
+        );
+        assert_eq!(published_2.len(), 1);
+        assert!(store.get(&published_2[0]).unwrap().is_some());
+
+        let peon_dismiss_after = store.get("rec-peon-dismiss").unwrap().unwrap();
+        assert_eq!(
+            peon_dismiss_after.status,
+            RecommendationStatus::Dismissed,
+            "untouched Peon card's concurrent dismissal must be preserved across retry"
         );
     }
 }
