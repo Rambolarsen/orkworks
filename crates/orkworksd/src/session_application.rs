@@ -3881,38 +3881,6 @@ impl SessionApplication {
         identity: WorkspaceIdentity,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
-        let capture_token = self.state.capture_owner.begin_mutation(
-            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceOpenOrReplace,
-        );
-        let mut had_side_effect = false;
-        let mut workspace_adopted = false;
-        let result = self.open_workspace_guarded(
-            identity,
-            &mut had_side_effect,
-            &mut workspace_adopted,
-            #[cfg(test)]
-            after_harness_snapshot,
-        );
-        match &result {
-            Ok(_) => capture_token.commit_workspace_adopted(),
-            Err(_) if workspace_adopted => capture_token.mark_uncertain_after_workspace_adopted(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceAdoptionOrPartialFailure,
-            ),
-            Err(_) if had_side_effect => capture_token.mark_uncertain(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceAdoptionOrPartialFailure,
-            ),
-            Err(_) => capture_token.abort_before_effect(),
-        }
-        result
-    }
-
-    fn open_workspace_guarded(
-        &self,
-        identity: WorkspaceIdentity,
-        had_side_effect: &mut bool,
-        workspace_adopted: &mut bool,
-        #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
-    ) -> Result<WorkspaceSnapshot, SessionError> {
         // Retired resources outlive projection admission on success and errors.
         let before;
         let revocation;
@@ -3933,7 +3901,6 @@ impl SessionApplication {
             &path,
             &global_dir,
             &store,
-            had_side_effect,
             #[cfg(test)]
             after_harness_snapshot,
         )?;
@@ -3975,16 +3942,12 @@ impl SessionApplication {
             recommendation_store,
             lease: Some(workspace_lease),
         });
-        *workspace_adopted = true;
         self.state
             .git_context_cache
             .lock()
             .expect("Git context cache lock poisoned")
             .clear();
-        // Keep Level-0 fence lock discipline: `capture_token` already
-        // fences this workspace adoption; do not acquire `fence` under
-        // `projection_lock` + `workspace.lock()`.
-        self.state.bump_harness_probe_generation_under_lock();
+        self.state.bump_harness_probe_generation();
 
         self.reconcile_adopted_workspace_orphans(
             workspace.as_ref().expect("workspace was just adopted"),
@@ -4089,7 +4052,6 @@ impl SessionApplication {
         path: &Path,
         global_dir: &Path,
         store: &metadata::MetadataStore,
-        had_side_effect: &mut bool,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
     ) -> Result<NormalizedWorkspaceMemory, SessionError> {
         // A same-workspace reopen must not bypass an admitted memory edit.
@@ -4097,7 +4059,6 @@ impl SessionApplication {
         let memory_edit = store
             .edit_workspace_memory()
             .map_err(workspace_memory_error)?;
-        *had_side_effect = true;
         migration::migrate_if_needed(path, global_dir);
         let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
             tracing::error!(
@@ -5435,41 +5396,26 @@ impl SessionApplication {
     }
 
     pub(crate) fn set_active_session(&self, session_id: &str) -> Result<(), SessionError> {
-        let capture_token = self.state.capture_owner.begin_mutation(
-            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
-        );
-        let mut write_attempted = false;
-        let result = (|| -> Result<(), SessionError> {
-            let workspace_guard = self.state.workspace.lock().unwrap();
-            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-            let edit = workspace
-                .metadata
-                .edit_workspace_memory()
-                .map_err(workspace_memory_error)?;
-            let existing = edit.read().map_err(workspace_memory_error)?;
-            write_attempted = true;
-            edit.write(&metadata::WorkspaceMemory {
-                last_active_session_id: Some(session_id.to_string()),
-                last_active_at: Some(iso_now()),
-                active_harness_ids: existing
-                    .as_ref()
-                    .map(|memory| memory.active_harness_ids.clone())
-                    .unwrap_or_default(),
-                active_harness_revision: existing
-                    .as_ref()
-                    .map_or(0, |memory| memory.active_harness_revision),
-            })
+        let workspace_guard = self.state.workspace.lock().unwrap();
+        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+        let edit = workspace
+            .metadata
+            .edit_workspace_memory()
             .map_err(workspace_memory_error)?;
-            Ok(())
-        })();
-        match &result {
-            Ok(()) => capture_token.commit_clean(),
-            Err(_) if write_attempted => capture_token.mark_uncertain(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
-            ),
-            Err(_) => capture_token.abort_before_effect(),
-        }
-        result
+        let existing = edit.read().map_err(workspace_memory_error)?;
+        edit.write(&metadata::WorkspaceMemory {
+            last_active_session_id: Some(session_id.to_string()),
+            last_active_at: Some(iso_now()),
+            active_harness_ids: existing
+                .as_ref()
+                .map(|memory| memory.active_harness_ids.clone())
+                .unwrap_or_default(),
+            active_harness_revision: existing
+                .as_ref()
+                .map_or(0, |memory| memory.active_harness_revision),
+        })
+        .map_err(workspace_memory_error)?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -5519,7 +5465,6 @@ impl SessionApplication {
         &self,
         workspace: &WorkspaceState,
         disabled_prompt_harnesses: &[&str],
-        had_effect: &mut bool,
         retry_ids: &mut Vec<String>,
     ) -> bool {
         if disabled_prompt_harnesses.is_empty() {
@@ -5538,7 +5483,6 @@ impl SessionApplication {
             let Some((_, generation)) = authority.generation_for_launch(session_id) else {
                 continue;
             };
-            *had_effect = true;
             if Self::revoke_session_prompt_authority_locked(
                 workspace,
                 session_id,
@@ -5556,7 +5500,6 @@ impl SessionApplication {
         &self,
         active_harness_ids: &[String],
         expected_active_harness_revision: u64,
-        had_effect: &mut bool,
         retry_ids: &mut Vec<String>,
     ) -> Result<metadata::WorkspaceMemory, SessionError> {
         let projection = self
@@ -5607,10 +5550,8 @@ impl SessionApplication {
         let revocation_persistence_failed = self.revoke_disabled_prompt_harnesses_locked(
             workspace,
             &disabled_prompt_harnesses,
-            had_effect,
             retry_ids,
         );
-        *had_effect = true;
         let memory_result = edit.write(&memory).map_err(workspace_memory_error);
         drop(edit);
         drop(workspace_guard);
@@ -5633,24 +5574,12 @@ impl SessionApplication {
                 "Too many coding tools were selected.",
             ));
         }
-        let capture_token = self.state.capture_owner.begin_mutation(
-            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceActiveSelection,
-        );
-        let mut had_effect = false;
         let mut retry_ids = Vec::new();
         let result = self.apply_active_harnesses_at(
             &active_harness_ids,
             expected_active_harness_revision,
-            &mut had_effect,
             &mut retry_ids,
         );
-        match &result {
-            Ok(_) => capture_token.commit_clean(),
-            Err(_) if had_effect => capture_token.mark_uncertain(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::ActiveSelectionPartialFailure,
-            ),
-            Err(_) => capture_token.abort_before_effect(),
-        }
         for session_id in retry_ids {
             self.schedule_prompt_tuple_clear_retry(&session_id);
         }
@@ -5692,95 +5621,79 @@ impl SessionApplication {
     }
 
     pub(crate) async fn forget_session(&self, id: &str) -> Result<(), SessionError> {
-        let capture_token = self.state.capture_owner.begin_mutation(
-            crate::taskmaster::configuration_capture_owner::MutationKind::WorkspaceSessionMemory,
-        );
-        let mut delete_attempted = false;
-        let result = (|| -> Result<(), SessionError> {
-            let _projection = self.state.projection_lock.lock().unwrap();
-            let workspace_guard = self.state.workspace.lock().unwrap();
-            let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            let _namespace = crate::workspace_runtime::CleanupNamespace::acquire(
-                &workspace.metadata.root_path(),
-                workspace.lease.as_deref(),
+        let _projection = self.state.projection_lock.lock().unwrap();
+        let workspace_guard = self.state.workspace.lock().unwrap();
+        let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let _namespace = crate::workspace_runtime::CleanupNamespace::acquire(
+            &workspace.metadata.root_path(),
+            workspace.lease.as_deref(),
+        )
+        .map_err(|error| {
+            tracing::warn!(%error, "Forget metadata binding failed");
+            SessionError::ConflictWithMessage(
+                "Session metadata unavailable; deletion was not performed",
             )
-            .map_err(|error| {
-                tracing::warn!(%error, "Forget metadata binding failed");
-                SessionError::ConflictWithMessage(
-                    "Session metadata unavailable; deletion was not performed",
-                )
-            })?;
-            let _reservation = workspace
+        })?;
+        let _reservation = workspace
+            .metadata
+            .organization
+            .reserve(id)
+            .ok_or(SessionError::Conflict)?;
+        {
+            let sessions = self.state.sessions.lock().unwrap();
+            if !session_actions::runtime_closed(
+                sessions.get(id),
+                self.state.session_pids.lock().unwrap().contains_key(id),
+            ) {
+                return Err(SessionError::ConflictWithMessage(
+                    "Close must finish before deleting a session",
+                ));
+            }
+            let record = workspace
+                .metadata
+                .try_read_revisioned_session(id)
+                .map_err(|_| {
+                    SessionError::ConflictWithMessage(
+                        "Session metadata unavailable; deletion was not performed",
+                    )
+                })?
+                .ok_or(SessionError::NotFound)?;
+            if record.metadata.lifecycle_phase != "ended" || record.metadata.lifecycle != "dead" {
+                return Err(SessionError::ConflictWithMessage(
+                    "Close must finish before deleting a session",
+                ));
+            }
+            workspace
                 .metadata
                 .organization
-                .reserve(id)
-                .ok_or(SessionError::Conflict)?;
-            {
-                let sessions = self.state.sessions.lock().unwrap();
-                if !session_actions::runtime_closed(
-                    sessions.get(id),
-                    self.state.session_pids.lock().unwrap().contains_key(id),
-                ) {
-                    return Err(SessionError::ConflictWithMessage(
-                        "Close must finish before deleting a session",
-                    ));
-                }
-                let record = workspace
-                    .metadata
-                    .try_read_revisioned_session(id)
-                    .map_err(|_| {
-                        SessionError::ConflictWithMessage(
-                            "Session metadata unavailable; deletion was not performed",
-                        )
-                    })?
-                    .ok_or(SessionError::NotFound)?;
-                if record.metadata.lifecycle_phase != "ended" || record.metadata.lifecycle != "dead"
-                {
-                    return Err(SessionError::ConflictWithMessage(
-                        "Close must finish before deleting a session",
-                    ));
-                }
-                workspace
-                    .metadata
-                    .organization
-                    .state(id, &record.metadata.created_at, true, false)
-                    .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
-            }
-            if !workspace.metadata.session_file_exists(id) {
-                return Err(SessionError::NotFound);
-            }
-            delete_attempted = true;
-            if let Err(error) =
-                crate::runtime::retention::delete_session_evidence(workspace, id, |session_id| {
-                    workspace
-                        .recommendation_store
-                        .delete_referencing_session(session_id)
-                        .map_err(|error| error.to_string())
-                })
-            {
-                tracing::error!(session_id = %id, %error, "failed to delete session evidence");
-                if error.record_removed {
-                    drop(workspace_guard);
-                    self.state.sessions.lock().unwrap().remove(id);
-                    self.clear_forgotten_session_tracking(id);
-                }
-                return Err(SessionError::Internal("application operation failed"));
-            }
-            drop(workspace_guard);
-
-            self.state.sessions.lock().unwrap().remove(id);
-            self.clear_forgotten_session_tracking(id);
-            Ok(())
-        })();
-        match &result {
-            Ok(()) => capture_token.commit_clean(),
-            Err(_) if delete_attempted => capture_token.mark_uncertain(
-                crate::taskmaster::configuration_capture_owner::UncertaintyReason::WorkspaceMemoryWriteFailure,
-            ),
-            Err(_) => capture_token.abort_before_effect(),
+                .state(id, &record.metadata.created_at, true, false)
+                .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
         }
-        result
+        if !workspace.metadata.session_file_exists(id) {
+            return Err(SessionError::NotFound);
+        }
+        if let Err(error) =
+            crate::runtime::retention::delete_session_evidence(workspace, id, |session_id| {
+                workspace
+                    .recommendation_store
+                    .delete_referencing_session(session_id)
+                    .map_err(|error| error.to_string())
+            })
+        {
+            tracing::error!(session_id = %id, %error, "failed to delete session evidence");
+            if error.record_removed {
+                drop(workspace_guard);
+                self.state.sessions.lock().unwrap().remove(id);
+                self.clear_forgotten_session_tracking(id);
+            }
+            return Err(SessionError::Internal("application operation failed"));
+        }
+        drop(workspace_guard);
+
+        self.state.sessions.lock().unwrap().remove(id);
+        self.clear_forgotten_session_tracking(id);
+        Ok(())
     }
 }
 

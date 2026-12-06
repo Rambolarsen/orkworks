@@ -53,45 +53,6 @@ impl Store {
         serde_json::from_str(&data).ok()
     }
 
-    /// Strict, nonmutating read of `codex-hook-observation.json` pinned to `lease`.
-    /// Rejects busy/integration-busy owners, directory swaps, symlinks, FIFOs/non-regular
-    /// files, oversize payloads (> 64 KiB), non-strict JSON, non-lowercase/malformed
-    /// 64-hex fingerprints, and invalid RFC 3339 `observed_at` timestamps.
-    #[allow(dead_code)]
-    pub(crate) fn read_strict(
-        &self,
-        lease: &crate::workspace_runtime::WorkspaceLease,
-    ) -> Result<CodexHookObservation, super::StrictMetadataReadError> {
-        {
-            let state = self.state.lock().unwrap();
-            if state.busy || state.integration_busy {
-                return Err(super::StrictMetadataReadError::Busy);
-            }
-        }
-        let bytes = super::read_strict_pinned_metadata_bytes(
-            &self.root,
-            lease,
-            "codex-hook-observation.json",
-            super::STRICT_METADATA_MAX_BYTES,
-        )?;
-        let observation = crate::harness::definition::parse_strict_json::<CodexHookObservation>(
-            &bytes,
-            super::STRICT_METADATA_MAX_BYTES,
-        )
-        .map_err(|_| super::StrictMetadataReadError::InvalidJson)?;
-        let fp_bytes = observation.fingerprint.as_bytes();
-        if fp_bytes.len() != 64
-            || !fp_bytes
-                .iter()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(super::StrictMetadataReadError::InvalidSemantics);
-        }
-        if crate::workspace_runtime::parse_hook_observed_at(&observation.observed_at).is_err() {
-            return Err(super::StrictMetadataReadError::InvalidSemantics);
-        }
-        Ok(observation)
-    }
     pub(crate) fn try_integration(self: &Arc<Self>) -> Option<IntegrationClaim> {
         let mut state = self.state.lock().unwrap();
         if state.integration_busy {
@@ -151,14 +112,6 @@ impl std::fmt::Debug for Stamp {
 impl Stamp {
     pub(crate) fn belongs_to(&self, owner: &Arc<Store>) -> bool {
         Arc::ptr_eq(&self.owner, owner)
-    }
-
-    /// Returns `true` iff this stamp still matches the live owner epoch and no
-    /// observation write or Codex integration action is currently in flight.
-    #[allow(dead_code)]
-    pub(crate) fn matches_current(&self) -> bool {
-        let state = self.owner.state.lock().unwrap();
-        Arc::ptr_eq(&state.epoch, &self.epoch) && !state.busy && !state.integration_busy
     }
 
     /// Fail fast while another external effect owns this workspace file.

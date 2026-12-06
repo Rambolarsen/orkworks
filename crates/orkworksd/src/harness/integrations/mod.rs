@@ -8,11 +8,6 @@ mod aider;
 mod antigravity;
 mod claude;
 mod codex;
-// Source-only until actual capture/custody and prepared-launch gates are qualified.
-#[allow(dead_code)]
-pub(crate) mod codex_fragment;
-#[cfg(test)]
-mod codex_fragment_tests;
 mod copilot;
 mod gemini;
 mod hooks_map;

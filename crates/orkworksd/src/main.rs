@@ -17,9 +17,6 @@ mod branch_documents;
 mod branch_documents_store;
 mod capacity_analysis;
 mod capacity_state;
-#[cfg(all(target_os = "macos", target_arch = "aarch64", debug_assertions))]
-#[path = "taskmaster/codex_capture_owner/qualification.rs"]
-mod codex_custody_qualification;
 mod codex_session_store;
 mod durable_file;
 mod git;
@@ -247,60 +244,17 @@ struct AppState {
     harness_catalog: HarnessCatalog,
     harness_store: Arc<HarnessStore>,
     integration_probe_cache: VersionProbeCache,
-    capture_owner: Arc<taskmaster::configuration_capture_owner::ConfigurationCaptureOwner>,
     retention_config: tokio::sync::RwLock<RetentionConfig>,
     bound_port: AtomicU16,
 }
 
 impl AppState {
-    /// Lock-free probe-cache and capture-owner invalidation. Call ONLY when no
-    /// legacy application lock (`projection_lock`, `workspace`, store locks) is held.
     fn bump_harness_probe_generation(&self) {
         self.integration_probe_cache.bump_generation();
-        self.capture_owner.invalidate_external_evidence();
-    }
-
-    /// Bumps only the lock-free `AtomicU64` probe cache generation when the
-    /// caller already holds `projection_lock` / `workspace` under an enrolled
-    /// Level-0 `MutationToken` (never acquiring `capture_owner`'s leaf fence
-    /// while holding legacy locks).
-    fn bump_harness_probe_generation_under_lock(&self) {
-        self.integration_probe_cache.bump_generation();
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn project_codex_fragment_for_worker(
-    bytes: &[u8],
-) -> Result<Option<Vec<u8>>, taskmaster::codex_capture_owner::observer::FragmentProjectionError> {
-    use crate::harness::integrations::codex_fragment::{
-        project_standard_posix_codex_fragment, CodexFragmentError,
-    };
-    use taskmaster::codex_capture_owner::observer::FragmentProjectionError;
-
-    match project_standard_posix_codex_fragment(bytes) {
-        Ok(Some(fragment)) => Ok(Some(fragment.as_bytes().to_vec())),
-        Ok(None) => Ok(None),
-        Err(CodexFragmentError::InputTooLarge) => Err(FragmentProjectionError::InputTooLarge),
-        Err(CodexFragmentError::MalformedCarrier) => Err(FragmentProjectionError::MalformedCarrier),
-        Err(CodexFragmentError::UnsupportedFragment) => {
-            Err(FragmentProjectionError::UnsupportedFragment)
-        }
-        Err(CodexFragmentError::OutputTooLarge) => Err(FragmentProjectionError::OutputTooLarge),
     }
 }
 
 fn main() {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64", debug_assertions))]
-    if let Some(code) = codex_custody_qualification::run_if_selected() {
-        std::process::exit(code);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(code) =
-        taskmaster::codex_capture_owner::run_private_worker(project_codex_fragment_for_worker)
-    {
-        std::process::exit(code);
-    }
     if git::run_scan_worker() {
         return;
     }
@@ -327,7 +281,7 @@ async fn run_sidecar() {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let (harness_catalog, harness_store, providers, startup_harness_error) = {
+    let (harness_catalog, harness_store, providers) = {
         let builtins =
             Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).expect("embedded harnesses parse"));
         let harness_path = global_harnesses_path();
@@ -346,18 +300,8 @@ async fn run_sidecar() {
         }
         let harness_catalog: HarnessCatalog = Arc::new(StdRwLock::new(loaded_harnesses.registry));
         let providers = providers::ProviderManager::new_with_catalog(harness_catalog.clone());
-        (
-            harness_catalog,
-            harness_store,
-            providers,
-            startup_error.is_some(),
-        )
+        (harness_catalog, harness_store, providers)
     };
-    let capture_owner =
-        taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_startup(
-            taskmaster::configuration_capture_owner::StartupEnvironmentIdentity::current(),
-            startup_harness_error,
-        );
 
     let state = Arc::new(AppState {
         sessions: Mutex::new(HashMap::new()),
@@ -384,7 +328,6 @@ async fn run_sidecar() {
         harness_catalog,
         harness_store,
         integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
-        capture_owner,
         retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
         bound_port: AtomicU16::new(0),
     });
@@ -986,9 +929,6 @@ pub(crate) mod test_support {
             harness_catalog: harness_catalog.clone(),
             harness_store,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
-            capture_owner:
-                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
-                ),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new_with_catalog(harness_catalog),
@@ -1528,9 +1468,6 @@ mod tests {
             harness_catalog: test_harness_components().0,
             harness_store: test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
-            capture_owner:
-                crate::taskmaster::configuration_capture_owner::ConfigurationCaptureOwner::new_for_tests(
-                ),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new(),
@@ -1586,103 +1523,5 @@ mod tests {
 
         let rx = kill_tx.subscribe();
         assert!(!*rx.borrow());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn five_resource_observer_uses_real_1959_projector_callback() {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::MetadataExt;
-        use std::time::{Duration, Instant};
-
-        use crate::taskmaster::codex_capture_owner::framing::RootIdentity;
-        use crate::taskmaster::codex_capture_owner::observer::{
-            DenialCategory, FiveResourceCustody, ResourceTag,
-            RUNNING_BUILD_REPORT_HARNESS_EVENT_SH, RUNNING_BUILD_SESSION_METADATA_PY,
-        };
-
-        fn open_dir(path: &std::path::Path) -> (OwnedFd, RootIdentity) {
-            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-            // SAFETY: valid NUL-terminated path with O_CLOEXEC.
-            let raw = unsafe {
-                libc::open(
-                    c.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-                )
-            };
-            assert!(raw >= 0);
-            let meta = std::fs::metadata(path).unwrap();
-            // SAFETY: newly opened OwnedFd.
-            (
-                unsafe { OwnedFd::from_raw_fd(raw) },
-                RootIdentity {
-                    dev: meta.dev(),
-                    ino: meta.ino(),
-                },
-            )
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = dir.path().join("workspace");
-        let home = dir.path().join("home");
-        let packaged = dir.path().join("packaged");
-        std::fs::create_dir_all(workspace.join(".codex")).unwrap();
-        std::fs::create_dir_all(home.join(".orkworks/hook-scripts")).unwrap();
-        std::fs::create_dir_all(&packaged).unwrap();
-
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "harness/integrations/codex_fragment_vectors.json"
-        ))
-        .unwrap();
-        let canonical = vectors["posix"]["canonical"].as_str().unwrap();
-        std::fs::write(workspace.join(".codex/hooks.json"), canonical).unwrap();
-        std::fs::write(
-            home.join(".orkworks/hook-scripts/session-metadata.py"),
-            RUNNING_BUILD_SESSION_METADATA_PY,
-        )
-        .unwrap();
-        std::fs::write(
-            home.join(".orkworks/hook-scripts/report-harness-event.sh"),
-            RUNNING_BUILD_REPORT_HARNESS_EVENT_SH,
-        )
-        .unwrap();
-        std::fs::write(
-            packaged.join("session-metadata.py"),
-            RUNNING_BUILD_SESSION_METADATA_PY,
-        )
-        .unwrap();
-        std::fs::write(
-            packaged.join("report-harness-event.sh"),
-            RUNNING_BUILD_REPORT_HARNESS_EVENT_SH,
-        )
-        .unwrap();
-
-        let (ws_fd, ws_id) = open_dir(&workspace);
-        let (home_fd, home_id) = open_dir(&home);
-        let (pkg_fd, pkg_id) = open_dir(&packaged);
-        let deadline = Instant::now() + Duration::from_secs(3);
-
-        let (custody, payload) = FiveResourceCustody::observe_and_bind(
-            [ws_fd, home_fd, pkg_fd],
-            [ws_id, home_id, pkg_id],
-            project_codex_fragment_for_worker,
-            deadline,
-        )
-        .expect("real #1959 projector must accept canonical carrier");
-        assert_eq!(payload.resources.len(), 5);
-        assert_eq!(payload.resources[0].tag, ResourceTag::CodexHookFragment);
-        assert_eq!(payload.resources[0].bytes, canonical.as_bytes());
-        assert_eq!(
-            custody.revalidate(project_codex_fragment_for_worker, deadline),
-            Ok(())
-        );
-
-        // Mutating hooks.json invalidates the retained FileIdentity on Revalidate.
-        std::fs::write(workspace.join(".codex/hooks.json"), "{}").unwrap();
-        assert_eq!(
-            custody.revalidate(project_codex_fragment_for_worker, deadline),
-            Err(DenialCategory::ConcurrentChangeObserved)
-        );
     }
 }
