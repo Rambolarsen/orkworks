@@ -267,8 +267,28 @@ downstream recommendation/workflow approval gates; disabling background
 evaluation (globally or per workspace) omits `background` while retaining
 `manual`. The preview exposes no raw prompts/files, fingerprints, approval
 tokens or grants, and reports `dispatchIntegration: "not-integrated"`.
-Taskmaster preference-revocation ordering, explicit consent and live admission
-remain separate gates.
+
+Taskmaster preference-revocation ordering runs inside `POST /settings/taskmaster`
+(`replace_settings_with_durable_reconcile`), under the Taskmaster settings
+persistence owner (`PERSISTENCE_LOCK`, `.evaluation.lock`, and runtime data
+lock, with the authority store innermost), before assessment-access redaction
+or durable publication of `evaluations.json` and `settings.json`. Unchanged
+effective settings (including toggling only `automaticKnowledgeUpdates`) do not
+discard grants. Changing only background triggers or cadence (`enabled` globally
+or per workspace, `dailyEvaluationLimit`, or `minIntervalMinutes`) revokes only
+`TaskmasterBackground`, preserving `TaskmasterManual` and `Peon` grants.
+Changing effective `selection`, `contextLevel`, or `excludedPaths` (globally or
+for any workspace override), or replacing missing/unreadable `settings.json`,
+atomically revokes both `TaskmasterManual` and `TaskmasterBackground` in one
+authority revision (`Store::revoke_taskmaster`) while preserving `Peon` grants.
+Input validation failures (`422`) occur before the revocation boundary and do
+not revoke grants. Failed durable revocation returns `503 Service Unavailable`,
+retains the local denial fence until matching retry or recovery, and leaves
+`settings.json`, `evaluations.json`, and assessment access unchanged. Any
+post-revocation reconciliation or settings-write failure returns `503 Service
+Unavailable` and leaves the old preference revoked rather than automatically
+reauthorized. Explicit Taskmaster consent, desktop Taskmaster disclosure UI,
+and live admission remain separate gates.
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
