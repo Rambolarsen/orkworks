@@ -4312,35 +4312,18 @@ impl SessionApplication {
         if let Some(stop) = suppress_codex_hook_terminal(handle, &signal) {
             return Ok(stop);
         }
-        if let Some(stop) = reject_agent_prompt_harness(&signal, handle) {
-            return Err(stop);
-        }
-        if let Some(stop) = validate_activation_authority(&signal) {
-            return Err(stop);
-        }
-        if let Some(stop) = reject_mismatched_opencode_authority(handle, &signal) {
-            return Err(stop);
-        }
-        if let Some(stop) = require_alive_session(workspace, handle, &signal) {
-            return Err(stop);
-        }
+        reject_agent_prompt_harness(&signal, handle)?;
+        validate_activation_authority(&signal)?;
+        reject_mismatched_opencode_authority(handle, &signal)?;
+        require_alive_session(workspace, handle, &signal)?;
         let hook_harness = signal
             .opencode_authority
             .as_ref()
             .map(|authority| authority.harness);
-        if hook_harness == Some("antigravity")
-            && handle.is_some_and(|handle| {
-                handle.runtime.terminal_status_active
-                    && handle.runtime.terminal_status_profile
-                        == Some(crate::runtime::terminal_status::Profile::Antigravity)
-            })
+        if let Some(stop) = suppress_antigravity_hook_terminal(handle, hook_harness)
+            .or_else(|| suppress_active_work_opencode(handle, &signal))
+            .or_else(|| reject_stale_hook_observation(handle, &signal))
         {
-            return Ok(metadata::AttentionMergeResult::Ignored);
-        }
-        if let Some(stop) = suppress_active_work_opencode(handle, &signal) {
-            return Ok(stop);
-        }
-        if let Some(stop) = reject_stale_hook_observation(handle, &signal) {
             return Ok(stop);
         }
         let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
@@ -5087,37 +5070,20 @@ impl SessionApplication {
         request: PromptAttentionRequest<'_>,
         write_attempted: &mut bool,
     ) -> Result<(), SessionError> {
-        let PromptAttentionRequest {
-            id,
-            source,
-            event,
-            notification_type,
-            native_session_id,
-            status,
+        let ValidatedPromptAttention {
+            harness_id,
+            action,
             generation,
             observed_at,
+        } = validate_prompt_attention_request(&request)?;
+        let PromptAttentionRequest {
+            id,
+            notification_type,
+            native_session_id,
             cwd,
-            token,
+            ..
         } = request;
-        let (harness_id, action) = prompt_request_shape(source, event, notification_type, status)?;
         let prompt_wait = action == PromptEvent::Open;
-        let generation = generation.ok_or(SessionError::EmptyBadRequest)?;
-        let token = token.ok_or(SessionError::EmptyBadRequest)?;
-        if native_session_id.is_empty()
-            || !crate::runtime::terminal_runtime::verify_workflow_report_token(id, token)
-        {
-            return Err(SessionError::EmptyBadRequest);
-        }
-        // Claude supplies no source timestamp; preserve receipt order instead
-        // of treating an optional caller field as upstream timing evidence.
-        let observed_at = if harness_id == "copilot" {
-            Some(
-                parse_hook_observed_at(observed_at.ok_or(SessionError::EmptyBadRequest)?)
-                    .map_err(|_| SessionError::EmptyBadRequest)?,
-            )
-        } else {
-            None
-        };
 
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace = self.state.workspace.lock().unwrap();
@@ -5134,21 +5100,15 @@ impl SessionApplication {
         let mut sessions = self.state.sessions.lock().unwrap();
         let handle = sessions
             .get_mut(id)
-            .filter(|handle| {
-                handle.info.lifecycle == "alive"
-                    && handle.info.lifecycle_phase == "active"
-                    && (handle.info.harness_id.as_deref() == Some(harness_id)
-                        || handle.info.harness.as_deref() == Some(harness_id))
-            })
+            .filter(|handle| handle_is_active_for_harness(handle, harness_id))
             .ok_or(SessionError::EmptyBadRequest)?;
         handle.runtime.hook_receipt_sequence =
             handle.runtime.hook_receipt_sequence.saturating_add(1);
         let receipt_sequence = handle.runtime.hook_receipt_sequence;
-        if prompt_stale(handle, observed_at, receipt_sequence) {
-            return Err(SessionError::EmptyBadRequest);
-        }
         let authority = crate::runtime::prompt_authority::registry();
-        if !authority.generation_matches(id, harness_id, generation) {
+        if prompt_stale(handle, observed_at, receipt_sequence)
+            || !authority.generation_matches(id, harness_id, generation)
+        {
             return Err(SessionError::EmptyBadRequest);
         }
         if prompt_wait
@@ -5166,10 +5126,8 @@ impl SessionApplication {
         {
             return Err(SessionError::Accepted);
         }
-        if authority.identity_reset_pending(id) {
-            return Err(SessionError::EmptyBadRequest);
-        }
-        if native_id != Some(native_session_id)
+        if authority.identity_reset_pending(id)
+            || native_id != Some(native_session_id)
             || !authority.native_id_matches(id, harness_id, generation, native_session_id)
         {
             return Err(SessionError::EmptyBadRequest);
@@ -5183,34 +5141,13 @@ impl SessionApplication {
             handle.runtime.last_hook_attention_sequence = Some(receipt_sequence);
             return Ok(());
         }
-        use crate::runtime::session_runtime::{ClaudeElicitation, RuntimePromptKind};
-        let current_kind = handle.runtime.active_prompt_kind;
-        let next_kind = match action {
-            PromptEvent::Open => Some(RuntimePromptKind::for_notification(
-                harness_id,
-                current_kind,
-                notification_type.expect("validated prompt type"),
-            )),
-            PromptEvent::Submitted => None,
-            PromptEvent::Idle if current_kind.is_some_and(RuntimePromptKind::is_elicitation) => {
-                return Ok(())
-            }
-            PromptEvent::Idle => None,
-            PromptEvent::ClearDialog
-                if current_kind
-                    == Some(RuntimePromptKind::ClaudeElicitation(
-                        ClaudeElicitation::Dialog,
-                    )) =>
-            {
-                None
-            }
-            PromptEvent::ClearUrl
-                if current_kind
-                    == Some(RuntimePromptKind::ClaudeElicitation(ClaudeElicitation::Url)) =>
-            {
-                None
-            }
-            PromptEvent::ClearDialog | PromptEvent::ClearUrl => return Ok(()),
+        let PromptKindTransition::Apply(next_kind) = resolve_next_prompt_kind(
+            harness_id,
+            action,
+            handle.runtime.active_prompt_kind,
+            notification_type,
+        ) else {
+            return Ok(());
         };
         // A failure from here can follow a durable write even if the live
         // authority or projection was not updated.
@@ -6281,29 +6218,142 @@ fn apply_prompt_commit(
     }
 }
 
+struct ValidatedPromptAttention<'a> {
+    harness_id: &'static str,
+    action: PromptEvent,
+    generation: &'a str,
+    observed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Validate stateless prompt-authority request shape, token, and source timestamp.
+fn validate_prompt_attention_request<'a>(
+    request: &PromptAttentionRequest<'a>,
+) -> Result<ValidatedPromptAttention<'a>, SessionError> {
+    let (harness_id, action) = prompt_request_shape(
+        request.source,
+        request.event,
+        request.notification_type,
+        request.status,
+    )?;
+    let generation = request.generation.ok_or(SessionError::EmptyBadRequest)?;
+    let token = request.token.ok_or(SessionError::EmptyBadRequest)?;
+    if request.native_session_id.is_empty()
+        || !crate::runtime::terminal_runtime::verify_workflow_report_token(request.id, token)
+    {
+        return Err(SessionError::EmptyBadRequest);
+    }
+    // Claude supplies no source timestamp; preserve receipt order instead
+    // of treating an optional caller field as upstream timing evidence.
+    let observed_at = if harness_id == "copilot" {
+        Some(
+            parse_hook_observed_at(request.observed_at.ok_or(SessionError::EmptyBadRequest)?)
+                .map_err(|_| SessionError::EmptyBadRequest)?,
+        )
+    } else {
+        None
+    };
+    Ok(ValidatedPromptAttention {
+        harness_id,
+        action,
+        generation,
+        observed_at,
+    })
+}
+
+enum PromptKindTransition {
+    Skip,
+    Apply(Option<crate::runtime::session_runtime::RuntimePromptKind>),
+}
+
+/// Resolve the next active prompt kind for a validated prompt-authority event,
+/// or `Skip` when the event is a no-op against the current prompt state.
+fn resolve_next_prompt_kind(
+    harness_id: &str,
+    action: PromptEvent,
+    current_kind: Option<crate::runtime::session_runtime::RuntimePromptKind>,
+    notification_type: Option<&str>,
+) -> PromptKindTransition {
+    use crate::runtime::session_runtime::{ClaudeElicitation, RuntimePromptKind};
+    match action {
+        PromptEvent::Open => {
+            PromptKindTransition::Apply(Some(RuntimePromptKind::for_notification(
+                harness_id,
+                current_kind,
+                notification_type.expect("validated prompt type"),
+            )))
+        }
+        PromptEvent::Submitted => PromptKindTransition::Apply(None),
+        PromptEvent::Idle if current_kind.is_some_and(RuntimePromptKind::is_elicitation) => {
+            PromptKindTransition::Skip
+        }
+        PromptEvent::Idle => PromptKindTransition::Apply(None),
+        PromptEvent::ClearDialog
+            if current_kind
+                == Some(RuntimePromptKind::ClaudeElicitation(
+                    ClaudeElicitation::Dialog,
+                )) =>
+        {
+            PromptKindTransition::Apply(None)
+        }
+        PromptEvent::ClearUrl
+            if current_kind
+                == Some(RuntimePromptKind::ClaudeElicitation(ClaudeElicitation::Url)) =>
+        {
+            PromptKindTransition::Apply(None)
+        }
+        PromptEvent::ClearDialog | PromptEvent::ClearUrl => PromptKindTransition::Skip,
+    }
+}
+
+/// True when the live handle belongs to an active, alive runtime for `harness_id`.
+fn handle_is_active_for_harness(handle: &SessionHandle, harness_id: &str) -> bool {
+    handle.info.lifecycle == "alive"
+        && handle.info.lifecycle_phase == "active"
+        && (handle.info.harness_id.as_deref() == Some(harness_id)
+            || handle.info.harness.as_deref() == Some(harness_id))
+}
+
+/// True when the terminal-status recorder owns live attention for `profile`.
+fn terminal_status_active_for(
+    handle: Option<&SessionHandle>,
+    profile: crate::runtime::terminal_status::Profile,
+) -> bool {
+    handle.is_some_and(|handle| {
+        handle.runtime.terminal_status_active
+            && handle.runtime.terminal_status_profile == Some(profile)
+    })
+}
+
 /// The terminal-status recorder owns live attention for its window; a hook
 /// merge cannot add to it.
 fn suppress_codex_hook_terminal(
     handle: Option<&SessionHandle>,
     signal: &AttentionMergeSignal,
 ) -> Option<metadata::AttentionMergeResult> {
-    if signal.source == "codex_hook"
-        && handle.is_some_and(|handle| {
-            handle.runtime.terminal_status_active
-                && handle.runtime.terminal_status_profile
-                    == Some(crate::runtime::terminal_status::Profile::Codex)
-        })
-    {
-        return Some(metadata::AttentionMergeResult::Ignored);
-    }
-    None
+    (signal.source == "codex_hook"
+        && terminal_status_active_for(handle, crate::runtime::terminal_status::Profile::Codex))
+    .then_some(metadata::AttentionMergeResult::Ignored)
+}
+
+/// Authenticated Antigravity hook merges yield while native Antigravity
+/// terminal-status recording owns live attention.
+fn suppress_antigravity_hook_terminal(
+    handle: Option<&SessionHandle>,
+    hook_harness: Option<&str>,
+) -> Option<metadata::AttentionMergeResult> {
+    (hook_harness == Some("antigravity")
+        && terminal_status_active_for(
+            handle,
+            crate::runtime::terminal_status::Profile::Antigravity,
+        ))
+    .then_some(metadata::AttentionMergeResult::Ignored)
 }
 
 /// Registry-active prompt harnesses reject plain agent reports.
 fn reject_agent_prompt_harness(
     signal: &AttentionMergeSignal,
     handle: Option<&SessionHandle>,
-) -> Option<SessionError> {
+) -> Result<(), SessionError> {
     if signal.source == "agent"
         && !signal.activate_work_hook
         && handle.is_some_and(|handle| {
@@ -6318,34 +6368,31 @@ fn reject_agent_prompt_harness(
         })
         && crate::runtime::prompt_authority::registry().is_active(&signal.session_id)
     {
-        return Some(SessionError::EmptyBadRequest);
+        return Err(SessionError::EmptyBadRequest);
     }
-    None
+    Ok(())
 }
 
 /// An activation request needs an opencode report authority token.
-fn validate_activation_authority(signal: &AttentionMergeSignal) -> Option<SessionError> {
+fn validate_activation_authority(signal: &AttentionMergeSignal) -> Result<(), SessionError> {
     if signal.activate_work_hook && signal.source == "agent" && signal.opencode_authority.is_none()
     {
-        return Some(SessionError::EmptyBadRequest);
+        return Err(SessionError::EmptyBadRequest);
     }
-    None
+    Ok(())
 }
 
 /// An opencode authority token must belong to this live opencode runtime.
 fn reject_mismatched_opencode_authority(
     handle: Option<&SessionHandle>,
     signal: &AttentionMergeSignal,
-) -> Option<SessionError> {
+) -> Result<(), SessionError> {
     let Some(authority) = &signal.opencode_authority else {
-        return None;
+        return Ok(());
     };
     let same_live_runtime = handle.is_some_and(|handle| {
         handle.runtime.matches_identity(&authority.runtime_identity)
-            && handle.info.lifecycle == "alive"
-            && handle.info.lifecycle_phase == "active"
-            && (handle.info.harness_id.as_deref() == Some(authority.harness)
-                || handle.info.harness.as_deref() == Some(authority.harness))
+            && handle_is_active_for_harness(handle, authority.harness)
     });
     if !same_live_runtime
         || !crate::runtime::terminal_runtime::verify_workflow_report_token(
@@ -6353,9 +6400,9 @@ fn reject_mismatched_opencode_authority(
             &authority.token,
         )
     {
-        return Some(SessionError::EmptyBadRequest);
+        return Err(SessionError::EmptyBadRequest);
     }
-    None
+    Ok(())
 }
 
 /// Require-alive merges need an alive durable session and, for activation
@@ -6364,21 +6411,21 @@ fn require_alive_session(
     workspace: &WorkspaceState,
     handle: Option<&SessionHandle>,
     signal: &AttentionMergeSignal,
-) -> Option<SessionError> {
+) -> Result<(), SessionError> {
     if !signal.require_alive {
-        return None;
+        return Ok(());
     }
     match workspace.metadata.read_session(&signal.session_id) {
-        None => return Some(SessionError::NotFound),
+        None => return Err(SessionError::NotFound),
         Some(meta) if meta.lifecycle != "alive" => {
-            return Some(SessionError::EmptyBadRequest);
+            return Err(SessionError::EmptyBadRequest);
         }
         Some(_) => {}
     }
     if signal.activate_work_hook && handle.is_none() {
-        return Some(SessionError::Conflict);
+        return Err(SessionError::Conflict);
     }
-    None
+    Ok(())
 }
 
 /// The opencode active-work-hook already owns input attention.
