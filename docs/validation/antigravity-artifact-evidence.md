@@ -220,6 +220,47 @@ observations with ambiguity rejection, private output and silent hook CLI,
 malformed/duplicate/oversized input, exact marker checks, links, and receipt
 bounds. These are synthetic and do not establish any native tool behavior.
 
+## Authorized native attempt: startup trust gate
+
+On 2026-12-06 the owner explicitly authorized a separate disposable native
+qualification exception: at most four starts, five harmless fixture prompts,
+one child, and 90 seconds per observation. The prepared diagnostic-only
+collector was byte-matched to the current fixture implementation. The
+disposable Git workspace was newly initialized and contained only the
+independent diagnostic hook configuration. No existing global hook
+configuration was present. The installed macOS arm64 CLI returned 1.5.25;
+its SHA-256 matched the earlier [live hook E2E receipt](antigravity-live-hook-e2e.md)
+exactly, before and after this start. The observer removed inherited
+OrkWorks/Codex variables and common provider, credential and proxy
+environment variables and used only synthetic fixture reporting identities;
+process-only auto-update disable was scoped to this trial.
+
+| Observation | Result |
+| --- | --- |
+| Native start budget used | One start with one initial harmless root-marker prompt requested; model admission not established |
+| Startup UI | Disposable workspace-trust signal observed before any fixture artifact or diagnostic receipt; not approved |
+| Fixture report | Zero retained events and zero role marks; no body or metadata read; root scope remains unverified |
+| Cleanup | Observer attempted SIGTERM to its owned process group; wait expired and subsequent group SIGKILL was denied by the execution context. No root exit status retained |
+| Follow-up cleanup evidence | Exact unique fixture-marker process inventory found no matching process; bounded open-file inventory found no PID holding the disposable workspace. Complete descendant cleanup is not proven |
+
+The observer recorded only the derived startup signal and did not retain
+raw PTY output or native conversation identities. The one requested initial
+prompt is conservatively charged against the budget even though no
+successful turn was observed. No trust or other permission was granted,
+no production session, global hook or existing permission rule was
+changed, and no further native start was attempted under this observation.
+
+**Disposition: blocked at disposable trust admission.** The remaining
+three starts and four prompt requests are not a new budget. Continuing
+requires the owner's explicit decision on trusting this exact new disposable
+workspace once, or an owner-started already trusted *disposable* context.
+Do not broaden trust, substitute a production checkout, retry an
+unbounded prompt, or infer root attribution from absence of receipts.
+A subsequent observer must retain its owned process identity and cleanup
+outcome without raw output, and stop on any additional permission gate.
+This attempt supplies no native artifact format, panel membership,
+root/child/peer/reset/resume or runtime activation evidence.
+
 The owner approved the read-only UX/access design on 2026-12-06 in connection
 with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
 **Disposition: Investigate.** Root attribution and version/platform gates
