@@ -471,6 +471,7 @@ impl BrainAnalysisStore {
         write_json_atomic(&self.root, &self.path(), &state, MAX_STORE_FILE_BYTES)
     }
 
+    #[cfg(test)]
     pub(crate) fn append_snapshot(&self, snapshot: BrainAnalysisSnapshot) -> Result<(), String> {
         let _guard = STORE_WRITE_LOCK
             .lock()

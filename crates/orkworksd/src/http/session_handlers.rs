@@ -7851,6 +7851,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
         });
@@ -8347,6 +8348,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
         });
@@ -8442,6 +8444,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
         });
@@ -8548,6 +8551,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::for_tests(settings, vec![]),
         });
@@ -8634,6 +8638,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
         });
@@ -9288,6 +9293,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: std::sync::atomic::AtomicU16::new(0),
             providers: crate::providers::ProviderManager::new(),
         });

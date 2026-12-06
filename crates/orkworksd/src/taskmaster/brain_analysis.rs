@@ -1,0 +1,2612 @@
+//! Read-only CLI Brain analysis runner and background trigger (#3045 / ADR 0133).
+
+use super::brain_analysis_store::{
+    validate_and_score, BackgroundUsageStore, BrainAnalysisFile, BrainAnalysisRunRecord,
+    BrainAnalysisRunState, BrainAnalysisSnapshot, BrainAnalysisStore,
+    DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
+};
+use super::knowledge::{KnowledgeBundle, KnowledgePage};
+use super::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
+use super::runtime::TaskmasterRuntime;
+use crate::providers::native_inference::NativeProfile;
+use crate::workflow_observations::WorkflowObservation;
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
+const BACKGROUND_COOLDOWN_MINUTES: i64 = 60;
+const EMBEDDED_BRAIN_PAGE_BUDGET_BYTES: usize = 150 * 1024;
+const MAX_PROMPT_OBSERVATIONS: usize = 10;
+const MAX_CLI_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CLI_STDERR_BYTES: usize = 256 * 1024;
+const UNSUPPORTED_PROVIDER_REASON: &str = "Brain analysis requires Codex or Claude Code";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisStatusResponse {
+    pub workspace_path: Option<String>,
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub background_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<BrainAnalysisRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_snapshot: Option<BrainAnalysisSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_snapshot: Option<BrainAnalysisSnapshot>,
+    #[serde(default)]
+    pub snapshots: Vec<BrainAnalysisSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisAdmission {
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisCancelResponse {
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+struct ActiveRunControl {
+    cancelled: bool,
+    child_pid: Option<u32>,
+}
+
+struct ActiveRun {
+    run: BrainAnalysisRunRecord,
+    metadata_root: PathBuf,
+    control: Mutex<ActiveRunControl>,
+    cancel_notify: tokio::sync::Notify,
+}
+
+impl ActiveRun {
+    fn new(run: BrainAnalysisRunRecord, metadata_root: PathBuf) -> Self {
+        Self {
+            run,
+            metadata_root,
+            control: Mutex::new(ActiveRunControl {
+                cancelled: false,
+                child_pid: None,
+            }),
+            cancel_notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.control
+            .lock()
+            .map(|guard| guard.cancelled)
+            .unwrap_or(true)
+    }
+}
+
+struct ResolvedConfig {
+    profile: NativeProfile,
+    model: String,
+    reasoning_effort: Option<String>,
+}
+
+struct WorkspaceCapture {
+    workspace_key: String,
+    workspace_path: PathBuf,
+    workspace_id: String,
+    metadata_root: PathBuf,
+    recommendation_store: super::store::RecommendationStore,
+    observations: Vec<WorkflowObservation>,
+}
+
+struct RunTempFiles {
+    temp_dir: Option<tempfile::TempDir>,
+    readonly_files: Vec<PathBuf>,
+}
+
+impl Drop for RunTempFiles {
+    fn drop(&mut self) {
+        for path in &self.readonly_files {
+            if let Ok(metadata) = fs::metadata(path) {
+                let mut perms = metadata.permissions();
+                if perms.readonly() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        perms.set_mode(0o600);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        perms.set_readonly(false);
+                    }
+                    let _ = fs::set_permissions(path, perms);
+                }
+            }
+        }
+        let _ = self.temp_dir.take();
+    }
+}
+
+struct PreparedCliInvocation {
+    command: Command,
+    prompt: String,
+    #[cfg(test)]
+    brain_dir: Option<PathBuf>,
+    _temp_files: RunTempFiles,
+}
+
+#[derive(Default)]
+pub(crate) struct BrainAnalysisManager {
+    active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
+    #[cfg(test)]
+    test_knowledge_key: Mutex<Option<String>>,
+    #[cfg(test)]
+    test_executables: Mutex<HashMap<String, PathBuf>>,
+    #[cfg(test)]
+    test_timeout: Mutex<Option<Duration>>,
+}
+
+impl BrainAnalysisManager {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_knowledge_key(&self, key: Option<String>) {
+        *self.test_knowledge_key.lock().unwrap() = key;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_executable(&self, provider_id: &str, executable: PathBuf) {
+        self.test_executables
+            .lock()
+            .unwrap()
+            .insert(provider_id.to_string(), executable);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_timeout(&self, timeout: Option<Duration>) {
+        *self.test_timeout.lock().unwrap() = timeout;
+    }
+
+    fn open_runtime(&self, runtime_root: &Path) -> TaskmasterRuntime {
+        #[cfg(test)]
+        if let Some(key) = self.test_knowledge_key.lock().unwrap().clone() {
+            return TaskmasterRuntime::open_with_test_key(runtime_root.to_path_buf(), &key);
+        }
+        TaskmasterRuntime::open(runtime_root.to_path_buf())
+    }
+
+    fn timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = *self.test_timeout.lock().unwrap() {
+            return timeout;
+        }
+        DEFAULT_ANALYSIS_TIMEOUT
+    }
+
+    fn resolve_executable(&self, profile: NativeProfile) -> Result<PathBuf, String> {
+        #[cfg(test)]
+        if let Some(path) = self.test_executables.lock().unwrap().get(profile.id()) {
+            return Ok(path.clone());
+        }
+        resolve_cli_executable(profile)
+    }
+
+    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    pub(crate) fn status(
+        &self,
+        state: &AppState,
+        runtime_root: &Path,
+    ) -> BrainAnalysisStatusResponse {
+        let runtime = self.open_runtime(runtime_root);
+        let background_enabled = runtime.is_background_brain_analysis_enabled();
+        let workspace_info = {
+            state.workspace.lock().ok().and_then(|guard| {
+                guard.as_ref().map(|workspace| {
+                    (
+                        workspace_key(&workspace.path),
+                        workspace.path.display().to_string(),
+                        workspace.metadata.root_path(),
+                    )
+                })
+            })
+        };
+
+        let settings = runtime.status(None).settings;
+        let selection_result = resolve_config(state, settings.selection.as_ref());
+        let (configured, provider, model, reasoning_effort, config_error) = match selection_result {
+            Ok(config) => (
+                true,
+                Some(config.profile.id().to_string()),
+                Some(config.model),
+                config.reasoning_effort,
+                None,
+            ),
+            Err(reason) => (false, None, None, None, Some(reason)),
+        };
+
+        let knowledge_result = load_verified_bundle_and_rubric(&runtime);
+        let (bundle_version, knowledge_error) = match &knowledge_result {
+            Ok((bundle, _)) => (Some(bundle.version.clone()), None),
+            Err(reason) => (None, Some(reason.clone())),
+        };
+
+        let (workspace_path, stored, active_run) = match workspace_info {
+            Some((key, display_path, metadata_root)) => {
+                let stored = BrainAnalysisStore::open(&metadata_root)
+                    .load()
+                    .unwrap_or_default();
+                let active = self
+                    .active_runs
+                    .lock()
+                    .ok()
+                    .and_then(|runs| runs.get(&key).map(|entry| entry.run.clone()));
+                (Some(display_path), stored, active)
+            }
+            None => (None, BrainAnalysisFile::default(), None),
+        };
+
+        let unavailable_reason = if workspace_path.is_none() {
+            Some("No workspace is selected".into())
+        } else if let Some(reason) = config_error {
+            Some(reason)
+        } else {
+            knowledge_error
+        };
+
+        let run = active_run.or_else(|| {
+            stored.current_run.clone().map(|mut record| {
+                if record.state == BrainAnalysisRunState::Running {
+                    record.state = BrainAnalysisRunState::Failed;
+                    record.completed_at = Some(now_iso());
+                    record.error = Some("Previous Brain analysis was interrupted".into());
+                }
+                record
+            })
+        });
+
+        let latest_snapshot = stored.latest_snapshot().cloned();
+        let previous_snapshot = stored.previous_snapshot().cloned();
+
+        BrainAnalysisStatusResponse {
+            workspace_path,
+            configured,
+            provider,
+            model,
+            reasoning_effort,
+            background_enabled,
+            unavailable_reason,
+            bundle_version,
+            run,
+            latest_snapshot,
+            previous_snapshot,
+            snapshots: stored.snapshots,
+        }
+    }
+
+    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    pub(crate) fn trigger_manual(
+        &self,
+        state: Arc<AppState>,
+        runtime_root: PathBuf,
+    ) -> BrainAnalysisAdmission {
+        self.admit_run(state, runtime_root, true)
+    }
+
+    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    pub(crate) fn maybe_trigger_background(&self, state: Arc<AppState>, runtime_root: PathBuf) {
+        let runtime = self.open_runtime(&runtime_root);
+        if !runtime.is_background_brain_analysis_enabled() {
+            return;
+        }
+        let _ = self.admit_run(state, runtime_root, false);
+    }
+
+    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    pub(crate) fn cancel(&self, workspace_path: &Path) -> BrainAnalysisCancelResponse {
+        let key = workspace_key(workspace_path);
+        let active = {
+            let Ok(mut runs) = self.active_runs.lock() else {
+                return BrainAnalysisCancelResponse {
+                    cancelled: false,
+                    run_id: None,
+                };
+            };
+            runs.remove(&key)
+        };
+        let Some(active) = active else {
+            return BrainAnalysisCancelResponse {
+                cancelled: false,
+                run_id: None,
+            };
+        };
+
+        let pid = {
+            let mut control = active
+                .control
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            control.cancelled = true;
+            control.child_pid
+        };
+        active.cancel_notify.notify_waiters();
+        if let Some(pid) = pid {
+            terminate_process_group(pid);
+        }
+
+        let cancelled_run = BrainAnalysisRunRecord {
+            state: BrainAnalysisRunState::Cancelled,
+            completed_at: Some(now_iso()),
+            error: None,
+            snapshot_id: None,
+            ..active.run.clone()
+        };
+        if let Err(error) = BrainAnalysisStore::open(&active.metadata_root).save_run(cancelled_run)
+        {
+            tracing::warn!(error = %error, "failed to persist cancelled Brain analysis run");
+        }
+
+        BrainAnalysisCancelResponse {
+            cancelled: true,
+            run_id: Some(active.run.id.clone()),
+        }
+    }
+
+    fn admit_run(
+        &self,
+        state: Arc<AppState>,
+        runtime_root: PathBuf,
+        is_manual: bool,
+    ) -> BrainAnalysisAdmission {
+        let Some(workspace) = capture_workspace(&state) else {
+            return unavailable("No workspace is selected");
+        };
+
+        let runtime = self.open_runtime(&runtime_root);
+        if !is_manual && !runtime.is_background_brain_analysis_enabled() {
+            return unavailable("Automatic background Brain analysis is disabled");
+        }
+
+        let settings = runtime.status(None).settings;
+        let config = match resolve_config(&state, settings.selection.as_ref()) {
+            Ok(config) => config,
+            Err(reason) => return unavailable(reason),
+        };
+
+        let executable = match self.resolve_executable(config.profile) {
+            Ok(path) => path,
+            Err(reason) => return unavailable(reason),
+        };
+
+        let (bundle, rubric) = match load_verified_bundle_and_rubric(&runtime) {
+            Ok(pair) => pair,
+            Err(reason) => return unavailable(reason),
+        };
+
+        let git_head = read_git_head(&workspace.workspace_path);
+        let today_utc = utc_day_string();
+        let store = BrainAnalysisStore::open(&workspace.metadata_root);
+
+        let started_at = now_iso();
+        let run_id = format!("brain-run-{}", uuid::Uuid::new_v4());
+        let run_record = BrainAnalysisRunRecord {
+            id: run_id.clone(),
+            state: BrainAnalysisRunState::Running,
+            is_manual,
+            provider: config.profile.id().to_string(),
+            model: config.model.clone(),
+            reasoning_effort: config.reasoning_effort.clone(),
+            started_at: started_at.clone(),
+            completed_at: None,
+            error: None,
+            snapshot_id: None,
+        };
+        let active = Arc::new(ActiveRun::new(
+            run_record.clone(),
+            workspace.metadata_root.clone(),
+        ));
+
+        {
+            let Ok(mut runs) = self.active_runs.lock() else {
+                return unavailable("Brain analysis runner lock unavailable");
+            };
+            if let Some(existing) = runs.get(&workspace.workspace_key) {
+                return BrainAnalysisAdmission {
+                    outcome: "already_running".into(),
+                    run_id: Some(existing.run.id.clone()),
+                    reason: Some("Brain analysis is already running for this workspace".into()),
+                };
+            }
+
+            if !is_manual {
+                let stored = store.load().unwrap_or_default();
+                if let Err(reason) = check_background_guardrails(
+                    &stored,
+                    &runtime_root,
+                    &today_utc,
+                    git_head.as_deref(),
+                    &bundle.version,
+                ) {
+                    return unavailable(reason);
+                }
+                if let Err(error) =
+                    BackgroundUsageStore::open(&runtime_root).record_background_run(&today_utc)
+                {
+                    return unavailable(format!(
+                        "Failed to record background Brain analysis budget: {error}"
+                    ));
+                }
+            }
+
+            runs.insert(workspace.workspace_key.clone(), active.clone());
+        }
+
+        if let Err(error) = store.save_run(run_record) {
+            self.release_active_run(&workspace.workspace_key, &active);
+            return unavailable(format!("Failed to persist Brain analysis run: {error}"));
+        }
+
+        let timeout = self.timeout();
+        let task_state = state.clone();
+        tokio::spawn(async move {
+            run_brain_analysis_task(
+                task_state, active, workspace, config, executable, bundle, rubric, git_head,
+                is_manual, timeout,
+            )
+            .await;
+        });
+
+        BrainAnalysisAdmission {
+            outcome: "started".into(),
+            run_id: Some(run_id),
+            reason: None,
+        }
+    }
+
+    fn release_active_run(&self, workspace_key: &str, active: &Arc<ActiveRun>) {
+        if let Ok(mut runs) = self.active_runs.lock() {
+            if runs
+                .get(workspace_key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, active))
+            {
+                runs.remove(workspace_key);
+            }
+        }
+    }
+}
+
+struct ActiveRunGuard {
+    state: Arc<AppState>,
+    workspace_key: String,
+    active: Arc<ActiveRun>,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        self.state
+            .brain_analysis
+            .release_active_run(&self.workspace_key, &self.active);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_brain_analysis_task(
+    state: Arc<AppState>,
+    active: Arc<ActiveRun>,
+    workspace: WorkspaceCapture,
+    config: ResolvedConfig,
+    executable: PathBuf,
+    bundle: KnowledgeBundle,
+    rubric: ReadinessRubric,
+    git_head: Option<String>,
+    is_manual: bool,
+    timeout: Duration,
+) {
+    let _guard = ActiveRunGuard {
+        state: state.clone(),
+        workspace_key: workspace.workspace_key.clone(),
+        active: active.clone(),
+    };
+
+    if active.is_cancelled() {
+        return;
+    }
+
+    let prepared = match build_cli_invocation(
+        config.profile,
+        &executable,
+        &workspace.workspace_path,
+        &config.model,
+        config.reasoning_effort.as_deref(),
+        &bundle,
+        &rubric,
+        &workspace.observations,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            persist_failed_run(&active, error);
+            return;
+        }
+    };
+
+    let execution = execute_cli_invocation(prepared, &active, timeout).await;
+    if active.is_cancelled() {
+        return;
+    }
+
+    let raw_stdout = match execution {
+        CliOutcome::Cancelled => return,
+        CliOutcome::TimedOut => {
+            persist_failed_run(
+                &active,
+                format!(
+                    "Brain analysis timed out after {}s",
+                    timeout.as_secs().max(1)
+                ),
+            );
+            return;
+        }
+        CliOutcome::Failed(error) => {
+            persist_failed_run(&active, error);
+            return;
+        }
+        CliOutcome::Completed {
+            exit_code,
+            stdout,
+            stderr,
+        } => {
+            if exit_code != Some(0) {
+                let reason = classify_cli_failure(config.profile, &stderr, &stdout, exit_code);
+                persist_failed_run(&active, reason);
+                return;
+            }
+            stdout
+        }
+    };
+
+    let raw_json = match config.profile {
+        NativeProfile::Codex => extract_codex_output(&raw_stdout),
+        NativeProfile::Claude => extract_claude_output(&raw_stdout),
+        NativeProfile::Ollama => Err(UNSUPPORTED_PROVIDER_REASON.into()),
+    };
+    let raw_json = match raw_json {
+        Ok(json) => json,
+        Err(error) => {
+            persist_failed_run(&active, error);
+            return;
+        }
+    };
+
+    let (output, coverage, overall_score) = match validate_and_score(&raw_json, &rubric) {
+        Ok(scored) => scored,
+        Err(error) => {
+            persist_failed_run(&active, format!("Invalid Brain analysis output: {error}"));
+            return;
+        }
+    };
+
+    if active.is_cancelled() {
+        return;
+    }
+
+    let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
+    let recommendation_ids = match super::publish_brain_analysis_recommendations(
+        &workspace.recommendation_store,
+        &workspace.workspace_id,
+        &snapshot_id,
+        git_head.as_deref(),
+        is_manual,
+        &output.recommendations,
+    ) {
+        Ok(ids) => ids,
+        Err(error) => {
+            persist_failed_run(
+                &active,
+                format!("Failed to publish Brain recommendations: {error}"),
+            );
+            return;
+        }
+    };
+
+    if active.is_cancelled() {
+        return;
+    }
+
+    let completed_at = now_iso();
+    let snapshot = BrainAnalysisSnapshot {
+        id: snapshot_id.clone(),
+        started_at: active.run.started_at.clone(),
+        completed_at: completed_at.clone(),
+        provider: config.profile.id().to_string(),
+        model: config.model,
+        reasoning_effort: config.reasoning_effort,
+        git_head,
+        bundle_version: bundle.version,
+        summary: output.summary,
+        concepts: output.concepts,
+        coverage,
+        overall_score,
+        recommendation_ids,
+    };
+    let completed_run = BrainAnalysisRunRecord {
+        state: BrainAnalysisRunState::Succeeded,
+        completed_at: Some(completed_at),
+        error: None,
+        snapshot_id: Some(snapshot_id),
+        ..active.run.clone()
+    };
+
+    if active.is_cancelled() {
+        return;
+    }
+
+    if let Err(error) = BrainAnalysisStore::open(&active.metadata_root)
+        .record_completed_run(completed_run, snapshot)
+    {
+        persist_failed_run(
+            &active,
+            format!("Failed to save Brain analysis snapshot: {error}"),
+        );
+        return;
+    }
+
+    state.updates.recommendations_changed();
+}
+
+fn persist_failed_run(active: &ActiveRun, error: String) {
+    if active.is_cancelled() {
+        return;
+    }
+    let failed_run = BrainAnalysisRunRecord {
+        state: BrainAnalysisRunState::Failed,
+        completed_at: Some(now_iso()),
+        error: Some(error),
+        snapshot_id: None,
+        ..active.run.clone()
+    };
+    if let Err(store_error) = BrainAnalysisStore::open(&active.metadata_root).save_run(failed_run) {
+        tracing::warn!(error = %store_error, "failed to persist failed Brain analysis run");
+    }
+}
+
+enum CliOutcome {
+    Completed {
+        exit_code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+    Cancelled,
+    Failed(String),
+}
+
+async fn execute_cli_invocation(
+    prepared: PreparedCliInvocation,
+    active: &ActiveRun,
+    timeout: Duration,
+) -> CliOutcome {
+    let PreparedCliInvocation {
+        command: std_command,
+        prompt,
+        _temp_files,
+        ..
+    } = prepared;
+
+    if active.is_cancelled() {
+        return CliOutcome::Cancelled;
+    }
+
+    let mut command = tokio::process::Command::from(std_command);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
+        }
+    };
+
+    let pid = child.id();
+    let cancelled_during_spawn = {
+        let mut control = active
+            .control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if control.cancelled {
+            true
+        } else {
+            control.child_pid = pid;
+            false
+        }
+    };
+    if cancelled_during_spawn {
+        kill_and_reap_child(&mut child, pid).await;
+        return CliOutcome::Cancelled;
+    }
+
+    let stdin_task = child.stdin.take().map(|mut stdin| {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        })
+    });
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|stdout| tokio::spawn(read_bounded_stream(stdout, MAX_CLI_STDOUT_BYTES)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(read_bounded_stream(stderr, MAX_CLI_STDERR_BYTES)));
+
+    let wait_outcome = tokio::select! {
+        status = child.wait() => Ok(status),
+        _ = active.cancel_notify.notified() => Err(true),
+        _ = tokio::time::sleep(timeout) => Err(false),
+    };
+
+    if let Ok(mut control) = active.control.lock() {
+        control.child_pid = None;
+    }
+
+    match wait_outcome {
+        Err(is_cancel) => {
+            kill_and_reap_child(&mut child, pid).await;
+            if let Some(handle) = stdin_task {
+                handle.abort();
+            }
+            if let Some(handle) = stdout_task {
+                handle.abort();
+            }
+            if let Some(handle) = stderr_task {
+                handle.abort();
+            }
+            if is_cancel || active.is_cancelled() {
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::TimedOut
+            }
+        }
+        Ok(Err(error)) => {
+            kill_and_reap_child(&mut child, pid).await;
+            CliOutcome::Failed(format!("Failed waiting for Brain analysis CLI: {error}"))
+        }
+        Ok(Ok(status)) => {
+            if let Some(handle) = stdin_task {
+                let _ = handle.await;
+            }
+            let stdout = match stdout_task {
+                Some(handle) => match handle.await {
+                    Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Ok(Err(error)) => return CliOutcome::Failed(error),
+                    Err(_) => return CliOutcome::Failed("Failed to read CLI stdout".into()),
+                },
+                None => String::new(),
+            };
+            let stderr = match stderr_task {
+                Some(handle) => match handle.await {
+                    Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Ok(Err(_)) | Err(_) => String::new(),
+                },
+                None => String::new(),
+            };
+            if active.is_cancelled() {
+                return CliOutcome::Cancelled;
+            }
+            CliOutcome::Completed {
+                exit_code: status.code(),
+                stdout,
+                stderr,
+            }
+        }
+    }
+}
+
+async fn kill_and_reap_child(child: &mut tokio::process::Child, pid: Option<u32>) {
+    if let Some(pid) = pid {
+        terminate_process_group(pid);
+    }
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+}
+
+fn terminate_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        if let Ok(pgid) = libc::pid_t::try_from(pid) {
+            if pgid > 0 {
+                // SAFETY: child was spawned as process group leader (`process_group(0)`).
+                let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+}
+
+async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let count = reader
+            .read(&mut chunk)
+            .await
+            .map_err(|error| format!("Failed reading CLI output: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        if output.len().saturating_add(count) > max_bytes {
+            return Err(format!(
+                "Brain analysis CLI output exceeded {max_bytes} byte limit"
+            ));
+        }
+        output.extend_from_slice(&chunk[..count]);
+    }
+    Ok(output)
+}
+
+fn check_background_guardrails(
+    stored: &BrainAnalysisFile,
+    runtime_root: &Path,
+    today_utc: &str,
+    current_git_head: Option<&str>,
+    current_bundle_version: &str,
+) -> Result<(), String> {
+    let now = chrono::Utc::now();
+    if let Some(last_attempt) = latest_attempt_timestamp(stored) {
+        if now.signed_duration_since(last_attempt)
+            < chrono::Duration::minutes(BACKGROUND_COOLDOWN_MINUTES)
+        {
+            return Err("Workspace background Brain analysis cooldown is active".into());
+        }
+    }
+
+    let usage = BackgroundUsageStore::open(runtime_root);
+    let can_run = usage
+        .can_run_background(today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
+        .map_err(|error| format!("Background usage budget unavailable: {error}"))?;
+    if !can_run {
+        return Err("Daily background Brain analysis limit reached".into());
+    }
+
+    if let Some(latest) = stored.latest_snapshot() {
+        let same_head = latest.git_head.as_deref() == current_git_head;
+        let same_bundle = latest.bundle_version == current_bundle_version;
+        if same_head && same_bundle {
+            return Err(
+                "Repository HEAD and Brain bundle are unchanged since last analysis".into(),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn latest_attempt_timestamp(stored: &BrainAnalysisFile) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut candidates = Vec::new();
+    if let Some(run) = &stored.current_run {
+        if let Some(ts) = run.completed_at.as_deref().and_then(parse_utc_timestamp) {
+            candidates.push(ts);
+        }
+        if let Some(ts) = parse_utc_timestamp(&run.started_at) {
+            candidates.push(ts);
+        }
+    }
+    if let Some(snapshot) = stored.latest_snapshot() {
+        if let Some(ts) = parse_utc_timestamp(&snapshot.completed_at) {
+            candidates.push(ts);
+        }
+        if let Some(ts) = parse_utc_timestamp(&snapshot.started_at) {
+            candidates.push(ts);
+        }
+    }
+    candidates.into_iter().max()
+}
+
+fn parse_utc_timestamp(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+fn capture_workspace(state: &AppState) -> Option<WorkspaceCapture> {
+    let lock = state.workspace.lock().ok()?;
+    let workspace = lock.as_ref()?;
+    let observations = workspace
+        .workflow_observations
+        .workspace_observations()
+        .ok()
+        .map(|all| {
+            super::context::recent_observations(&all, MAX_PROMPT_OBSERVATIONS)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(WorkspaceCapture {
+        workspace_key: workspace_key(&workspace.path),
+        workspace_path: workspace.path.clone(),
+        workspace_id: workspace.path.display().to_string(),
+        metadata_root: workspace.metadata.root_path(),
+        recommendation_store: workspace.recommendation_store.clone(),
+        observations,
+    })
+}
+
+fn resolve_config(
+    state: &AppState,
+    selection: Option<&super::runtime::TaskmasterSelection>,
+) -> Result<ResolvedConfig, String> {
+    let Some(selection) = selection else {
+        return Err("Select Codex or Claude Code in Settings → Recommendations".into());
+    };
+    let snapshot = state
+        .harness_store
+        .snapshot()
+        .map_err(|_| "Harness configuration is unavailable".to_string())?;
+    let profile = match NativeProfile::resolve(&snapshot, selection.provider.trim()) {
+        Some(NativeProfile::Codex) => NativeProfile::Codex,
+        Some(NativeProfile::Claude) => NativeProfile::Claude,
+        Some(NativeProfile::Ollama) | None => return Err(UNSUPPORTED_PROVIDER_REASON.into()),
+    };
+    let model = selection.model.trim();
+    if model.is_empty() {
+        return Err("Select a model in Settings → Recommendations".into());
+    }
+    if !crate::providers::valid_native_model(model) {
+        return Err("Selected Brain analysis model contains unsupported characters".into());
+    }
+    let reasoning_effort = selection
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            if matches!(value, "minimal" | "low" | "medium" | "high" | "xhigh") {
+                Ok(value.to_string())
+            } else {
+                Err("Unsupported reasoning effort for Brain analysis".to_string())
+            }
+        })
+        .transpose()?;
+    Ok(ResolvedConfig {
+        profile,
+        model: model.to_string(),
+        reasoning_effort,
+    })
+}
+
+fn resolve_cli_executable(profile: NativeProfile) -> Result<PathBuf, String> {
+    let command = profile
+        .cli_command()
+        .ok_or_else(|| UNSUPPORTED_PROVIDER_REASON.to_string())?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if profile == NativeProfile::Codex {
+        use crate::providers::native_inference::{InstalledCodexSelection, RegisteredCodexBinding};
+        if let Ok(InstalledCodexSelection::Registered(binding)) =
+            RegisteredCodexBinding::resolve_current()
+        {
+            return Ok(binding.program().to_path_buf());
+        }
+    }
+    crate::harness::detect::probe_installed_tool(command)
+        .map(|tool| tool.executable)
+        .ok_or_else(|| format!("{} CLI was not found on PATH", profile.label()))
+}
+
+fn load_verified_bundle_and_rubric(
+    runtime: &TaskmasterRuntime,
+) -> Result<(KnowledgeBundle, ReadinessRubric), String> {
+    let verified = runtime.verified_brain_knowledge()?;
+    let bundle = verified.bundle().clone();
+    let rubric = bundle
+        .readiness_rubric
+        .clone()
+        .ok_or_else(|| "Verified Brain readiness rubric is unavailable".to_string())?;
+    rubric.validate(&bundle.pages)?;
+    Ok((bundle, rubric))
+}
+
+fn read_git_head(workspace_path: &Path) -> Option<String> {
+    let repo = git2::Repository::discover(workspace_path).ok()?;
+    let head = repo.head().ok()?;
+    head.peel_to_commit()
+        .ok()
+        .map(|commit| commit.id().to_string())
+        .or_else(|| head.target().map(|oid| oid.to_string()))
+}
+
+fn brain_analysis_output_schema() -> Value {
+    let concept_enum = json!(CONCEPT_IDS);
+    let nullable_string = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
+    let nullable_maturity =
+        json!({"anyOf": [{"type": "integer", "minimum": 0, "maximum": 4}, {"type": "null"}]});
+    let string_array = json!({"type": "array", "items": {"type": "string"}});
+
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["summary", "concepts", "recommendations"],
+        "properties": {
+            "summary": {"type": "string"},
+            "concepts": {
+                "type": "array",
+                "minItems": CONCEPT_IDS.len(),
+                "maxItems": CONCEPT_IDS.len(),
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["conceptId", "maturity", "rationale", "nextStep", "evidencePaths"],
+                    "properties": {
+                        "conceptId": {"type": "string", "enum": concept_enum},
+                        "maturity": nullable_maturity,
+                        "rationale": {"type": "string"},
+                        "nextStep": nullable_string,
+                        "evidencePaths": string_array
+                    }
+                }
+            },
+            "recommendations": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "title",
+                        "summary",
+                        "proposedImprovement",
+                        "expectedBenefit",
+                        "targetSurface",
+                        "priority",
+                        "conceptIds",
+                        "evidencePaths",
+                        "verificationHint"
+                    ],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "summary": {"type": "string"},
+                        "proposedImprovement": {"type": "string"},
+                        "expectedBenefit": {"type": "string"},
+                        "targetSurface": {
+                            "type": "string",
+                            "enum": ["instructions", "skill", "test", "tooling", "documentation"]
+                        },
+                        "priority": {
+                            "type": "string",
+                            "enum": ["low", "medium", "high"]
+                        },
+                        "conceptIds": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 3,
+                            "items": {"type": "string", "enum": concept_enum}
+                        },
+                        "evidencePaths": string_array,
+                        "verificationHint": nullable_string
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn materialize_brain_pages(
+    base_dir: &Path,
+    pages: &[KnowledgePage],
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let brain_dir = base_dir.join("brain");
+    fs::create_dir_all(&brain_dir)
+        .map_err(|error| format!("Failed to create Brain temp directory: {error}"))?;
+    let mut readonly_files = Vec::with_capacity(pages.len());
+    for page in pages {
+        let rel = Path::new(&page.id);
+        if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(format!("Unsafe Brain knowledge page path: {}", page.id));
+        }
+        let target = brain_dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Failed to prepare Brain page directory: {error}"))?;
+        }
+        fs::write(&target, page.content.as_bytes())
+            .map_err(|error| format!("Failed to write Brain page {}: {error}", page.id))?;
+        let mut perms = fs::metadata(&target)
+            .map_err(|error| format!("Failed to stat Brain page {}: {error}", page.id))?
+            .permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o444);
+        }
+        #[cfg(not(unix))]
+        {
+            perms.set_readonly(true);
+        }
+        fs::set_permissions(&target, perms)
+            .map_err(|error| format!("Failed to mark Brain page read-only: {error}"))?;
+        readonly_files.push(target);
+    }
+    Ok((brain_dir, readonly_files))
+}
+
+fn page_priority(page: &KnowledgePage, rubric_pages: &HashSet<&str>) -> u8 {
+    if rubric_pages.contains(page.id.as_str()) {
+        0
+    } else {
+        match page.page_type.as_str() {
+            "concept" => 1,
+            "playbook" => 2,
+            "practice" => 3,
+            "principle" => 4,
+            "implementation-mapping" => 5,
+            "reference" => 6,
+            _ => 7,
+        }
+    }
+}
+
+fn build_prompt(
+    profile: NativeProfile,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    observations: &[WorkflowObservation],
+    materialized_brain_dir: Option<&Path>,
+) -> String {
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str(
+        "You are performing a read-only agent-readiness Brain analysis of the repository in your current working directory.\n\
+         Rules:\n\
+         - Inspect the repository read-only to gather direct evidence for each of the 14 readiness concepts.\n\
+         - Do NOT edit files, do NOT run mutating git/shell commands, and do NOT read `.env`, private keys, tokens, or credential files.\n\
+         - Rate every one of the 14 concepts using maturity 0..=4 from the rubric below. Use `null` ONLY if a concept genuinely cannot be assessed after inspecting the repository.\n\
+         - Return 1 to 5 concrete, highest-impact improvement recommendations (0 only if there are no meaningful gaps). Link each recommendation to 1..=3 canonical `conceptIds`.\n\
+         - Use repo-relative POSIX `evidencePaths` (no leading `/`, no `..`, no backslashes).\n\
+         - Return ONLY valid JSON matching the required schema.\n\n",
+    );
+
+    out.push_str(&format!(
+        "## Brain Readiness Rubric (`{}` rev {}, bundle `{}`)\n",
+        rubric.id, rubric.revision, bundle.version
+    ));
+    for concept in &rubric.concepts {
+        out.push_str(&format!(
+            "- `{}` (page: `{}`): 0={}, 1={}, 2={}, 3={}, 4={}\n",
+            concept.concept_id,
+            concept.page_id,
+            concept.levels.first().map(String::as_str).unwrap_or("0"),
+            concept.levels.get(1).map(String::as_str).unwrap_or("1"),
+            concept.levels.get(2).map(String::as_str).unwrap_or("2"),
+            concept.levels.get(3).map(String::as_str).unwrap_or("3"),
+            concept.levels.get(4).map(String::as_str).unwrap_or("4"),
+        ));
+    }
+
+    out.push_str("\n## Brain Knowledge Index\n");
+    for page in &bundle.pages {
+        out.push_str(&format!(
+            "- `{}` | {} | type={}\n",
+            page.id, page.title, page.page_type
+        ));
+    }
+
+    if !observations.is_empty() {
+        out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
+        for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
+            let desc: String = obs.description.chars().take(240).collect();
+            let evidence: String = obs.evidence.chars().take(300).collect();
+            out.push_str(&format!(
+                "- [{} | {}] {} — {}\n",
+                obs.observed_at,
+                serde_json::to_string(&obs.kind).unwrap_or_default(),
+                desc.replace('\n', " "),
+                evidence.replace('\n', " ")
+            ));
+        }
+    }
+
+    match materialized_brain_dir {
+        None => {
+            out.push_str("\n## Verified Brain Knowledge Pages\n");
+            for page in &bundle.pages {
+                out.push_str(&format!(
+                    "\n### `{}` — {} ({})\n{}\n",
+                    page.id, page.title, page.page_type, page.content
+                ));
+            }
+        }
+        Some(brain_dir) => match profile {
+            NativeProfile::Claude => {
+                out.push_str(&format!(
+                    "\n## Verified Brain Knowledge Directory (Read-Only)\n\
+                     Full verified Brain reference Markdown files are mounted read-only at `{}`.\n\
+                     Use `Read` on any page ID from the Brain Knowledge Index above when you need deeper guidance.\n",
+                    brain_dir.display()
+                ));
+            }
+            NativeProfile::Codex | NativeProfile::Ollama => {
+                let rubric_pages: HashSet<&str> =
+                    rubric.concepts.iter().map(|c| c.page_id.as_str()).collect();
+                let mut prioritized: Vec<&KnowledgePage> = bundle.pages.iter().collect();
+                prioritized
+                    .sort_by_key(|page| (page_priority(page, &rubric_pages), page.id.as_str()));
+
+                out.push_str(&format!(
+                    "\n## Verified Brain Knowledge Pages (Prioritized Within 150 KiB Budget)\n\
+                     Additional Brain reference pages not embedded below are materialized read-only at `{}` as secondary reference.\n",
+                    brain_dir.display()
+                ));
+                let mut used_bytes = 0usize;
+                for page in prioritized {
+                    let entry_bytes = page.content.len();
+                    if used_bytes.saturating_add(entry_bytes) > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
+                        continue;
+                    }
+                    used_bytes = used_bytes.saturating_add(entry_bytes);
+                    out.push_str(&format!(
+                        "\n### `{}` — {} ({})\n{}\n",
+                        page.id, page.title, page.page_type, page.content
+                    ));
+                }
+            }
+        },
+    }
+
+    out
+}
+
+fn build_cli_invocation(
+    profile: NativeProfile,
+    executable: &Path,
+    workspace_path: &Path,
+    model: &str,
+    reasoning_effort: Option<&str>,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    observations: &[WorkflowObservation],
+) -> Result<PreparedCliInvocation, String> {
+    let temp_dir = tempfile::Builder::new()
+        .prefix("orkworks-brain-analysis-")
+        .tempdir()
+        .map_err(|error| format!("Failed to create Brain analysis temp directory: {error}"))?;
+
+    let total_page_bytes: usize = bundle.pages.iter().map(|page| page.content.len()).sum();
+    let (brain_dir, readonly_files) = if total_page_bytes > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
+        let (dir, files) = materialize_brain_pages(temp_dir.path(), &bundle.pages)?;
+        (Some(dir), files)
+    } else {
+        (None, Vec::new())
+    };
+
+    let schema_json = serde_json::to_string(&brain_analysis_output_schema())
+        .map_err(|error| format!("Failed to serialize Brain analysis schema: {error}"))?;
+    let prompt = build_prompt(profile, bundle, rubric, observations, brain_dir.as_deref());
+
+    let mut command = Command::new(executable);
+    crate::providers::set_inference_environment(&mut command);
+    command.current_dir(workspace_path);
+
+    match profile {
+        NativeProfile::Codex => {
+            let schema_path = temp_dir.path().join("brain-analysis-schema.json");
+            fs::write(&schema_path, schema_json.as_bytes())
+                .map_err(|error| format!("Failed to write Codex output schema: {error}"))?;
+            command
+                .arg("exec")
+                .arg("--ephemeral")
+                .arg("--skip-git-repo-check")
+                .args(["--sandbox", "read-only"])
+                .arg("-C")
+                .arg(workspace_path)
+                .args(["--model", model])
+                .args(["--color", "never"])
+                .args(["--config", "approval_policy=\"never\""])
+                .args(["--config", "web_search=\"disabled\""])
+                .args(["--config", "mcp_servers={}"])
+                .args(["--config", "features.apps=false"])
+                .args(["--config", "features.plugins=false"])
+                .args(["--config", "features.multi_agent=false"]);
+            if let Some(effort) = reasoning_effort {
+                command.args([
+                    "--config",
+                    &format!("model_reasoning_effort={}", json!(effort)),
+                ]);
+            }
+            command
+                .arg("--output-schema")
+                .arg(&schema_path)
+                .arg("--json")
+                .arg("-");
+        }
+        NativeProfile::Claude => {
+            command.arg("-p").args(["--model", model]);
+            if let Some(effort) = reasoning_effort {
+                command.args(["--effort", effort]);
+            }
+            command
+                .args(["--tools", "Read,Glob,Grep"])
+                .args(["--permission-mode", "dontAsk"])
+                .args(["--output-format", "json"])
+                .arg("--json-schema")
+                .arg(&schema_json)
+                .arg("--no-session-persistence")
+                .arg("--strict-mcp-config");
+            if let Some(dir) = &brain_dir {
+                command.arg("--add-dir").arg(dir);
+            }
+        }
+        NativeProfile::Ollama => {
+            return Err(UNSUPPORTED_PROVIDER_REASON.into());
+        }
+    }
+
+    Ok(PreparedCliInvocation {
+        command,
+        prompt,
+        #[cfg(test)]
+        brain_dir,
+        _temp_files: RunTempFiles {
+            temp_dir: Some(temp_dir),
+            readonly_files,
+        },
+    })
+}
+
+fn strip_json_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest);
+        let rest = rest.trim_start_matches(['\r', '\n']);
+        if let Some(body) = rest.strip_suffix("```") {
+            return body.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn extract_agent_message_text(item: &Value) -> Option<String> {
+    if let Some(text) = item.get("text").and_then(Value::as_str) {
+        if !text.trim().is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+        let joined: String = parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("");
+        if !joined.trim().is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+fn extract_codex_output(stdout: &str) -> Result<String, String> {
+    let mut last_message: Option<String> = None;
+    let mut turn_failed = false;
+
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("turn.failed") => {
+                turn_failed = true;
+            }
+            Some("item.completed") => {
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                        if let Some(text) = extract_agent_message_text(item) {
+                            last_message = Some(text);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(message) = last_message {
+        return Ok(strip_json_fences(&message));
+    }
+    if turn_failed {
+        return Err("Codex Brain analysis failed to complete its turn".into());
+    }
+    Err("Codex returned no structured Brain analysis output".into())
+}
+
+fn extract_claude_output(stdout: &str) -> Result<String, String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err("Claude Code returned no output".into());
+    }
+    let value: Value = serde_json::from_str(trimmed)
+        .or_else(|_| {
+            trimmed
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .ok_or_else(|| serde_json::Error::io(std::io::Error::other("empty output")))
+                .and_then(serde_json::from_str)
+        })
+        .map_err(|_| "Claude Code returned invalid JSON output".to_string())?;
+
+    if value.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err("Claude Code reported an error during Brain analysis".into());
+    }
+    if value.get("type").and_then(Value::as_str) == Some("result")
+        && value
+            .get("subtype")
+            .and_then(Value::as_str)
+            .is_some_and(|sub| sub != "success")
+    {
+        return Err("Claude Code did not complete Brain analysis successfully".into());
+    }
+
+    for key in ["structured_output", "structuredOutput", "result"] {
+        if let Some(field) = value.get(key) {
+            match field {
+                Value::Object(_) => {
+                    return serde_json::to_string(field)
+                        .map_err(|_| "Failed to encode Claude Code structured output".into());
+                }
+                Value::String(text) if !text.trim().is_empty() => {
+                    return Ok(strip_json_fences(text));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Err("Claude Code returned no structured Brain analysis output".into())
+}
+
+fn classify_cli_failure(
+    profile: NativeProfile,
+    stderr: &str,
+    stdout: &str,
+    exit_code: Option<i32>,
+) -> String {
+    let combined = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    let label = profile.label();
+    let reason = if combined.contains("timed out") || combined.contains("timeout") {
+        "timed out"
+    } else if combined.contains("unauthorized")
+        || combined.contains("not logged in")
+        || combined.contains("authentication")
+        || combined.contains("invalid api key")
+    {
+        "authentication failed"
+    } else if combined.contains("rate limit") || combined.contains("429") {
+        "rate limited"
+    } else if combined.contains("quota") || combined.contains("credit balance") {
+        "quota exceeded"
+    } else if combined.contains("model not found") || combined.contains("unknown model") {
+        "selected model is unavailable"
+    } else {
+        "failed"
+    };
+    match exit_code {
+        Some(code) => format!("{label} Brain analysis {reason} (exit {code})"),
+        None => format!("{label} Brain analysis {reason}"),
+    }
+}
+
+fn workspace_key(path: &Path) -> String {
+    path.canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn utc_day_string() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+fn unavailable(reason: impl Into<String>) -> BrainAnalysisAdmission {
+    BrainAnalysisAdmission {
+        outcome: "unavailable".into(),
+        run_id: None,
+        reason: Some(reason.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taskmaster::{
+        brain_analysis_store::{ConceptRating, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY},
+        knowledge::test_support::{activation, bundle_value, TEST_PUBLIC_KEY},
+        readiness_rubric::CONCEPT_IDS,
+        runtime::{TaskmasterRuntime, TaskmasterSelection, TaskmasterSettings},
+    };
+    use crate::workflow_observations::{
+        Impact, ObservationCandidate, ObservationKind, ObservationOrigin,
+    };
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    fn make_signed_bundle(
+        version: &str,
+        sequence: u64,
+        extra_pages: Vec<(&str, &str, &str, String)>,
+    ) -> serde_json::Value {
+        let mut bundle = bundle_value("valid-activation.json");
+        bundle["formatVersion"] = serde_json::json!(2);
+        bundle["version"] = serde_json::json!(version);
+        bundle["sequence"] = serde_json::json!(sequence);
+        bundle["capabilities"] =
+            serde_json::json!(["taskmaster-assessment-v1", "taskmaster-readiness-v1"]);
+        let mut pages = bundle["pages"].as_array().cloned().unwrap_or_default();
+        for (id, title, page_type, content) in extra_pages {
+            let sha = hex::encode(Sha256::digest(content.as_bytes()));
+            pages.push(serde_json::json!({
+                "id": id,
+                "title": title,
+                "type": page_type,
+                "status": "active",
+                "content": content,
+                "sha256": sha,
+                "relatedIds": []
+            }));
+        }
+        let first_id = pages[0]["id"].as_str().unwrap().to_string();
+        let first_sha = pages[0]["sha256"].as_str().unwrap().to_string();
+        bundle["pages"] = serde_json::Value::Array(pages);
+        bundle["readinessRubric"] = serde_json::json!({
+            "id": "brain-agent-readiness",
+            "revision": sequence,
+            "concepts": CONCEPT_IDS.iter().map(|id| {
+                serde_json::json!({
+                    "conceptId": id,
+                    "pageId": first_id,
+                    "pageSha256": first_sha,
+                    "levels": ["Implicit", "Discoverable", "Usable", "Integrated", "Adaptive"]
+                })
+            }).collect::<Vec<_>>()
+        });
+        bundle
+    }
+
+    fn valid_analysis_json(maturities: &[Option<u8>], rec_title: &str) -> String {
+        serde_json::json!({
+            "summary": "Repository has solid agent docs and can strengthen verification scripts.",
+            "concepts": CONCEPT_IDS.iter().zip(maturities.iter()).map(|(id, maturity)| {
+                serde_json::json!({
+                    "conceptId": id,
+                    "maturity": maturity,
+                    "rationale": format!("Inspected repository evidence for {id}."),
+                    "nextStep": format!("Strengthen {id} coverage."),
+                    "evidencePaths": ["AGENTS.md"]
+                })
+            }).collect::<Vec<_>>(),
+            "recommendations": [
+                {
+                    "title": rec_title,
+                    "summary": "Add a single deterministic verification entrypoint.",
+                    "proposedImprovement": "Create scripts/verify.sh and document it in AGENTS.md so agents can verify changes reliably.",
+                    "expectedBenefit": "Reduces guesswork and missed test failures.",
+                    "targetSurface": "tooling",
+                    "priority": "high",
+                    "conceptIds": ["verification", "feedback-loops"],
+                    "evidencePaths": ["AGENTS.md"],
+                    "verificationHint": "Run bash scripts/verify.sh and confirm exit code 0."
+                }
+            ]
+        })
+        .to_string()
+    }
+
+    fn init_git_repo(dir: &Path) -> String {
+        let repo = git2::Repository::init(dir).unwrap();
+        fs::write(dir.join("AGENTS.md"), "# Agent Guide\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("AGENTS.md")).unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, "initial commit", &tree, &[])
+            .unwrap();
+        oid.to_string()
+    }
+
+    fn commit_file(dir: &Path, name: &str, content: &str, message: &str) -> String {
+        let repo = git2::Repository::open(dir).unwrap();
+        fs::write(dir.join(name), content).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(name)).unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, message, &tree, &[&parent])
+            .unwrap();
+        oid.to_string()
+    }
+
+    fn setup_runtime_with_bundle(
+        runtime_root: &Path,
+        provider: &str,
+        model: &str,
+        background_enabled: bool,
+        bundle_version: &str,
+        sequence: u64,
+    ) {
+        let runtime = TaskmasterRuntime::open_fixture(runtime_root.to_path_buf());
+        let bundle = make_signed_bundle(bundle_version, sequence, vec![]);
+        runtime
+            .activate_knowledge(&activation(bundle, false))
+            .unwrap();
+        let mut settings = TaskmasterSettings::default();
+        settings.enabled = true;
+        settings.background_brain_analysis = background_enabled;
+        settings.selection = Some(TaskmasterSelection {
+            provider: provider.into(),
+            model: model.into(),
+            reasoning_effort: Some("medium".into()),
+            ollama_base_url: None,
+        });
+        runtime.replace_settings(settings).unwrap();
+    }
+
+    fn test_state(workspace: &Path) -> Arc<AppState> {
+        let state = crate::test_support::test_app_state_with_workspace(workspace);
+        state
+            .brain_analysis
+            .set_test_knowledge_key(Some(TEST_PUBLIC_KEY.to_string()));
+        state
+    }
+
+    async fn wait_for_run_terminal(
+        state: &AppState,
+        runtime_root: &Path,
+        timeout: Duration,
+    ) -> BrainAnalysisStatusResponse {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = state.brain_analysis.status(state, runtime_root);
+            if status
+                .run
+                .as_ref()
+                .is_some_and(|run| run.state != BrainAnalysisRunState::Running)
+            {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Brain analysis run to finish; last status: {status:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn codex_command_builds_read_only_sandbox_argv_cwd_and_schema() {
+        let workspace = tempfile::tempdir().unwrap();
+        let bundle_val = make_signed_bundle("brain-5", 1, vec![]);
+        let bundle: KnowledgeBundle = serde_json::from_value(bundle_val).unwrap();
+        let rubric = bundle.readiness_rubric.clone().unwrap();
+
+        let prepared = build_cli_invocation(
+            NativeProfile::Codex,
+            Path::new("/usr/local/bin/codex"),
+            workspace.path(),
+            "gpt-5.4",
+            Some("medium"),
+            &bundle,
+            &rubric,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(prepared.command.get_program(), "/usr/local/bin/codex");
+        let args: Vec<String> = prepared
+            .command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0], "exec");
+        assert!(args.contains(&"--ephemeral".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-C" && Path::new(&w[1]) == workspace.path()));
+        assert!(args.windows(2).any(|w| w == ["--model", "gpt-5.4"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--config", "model_reasoning_effort=\"medium\""]));
+        assert!(args.contains(&"--json".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some("-"));
+        assert!(!args.iter().any(|a| a.contains("model_catalog_json")));
+
+        let schema_idx = args
+            .iter()
+            .position(|a| a == "--output-schema")
+            .expect("codex must receive --output-schema");
+        let schema_path = PathBuf::from(&args[schema_idx + 1]);
+        assert!(schema_path.exists());
+        let schema: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&schema_path).unwrap()).unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(prepared.brain_dir.is_none());
+        assert!(prepared.prompt.contains("brain-agent-readiness"));
+
+        drop(prepared);
+        assert!(
+            !schema_path.exists(),
+            "temp schema file must be cleaned up on drop"
+        );
+    }
+
+    #[test]
+    fn claude_command_builds_read_only_tools_argv_cwd_and_schema() {
+        let workspace = tempfile::tempdir().unwrap();
+        let bundle_val = make_signed_bundle("brain-5", 1, vec![]);
+        let bundle: KnowledgeBundle = serde_json::from_value(bundle_val).unwrap();
+        let rubric = bundle.readiness_rubric.clone().unwrap();
+
+        let prepared = build_cli_invocation(
+            NativeProfile::Claude,
+            Path::new("/usr/local/bin/claude"),
+            workspace.path(),
+            "claude-sonnet-4-5",
+            Some("high"),
+            &bundle,
+            &rubric,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(prepared.command.get_program(), "/usr/local/bin/claude");
+        assert_eq!(prepared.command.get_current_dir(), Some(workspace.path()));
+        let args: Vec<String> = prepared
+            .command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"-p".to_string()));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--model", "claude-sonnet-4-5"]));
+        assert!(args.windows(2).any(|w| w == ["--effort", "high"]));
+        assert!(args.windows(2).any(|w| w == ["--tools", "Read,Glob,Grep"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "dontAsk"]));
+        assert!(args.windows(2).any(|w| w == ["--output-format", "json"]));
+        assert!(args.contains(&"--no-session-persistence".to_string()));
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+
+        let schema_idx = args
+            .iter()
+            .position(|a| a == "--json-schema")
+            .expect("claude must receive --json-schema");
+        let schema: serde_json::Value = serde_json::from_str(&args[schema_idx + 1]).unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(prepared.brain_dir.is_none());
+    }
+
+    #[test]
+    fn large_brain_bundle_materializes_read_only_dir_and_respects_150k_budget() {
+        let workspace = tempfile::tempdir().unwrap();
+        let big_concept = format!("# Concept Guide\n{}", "A".repeat(45 * 1024));
+        let big_practice = format!("# Practice Guide\n{}", "B".repeat(45 * 1024));
+        let big_ref_1 = format!("# Reference 1\n{}", "C".repeat(45 * 1024));
+        let big_ref_2 = format!("# Reference 2\n{}", "D".repeat(45 * 1024));
+        let bundle_val = make_signed_bundle(
+            "brain-5-large",
+            2,
+            vec![
+                (
+                    "concepts/verification.md",
+                    "Verification",
+                    "concept",
+                    big_concept,
+                ),
+                ("practices/tdd.md", "TDD", "practice", big_practice),
+                (
+                    "reference/large-1.md",
+                    "Large Ref 1",
+                    "reference",
+                    big_ref_1,
+                ),
+                (
+                    "reference/large-2.md",
+                    "Large Ref 2",
+                    "reference",
+                    big_ref_2,
+                ),
+            ],
+        );
+        let bundle: KnowledgeBundle = serde_json::from_value(bundle_val).unwrap();
+        let rubric = bundle.readiness_rubric.clone().unwrap();
+
+        let claude = build_cli_invocation(
+            NativeProfile::Claude,
+            Path::new("/usr/local/bin/claude"),
+            workspace.path(),
+            "claude-sonnet-4-5",
+            None,
+            &bundle,
+            &rubric,
+            &[],
+        )
+        .unwrap();
+        let claude_brain_dir = claude
+            .brain_dir
+            .clone()
+            .expect("large bundle must materialize temp brain dir for Claude");
+        assert!(claude_brain_dir.join("concepts/verification.md").exists());
+        assert!(claude_brain_dir.join("reference/large-2.md").exists());
+        let claude_args: Vec<String> = claude
+            .command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(claude_args
+            .windows(2)
+            .any(|w| w[0] == "--add-dir" && Path::new(&w[1]) == claude_brain_dir.as_path()));
+        drop(claude);
+        assert!(
+            !claude_brain_dir.exists(),
+            "materialized brain dir must be removed on drop"
+        );
+
+        let codex = build_cli_invocation(
+            NativeProfile::Codex,
+            Path::new("/usr/local/bin/codex"),
+            workspace.path(),
+            "gpt-5.4",
+            None,
+            &bundle,
+            &rubric,
+            &[],
+        )
+        .unwrap();
+        let codex_brain_dir = codex
+            .brain_dir
+            .clone()
+            .expect("large bundle must materialize temp brain dir for Codex");
+        assert!(codex_brain_dir.join("reference/large-2.md").exists());
+        assert!(codex.prompt.contains("concepts/verification.md"));
+        assert!(codex.prompt.contains("practices/tdd.md"));
+        assert!(codex
+            .prompt
+            .contains(&codex_brain_dir.display().to_string()));
+        assert!(
+            codex.prompt.len() < 185 * 1024,
+            "Codex prompt must stay bounded near the 150 KiB page budget, got {} bytes",
+            codex.prompt.len()
+        );
+        drop(codex);
+        assert!(!codex_brain_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn rejects_ollama_and_unknown_providers_as_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let runtime_root = dir.path().join("runtime");
+
+        for provider in ["ollama", "custom-adapter"] {
+            setup_runtime_with_bundle(&runtime_root, provider, "llama3.2", false, "brain-5", 1);
+            let state = test_state(&workspace);
+            let status = state.brain_analysis.status(&state, &runtime_root);
+            assert!(!status.configured);
+            assert!(status
+                .unavailable_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Codex or Claude Code"));
+
+            let admission = state
+                .brain_analysis
+                .trigger_manual(state.clone(), runtime_root.clone());
+            assert_eq!(admission.outcome, "unavailable");
+            assert!(admission
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Codex or Claude Code"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn end_to_end_fake_codex_cli_scores_and_publishes_brain_v2_recommendations() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let mut maturities = [Some(3); 14];
+        maturities[12] = None;
+        maturities[13] = None;
+        maturities[0] = Some(2);
+        // 12 rated: (11*3 + 2) = 35 -> round(3500/48) = 73
+        let output_json = valid_analysis_json(&maturities, "Add deterministic verify script");
+        let payload_file = dir.path().join("codex-output.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let prompt_capture = dir.path().join("captured-prompt.txt");
+
+        let stub = dir.path().join("fake-codex");
+        let script = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             cat > '{}'\n\
+             python3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"thread.started\"}})); print(json.dumps({{\"type\":\"turn.started\"}})); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"command_execution\",\"command\":\"ls\"}}}})); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            prompt_capture.display(),
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+        let run_id = admission.run_id.expect("started run must return run_id");
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        let run = status.run.expect("run record present");
+        assert_eq!(run.id, run_id);
+        assert_eq!(run.state, BrainAnalysisRunState::Succeeded);
+        let snap = status.latest_snapshot.expect("snapshot saved");
+        assert_eq!(snap.coverage, 12);
+        assert_eq!(snap.overall_score, Some(73));
+        assert_eq!(snap.git_head.as_deref(), Some(head.as_str()));
+        assert_eq!(snap.bundle_version, "brain-5");
+        assert_eq!(snap.recommendation_ids.len(), 1);
+
+        let recs = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .list()
+            .unwrap();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].dedupe_key.starts_with("brain:v2:verification:"));
+        assert!(recs[0].assessment.is_none());
+        assert_eq!(
+            recs[0]
+                .brain_analysis
+                .as_ref()
+                .map(|m| m.snapshot_id.as_str()),
+            Some(snap.id.as_str())
+        );
+
+        let captured_prompt = fs::read_to_string(&prompt_capture).unwrap();
+        assert!(captured_prompt.contains("brain-agent-readiness"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn end_to_end_fake_claude_cli_handles_structured_output_and_result_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(
+            &runtime_root,
+            "claude-code",
+            "claude-sonnet-4-5",
+            false,
+            "brain-5",
+            1,
+        );
+
+        let output_json = valid_analysis_json(&[Some(4); 14], "Document release workflow");
+        let payload_file = dir.path().join("claude-output.json");
+        fs::write(&payload_file, &output_json).unwrap();
+
+        for mode in ["structured_output", "result"] {
+            let stub = dir.path().join(format!("fake-claude-{mode}"));
+            let script = if mode == "structured_output" {
+                format!(
+                    "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; obj = json.load(open(sys.argv[1])); print(json.dumps({{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":False,\"result\":\"\",\"structured_output\":obj}}))' '{}'\n",
+                    payload_file.display()
+                )
+            } else {
+                format!(
+                    "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":False,\"result\":text}}))' '{}'\n",
+                    payload_file.display()
+                )
+            };
+            crate::test_support::write_test_executable(&stub, &script);
+
+            let state = test_state(&workspace);
+            state
+                .brain_analysis
+                .set_test_executable("claude-code", stub);
+            let admission = state
+                .brain_analysis
+                .trigger_manual(state.clone(), runtime_root.clone());
+            assert_eq!(admission.outcome, "started", "mode={mode}");
+
+            let status =
+                wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+            assert_eq!(
+                status.run.as_ref().unwrap().state,
+                BrainAnalysisRunState::Succeeded,
+                "mode={mode}: {:?}",
+                status.run
+            );
+            assert_eq!(status.latest_snapshot.unwrap().overall_score, Some(100));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mid_run_file_edit_git_commit_and_new_observation_do_not_abort_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let initial_head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let started_marker = dir.path().join("started");
+        let release_marker = dir.path().join("release");
+        let output_json = valid_analysis_json(&[Some(3); 14], "Improve test feedback loop");
+        let payload_file = dir.path().join("payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+
+        let stub = dir.path().join("wait-codex");
+        let script = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             cat > /dev/null\n\
+             touch '{}'\n\
+             while [ ! -f '{}' ]; do sleep 0.02; done\n\
+             python3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            started_marker.display(),
+            release_marker.display(),
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while !started_marker.exists() && Instant::now() < wait_deadline {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(started_marker.exists(), "stub CLI should have started");
+
+        // Mutate workspace file, advance git HEAD, and record a new Peon observation mid-run.
+        let new_head = commit_file(
+            &workspace,
+            "README.md",
+            "# Mid-run edit\n",
+            "mid-run commit",
+        );
+        assert_ne!(new_head, initial_head);
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .workflow_observations
+            .record_observation(
+                "session-midrun",
+                ObservationOrigin::Peon,
+                "midrun-key-1",
+                ObservationCandidate {
+                    kind: ObservationKind::VerificationGap,
+                    description: "Mid-run observation".into(),
+                    evidence: "Cargo check took too long".into(),
+                    problem_area: Some("verification".into()),
+                    reported_impact: Impact::Medium,
+                    confidence: Some(0.9),
+                },
+            )
+            .unwrap();
+
+        fs::write(&release_marker, "go").unwrap();
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            status.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        let snap = status.latest_snapshot.expect("snapshot must persist");
+        assert_eq!(snap.overall_score, Some(75));
+        assert_eq!(snap.git_head.as_deref(), Some(initial_head.as_str()));
+        assert_eq!(snap.recommendation_ids.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_running_child_marks_cancelled_and_preserves_saved_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let state = test_state(&workspace);
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let prior_snapshot = BrainAnalysisSnapshot {
+            id: "prior-snap-1".into(),
+            started_at: "2026-12-06T01:00:00Z".into(),
+            completed_at: "2026-12-06T01:00:10Z".into(),
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: Some("medium".into()),
+            git_head: Some("abc123".into()),
+            bundle_version: "brain-5".into(),
+            summary: "Prior saved score.".into(),
+            concepts: CONCEPT_IDS
+                .iter()
+                .map(|id| ConceptRating {
+                    concept_id: (*id).into(),
+                    maturity: Some(2),
+                    rationale: "Prior".into(),
+                    next_step: None,
+                    evidence_paths: vec!["AGENTS.md".into()],
+                })
+                .collect(),
+            coverage: 14,
+            overall_score: Some(50),
+            recommendation_ids: vec![],
+        };
+        BrainAnalysisStore::open(&metadata_root)
+            .append_snapshot(prior_snapshot.clone())
+            .unwrap();
+
+        let pid_file = dir.path().join("child.pid");
+        let stub = dir.path().join("slow-codex");
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+        let run_id = admission.run_id.unwrap();
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        let pid: libc::pid_t = loop {
+            if let Ok(text) = fs::read_to_string(&pid_file) {
+                if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+                    break pid;
+                }
+            }
+            assert!(Instant::now() < wait_deadline, "child pid never recorded");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        let cancel_started = Instant::now();
+        let cancel_resp = state.brain_analysis.cancel(&workspace);
+        assert!(cancel_resp.cancelled);
+        assert_eq!(cancel_resp.run_id.as_deref(), Some(run_id.as_str()));
+
+        // Child process should be dead promptly.
+        let kill_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < kill_deadline {
+            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            unsafe { libc::kill(pid, 0) } != 0,
+            "cancelled child pid {pid} should be terminated promptly"
+        );
+        assert!(cancel_started.elapsed() < Duration::from_secs(3));
+
+        let status = state.brain_analysis.status(&state, &runtime_root);
+        assert_eq!(
+            status.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Cancelled
+        );
+        assert_eq!(status.latest_snapshot, Some(prior_snapshot));
+        assert_eq!(status.snapshots.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_terminates_stalled_cli_marks_failed_and_preserves_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let stub = dir.path().join("hang-codex");
+        crate::test_support::write_test_executable(&stub, "#!/bin/sh\nexec sleep 60\n");
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+        state
+            .brain_analysis
+            .set_test_timeout(Some(Duration::from_millis(250)));
+
+        let started = Instant::now();
+        let admission = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(admission.outcome, "started");
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(5)).await;
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let run = status.run.unwrap();
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(run
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("timed out"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_guardrails_enforce_opt_in_cooldown_daily_cap_and_unchanged_head_while_manual_bypasses(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+
+        let output_json = valid_analysis_json(&[Some(3); 14], "Guardrail test recommendation");
+        let payload_file = dir.path().join("bg-payload.json");
+        fs::write(&payload_file, &output_json).unwrap();
+        let stub = dir.path().join("bg-codex");
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncat > /dev/null\npython3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        // 1. Default-off (backgroundBrainAnalysis == false, even with legacy enabled == true)
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+        let state = test_state(&workspace);
+        state
+            .brain_analysis
+            .set_test_executable("codex", stub.clone());
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(state
+            .brain_analysis
+            .status(&state, &runtime_root)
+            .run
+            .is_none());
+
+        // 2. Enable backgroundBrainAnalysis -> first run succeeds and consumes 1 daily background slot
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-5", 1);
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        let first = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            first.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert!(!first.run.as_ref().unwrap().is_manual);
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            BackgroundUsageStore::open(&runtime_root)
+                .count_for_day(&today)
+                .unwrap(),
+            1
+        );
+
+        // 3. Within 60-minute cooldown -> skipped even if git HEAD changes
+        commit_file(&workspace, "change1.txt", "v1\n", "commit 1");
+        let prev_run_id = first.run.as_ref().unwrap().id.clone();
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            state
+                .brain_analysis
+                .status(&state, &runtime_root)
+                .run
+                .unwrap()
+                .id,
+            prev_run_id
+        );
+
+        // 4. Backdate last run > 60 minutes ago, with unchanged git HEAD + bundleVersion -> skipped
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let store = BrainAnalysisStore::open(&metadata_root);
+        let old_ts = (chrono::Utc::now() - chrono::Duration::minutes(65))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut stored_file = store.load().unwrap();
+        let mut backdated_run = stored_file.current_run.unwrap();
+        backdated_run.started_at = old_ts.clone();
+        backdated_run.completed_at = Some(old_ts.clone());
+        let current_head = git2::Repository::open(&workspace)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id()
+            .to_string();
+        let mut snap = stored_file.snapshots.pop().unwrap();
+        snap.git_head = Some(current_head);
+        snap.started_at = old_ts.clone();
+        snap.completed_at = old_ts;
+        snap.id = "snap-backdated".into();
+        store
+            .record_completed_run(backdated_run.clone(), snap)
+            .unwrap();
+
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            state
+                .brain_analysis
+                .status(&state, &runtime_root)
+                .run
+                .unwrap()
+                .id,
+            backdated_run.id,
+            "unchanged gitHead + bundleVersion must skip background run"
+        );
+
+        // 5. Commit again (git HEAD changed + cooldown elapsed) -> background run fires!
+        commit_file(&workspace, "change2.txt", "v2\n", "commit 2");
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            let status = state.brain_analysis.status(&state, &runtime_root);
+            if status.run.as_ref().is_some_and(|r| {
+                r.id != backdated_run.id && r.state != BrainAnalysisRunState::Running
+            }) {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected second background run to complete"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            second.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(
+            BackgroundUsageStore::open(&runtime_root)
+                .count_for_day(&today)
+                .unwrap(),
+            2
+        );
+
+        // 6. Exhaust 4/day cap + backdate cooldown + change HEAD -> background skipped
+        let usage = BackgroundUsageStore::open(&runtime_root);
+        while usage.count_for_day(&today).unwrap() < DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY {
+            usage.record_background_run(&today).unwrap();
+        }
+        let mut old_run = second.run.unwrap();
+        let older_ts = (chrono::Utc::now() - chrono::Duration::minutes(90))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        old_run.started_at = older_ts.clone();
+        old_run.completed_at = Some(older_ts);
+        store.save_run(old_run.clone()).unwrap();
+        commit_file(&workspace, "change3.txt", "v3\n", "commit 3");
+
+        state
+            .brain_analysis
+            .maybe_trigger_background(state.clone(), runtime_root.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            state
+                .brain_analysis
+                .status(&state, &runtime_root)
+                .run
+                .unwrap()
+                .id,
+            old_run.id,
+            "4/day cap must block background run"
+        );
+
+        // 7. Manual trigger bypasses toggle=false, cooldown, 4/day cap, AND unchanged HEAD,
+        // and does NOT increment daily background usage counter.
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+        let manual = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(manual.outcome, "started");
+        let manual_id = manual.run_id.unwrap();
+        let manual_done =
+            wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(manual_done.run.as_ref().unwrap().id, manual_id);
+        assert_eq!(
+            manual_done.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert!(manual_done.run.as_ref().unwrap().is_manual);
+        assert_eq!(
+            usage.count_for_day(&today).unwrap(),
+            DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
+            "manual run must not increment daily background counter"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn duplicate_manual_trigger_returns_already_running_and_stale_running_status_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let started_marker = dir.path().join("started-dup");
+        let stub = dir.path().join("slow-dup-codex");
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\nexec sleep 60\n",
+            started_marker.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        let first = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(first.outcome, "started");
+        let first_id = first.run_id.unwrap();
+
+        let second = state
+            .brain_analysis
+            .trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(second.outcome, "already_running");
+        assert_eq!(second.run_id.as_deref(), Some(first_id.as_str()));
+
+        let cancelled = state.brain_analysis.cancel(&workspace);
+        assert!(cancelled.cancelled);
+
+        // Simulate a stale `Running` record persisted from a crashed process (no active in-memory run).
+        let metadata_root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        BrainAnalysisStore::open(&metadata_root)
+            .save_run(BrainAnalysisRunRecord {
+                id: "stale-crashed-run".into(),
+                state: BrainAnalysisRunState::Running,
+                is_manual: true,
+                provider: "codex".into(),
+                model: "gpt-5.4".into(),
+                reasoning_effort: Some("medium".into()),
+                started_at: "2026-12-06T00:00:00Z".into(),
+                completed_at: None,
+                error: None,
+                snapshot_id: None,
+            })
+            .unwrap();
+
+        let status = state.brain_analysis.status(&state, &runtime_root);
+        let run = status.run.unwrap();
+        assert_eq!(run.id, "stale-crashed-run");
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(run.error.as_deref().unwrap_or("").contains("interrupted"));
+    }
+
+    #[test]
+    fn cli_output_extractors_handle_fences_and_reject_errors() {
+        let fenced = "```json\n{\"summary\":\"ok\"}\n```";
+        let codex_jsonl = format!(
+            "{}\n{}\n",
+            serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":fenced}}),
+            serde_json::json!({"type":"turn.completed"})
+        );
+        assert_eq!(
+            extract_codex_output(&codex_jsonl).unwrap(),
+            "{\"summary\":\"ok\"}"
+        );
+        assert!(
+            extract_codex_output(&serde_json::json!({"type":"turn.failed"}).to_string()).is_err()
+        );
+
+        let claude_err = serde_json::json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "result": "boom"
+        })
+        .to_string();
+        assert!(extract_claude_output(&claude_err).is_err());
+    }
+}

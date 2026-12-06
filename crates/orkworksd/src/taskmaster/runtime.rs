@@ -485,7 +485,6 @@ impl TaskmasterRuntime {
     }
 
     /// Global opt-in flag for automatic background Brain analysis (#3045).
-    #[allow(dead_code)] // Consumed by Task 4 (brain_analysis.rs).
     pub(crate) fn is_background_brain_analysis_enabled(&self) -> bool {
         let Ok(_guard) = PersistenceGuard::acquire(&self.root) else {
             return false;
@@ -495,6 +494,19 @@ impl TaskmasterRuntime {
         };
         reload_durable(&self.root, &mut data);
         data.settings.background_brain_analysis
+    }
+
+    /// Re-read the verified signed Brain knowledge bundle from durable storage.
+    pub(crate) fn verified_brain_knowledge(&self) -> Result<VerifiedKnowledge, String> {
+        let _guard = PersistenceGuard::acquire(&self.root)?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| "taskmaster runtime lock unavailable")?;
+        reload_durable(&self.root, &mut data);
+        data.verified_knowledge
+            .clone()
+            .ok_or_else(|| "Verified Brain knowledge bundle is unavailable".into())
     }
 
     pub(crate) fn status(&self, workspace: Option<&Path>) -> TaskmasterStatus {

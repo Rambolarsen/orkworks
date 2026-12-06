@@ -3791,6 +3791,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -3904,6 +3905,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4047,6 +4049,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4207,6 +4210,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4360,6 +4364,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4522,6 +4527,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4751,6 +4757,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4885,6 +4892,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
@@ -4999,6 +5007,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new(),
         });
@@ -5126,6 +5135,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -5308,6 +5318,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -5508,6 +5519,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -5684,6 +5696,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -5858,6 +5871,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -6037,6 +6051,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::new(),
             bound_port: AtomicU16::new(0),
         });
@@ -6208,6 +6223,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {
                     version: 1,
@@ -6396,6 +6412,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             // FakeProvider returns "idle" → reached_terminal=true inside spawn_blocking
             providers: providers::ProviderManager::for_tests(
@@ -6761,6 +6778,7 @@ mod tests {
             harness_store: crate::test_support::test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(crate::RetentionConfig::default()),
+            brain_analysis: crate::taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::for_tests(
                 providers::ProviderSettingsPayload {

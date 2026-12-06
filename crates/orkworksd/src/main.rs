@@ -245,6 +245,8 @@ struct AppState {
     harness_store: Arc<HarnessStore>,
     integration_probe_cache: VersionProbeCache,
     retention_config: tokio::sync::RwLock<RetentionConfig>,
+    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager,
     bound_port: AtomicU16,
 }
 
@@ -329,6 +331,7 @@ async fn run_sidecar() {
         harness_store,
         integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
         retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+        brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
         bound_port: AtomicU16::new(0),
     });
 
@@ -931,6 +934,7 @@ pub(crate) mod test_support {
             harness_store,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+            brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new_with_catalog(harness_catalog),
         })
@@ -1470,6 +1474,7 @@ mod tests {
             harness_store: test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+            brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new(),
         });

@@ -10,7 +10,7 @@ pub(crate) mod assessment_report;
 pub(crate) mod assessment_sources;
 pub(crate) mod assessment_store;
 pub(crate) mod audit;
-#[allow(dead_code)] // Consumed by brain_analysis.rs in Task 4
+pub(crate) mod brain_analysis;
 pub(crate) mod brain_analysis_store;
 mod child_sources;
 #[cfg(test)]
@@ -1387,7 +1387,6 @@ fn latest_by_chain_and_time<'a>(records: &[&'a Recommendation]) -> Option<&'a Re
     })
 }
 
-#[allow(dead_code)] // Consumed by brain_analysis.rs in Task 4
 pub(crate) fn publish_brain_analysis_recommendations(
     store: &store::RecommendationStore,
     workspace_id: &str,

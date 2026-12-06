@@ -757,7 +757,7 @@ pub(crate) mod native_inference;
 mod windows_process;
 
 /// Freeze login/configuration environment without sidecar or shell capabilities.
-fn set_inference_environment(command: &mut Command) {
+pub(crate) fn set_inference_environment(command: &mut Command) {
     command.env_clear();
     for (key, value) in std::env::vars_os() {
         let normalized = key.to_string_lossy().to_ascii_uppercase();
