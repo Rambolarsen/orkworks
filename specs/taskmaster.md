@@ -212,13 +212,30 @@ It should still involve the user immediately for:
 
 ## Scope for v1
 
-Taskmaster v1 is a recommendation engine with user-approved ordinary-session
-transitions. For a proposed new ordinary session, preparing or inspecting a
-recommendation is not launch approval; the user reviews or edits the existing
-New session composer and explicitly chooses Start under the separately gated
-[#68](https://github.com/Rambolarsen/orkworks/issues/68) contract.
+Taskmaster v1 ships passive workflow-improvement recommendations
+(`improve_workflow`), audit-derived bulk dismissal (`cleanup`), and
+Brain-backed workflow analysis and assessment on the fixed desktop
+Recommendations surface.
 
-It includes:
+**Owner decision (2026-12-06):** The automatic ordinary-session transition and
+session-launch recommendation chain — [#66](https://github.com/Rambolarsen/orkworks/issues/66)
+(ordinary verification and independent-review advice),
+[#67](https://github.com/Rambolarsen/orkworks/issues/67) (launch-oriented card
+fields), [#68](https://github.com/Rambolarsen/orkworks/issues/68) (editable
+session creation from recommendations), and
+[#69](https://github.com/Rambolarsen/orkworks/issues/69) (ordinary review-result
+follow-up) — is **retired** (`not planned`). Ordinary verification,
+independent review, fix loops, and PR follow-up are owned inside the coding
+session by skills (`verification-before-completion`, `/code-review low`,
+`requesting-code-review`, `receiving-code-review`, `babysitting-pull-requests`,
+`finishing-a-development-branch`) and GitHub PR review rather than automatic
+Taskmaster recommendation producers. Separately gated orchestrated multi-agent
+runs and run-scoped evaluation remain under
+[#610](https://github.com/Rambolarsen/orkworks/issues/610),
+[#738](https://github.com/Rambolarsen/orkworks/issues/738), and
+[#744](https://github.com/Rambolarsen/orkworks/issues/744).
+
+Historical ordinary-transition scope below is retained for provenance:
 
 - consuming normalized session metadata and events
 - evaluating deterministic coordination rules
@@ -521,11 +538,16 @@ Recommendation types describe intent. The shared recommendation engine selects t
 
 ## Initial coordination rules
 
-The first implementation should be deterministic and testable. The remaining
-Phase 2 ordinary advice scope under #66 is verification and independent
-review only. Findings/fix and readiness follow-up remain under #69 and its
-separate result contract. Existing direct attention handles live user
-blockers; automatic stronger-model retry advice is deferred.
+> **Status: retired for ordinary sessions (2026-12-06).** The ordinary-session
+> transition and launch chain ([#66](https://github.com/Rambolarsen/orkworks/issues/66),
+> [#67](https://github.com/Rambolarsen/orkworks/issues/67) launch fields,
+> [#68](https://github.com/Rambolarsen/orkworks/issues/68), and
+> [#69](https://github.com/Rambolarsen/orkworks/issues/69)) was closed as
+> `not planned` without runtime producers. Ordinary verification, independent
+> review, review-finding fixes, and PR follow-up are handled in-session by
+> coding-agent skills and GitHub PR review. The rules and evidence audits below
+> are retained as historical design provenance; separately gated orchestrated
+> multi-agent runs remain under #610 / #738 / #744.
 
 ### Transition ownership (#66)
 
@@ -670,12 +692,10 @@ plan-review source binding and one-shot Peon evaluation capture do not supply
 a qualified verification producer. No inspected source establishes all of
 the above joins for an ordinary implementation session.
 
-Do not implement or enable this candidate merely to fill the existing enum
-or rollout. Revisit #66 when an already supported source can be qualified
-against these cases without a new tracking subsystem. If that cannot be
-shown, leave the slice deferred; the current packet detail and manual
-verification remain available. Concrete evidence qualification, reviewed
-implementation plan and scoped approval remain required.
+**Status (2026-12-06): retired (`#66` closed `not planned`).** Do not implement
+or enable this candidate merely to fill the existing enum or rollout. Ordinary
+verification remains owned in-session by `verification-before-completion`,
+`AGENTS.md`, and CI alongside existing packet detail and manual verification.
 
 ### Deferred stronger-model escalation
 
@@ -1350,14 +1370,12 @@ Inspection and explicit session selection do not run checks, approve work or
 submit findings. Preserve existing packet/plan-review behavior and direct
 attention without a fabricated **Needs you** wait.
 
-**Current producer qualification: not established; defer Phase 5 ordinary
-automation.** Revisit only when a supported existing source qualifies
-without another review tracker. No new data producer, report schema,
-runtime route, launch, automatic review/fix chain or readiness producer is
-approved here. Precise result qualification, finite bounds, scoped
-implementation plan and approval remain required. Concentrate implementation
-on the separately gated orchestration contracts, not duplicate ordinary
-evaluation infrastructure.
+**Status (2026-12-06): retired (`#69` closed `not planned`).** Ordinary
+review-result follow-up is handled inside the owning coding session via
+end-of-work review/PR skills and GitHub PR review rather than a Taskmaster
+result consumer. No new data producer, report schema, runtime route, launch,
+automatic review/fix chain, or readiness producer is approved here. Orchestrated
+multi-agent run evaluation remains separately gated under #610 / #744.
 
 ## Recommendation contract
 
@@ -1958,9 +1976,10 @@ summary. The sidecar resolves the token to the session, verifies the
 recommendation target and `accepted` status, and transitions it to
 `completed`.
 
-Under the proposed #68 contract, a recommendation for a new ordinary session
-prepares the existing composer; only an explicit, revalidated Start launches
-it. The eventual created session records the following linkage, which is not
+The retired [#68](https://github.com/Rambolarsen/orkworks/issues/68) contract
+(closed `not planned` on 2026-12-06) reserved the following child-session
+linkage fields for ordinary sessions started from recommendations; no runtime
+producer or composer-launch path populates them today, and they do not grant
 orchestration ownership or launch authority:
 
 - `parentSessionId`
@@ -2092,38 +2111,27 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - deduplication keys
 - API read and dismiss support
 
-### Phase 2 — Deterministic evaluator
+### Phase 2 — Deterministic evaluator (retired for ordinary transitions, 2026-12-06)
 
-- ordinary-session intent ownership and evidence gates under [#66](#transition-ownership-66); no orchestrated dependency scheduling
-- metadata/event triggers
-- independent-review rule
-- verification rule
-- reuse direct Needs you attention for live user blockers; no new user-decision producer
-- stronger-model retry advice deferred; no new attempt-history subsystem
-- loop guards
+- deterministic `improve_workflow` and `cleanup` evaluation shipped in the sidecar
+- ordinary-session verification and independent-review transition producers ([#66](#transition-ownership-66)) retired `not planned` on 2026-12-06; verification and review remain in-session skill and PR-review workflows
+- direct **Needs you** attention continues to handle live user blockers; stronger-model retry advice remains unimplemented
 
 ### Phase 3 — Desktop recommendation surface
 
-- Recommendations inspector or compact page in the fixed desktop shell
-- recommendation cards
-- evidence details
-- dismiss and refresh
-- **Analyze now** for Brain-backed recommendations; bypass the workspace cooldown and the daily analysis allowance, and direct the user to an outstanding Brain recommendation before another analysis can run
+- Recommendations inspector or compact page in the fixed desktop shell (shipped)
+- recommendation cards for `improve_workflow` and `cleanup` (shipped; launch-oriented card fields under #67 retired `not planned` on 2026-12-06 with #66/#68)
+- evidence details (shipped)
+- dismiss and refresh (shipped)
+- **Analyze now** and **Assess workflow** for Brain-backed recommendations (shipped)
 
-### Phase 4 — Approved session launch
+### Phase 4 — Approved session launch (retired, #68, 2026-12-06)
 
-- prepare the existing New session composer from eligible ordinary advice (#68)
-- review/edit prompt, coding tool and model before launch
-- explicit Start through the existing session creation path, with fresh validation; inspection/acceptance alone does not launch work
-- link child session to recommendation chain
-- lifecycle updates
+- retired `not planned` on 2026-12-06 with #66 and #69; `improve_workflow` retains its shipped **Fix with AI** handoff into the user's active session (ADR 0048), and #610 retains its separate exact-plan launch gate
 
-### Phase 5 — Review and fix chains (deferred ordinary follow-up, #69)
+### Phase 5 — Review and fix chains (retired, #69, 2026-12-06)
 
-- qualify an existing exact current review result; no second result producer
-- only after qualification, propose resume-source/start-fix and completion/supersession handling
-- readiness for user inspection only, with all applicable evidence and no unresolved findings
-- preserve explicit approval and separately gated orchestration obligations
+- retired `not planned` on 2026-12-06; ordinary review → fix → re-review → merge follow-up is owned by end-of-work skills and GitHub PR review, while orchestrated run evaluation remains under #610 / #744
 
 ### Phase 6 — Optional model enrichment
 
@@ -2134,19 +2142,12 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ## Acceptance criteria
 
-- [ ] An eligible ordinary Peon transition to review-ready state can produce one `start_review_session` recommendation for the current change with sufficient applicable verification evidence; missing evidence instead permits verification advice. No competing ordinary transition is proposed for run-owned work.
+### Active v1 criteria (workflow improvements, cleanup, Brain analysis, and assessments)
+
 - [ ] The recommendation explains which session evidence triggered it.
-- [ ] A healthy review-capable harness/model is suggested using shared recommendation scoring.
-- [ ] Proposed ordinary recommendation inspection or preparation launches nothing; the user must explicitly choose Start after reviewing the prepared session and current eligibility.
-- [ ] The user can edit the prompt and change the model before starting.
-- [ ] The review session is linked to the source session, recommendation, chain, and coordination role.
 - [ ] The same unchanged evidence does not create duplicate recommendations.
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
-- [ ] After separate #69 result-source qualification, current actionable findings can produce a fix or source-session follow-up recommendation without automatic execution.
-- [ ] After separate #69 result-source qualification, a current independent completed review with no unresolved findings and all applicable required evidence satisfied can surface work as ready for user acceptance, not automatically accepted.
-- [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation. No duplicate user-decision or automatic stronger-model-retry producer in Phase 2.
-- [ ] Chain depth and review-count limits prevent indefinite session spawning.
-- [ ] Capacity changes can supersede or rerank a proposed recommendation.
+- [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation.
 - [ ] Taskmaster never writes terminal input, modifies source files, or performs Git workflow actions directly, except through the user-confirmed `improve_workflow` `accept` action, which submits a generated prompt into the user's own active session (never a session Taskmaster chose or started) and never edits files itself.
 - [ ] Two sessions that each produce a matching workflow observation (same fingerprint, confidence ≥ `0.6`) can produce one evidence-backed `improve_workflow` recommendation citing both.
 - [ ] `improve_workflow` recommendations expose exactly one explicit `accept` action (no automatic/background execution, and it never starts a new session) and reach only `proposed`, `dismissed`, `executing`, `accepted`, or `completed` status, except an assessment-derived recommendation may transition from `proposed` to terminal `superseded` when its input identity changes or access narrows; a superseded recommendation cannot be accepted or executed.
