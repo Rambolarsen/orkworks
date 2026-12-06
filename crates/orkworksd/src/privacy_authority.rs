@@ -4,6 +4,10 @@
 //! been independently qualified. The document is not provider preferences.
 #![allow(dead_code)]
 
+mod catalog_revocation;
+pub(crate) use catalog_revocation::{
+    revoke_for_harness_catalog_change, revoke_taskmaster_for_inference_trust_change,
+};
 mod ollama_route;
 mod peon_route;
 pub(crate) use peon_route::{
@@ -15,6 +19,8 @@ pub(crate) use taskmaster_route::{
     approve_taskmaster_review, prepare_taskmaster_review, preview_taskmaster,
     revoke_taskmaster_for_settings_change, TaskmasterReviewToken,
 };
+#[cfg(test)]
+mod catalog_revocation_tests;
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]

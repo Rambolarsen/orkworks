@@ -106,10 +106,20 @@ pub(crate) fn inspect_adapters(
         .map_err(|_| ApprovalError::Unavailable)?
 }
 
+#[cfg(test)]
 pub(crate) fn change_approval(
     harnesses: &HarnessStore,
     trust: &InferenceTrustStore,
     request: ApprovalRequest,
+) -> Result<(), ApprovalError> {
+    change_approval_with_before_publish(harnesses, trust, request, || Ok(()))
+}
+
+pub(crate) fn change_approval_with_before_publish(
+    harnesses: &HarnessStore,
+    trust: &InferenceTrustStore,
+    request: ApprovalRequest,
+    before_publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), ApprovalError> {
     if request
         .expected_revision
@@ -166,12 +176,13 @@ pub(crate) fn change_approval(
                     )
                     .map_err(|_| ApprovalError::Conflict)?;
                     trust
-                        .approve(
+                        .approve_with_before_publish(
                             &identity,
                             &TrustRevision {
                                 generation,
                                 digest: digest.clone(),
                             },
+                            before_publish,
                         )
                         .map_err(trust_error)
                 }
@@ -193,7 +204,7 @@ pub(crate) fn change_approval(
                         return Err(ApprovalError::Conflict);
                     }
                     trust
-                        .revoke(&request.harness_id, generation)
+                        .revoke_with_before_publish(&request.harness_id, generation, before_publish)
                         .map_err(trust_error)
                 }
             }

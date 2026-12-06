@@ -1,10 +1,12 @@
 //! Code-owned native Taskmaster profiles; no user-JSON deserialization.
 
 use crate::harness::{
-    definition::{DefinitionOrigin, ModelCapability},
+    definition::{DefinitionOrigin, HarnessPatch, ModelCapability},
+    registry::ResolvedHarnessRegistry,
     store::HarnessSnapshot,
 };
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// Code-owned response shapes; neither user JSON nor evidence can define one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,14 +31,22 @@ pub(crate) enum NativeProfile {
 
 impl NativeProfile {
     pub(crate) fn resolve(snapshot: &HarnessSnapshot, id: &str) -> Option<Self> {
+        Self::resolve_from(&snapshot.registry, &snapshot.stored_patches, id)
+    }
+
+    pub(crate) fn resolve_from(
+        registry: &ResolvedHarnessRegistry,
+        stored_patches: &BTreeMap<String, HarnessPatch>,
+        id: &str,
+    ) -> Option<Self> {
         let profile = match id {
             "codex" => Self::Codex,
             "claude-code" => Self::Claude,
-            "ollama" if snapshot.registry.get(id).is_none() => return Some(Self::Ollama),
+            "ollama" if registry.get(id).is_none() => return Some(Self::Ollama),
             _ => return None,
         };
-        let harness = snapshot.registry.get(id)?;
-        let patch = snapshot.stored_patches.get(id);
+        let harness = registry.get(id)?;
+        let patch = stored_patches.get(id);
         if harness.definition.retired
             || harness.definition.inference.is_some()
             || patch.is_some_and(|patch| patch.inference.is_some())

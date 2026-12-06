@@ -285,10 +285,22 @@ single-use, TTL-bounded, memory-only review challenge bound to the current
 /settings/privacy/authority` (`approveTaskmasterManual` /
 `approveTaskmasterBackground`) consumes that token once and atomically commits
 the single-purpose grant under `projection_lock -> HarnessStore ->
-PersistenceGuard -> TaskmasterRuntime.data -> innermost Store`. No live
-dispatch route is activated; remaining preference writers, packaged recovery
-and live caller admission/publication qualification remain gates. This does not
-replace custom adapter trust.
+PersistenceGuard -> TaskmasterRuntime.data -> innermost Store`. Harness catalog
+mutations (`POST /harnesses`, `PUT /harnesses/:id`, `DELETE /harnesses/:id`,
+`POST /harnesses/:id/remove-profile`) run
+`HarnessStore::mutate_at_with_before_publish` under `projection_lock ->
+HarnessStore -> innermost Store`, revoking scoped Peon and/or Taskmaster
+grants (`privacy_authority::catalog_revocation`) before writing
+`harnesses.json` or updating `harness_catalog` (mapping failed revocation to
+`503` while preserving non-inference/non-Peon edits). Custom inference trust
+mutations (`POST /settings/taskmaster/inference`) revoke Taskmaster grants
+under `HarnessStore -> PersistenceGuard -> innermost Store` before writing
+`inference-trust.json` (preserving `Peon`), and
+`ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
+mutating an established saved selection or selected-provider availability. No
+live dispatch route is activated; packaged recovery and live caller
+admission/publication qualification remain gates. This does not replace custom
+adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited

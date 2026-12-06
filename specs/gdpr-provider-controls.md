@@ -342,8 +342,43 @@ and `PrivacyAuthoritySettings` UI expose the read-only Taskmaster preview and
 independent two-step explicit/automatic review and confirmation flow while
 validating exact sidecar bounds, queuing reviews behind desktop settings writes,
 keeping Peon desktop settings recovery scoped strictly to Peon, and reporting
-`dispatchIntegration: "not-integrated"`. Remaining preference writers, packaged
-recovery, and live admission/publication wiring remain separate gates.
+`dispatchIntegration: "not-integrated"`.
+
+Catalog and inference-trust preference-revocation ordering runs before durable
+publication under the existing catalog/trust mutation owners with
+`privacy_authority::Store` innermost:
+- Harness catalog writes (`POST /harnesses`, `PUT /harnesses/:id`,
+  `DELETE /harnesses/:id`, and `POST /harnesses/:id/remove-profile`)
+  run `HarnessStore::mutate_at_with_before_publish` under
+  `projection_lock -> HarnessStore::write_lock -> harnesses.json.lock`.
+  Validation, revision-conflict, and mutation errors occur before revocation.
+  Non-Peon, non-inference edits (such as display renames or session-only
+  harnesses) preserve existing grants. Changes to effective Peon provider
+  definitions revoke `Peon` (`Store::revoke_purpose`); changes to native
+  Taskmaster profiles (`NativeProfile::resolve_from`) or custom `inference`
+  capabilities revoke both `TaskmasterManual` and `TaskmasterBackground`
+  (`Store::revoke_taskmaster`); changes affecting both (including shadowing or
+  unshadowing `"ollama"`, dual-capability harnesses, or built-in overrides that
+  alter both Peon and native Taskmaster profiles) atomically revoke all
+  purposes in one revision (`Store::revoke_all`). Failed durable revocation
+  returns `503 Service Unavailable` (`privacy_revocation_required`), retains
+  the local denial fence, and leaves `harnesses.json` and `harness_catalog`
+  unchanged; post-revocation write failures leave authority revoked rather than
+  reauthorized.
+- Custom inference adapter trust changes (`POST /settings/taskmaster/inference`)
+  run under `HarnessStore -> PersistenceGuard -> innermost Store`, validating
+  input (`422`) and document/trust revision (`409`) first and atomically
+  revoking both Taskmaster purposes (`Store::revoke_taskmaster`, preserving
+  `Peon`) before publishing `inference-trust.json`; failed revocation returns
+  `503 Service Unavailable`, retains the local denial fence, and leaves
+  `inference-trust.json` unchanged.
+- `ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
+  mutating an already-established saved `peon_selection` or its selected
+  provider availability, leaving established settings unchanged and retaining
+  the local denial fence if revocation fails.
+
+Packaged native recovery qualification and live caller dispatch
+admission/result publication wiring remain separate gates.
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
