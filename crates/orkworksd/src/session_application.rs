@@ -1041,72 +1041,6 @@ impl SessionApplication {
         }
     }
 
-    /// Runs the recommendation audit for the active workspace and persists
-    /// the resulting cleanup card, replacing an existing proposed card in
-    /// place. If no cleanup is needed, retires any existing proposed cleanup
-    /// card and returns `None`. Errors surface to the caller so the HTTP
-    /// handler can map them.
-    pub(crate) fn run_recommendation_audit(
-        &self,
-    ) -> Result<Option<Recommendation>, crate::taskmaster::store::StoreError> {
-        let workspace_guard = self.state.workspace.lock().unwrap();
-        let Some(workspace) = workspace_guard.as_ref() else {
-            return Ok(None);
-        };
-        let now = chrono::Utc::now().to_rfc3339();
-        let (existing, existing_hashes) = workspace.recommendation_store.list_with_hashes()?;
-        let prior = existing
-            .iter()
-            .find(|recommendation| {
-                recommendation.recommendation_type == RecommendationType::Cleanup
-                    && recommendation.status == RecommendationStatus::Proposed
-            })
-            .cloned();
-        let Some(card) = crate::taskmaster::audit::build_cleanup_card(
-            &existing,
-            &workspace.path.display().to_string(),
-            &now,
-            prior.as_ref(),
-        ) else {
-            if let Some(mut prior_card) = prior {
-                prior_card.status = RecommendationStatus::Superseded;
-                prior_card.updated_at = now;
-                let expected = BTreeMap::from([(
-                    prior_card.id.clone(),
-                    existing_hashes.get(&prior_card.id).cloned(),
-                )]);
-                let mut next = existing;
-                let Some(stored_prior) = next
-                    .iter_mut()
-                    .find(|recommendation| recommendation.id == prior_card.id)
-                else {
-                    return Err(crate::taskmaster::store::StoreError::GraphInvariant(
-                        "active cleanup card disappeared during healthy audit".into(),
-                    ));
-                };
-                *stored_prior = prior_card;
-                workspace
-                    .recommendation_store
-                    .apply_recommendation_graph_transaction(&expected, &next)?;
-            }
-            return Ok(None);
-        };
-        let mut expected = BTreeMap::new();
-        expected.insert(
-            card.id.clone(),
-            prior
-                .as_ref()
-                .and_then(|p| existing_hashes.get(&p.id).cloned()),
-        );
-        let mut next = existing;
-        next.retain(|recommendation| recommendation.id != card.id);
-        next.push(card.clone());
-        workspace
-            .recommendation_store
-            .apply_recommendation_graph_transaction(&expected, &next)?;
-        Ok(Some(card))
-    }
-
     /// Executes the bulk dismissal an accepted cleanup card proposes. Every
     /// entry whose current record is still `Proposed` is dismissed through the
     /// same watermark transformation as `store::dismiss` (reason
@@ -1390,29 +1324,6 @@ impl SessionApplication {
             |workspace, recommendations| {
                 Ok((
                     workspace.path.display().to_string(),
-                    recommendations,
-                    workspace.workflow_observations.diagnostics(),
-                ))
-            },
-        )?
-        .ok_or(RecommendationQueryError::Conflict)
-    }
-
-    pub(crate) fn list_recommendations_for_action(
-        &self,
-    ) -> Result<
-        (
-            Vec<crate::taskmaster::Recommendation>,
-            Vec<crate::workflow_observations::ObservationDiagnostic>,
-        ),
-        RecommendationQueryError,
-    > {
-        crate::taskmaster::assessment_access::with_recommendations(
-            &self.state,
-            true,
-            RecommendationQueryError::Store,
-            |workspace, recommendations| {
-                Ok((
                     recommendations,
                     workspace.workflow_observations.diagnostics(),
                 ))
@@ -4227,18 +4138,6 @@ impl SessionApplication {
             Ok(Some(lease)) => {
                 if let Err(error) = runtime.recover_workspace_run(path, &lease) {
                     tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
-                }
-                if crate::taskmaster::assessment::recover_workspace_record_under_lease(
-                    &self.state,
-                    runtime.root_path(),
-                    global_dir,
-                    &lease,
-                )
-                .is_err()
-                {
-                    tracing::warn!(
-                        "Assessment publication recovery is unavailable; pending consumers remain fenced"
-                    );
                 }
             }
             Ok(None) => tracing::debug!(
@@ -18955,171 +18854,43 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         card
     }
 
-    #[test]
-    fn run_recommendation_audit_builds_refreshes_and_clears_the_cleanup_card() {
-        let root = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
-        let application = SessionApplication::new(state.clone());
-        let under_first = seed_audit_card(
-            &state,
-            "audit-under-first",
-            "under-first",
-            "2026-10-01T00:00:00Z",
-            false,
-        );
-        let under_second = seed_audit_card(
-            &state,
-            "audit-under-second",
-            "under-second",
-            "2026-10-02T00:00:00Z",
-            false,
-        );
-        let healthy = seed_audit_card(
-            &state,
-            "audit-healthy",
-            "healthy",
-            "2026-10-03T00:00:00Z",
-            true,
-        );
-
-        let card = application.run_recommendation_audit().unwrap().unwrap();
-        assert_eq!(
-            card.recommendation_type,
-            crate::taskmaster::RecommendationType::Cleanup
-        );
-        assert_eq!(card.dedupe_key, "cleanup:v1");
-        assert!(card.requires_approval);
-        let audit = card.audit.as_ref().unwrap();
-        assert_eq!(audit.scanned, 3);
-        assert_eq!(audit.healthy, 1);
-        assert_eq!(audit.entries.len(), 2);
-        assert_eq!(
-            audit
-                .entries
-                .iter()
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![under_first.id.as_str(), under_second.id.as_str()]
-        );
-
-        let persisted = state
+    fn seed_cleanup_card_for_entries(
+        state: &Arc<AppState>,
+        id: &str,
+        status: RecommendationStatus,
+        entries: Vec<crate::taskmaster::AuditCleanupEntry>,
+    ) -> Recommendation {
+        let mut card =
+            crate::test_support::test_recommendation_with_evidence_ids(id, Vec::new(), status);
+        card.recommendation_type = RecommendationType::Cleanup;
+        card.workspace_id = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path
+            .display()
+            .to_string();
+        card.chain_id = "cleanup:v1".into();
+        card.dedupe_key = "cleanup:v1".into();
+        card.requires_approval = true;
+        card.audit = Some(crate::taskmaster::AuditCleanup {
+            scanned: entries.len(),
+            healthy: 0,
+            stale_after_days: 14,
+            entries,
+        });
+        state
             .workspace
             .lock()
             .unwrap()
             .as_ref()
             .unwrap()
             .recommendation_store
-            .get(&card.id)
-            .unwrap()
+            .put(&card)
             .unwrap();
-        assert_eq!(
-            persisted
-                .audit
-                .as_ref()
-                .unwrap()
-                .entries
-                .iter()
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![under_first.id.as_str(), under_second.id.as_str()]
-        );
-
-        {
-            let workspace = state.workspace.lock().unwrap();
-            workspace
-                .as_ref()
-                .unwrap()
-                .recommendation_store
-                .dismiss(&under_first.id, chrono::Utc::now().to_rfc3339(), None)
-                .unwrap();
-        }
-        let refreshed = application.run_recommendation_audit().unwrap().unwrap();
-        assert_eq!(refreshed.id, card.id);
-        assert!(refreshed.updated_at > card.updated_at);
-        let refreshed_audit = refreshed.audit.as_ref().unwrap();
-        assert_eq!(refreshed_audit.scanned, 2);
-        assert_eq!(refreshed_audit.healthy, 1);
-        assert_eq!(refreshed_audit.entries.len(), 1);
-        assert_eq!(refreshed_audit.entries[0].id, under_second.id);
-
-        {
-            let workspace = state.workspace.lock().unwrap();
-            workspace
-                .as_ref()
-                .unwrap()
-                .recommendation_store
-                .dismiss(&under_second.id, chrono::Utc::now().to_rfc3339(), None)
-                .unwrap();
-        }
-        assert!(application.run_recommendation_audit().unwrap().is_none());
-
-        let remaining = state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .recommendation_store
-            .list()
-            .unwrap();
-        assert!(remaining
-            .iter()
-            .any(|recommendation| recommendation.id == healthy.id
-                && recommendation.status == RecommendationStatus::Proposed));
-    }
-
-    #[test]
-    fn healthy_rerun_supersedes_proposed_cleanup_without_dismissing_recommendations() {
-        let root = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
-        let application = SessionApplication::new(state.clone());
-        seed_audit_card(
-            &state,
-            "audit-became-healthy",
-            "became-healthy",
-            "2026-10-01T00:00:00Z",
-            false,
-        );
-
-        let cleanup = application.run_recommendation_audit().unwrap().unwrap();
-        assert_eq!(cleanup.audit.as_ref().unwrap().entries.len(), 1);
-
-        seed_audit_card(
-            &state,
-            "audit-became-healthy",
-            "became-healthy",
-            "2026-10-01T00:00:00Z",
-            true,
-        );
-        assert!(application.run_recommendation_audit().unwrap().is_none());
-
-        let (retired, recommendation) = {
-            let workspace = state.workspace.lock().unwrap();
-            let store = &workspace.as_ref().unwrap().recommendation_store;
-            (
-                store.get(&cleanup.id).unwrap().unwrap(),
-                store.get("audit-became-healthy").unwrap().unwrap(),
-            )
-        };
-        assert_eq!(retired.status, RecommendationStatus::Superseded);
-        assert!(retired.updated_at > cleanup.updated_at);
-        assert_eq!(recommendation.status, RecommendationStatus::Proposed);
-        assert!(matches!(
-            application.accept_cleanup_recommendation(&cleanup.id).err(),
-            Some(crate::taskmaster::store::StoreError::InvalidTransition)
-        ));
-    }
-
-    #[test]
-    fn run_recommendation_audit_is_none_without_workspace() {
-        let root = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
-        *state.workspace.lock().unwrap() = None;
-
-        assert!(SessionApplication::new(state)
-            .run_recommendation_audit()
-            .unwrap()
-            .is_none());
+        card
     }
 
     #[test]
@@ -19182,7 +18953,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             ],
             scanned: 2,
             healthy: 1,
-            stale_after_days: crate::taskmaster::audit::STALE_AFTER_DAYS,
+            stale_after_days: 14,
         });
         {
             let workspace = state.workspace.lock().unwrap();
@@ -19252,32 +19023,23 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let application = SessionApplication::new(state.clone());
-        seed_audit_card(
+        let flagged = seed_audit_card(
             &state,
             "batch-flagged",
             "flagged",
             "2026-10-01T00:00:00Z",
             false,
         );
-        let card = application.run_recommendation_audit().unwrap().unwrap();
-        {
-            let workspace = state.workspace.lock().unwrap();
-            let current = workspace
-                .as_ref()
-                .unwrap()
-                .recommendation_store
-                .get(&card.id)
-                .unwrap()
-                .unwrap();
-            let mut completed = current.clone();
-            completed.status = RecommendationStatus::Completed;
-            workspace
-                .as_ref()
-                .unwrap()
-                .recommendation_store
-                .put(&completed)
-                .unwrap();
-        }
+        let card = seed_cleanup_card_for_entries(
+            &state,
+            "completed-cleanup-card",
+            RecommendationStatus::Completed,
+            vec![crate::taskmaster::AuditCleanupEntry {
+                id: flagged.id,
+                title: flagged.title,
+                criteria: vec![crate::taskmaster::AuditCriterion::UnderEligible],
+            }],
+        );
         assert!(matches!(
             application.accept_cleanup_recommendation(&card.id).err(),
             Some(crate::taskmaster::store::StoreError::InvalidTransition)
@@ -19289,14 +19051,23 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let application = SessionApplication::new(state.clone());
-        seed_audit_card(
+        let flagged = seed_audit_card(
             &state,
             "fault-flagged",
             "fault-flagged",
             "2026-10-01T00:00:00Z",
             false,
         );
-        let card = application.run_recommendation_audit().unwrap().unwrap();
+        let card = seed_cleanup_card_for_entries(
+            &state,
+            "fault-cleanup-card",
+            RecommendationStatus::Proposed,
+            vec![crate::taskmaster::AuditCleanupEntry {
+                id: flagged.id,
+                title: flagged.title,
+                criteria: vec![crate::taskmaster::AuditCriterion::UnderEligible],
+            }],
+        );
 
         crate::taskmaster::store::set_fault_point(Some(
             crate::taskmaster::store::FaultPoint::ManifestCommit,
@@ -23903,195 +23674,6 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .unwrap()
             .as_ref()
             .unwrap()
-            .metadata
-            .read_events(session_id)
-            .iter()
-            .all(|event| event.event_type != "taskmaster_fix_requested"));
-    }
-    #[tokio::test]
-    async fn delivered_assessment_finalizes_after_access_narrows_without_copying_its_title_to_history(
-    ) {
-        use crate::taskmaster::{
-            assessment::integration_tests::AssessmentFixture,
-            runtime::{ContextLevel, TaskmasterRuntime},
-        };
-        let fixture = AssessmentFixture::new();
-        fixture.prepare_response("proposed");
-        assert_eq!(
-            crate::taskmaster::assessment::schedule(
-                fixture.state.clone(),
-                fixture.runtime_root.clone()
-            )
-            .status,
-            crate::taskmaster::assessment::AssessmentRequestStatus::Scheduled
-        );
-        let record = fixture.wait_for_terminal().await;
-        let recommendation_id = record.report.unwrap().recommendation_id.unwrap();
-        let state = fixture.state.clone();
-        let workspace_path = state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .path
-            .clone();
-        let session_id = "assessment-delivery-policy-target";
-        write_alive_session(&state, &workspace_path, session_id);
-        let mut handle = attention_test_handle(session_id, &workspace_path);
-        let (runtime, mut control_rx) =
-            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
-        handle.runtime = runtime;
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .insert(session_id.into(), handle);
-        let application = SessionApplication::new(state.clone());
-        let id = recommendation_id.clone();
-        let mut request = tokio::spawn(async move {
-            application
-                .accept_recommendation_with_packet(&id, session_id, None, None)
-                .await
-        });
-        let command = tokio::select! {
-            command = control_rx.recv() => command.unwrap(),
-            result = &mut request => panic!("approval failed before enqueue: {:?}",result.unwrap()),
-        };
-        let crate::runtime::session_runtime::RuntimeCommand::Input { accepted, .. } = command
-        else {
-            panic!("expected approved input");
-        };
-        let runtime = TaskmasterRuntime::open(fixture.runtime_root.clone());
-        let mut settings = runtime.status(Some(&workspace_path)).settings;
-        settings.context_level = ContextLevel::SessionObservations;
-        runtime
-            .replace_settings_with_reconcile(settings, |_, settings| {
-                crate::taskmaster::assessment_access::reconcile_settings(&state, settings)
-            })
-            .unwrap();
-        accepted.unwrap().send(Ok(())).unwrap();
-        let finalized = request.await.unwrap().unwrap().unwrap();
-        assert_eq!(finalized.status, RecommendationStatus::Accepted);
-        assert!(finalized.assessment.unwrap().access_redacted);
-        let workspace = state.workspace.lock().unwrap();
-        let events = workspace.as_ref().unwrap().metadata.read_events(session_id);
-        let delivery = events
-            .iter()
-            .find(|event| event.event_type == "taskmaster_fix_requested")
-            .unwrap();
-        assert!(!delivery
-            .summary
-            .as_deref()
-            .unwrap()
-            .contains("Clarify the workflow guide"));
-        assert_eq!(
-            delivery.recommendation_id.as_deref(),
-            Some(recommendation_id.as_str())
-        );
-    }
-    #[tokio::test]
-    async fn undelivered_assessment_reservation_is_retired_when_access_narrows_during_capacity_wait(
-    ) {
-        use crate::taskmaster::{
-            assessment::integration_tests::AssessmentFixture,
-            runtime::{ContextLevel, TaskmasterRuntime},
-        };
-        let fixture = AssessmentFixture::new();
-        fixture.prepare_response("proposed");
-        assert_eq!(
-            crate::taskmaster::assessment::schedule(
-                fixture.state.clone(),
-                fixture.runtime_root.clone()
-            )
-            .status,
-            crate::taskmaster::assessment::AssessmentRequestStatus::Scheduled
-        );
-        let record = fixture.wait_for_terminal().await;
-        let recommendation_id = record.report.unwrap().recommendation_id.unwrap();
-        let state = fixture.state.clone();
-        let workspace_path = state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .path
-            .clone();
-        let session_id = "assessment-denied-capacity-target";
-        write_alive_session(&state, &workspace_path, session_id);
-        let mut handle = attention_test_handle(session_id, &workspace_path);
-        let (runtime, mut control_rx) =
-            crate::runtime::session_runtime::SessionRuntime::live(24, 80);
-        let tx = runtime.control_tx.clone();
-        let capacity = tx.capacity();
-        for _ in 0..capacity {
-            tx.try_send(crate::runtime::session_runtime::RuntimeCommand::Input {
-                data: "existing input".into(),
-                accepted: None,
-            })
-            .unwrap();
-        }
-        handle.runtime = runtime;
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .insert(session_id.into(), handle);
-        let application = SessionApplication::new(state.clone());
-        let id = recommendation_id.clone();
-        let mut request = tokio::spawn(async move {
-            application
-                .accept_recommendation_with_packet(&id, session_id, None, None)
-                .await
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let executing = state
-                    .workspace
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .recommendation_store
-                    .get(&recommendation_id)
-                    .unwrap()
-                    .unwrap()
-                    .status
-                    == RecommendationStatus::Executing;
-                if executing {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let runtime = TaskmasterRuntime::open(fixture.runtime_root.clone());
-        let mut settings = runtime.status(Some(&workspace_path)).settings;
-        settings.context_level = ContextLevel::SessionObservations;
-        runtime
-            .replace_settings_with_reconcile(settings, |_, settings| {
-                crate::taskmaster::assessment_access::reconcile_settings(&state, settings)
-            })
-            .unwrap();
-        for _ in 0..capacity {
-            control_rx.recv().await.unwrap();
-        }
-        tokio::select! {
-            result = &mut request => assert!(result.unwrap().is_err()),
-            command = control_rx.recv() => { request.abort(); panic!("invalidated assessment reached terminal: {}",command.is_some()); },
-        }
-        let workspace = state.workspace.lock().unwrap();
-        let workspace = workspace.as_ref().unwrap();
-        let saved = workspace
-            .recommendation_store
-            .get(&recommendation_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(saved.status, RecommendationStatus::Superseded);
-        assert!(saved.assessment.unwrap().access_redacted);
-        assert!(workspace
             .metadata
             .read_events(session_id)
             .iter()

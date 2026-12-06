@@ -83,13 +83,12 @@ use crate::http::session_handlers::{
     select_terminal_plan, session_action, set_active_harnesses, set_active_session, set_workspace,
 };
 use crate::http::taskmaster_handlers::{
-    accept_recommendation, analyze_taskmaster, assess_workflow, complete_recommendation,
-    dismiss_recommendation, get_recommendation, list_recommendations, recommendation_inbox,
-    report_completion_packet, run_recommendation_audit,
+    accept_recommendation, complete_recommendation, dismiss_recommendation, get_recommendation,
+    list_recommendations, recommendation_inbox, report_completion_packet,
 };
 use crate::http::taskmaster_settings_handlers::{
-    get_taskmaster_run_status, get_taskmaster_settings, post_taskmaster_knowledge,
-    refresh_taskmaster_models, set_taskmaster_settings,
+    get_taskmaster_settings, post_taskmaster_knowledge, refresh_taskmaster_models,
+    set_taskmaster_settings,
 };
 use crate::http::workflow_observation_handlers::report_workflow_observation;
 use crate::runtime::peon_runtime::peon_loop;
@@ -459,7 +458,6 @@ pub(crate) fn build_router_with_access(
             "/settings/taskmaster/models",
             post(refresh_taskmaster_models),
         )
-        .route("/taskmaster/run-status", get(get_taskmaster_run_status))
         .route(
             "/settings/taskmaster/knowledge",
             post(post_taskmaster_knowledge).layer(axum::extract::DefaultBodyLimit::max(
@@ -615,38 +613,6 @@ pub(crate) fn build_router_with_access(
         .route(
             "/taskmaster/brain-analysis/cancel",
             post(http::brain_analysis_handlers::cancel),
-        )
-        .route("/taskmaster/analyze", post(analyze_taskmaster))
-        .route("/taskmaster/assess-workflow", post(assess_workflow))
-        .route(
-            "/taskmaster/assess-and-suggest",
-            post(http::readiness_handlers::assess_and_suggest),
-        )
-        .route(
-            "/taskmaster/assess-readiness",
-            post(http::readiness_handlers::assess),
-        )
-        .route(
-            "/taskmaster/readiness",
-            get(http::readiness_handlers::get_status),
-        )
-        .route(
-            "/taskmaster/improvement",
-            get(http::improvement_handlers::status)
-                .post(http::improvement_handlers::start)
-                .layer(DefaultBodyLimit::max(
-                    http::improvement_handlers::MAX_IMPROVEMENT_BODY_BYTES,
-                )),
-        )
-        .route(
-            "/taskmaster/improvement/cancel",
-            post(http::improvement_handlers::cancel).layer(DefaultBodyLimit::max(
-                http::improvement_handlers::MAX_IMPROVEMENT_BODY_BYTES,
-            )),
-        )
-        .route(
-            "/taskmaster/audit/recommendations",
-            post(run_recommendation_audit),
         )
         .route("/taskmaster/recommendations", get(list_recommendations))
         .route(

@@ -2302,7 +2302,7 @@ mod tests {
 
     #[test]
     fn unverified_advice_never_enters_a_legacy_synthesis_prompt_but_stays_active() {
-        let (_, mut item) = super::super::assessment_report::tests::proposal();
+        let mut item = super::super::tests::test_assessment_recommendation();
         item.assessment.as_mut().unwrap().improvement_reference =
             Some(super::super::ImprovementReference {
                 version: 3,
@@ -2356,13 +2356,6 @@ mod tests {
             )
             .is_err()
         );
-        assert!(super::super::audit::build_cleanup_card(
-            &[item],
-            "workspace",
-            "2026-11-17T12:00:00Z",
-            None
-        )
-        .is_none());
     }
 
     #[test]

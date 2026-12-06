@@ -527,17 +527,6 @@ fn verify_offline_response(
 fn offline_synthetic_discovery_fixture() {
     use super::NativeResponseShape;
     let fixture = serde_json::json!({"version":1,"outcome":"no_candidate","candidate":null,"repositoryFactHashes":[],"knowledgePageIds":[],"requestedFileIds":[],"reason":"No synthetic evidence supplied."});
-    let parsed = crate::taskmaster::assessment_discovery::parse_discovery_response(
-        &fixture.to_string(),
-        &[],
-        &[],
-        0,
-    )
-    .unwrap();
-    assert_eq!(
-        parsed.outcome,
-        crate::taskmaster::assessment_discovery::DiscoveryOutcome::NoCandidate
-    );
     verify_offline_response(
         Some(NativeResponseShape::DiscoveryV1),
         synthetic_clone_prompt(&fixture),
@@ -546,29 +535,16 @@ fn offline_synthetic_discovery_fixture() {
 }
 
 // These isolated expected responses contain invented fixture data only. Decode
-// them locally without provider dispatch, then validate the synthetic event shape
-// through the same production parser; this is not assessment quality evidence.
-fn synthetic_readiness_fixture() -> (
-    crate::taskmaster::readiness_rubric::ReadinessRubric,
-    serde_json::Value,
-) {
-    use crate::taskmaster::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
-    let rubric: ReadinessRubric = serde_json::from_value(serde_json::json!({
-        "id":"brain-agent-readiness","revision":1,
-        "concepts":CONCEPT_IDS.iter().map(|id| serde_json::json!({
-            "conceptId":id,"pageId":"synthetic/rubric","pageSha256":"a".repeat(64),
-            "levels":["Implicit","Discoverable","Usable","Integrated","Adaptive"]
-        })).collect::<Vec<_>>()
-    }))
-    .unwrap();
-    let response = serde_json::json!({"version":1,"summary":"Synthetic documented guidance",
+// them locally without provider dispatch; this is not assessment quality evidence.
+fn synthetic_readiness_fixture() -> serde_json::Value {
+    use crate::taskmaster::readiness_rubric::CONCEPT_IDS;
+    serde_json::json!({"version":1,"summary":"Synthetic documented guidance",
         "concepts":CONCEPT_IDS.iter().map(|id| serde_json::json!({
             "conceptId":id,"maturity":2,"confidence":"medium","repositoryFactIds":[0],
             "rubricPageId":"synthetic/rubric","rationale":"Documented guidance",
             "limits":["Runtime behavior remains unverified"],
             "nextTransition":"Evidence of workflow integration","unassessedReason":null
-        })).collect::<Vec<_>>()});
-    (rubric, response)
+        })).collect::<Vec<_>>()})
 }
 
 fn synthetic_clone_prompt(value: &serde_json::Value) -> String {
@@ -578,11 +554,7 @@ fn synthetic_clone_prompt(value: &serde_json::Value) -> String {
 #[test]
 fn offline_synthetic_readiness_discovery_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::readiness_model::decode_discovery;
     let fixture = serde_json::json!({"version":2,"preferredFileIds":[]});
-    assert!(decode_discovery(&fixture.to_string(), 0)
-        .unwrap()
-        .is_empty());
     verify_offline_response(
         Some(NativeResponseShape::ReadinessDiscoveryV2),
         synthetic_clone_prompt(&fixture),
@@ -593,12 +565,7 @@ fn offline_synthetic_readiness_discovery_fixture() {
 #[test]
 fn offline_synthetic_readiness_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::readiness_model::decode;
-    let (rubric, fixture) = synthetic_readiness_fixture();
-    assert_eq!(
-        decode(&fixture.to_string(), 1, &rubric).unwrap().totals(),
-        (14, Some(28), Some(50))
-    );
+    let fixture = synthetic_readiness_fixture();
     verify_offline_response(
         Some(NativeResponseShape::ReadinessV1),
         synthetic_clone_prompt(&fixture),
@@ -609,30 +576,7 @@ fn offline_synthetic_readiness_fixture() {
 #[test]
 fn offline_synthetic_assessment_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::assessment_model::{parse_assessment_response, AssessmentOutcome};
-    use crate::taskmaster::{runtime::KnowledgePage, RepositoryEvidence};
-    let facts = [RepositoryEvidence {
-        path: "synthetic/guide.md".into(),
-        sha256: "a".repeat(64),
-        excerpt: "Setup guidance lacks verification details".into(),
-        observed_at: "2026-12-02T00:00:00Z".into(),
-    }];
-    let pages = [KnowledgePage {
-        id: "synthetic/verification".into(),
-        title: "Verification".into(),
-        page_type: "concept".into(),
-        status: "published".into(),
-        content: "Repeatable verification guidance".into(),
-        sha256: "b".repeat(64),
-        related_ids: vec![],
-    }];
     let fixture = serde_json::json!({"version":1,"outcome":"proposed","summary":"The setup guide omits verification details.","repositoryFactHashes":["a".repeat(64)],"knowledgePageIds":["synthetic/verification"],"unverifiedChecks":["CI configuration remains unverified."],"proposal":{"targetSurface":"documentation","title":"Verification guidance","summary":"The guide could describe expected local verification checks."},"noProposalReason":null});
-    assert_eq!(
-        parse_assessment_response(&fixture.to_string(), &facts, &pages)
-            .unwrap()
-            .outcome,
-        AssessmentOutcome::Proposed
-    );
     verify_offline_response(
         Some(NativeResponseShape::AssessmentV1),
         synthetic_clone_prompt(&fixture),
@@ -643,10 +587,8 @@ fn offline_synthetic_assessment_fixture() {
 #[test]
 fn offline_synthetic_readiness_investigation_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::assessment_discovery::parse_readiness_investigation;
     let pages = ["synthetic/verification".to_owned()];
     let fixture = serde_json::json!({"version":1,"conceptPageIds":pages,"requestedFileIds":[]});
-    assert!(parse_readiness_investigation(&fixture.to_string(), &pages, 0).is_ok());
     verify_offline_response(
         Some(NativeResponseShape::ReadinessInvestigationV1),
         synthetic_clone_prompt(&fixture),
@@ -657,14 +599,8 @@ fn offline_synthetic_readiness_investigation_fixture() {
 #[test]
 fn offline_synthetic_improvement_evidence_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::improvement::model::InvestigationStep;
     let fixture =
         serde_json::json!({"version":1,"repositoryReads":[],"knowledgePageIds":[],"finish":true});
-    assert!(
-        InvestigationStep::decode(&fixture.to_string(), 0, &[])
-            .unwrap()
-            .finish
-    );
     verify_offline_response(
         Some(NativeResponseShape::ImprovementEvidenceV1),
         synthetic_clone_prompt(&fixture),
@@ -675,8 +611,7 @@ fn offline_synthetic_improvement_evidence_fixture() {
 #[test]
 fn offline_synthetic_improvement_final_fixture() {
     use super::NativeResponseShape;
-    use crate::taskmaster::improvement::model::FinalResult;
-    let (rubric, readiness) = synthetic_readiness_fixture();
+    let readiness = synthetic_readiness_fixture();
     let facts = ["a".repeat(64)];
     let pages = ["synthetic/rubric".to_owned()];
     let fixture = serde_json::json!({
@@ -694,16 +629,6 @@ fn offline_synthetic_improvement_final_fixture() {
         "preferredOpportunityId":"synthetic-verification","noProposalReason":null,
         "limitations":["Runtime behavior remains unverified"]
     });
-    let validate = |text: &str| {
-        let result = FinalResult::decode(text, &facts, &pages, &rubric)
-            .expect("synthetic final result rejected");
-        assert!(
-            result.preferred_opportunity_id.as_deref() == Some("synthetic-verification"),
-            "synthetic preferred opportunity mismatch"
-        );
-        assert_eq!(result.readiness().totals(), (14, Some(28), Some(50)));
-    };
-    validate(&fixture.to_string());
     verify_offline_response(
         Some(NativeResponseShape::ImprovementFinalV1),
         synthetic_clone_prompt(&fixture),

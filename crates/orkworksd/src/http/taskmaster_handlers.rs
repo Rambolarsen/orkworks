@@ -6,7 +6,6 @@ use crate::session_application::{
     RecommendationPacketError, RecommendationQueryError, SessionApplication,
 };
 use crate::taskmaster::completion::CompletionMutationRequest;
-use crate::taskmaster::provider_catalog;
 use crate::taskmaster::store::StoreError;
 use crate::taskmaster::Recommendation;
 use crate::taskmaster::{RecommendationStatus, RecommendationType};
@@ -56,57 +55,6 @@ pub(crate) struct CompleteRequest {
 const MAX_COMPLETION_SUMMARY_CHARS: usize = 2_000;
 pub(crate) const MAX_COMPLETE_BODY_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_COMPLETION_PACKET_BODY_BYTES: usize = 1024 * 1024;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ManualAnalysisResponse {
-    status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recommendation: Option<Recommendation>,
-    recovery_allowed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'static str>,
-}
-
-fn manual_analysis_response(
-    view: View,
-    status: &'static str,
-    recommendation: Option<Recommendation>,
-    message: Option<&'static str>,
-) -> Response {
-    view.json(ManualAnalysisResponse {
-        status,
-        recommendation,
-        recovery_allowed: false,
-        message,
-    })
-}
-
-fn manual_analysis_recovery_allowed(
-    recommendation: &Recommendation,
-    live_session_ids: &std::collections::HashSet<String>,
-) -> bool {
-    recommendation.status == crate::taskmaster::RecommendationStatus::Executing
-        && !recommendation
-            .target_session_id
-            .as_ref()
-            .is_some_and(|id| live_session_ids.contains(id))
-        && !crate::session_application::recommendation_delivery_in_flight_id(&recommendation.id)
-}
-
-fn active_recommendation_response(
-    view: View,
-    recommendation: Recommendation,
-    live_session_ids: &std::collections::HashSet<String>,
-) -> Response {
-    let recovery_allowed = manual_analysis_recovery_allowed(&recommendation, live_session_ids);
-    view.json(ManualAnalysisResponse {
-        status: "active_recommendation",
-        recommendation: Some(recommendation),
-        recovery_allowed,
-        message: Some("Finish the active Brain recommendation before requesting another analysis."),
-    })
-}
 
 fn active_rollup_member_ids(recommendations: &[Recommendation]) -> BTreeSet<String> {
     recommendations
@@ -244,225 +192,6 @@ pub(crate) async fn report_completion_packet(
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(RecommendationPacketError::Conflict) => StatusCode::CONFLICT.into_response(),
         Err(RecommendationPacketError::Store(error)) => store_error(error),
-    }
-}
-
-pub(crate) async fn analyze_taskmaster(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(status) = super::taskmaster_settings_handlers::authorize_taskmaster_request(&headers)
-    {
-        return status.into_response();
-    }
-    let view = match View::parse(&headers) {
-        Ok(view) => view,
-        Err(response) => return response,
-    };
-    let live_session_ids = state
-        .sessions
-        .lock()
-        .expect("session map lock poisoned")
-        .iter()
-        .filter(|(_, handle)| handle.info.has_live_runtime())
-        .map(|(id, _)| id.clone())
-        .collect::<std::collections::HashSet<_>>();
-    let workspace_path = {
-        let workspace = state.workspace.lock().expect("workspace lock poisoned");
-        let Some(workspace) = workspace.as_ref() else {
-            return manual_analysis_response(
-                view,
-                "unavailable",
-                None,
-                Some("Open a workspace before requesting Brain analysis."),
-            );
-        };
-        workspace.path.clone()
-    };
-    {
-        let workspace = state.workspace.lock().expect("workspace lock poisoned");
-        let Some(workspace) = workspace
-            .as_ref()
-            .filter(|workspace| workspace.path == workspace_path)
-        else {
-            return manual_analysis_response(
-                view,
-                "unavailable",
-                None,
-                Some("The selected workspace changed before Brain analysis could start."),
-            );
-        };
-        let protected_deliveries =
-            crate::session_application::recommendation_deliveries_in_flight_for_workspace(
-                &workspace.path,
-            );
-        if let Err(error) = workspace.recommendation_store.recover_orphaned_executions(
-            &live_session_ids,
-            &protected_deliveries,
-            chrono::Utc::now().to_rfc3339(),
-        ) {
-            return store_error(error);
-        }
-    }
-    let (recommendations, _) =
-        match SessionApplication::new(state.clone()).list_recommendations_for_action() {
-            Ok(result) => result,
-            Err(RecommendationQueryError::Conflict) => return StatusCode::CONFLICT.into_response(),
-            Err(RecommendationQueryError::Store(error)) => return store_error(error),
-        };
-    if !state
-        .workspace
-        .lock()
-        .expect("workspace lock poisoned")
-        .as_ref()
-        .is_some_and(|workspace| workspace.path == workspace_path)
-    {
-        return manual_analysis_response(
-            view,
-            "unavailable",
-            None,
-            Some("The selected workspace changed before Brain analysis could start."),
-        );
-    }
-
-    if let Some(recommendation) =
-        crate::taskmaster::active_workflow_recommendation(&recommendations)
-    {
-        return active_recommendation_response(view, recommendation.clone(), &live_session_ids);
-    }
-
-    let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-    let status = runtime.status(Some(&workspace_path));
-    if status.analysis_status == "ledger_unavailable" {
-        return manual_analysis_response(
-            view,
-            "unavailable",
-            None,
-            Some("Taskmaster's usage ledger is unavailable; analysis was not started."),
-        );
-    }
-    let Some(selection) = status.effective_settings.selection.as_ref() else {
-        return manual_analysis_response(
-            view,
-            "unavailable",
-            None,
-            Some("Configure an available Taskmaster model before requesting Brain analysis."),
-        );
-    };
-    if let Err(reason) = runtime.brain_knowledge_availability() {
-        // Manual admission must retry deferred stale-status recovery too. The
-        // shared analysis lease prevents interrupting another live instance.
-        // Contention (another live instance holds the lease) skips recovery
-        // by contract; an acquisition or recovery error must not silently
-        // strand the deferred attempt, which would block every future run
-        // behind "already has an active attempt".
-        match runtime.try_analysis_lease() {
-            Ok(Some(lease)) => {
-                if let Err(error) = runtime.recover_workspace_run(&workspace_path, &lease) {
-                    tracing::warn!(
-                        path = %workspace_path.display(),
-                        %error,
-                        "failed to recover the deferred Taskmaster analysis status"
-                    );
-                }
-            }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(
-                path = %workspace_path.display(),
-                %error,
-                "could not acquire the Taskmaster analysis lease for deferred run recovery"
-            ),
-        }
-        return manual_analysis_response(view, "unavailable", None, Some(reason));
-    }
-    let trust = super::inference_trust_handlers::trust_store(&state).ok();
-    let available = provider_catalog::inspect(&state.harness_store, trust.as_ref())
-        .ok()
-        .is_some_and(|providers| {
-            provider_catalog::evaluation_availability(&providers, selection)
-                == provider_catalog::Availability::Ready
-        });
-    if !available {
-        return manual_analysis_response(
-            view,
-            "unavailable",
-            None,
-            Some("Configure an available Taskmaster model before requesting Brain analysis."),
-        );
-    }
-    match crate::taskmaster::evaluator::schedule_manual_evaluation(state, workspace_path) {
-        crate::taskmaster::evaluator::ScheduleResult::Scheduled => manual_analysis_response(view,
-            "scheduled",
-            None,
-            Some("Brain analysis requested. Recommendations will refresh automatically."),
-        ),
-        crate::taskmaster::evaluator::ScheduleResult::AlreadyRunning => manual_analysis_response(view,
-            "already_running",
-            None,
-            Some("A Taskmaster analysis is already running."),
-        ),
-        crate::taskmaster::evaluator::ScheduleResult::Unavailable => manual_analysis_response(view,
-            "unavailable",
-            None,
-            Some(
-                "Taskmaster analysis could not be scheduled. Check Taskmaster settings and try again.",
-            ),
-        ),
-    }
-}
-
-pub(crate) async fn assess_workflow(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(status) = super::taskmaster_settings_handlers::authorize_taskmaster_request(&headers)
-    {
-        return status.into_response();
-    }
-    if !body.is_empty() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let view = match View::parse(&headers) {
-        Ok(view) => view,
-        Err(response) => return response,
-    };
-    match tokio::task::spawn_blocking(move || {
-        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
-        crate::taskmaster::assessment::schedule(state, runtime.root_path().to_path_buf())
-    })
-    .await
-    {
-        Ok(response) => view.json(response),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AuditResponse {
-    recommendation: Option<Recommendation>,
-}
-
-pub(crate) async fn run_recommendation_audit(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    let view = match View::parse(&headers) {
-        Ok(view) => view,
-        Err(response) => return response,
-    };
-    let result = match tokio::task::spawn_blocking(move || {
-        SessionApplication::new(state).run_recommendation_audit()
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    match result {
-        Ok(recommendation) => view.json(AuditResponse { recommendation }),
-        Err(error) => store_error(error),
     }
 }
 
@@ -895,9 +624,6 @@ mod tests {
     async fn get_recommendation(state: State<Arc<AppState>>, id: Path<String>) -> Response {
         super::get_recommendation(state, id, HeaderMap::new()).await
     }
-    async fn run_recommendation_audit(state: State<Arc<AppState>>) -> Response {
-        super::run_recommendation_audit(state, HeaderMap::new()).await
-    }
 
     use crate::runtime::terminal_runtime::{
         clear_workflow_report_token, set_workflow_report_token, WORKFLOW_REPORT_RATE_LIMIT,
@@ -911,43 +637,6 @@ mod tests {
     use axum::body::Bytes;
     use axum::http::header::AUTHORIZATION;
 
-    #[tokio::test]
-    async fn assess_workflow_requires_auth_empty_body_and_selected_workspace() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(directory.path());
-        let mut unauthorized = HeaderMap::new();
-        unauthorized.insert("x-orkworks-open-plan-token", "wrong".parse().unwrap());
-        assert_eq!(
-            assess_workflow(State(state.clone()), unauthorized, Bytes::new())
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            assess_workflow(
-                State(state.clone()),
-                assessment_authorized_headers(),
-                Bytes::from_static(b"{}"),
-            )
-            .await
-            .status(),
-            StatusCode::BAD_REQUEST
-        );
-
-        state.workspace.lock().unwrap().take();
-        let response =
-            assess_workflow(State(state), assessment_authorized_headers(), Bytes::new()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["status"], "unavailable");
-        assert_eq!(value["message"], "No workspace is selected");
-        assert!(value.get("recommendation").is_none());
-    }
-
     fn assessment_authorized_headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -955,102 +644,6 @@ mod tests {
             "taskmaster-test-token".parse().unwrap(),
         );
         headers
-    }
-
-    #[derive(Clone, Default)]
-    struct LogCapture {
-        output: Arc<std::sync::Mutex<Vec<u8>>>,
-    }
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.output.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn captured(capture: &LogCapture) -> String {
-        String::from_utf8_lossy(&capture.output.lock().unwrap().clone()).into_owned()
-    }
-
-    /// Configures the runtime with a model selection so `analyze_taskmaster`
-    /// reaches the knowledge-availability recovery branch, and queues a
-    /// deferred run whose attempt the analyzed workspace then carries.
-    fn queue_deferred_run(state: &Arc<AppState>, workspace: &std::path::Path) {
-        let runtime = crate::http::taskmaster_settings_handlers::runtime_for(state);
-        let mut settings = crate::taskmaster::runtime::TaskmasterSettings::default();
-        settings.enabled = false;
-        settings.selection = Some(
-            serde_json::from_value(serde_json::json!({
-                "provider":"ollama", "model":"test-model"
-            }))
-            .unwrap(),
-        );
-        runtime.replace_settings(settings).unwrap();
-        runtime
-            .queue_run(
-                workspace,
-                crate::taskmaster::runtime::TaskmasterRunTrigger::Background,
-                "ollama",
-                "test-model",
-            )
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn analyze_logs_a_failed_deferred_recovery_lease_acquisition() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        let directory = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(directory.path());
-        queue_deferred_run(&state, directory.path());
-
-        // Occupy the lease path with a directory, so acquiring it fails with
-        // an error rather than reporting ordinary contention.
-        let taskmaster_root = directory.path().join(".orkworks-test").join("taskmaster");
-        std::fs::create_dir_all(&taskmaster_root).unwrap();
-        std::fs::create_dir(taskmaster_root.join(".analysis.lock")).unwrap();
-
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(capture.clone())
-            .finish();
-        let _default = tracing::subscriber::set_default(subscriber);
-
-        let response = analyze_taskmaster(State(state), assessment_authorized_headers()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["status"], "unavailable");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("verified reference knowledge"));
-
-        // The failed acquisition is diagnosable, not silently swallowed: a
-        // stranded deferred attempt would block every future run behind
-        // "already has an active attempt".
-        let logs = captured(&capture);
-        assert!(
-            logs.contains(
-                "could not acquire the Taskmaster analysis lease for deferred run recovery"
-            ),
-            "expected the lease-acquisition failure to be logged, got: {logs}"
-        );
     }
 
     fn recommendation_fixture(
@@ -1609,76 +1202,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    fn seed_audit_candidate(state: &std::sync::Arc<crate::AppState>, id: &str) -> String {
-        let mut card = recommendation_fixture(id, RecommendationStatus::Proposed, "audit-session");
-        let recent = (chrono::Utc::now() - chrono::Duration::days(2))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        card.evidence[0].observed_at = recent;
-        state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .recommendation_store
-            .put(&card)
-            .unwrap();
-        card.id
-    }
-
-    #[tokio::test]
-    async fn run_audit_returns_the_built_cleanup_card() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(dir.path());
-        let flagged = seed_audit_candidate(&state, "audit-under");
-
-        let response = run_recommendation_audit(State(state)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(body["recommendation"].is_object());
-        assert_eq!(body["recommendation"]["type"], "cleanup");
-        let entries = body["recommendation"]["audit"]["entries"]
-            .as_array()
-            .unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["id"], flagged);
-        assert_eq!(
-            entries[0]["criteria"],
-            serde_json::json!(["under_eligible"])
-        );
-    }
-
-    #[tokio::test]
-    async fn run_audit_returns_null_when_every_proposed_card_is_healthy() {
-        let dir = tempfile::tempdir().unwrap();
-        let response =
-            run_recommendation_audit(State(test_app_state_with_workspace(dir.path()))).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(body["recommendation"].is_null());
-    }
-
-    #[tokio::test]
-    async fn run_audit_returns_null_without_workspace() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(dir.path());
-        *state.workspace.lock().unwrap() = None;
-
-        let response = run_recommendation_audit(State(state)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(body["recommendation"].is_null());
-    }
-
     /// Seeds one proposed cleanup card citing the given flagged proposed
     /// improve_workflow ids through its audit entries, all persisted through
     /// the store so the accept path exercises the real graph.
@@ -1708,7 +1231,7 @@ mod tests {
             entries,
             scanned: flagged_ids.len(),
             healthy: 0,
-            stale_after_days: crate::taskmaster::audit::STALE_AFTER_DAYS,
+            stale_after_days: 14,
         });
         card.created_at = now.clone();
         card.updated_at = now;
@@ -2107,24 +1630,6 @@ mod tests {
         assert_eq!(projected[0].id, "executing-parent");
     }
 
-    #[test]
-    fn live_executing_recommendations_are_not_recoverable() {
-        let mut recommendation = recommendation_fixture(
-            "executing-live-target",
-            RecommendationStatus::Executing,
-            "session-live",
-        );
-        recommendation.target_session_id = Some("session-live".into());
-        let live = std::collections::HashSet::from(["session-live".to_string()]);
-        let no_live_target = std::collections::HashSet::new();
-
-        assert!(!manual_analysis_recovery_allowed(&recommendation, &live));
-        assert!(manual_analysis_recovery_allowed(
-            &recommendation,
-            &no_live_target
-        ));
-    }
-
     #[tokio::test]
     async fn detail_exposes_rollup_relationship_and_problem_area_evidence() {
         let dir = tempfile::tempdir().unwrap();
@@ -2217,50 +1722,6 @@ mod tests {
                 .status(),
             StatusCode::NOT_FOUND
         );
-    }
-
-    #[tokio::test]
-    async fn analyze_requires_the_electron_open_workspace_capability() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = State(test_app_state_with_workspace(dir.path()));
-        let response = analyze_taskmaster(state, HeaderMap::new()).await;
-        assert_ne!(response.status(), StatusCode::OK);
-        assert!(matches!(
-            response.status(),
-            StatusCode::UNAUTHORIZED | StatusCode::SERVICE_UNAVAILABLE
-        ));
-    }
-
-    #[tokio::test]
-    async fn analyze_keeps_the_active_brain_recommendation_gate() {
-        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(dir.path());
-        let mut active = recommendation_fixture(
-            "active-brain-recommendation",
-            RecommendationStatus::Proposed,
-            "source-session",
-        );
-        active.dedupe_key = "proactive:v1:documentation:fact".into();
-        state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .recommendation_store
-            .put(&active)
-            .unwrap();
-
-        let response = analyze_taskmaster(State(state), assessment_authorized_headers()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["status"], "active_recommendation");
-        assert_eq!(value["recommendation"]["id"], active.id);
-        assert_eq!(value["recommendation"]["status"], "proposed");
     }
 
     #[tokio::test]
