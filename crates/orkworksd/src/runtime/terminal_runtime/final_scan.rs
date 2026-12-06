@@ -283,27 +283,27 @@ impl FinalScanPersistence {
                     return None;
                 }
             }
-            let scan = match scan {
+            let (scan, receipt) = match scan {
                 Some(FinalScanOutput {
                     result,
                     admission: Some(receipt),
                 }) => {
                     if receipt.revalidate_for_publication(&scan_state).is_ok() {
-                        Some(result)
+                        (Some(result), Some(receipt))
                     } else {
                         tracing::info!(
                             session_id = %scan_id,
                             reason = crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend.code(),
                             "discarded final peon scan result after privacy authority changed"
                         );
-                        None
+                        (None, None)
                     }
                 }
                 Some(FinalScanOutput {
                     result,
                     admission: None,
-                }) => Some(result),
-                None => None,
+                }) => (Some(result), None),
+                None => (None, None),
             };
             // Preserve the legacy check and synchronous file effects together.
             let result = crate::session_application::SessionApplication::new(scan_state.clone())
@@ -315,23 +315,30 @@ impl FinalScanPersistence {
                 scan.as_ref().and_then(|r| r.inference.as_ref()),
                 &now,
             );
-            let snapshot = inferred.unwrap_or_else(|| match result.metadata.as_ref() {
+            let fallback_snapshot = match result.metadata.as_ref() {
                 Some(metadata) => fallback_final_snapshot(metadata, &now),
                 None => metadata::canonical_null_snapshot("recovery", Some(now)),
-            });
+            };
+            let (guarded_inferred, default_snapshot) = match (inferred, receipt) {
+                (Some(inferred_snapshot), Some(receipt)) => {
+                    (Some((inferred_snapshot, receipt)), fallback_snapshot)
+                }
+                (Some(inferred_snapshot), None) => (None, inferred_snapshot),
+                (None, _) => (None, fallback_snapshot),
+            };
             if result.observation_accepted {
                 crate::taskmaster::evaluator::schedule_evaluation(scan_state);
             }
-            Some(snapshot)
+            Some((guarded_inferred, default_snapshot))
         })
         .await;
-        let snapshot = match prepared {
-            Ok(Some(snapshot)) => snapshot,
+        let (guarded_inferred, default_snapshot) = match prepared {
+            Ok(Some(pair)) => pair,
             Ok(None) => return FinalScanCompletion::Skipped,
             Err(error) => return FinalScanCompletion::Json(Err(error)),
         };
         let EndingCompletion::Json(completion) = EndingPersistence::json(state, id, generation)
-            .complete(snapshot, fallback)
+            .complete_guarded(guarded_inferred, default_snapshot, fallback)
             .await
         else {
             unreachable!("explicit JSON history constructor changed backend")

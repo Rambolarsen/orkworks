@@ -268,6 +268,7 @@ impl AttemptContextView {
                         crate::session_types::PeonSchedulerState::InFlight
                             | crate::session_types::PeonSchedulerState::Completed
                             | crate::session_types::PeonSchedulerState::Failed
+                            | crate::session_types::PeonSchedulerState::Blocked
                     )
             })
         {
@@ -462,6 +463,7 @@ impl crate::PeonState {
                     crate::session_types::PeonSchedulerState::InFlight
                         | crate::session_types::PeonSchedulerState::Completed
                         | crate::session_types::PeonSchedulerState::Failed
+                        | crate::session_types::PeonSchedulerState::Blocked
                 )
         })
     }
@@ -889,6 +891,27 @@ pub(crate) async fn run_single_peon_pass_for_tests(
     while inference_tasks.join_next().await.is_some() {}
 }
 
+fn requeue_privacy_blocked_label_hint(context: &AttemptContextView, hint: crate::LabelHint) {
+    let state = context.state();
+    let session_id = context.session_id();
+    let epochs = state.peon.label_epochs.read().unwrap();
+    if epochs.get(session_id).copied().unwrap_or(0) != hint.epoch {
+        return;
+    }
+    if !context.is_current() {
+        return;
+    }
+    let mut hints = state.peon.label_hint.write().unwrap();
+    hints.entry(session_id.to_string()).or_insert(hint);
+    drop(hints);
+    state
+        .peon
+        .label_pending
+        .write()
+        .unwrap()
+        .insert(session_id.to_string());
+}
+
 fn spawn_prepared_peon_attempt(
     inference_tasks: &mut tokio::task::JoinSet<()>,
     prepared: PreparedPeonAttempt,
@@ -988,6 +1011,11 @@ fn spawn_prepared_peon_attempt(
 
         if let Some(block_reason) = guarded_outcome.blocked {
             attempt_context.block_privacy(block_reason, Some(&provider_failure));
+            if matches!(mode, InferenceMode::InputLabel) {
+                if let Some(hint) = hint {
+                    requeue_privacy_blocked_label_hint(&attempt_context.view(), hint);
+                }
+            }
             return;
         }
 
@@ -1032,6 +1060,9 @@ fn spawn_prepared_peon_attempt(
                     }) {
                         post_context
                             .discard_for_privacy(previous_last_success, Some(&provider_failure));
+                        if let Some(hint) = hint {
+                            requeue_privacy_blocked_label_hint(&post_context, hint);
+                        }
                         return;
                     }
                     if let Some(label) = inference
@@ -1313,12 +1344,12 @@ fn prepare_peon_attempts(
     // Prefer quiet output, but bound the wait when terminal redraws or
     // continuous work keep resetting last_output. Track the evidence boundary,
     // not the latest chunk, so new input/resume cannot inherit an old deadline.
+    let privacy_blocked = state.peon.privacy_blocked_in_backoff(now);
     let mut candidates: Vec<(String, InferenceMode)> = {
         // Settlement may hold sessions while writing output/lease tracking.
         // Never wait for sessions while retaining either Peon map guard.
         let last_output = state.peon.last_output.read().unwrap().clone();
         let in_flight = state.peon.in_flight.read().unwrap().clone();
-        let privacy_blocked = state.peon.privacy_blocked_in_backoff(now);
         let sessions = state.sessions.lock().unwrap();
         pending_output.retain(|id, pending| {
             last_output.contains_key(id)
@@ -1372,6 +1403,15 @@ fn prepare_peon_attempts(
 
     for id in pending {
         if !state.sessions.lock().unwrap().contains_key(&id) {
+            continue;
+        }
+        if privacy_blocked.contains(&id) {
+            // Defer pending label inference while this session is in privacy
+            // backoff so typing or scheduler ticks do not re-trigger blocked
+            // dispatches, while keeping still-current work queued for approval.
+            if state.peon.label_hint.read().unwrap().contains_key(&id) {
+                state.peon.label_pending.write().unwrap().insert(id);
+            }
             continue;
         }
         if !state.peon.in_flight.read().unwrap().contains(&id)

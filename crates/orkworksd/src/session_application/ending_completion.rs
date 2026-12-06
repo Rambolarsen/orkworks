@@ -103,11 +103,32 @@ impl SessionApplication {
     }
     /// The internal finalizer owns this blocking job through completion even if
     /// its waiter disappears. A JoinError leaves completion unknown, not rolled back.
+    #[cfg(test)]
     pub(crate) async fn finish_session_ending(
         &self,
         id: String,
         generation: crate::runtime::session_runtime::RuntimeGeneration,
         final_snapshot: metadata::ObservedStatusSnapshotMetadata,
+        fallback_terminal_status: String,
+    ) -> Result<Completion, tokio::task::JoinError> {
+        self.finish_session_ending_guarded(
+            id,
+            generation,
+            None,
+            final_snapshot,
+            fallback_terminal_status,
+        )
+        .await
+    }
+    pub(crate) async fn finish_session_ending_guarded(
+        &self,
+        id: String,
+        generation: crate::runtime::session_runtime::RuntimeGeneration,
+        inferred: Option<(
+            metadata::ObservedStatusSnapshotMetadata,
+            crate::privacy_authority::PeonAdmissionReceipt,
+        )>,
+        fallback_snapshot: metadata::ObservedStatusSnapshotMetadata,
         fallback_terminal_status: String,
     ) -> Result<Completion, tokio::task::JoinError> {
         let Some(context) = self.capture_ending_context(&id, generation) else {
@@ -120,7 +141,8 @@ impl SessionApplication {
             let result = SessionApplication::new(state).complete_session_ending_captured(
                 &id,
                 context,
-                final_snapshot,
+                inferred,
+                fallback_snapshot,
                 &fallback_terminal_status,
             );
             result.log_failures(&id);
@@ -156,13 +178,23 @@ impl SessionApplication {
         let Some(context) = self.capture_ending_context(id, generation) else {
             return Completion::default();
         };
-        self.complete_session_ending_captured(id, context, final_snapshot, fallback_terminal_status)
+        self.complete_session_ending_captured(
+            id,
+            context,
+            None,
+            final_snapshot,
+            fallback_terminal_status,
+        )
     }
     fn complete_session_ending_captured(
         &self,
         id: &str,
         context: Context,
-        final_snapshot: metadata::ObservedStatusSnapshotMetadata,
+        inferred: Option<(
+            metadata::ObservedStatusSnapshotMetadata,
+            crate::privacy_authority::PeonAdmissionReceipt,
+        )>,
+        fallback_snapshot: metadata::ObservedStatusSnapshotMetadata,
         fallback_terminal_status: &str,
     ) -> Completion {
         let Some(fallback_status) = TerminalStatus::parse(fallback_terminal_status) else {
@@ -171,6 +203,21 @@ impl SessionApplication {
         let mut outcome = Completion::default();
         #[cfg(test)]
         testing::checkpoint(&self.state, testing::Stage::BeforeHistory);
+        let final_snapshot = match inferred {
+            Some((inferred_snapshot, receipt)) => {
+                if receipt.revalidate_for_publication(&self.state).is_ok() {
+                    inferred_snapshot
+                } else {
+                    tracing::info!(
+                        session_id = %id,
+                        reason = crate::privacy_authority::PeonPrivacyBlockReason::DiscardedAfterSend.code(),
+                        "discarded final peon scan snapshot before JSON completion after privacy authority changed"
+                    );
+                    fallback_snapshot
+                }
+            }
+            None => fallback_snapshot,
+        };
         let now = iso_now();
         let mut final_status = fallback_status.as_str().to_owned();
         {

@@ -733,15 +733,30 @@ fn peon_ollama_admitted_and_revoked_child() {
             title_diag.reason.as_deref(),
             Some("privacy_awaiting_acknowledgement")
         );
+        assert_eq!(title_diag.attempt_count, Some(1));
         assert_eq!(
             state.sessions.lock().unwrap().get(sid_title).unwrap().info.label,
             "New session"
         );
+        // Privacy block preserves the still-current title hint and pending flag,
+        // and subsequent ticks during backoff do not re-trigger blocked dispatches.
+        assert!(state.peon.label_hint.read().unwrap().contains_key(sid_title));
+        assert!(state.peon.label_pending.read().unwrap().contains(sid_title));
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(
+            state.clone(),
+            |_, _| {},
+        )
+        .await;
+        assert_eq!(server.hits(), hits_before_title_blocked);
+        let title_diag_backoff = state.peon.diagnostic_snapshot_for_tests(sid_title).unwrap();
+        assert_eq!(title_diag_backoff.scheduler_state, PeonSchedulerState::Blocked);
+        assert_eq!(title_diag_backoff.attempt_count, Some(1));
 
+        // Approving Peon and clearing backoff runs the preserved title request
+        // automatically without requiring new user input.
         let rev = store.inspect().unwrap().revision;
         let _ = store.approve(rev, binding.clone()).unwrap();
         state.peon.clear_privacy_blocked_backoff();
-        queue_input_label(sid_title, "refactor auth middleware");
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(
             state.clone(),
             |_, _| {},
@@ -800,14 +815,59 @@ fn peon_ollama_admitted_and_revoked_child() {
         assert_eq!(snapshot.source, "peon");
         assert_eq!(snapshot.value.as_deref(), Some("working"));
 
+        // 7b. JSON FinalScan scheduling-gap revocation: revoke between persist_final_peon_scan
+        // and EndingPersistence::complete_guarded -> retained receipt discards stale inferred snapshot.
+        let end_gap_id = "sess-final-json-gap";
+        let gen_gap = insert_test_session(&state, end_gap_id, "ending", &["all green"]);
+        let hits_before_gap = server.hits();
+        let mut pause = crate::session_application::ending_completion::testing::hold(
+            &state,
+            crate::session_application::ending_completion::testing::Stage::BeforeHistory,
+        );
+        let gap_handle = tokio::spawn(crate::runtime::terminal_runtime::finalize_session_ending(
+            state.clone(),
+            end_gap_id.into(),
+            gen_gap,
+            "ended".into(),
+        ));
+        pause.entered().await;
+        let rev = store.inspect().unwrap().revision;
+        let _ = store.revoke_purpose(rev, Purpose::Peon).unwrap();
+        drop(pause);
+        gap_handle.await.unwrap();
+        assert_eq!(server.hits(), hits_before_gap + 1);
+        let gap_meta = {
+            let ws = state.workspace.lock().unwrap();
+            ws.as_ref().unwrap().metadata.read_session(end_gap_id).unwrap()
+        };
+        assert_eq!(gap_meta.lifecycle_phase, "ended");
+        assert_ne!(
+            gap_meta
+                .final_observed_status_snapshot
+                .as_ref()
+                .map(|s| s.source.as_str()),
+            Some("peon")
+        );
+
         // 8. In-flight revocation (server revokes grant before replying) discards both InputLabel and FinalScan (JSON + SQL).
         let store_revoke_in_flight = store.clone();
         let in_flight_server = LoopbackOllama::start(
             r#"{"observedStatus":"done","summary":"Stale final summary","confidence":0.9}"#.into(),
             Some(Arc::new(move |_| {
-                if let Ok(snap) = store_revoke_in_flight.inspect() {
-                    let _ = store_revoke_in_flight.revoke_purpose(snap.revision, Purpose::Peon);
-                }
+                // Allow the client's send poll to park on TCP read (releasing `.lock`)
+                // so Windows non-blocking `try_lock_exclusive` never hits transient
+                // contention during the simulated concurrent revocation.
+                thread::sleep(Duration::from_millis(25));
+                let snap = loop {
+                    match store_revoke_in_flight.inspect() {
+                        Ok(snap) => break snap,
+                        Err(super::Error::Unavailable) => thread::sleep(Duration::from_millis(5)),
+                        Err(err) => panic!("unexpected inspect error during revocation: {err:?}"),
+                    }
+                };
+                store_revoke_in_flight
+                    .revoke_purpose(snap.revision, Purpose::Peon)
+                    .expect("in-flight Peon revocation must succeed");
             })),
         );
         configure_ollama(&state, &in_flight_server.origin, "qwen-peon", true);
@@ -860,6 +920,26 @@ fn peon_ollama_admitted_and_revoked_child() {
                 .label,
             "New session"
         );
+        // Post-send discard preserves the hint for future authorization; remove it
+        // before later tests so step 9 targets only the stalled session.
+        assert!(state
+            .peon
+            .label_hint
+            .read()
+            .unwrap()
+            .contains_key(sid_title_discard));
+        state
+            .peon
+            .label_hint
+            .write()
+            .unwrap()
+            .remove(sid_title_discard);
+        state
+            .peon
+            .label_pending
+            .write()
+            .unwrap()
+            .remove(sid_title_discard);
 
         // 8b. JSON FinalScan post-send discard.
         let rev = store.inspect().unwrap().revision;
