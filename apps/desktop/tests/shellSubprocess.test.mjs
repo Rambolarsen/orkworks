@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   assertShellSubprocess,
   classifyShellSubprocessTimeout,
+  parseMacOsSampleSummary,
   parseOwnedProcessGroupOutput,
   runShellSubprocess,
 } from './fixtures/shellSubprocess.mjs';
@@ -136,6 +137,7 @@ test('runShellSubprocess times out stalled child, terminates descendants, and re
     assert.ok(result.lifecycle.finishedMs >= result.lifecycle.timeout.elapsedMs);
     assert.equal(result.lifecycle.timeout.classification.boundary, 'renderer-work-watchdog');
     assert.equal(result.lifecycle.timeout.classification.markers.work, true);
+    assert.equal(result.lifecycle.timeout.preKillStackSummary.status, 'skipped');
     if (process.platform !== 'win32') {
       assert.equal(result.lifecycle.timeout.preKillProcessGroup.status, 'captured');
       assert.ok(result.lifecycle.timeout.preKillProcessGroup.memberCount >= 2);
@@ -321,9 +323,23 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
       assert.ok(snap.members.every(member => !member.comm.includes('/')));
       assert.equal(result.lifecycle.timeout.classification.processBoundary, 'main-alive-with-descendants');
     }
+    const stack = result.lifecycle.timeout.preKillStackSummary;
+    if (process.platform === 'darwin') {
+      assert.equal(stack.status, 'captured');
+      assert.ok(stack.processes.length >= 1);
+      assert.equal(stack.processes[0].pid, result.pid);
+      assert.ok(stack.processes[0].threads.length >= 1);
+      assert.ok(stack.processes[0].threads[0].frames.length >= 1);
+      const serialized = JSON.stringify(stack);
+      assert.ok(!serialized.includes('/Users/'));
+      assert.ok(!/0x[0-9a-f]+/i.test(serialized));
+    } else {
+      assert.equal(stack.status, 'unsupported');
+    }
     assert.throws(() => assertShellSubprocess(result), error => {
       assert.match(error.message, /post-quit-marker-watchdog/);
       assert.match(error.message, /preKillProcessGroup/);
+      assert.match(error.message, /preKillStackSummary/);
       return true;
     });
     await waitForDescendantExit(pidFile, 'post-quit descendant survived timeout cleanup');
@@ -331,4 +347,59 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
     cleanupDescendant(pidFile);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test('parseMacOsSampleSummary extracts bounded symbol-only call stacks without paths or addresses', () => {
+  const sampleText = [
+    'Analysis of sampling Electron (pid 57690) every 10 milliseconds',
+    'Path: /Users/secret-user/Electron.app/Contents/MacOS/Electron',
+    '',
+    'Call graph:',
+    '    100 Thread_1001   DispatchQueue_1: com.apple.main-thread  (serial)',
+    '    + 100 start  (in dyld) + 6652  [0x1834f4d7c]',
+    '    +   100 ElectronMain  (in Electron Framework) + 128  [0x107307140]',
+    '    +     100 content::BrowserMainLoop::ShutdownThreadsAndCleanUp()  (in Electron Framework) + 412  [0x10738f658]',
+    '    +       100 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x183589fcc]',
+    '    100 Thread_1002: VizCompositorThread',
+    '    + 100 thread_start  (in libsystem_pthread.dylib) + 8  [0x1835c3cd0]',
+    '    +   100 gpu::SharedImageManager::ProduceMemory()  (in Electron Framework) + 88  [0x108001000]',
+    '    100 Thread_1003',
+    '    + 100 thread_start  (in libsystem_pthread.dylib) + 8  [0x1835c3cd0]',
+    '    +   100 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x18358750c]',
+    '    100 Thread_1004: NetworkConfigWatcher',
+    '    + 100 thread_start  (in libsystem_pthread.dylib) + 8  [0x1835c3cd0]',
+    '    +   100 kevent  (in libsystem_kernel.dylib) + 8  [0x183589fcc]',
+    '',
+    'Total number in stack (recursive counted multiple, when >=5):',
+    'Binary Images:',
+    '0x100000000 - 0x100010000 /Users/secret-user/Electron.app/Contents/MacOS/Electron',
+  ].join('\n');
+
+  const summary = parseMacOsSampleSummary(sampleText, { maxThreads: 3, maxFrames: 3 });
+  assert.equal(summary.status, 'captured');
+  assert.equal(summary.threadCount, 4);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.threads.length, 3);
+  assert.match(summary.threads[0].name, /com\.apple\.main-thread/);
+  assert.deepEqual(summary.threads[0].frames, [
+    'ElectronMain (in Electron Framework)',
+    'content::BrowserMainLoop::ShutdownThreadsAndCleanUp() (in Electron Framework)',
+    'mach_msg2_trap (in libsystem_kernel.dylib)',
+  ]);
+  // Named threads (VizCompositorThread, NetworkConfigWatcher) are prioritized over unnamed workers.
+  assert.deepEqual(
+    summary.threads.slice(1).map(thread => thread.name),
+    ['Thread_1002: VizCompositorThread', 'Thread_1004: NetworkConfigWatcher'],
+  );
+  const serialized = JSON.stringify(summary);
+  assert.ok(!serialized.includes('secret-user'));
+  assert.ok(!serialized.includes('/Users/'));
+  assert.ok(!/0x[0-9a-f]+/i.test(serialized));
+
+  assert.deepEqual(parseMacOsSampleSummary('no call graph here'), {
+    status: 'empty',
+    threadCount: 0,
+    truncated: false,
+    threads: [],
+  });
 });

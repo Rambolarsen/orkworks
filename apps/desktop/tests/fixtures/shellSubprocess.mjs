@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 
 const MAX_PROCESS_GROUP_MEMBERS = 16;
 const MAX_COMM_LENGTH = 64;
+const MAX_SAMPLE_PROCESSES = 3;
+const MAX_SAMPLE_THREADS = 4;
+const MAX_SAMPLE_FRAMES = 8;
+const MAX_THREAD_NAME_LENGTH = 80;
+const MAX_FRAME_LENGTH = 120;
 const FIXTURE_PREFIXES = ['[shell-fixture] ', '[color-reports] ', '[webgl-font] '];
 
 const emptyProcessSnapshot = status => ({
@@ -64,6 +69,165 @@ function captureOwnedProcessGroupSnapshot(childPid, { detached, platform = proce
   } catch {
     return emptyProcessSnapshot('unavailable');
   }
+}
+
+function sanitizeSampleFrame(raw) {
+  return raw
+    .replace(/\s*\[0x[0-9a-f]+\]\s*/gi, ' ')
+    .replace(/\s+\+\s+\d+\b/g, '')
+    .replace(/\b0x[0-9a-f]+\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_FRAME_LENGTH);
+}
+
+export function parseMacOsSampleSummary(
+  output,
+  { maxThreads = MAX_SAMPLE_THREADS, maxFrames = MAX_SAMPLE_FRAMES } = {},
+) {
+  const lines = String(output ?? '').split(/\r?\n/);
+  const callGraphStart = lines.findIndex(line => line.trim() === 'Call graph:');
+  if (callGraphStart === -1) {
+    return { status: 'empty', threadCount: 0, truncated: false, threads: [] };
+  }
+
+  const parsedThreads = [];
+  let current = null;
+  let deepestDepth = -1;
+  let branchClosed = false;
+
+  for (let i = callGraphStart + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (
+      line.trim() === '' ||
+      line.startsWith('Total number in stack') ||
+      line.startsWith('Sort by top of stack') ||
+      line.startsWith('Binary Images:')
+    ) {
+      break;
+    }
+    const threadMatch = /^\s{4}(\d+)\s+(Thread_\d+.*)$/.exec(line);
+    if (threadMatch) {
+      current = {
+        samples: Number(threadMatch[1]),
+        name: threadMatch[2].trim().replace(/\s+/g, ' ').slice(0, MAX_THREAD_NAME_LENGTH),
+        frames: [],
+        order: parsedThreads.length,
+      };
+      parsedThreads.push(current);
+      deepestDepth = -1;
+      branchClosed = false;
+      continue;
+    }
+    if (!current || branchClosed) continue;
+    const frameMatch = /^(\s+[+!:| ]+)\s*(\d+)\s+(.+)$/.exec(line);
+    if (!frameMatch) continue;
+    const depth = frameMatch[1].length;
+    if (depth <= deepestDepth) {
+      // macOS sample orders siblings by descending count; stop after the hottest chain.
+      branchClosed = true;
+      continue;
+    }
+    deepestDepth = depth;
+    const label = sanitizeSampleFrame(frameMatch[3]);
+    if (label) current.frames.push(label);
+  }
+
+  if (parsedThreads.length === 0) {
+    return { status: 'empty', threadCount: 0, truncated: false, threads: [] };
+  }
+
+  const priority = name => {
+    if (/com\.apple\.main-thread/i.test(name)) return 0;
+    if (/^Thread_\d+:\s*\S/.test(name) || /DispatchQueue_/i.test(name)) return 1;
+    return 2;
+  };
+
+  parsedThreads.sort(
+    (a, b) =>
+      priority(a.name) - priority(b.name) ||
+      b.samples - a.samples ||
+      a.order - b.order,
+  );
+
+  return {
+    status: 'captured',
+    threadCount: parsedThreads.length,
+    truncated: parsedThreads.length > maxThreads,
+    threads: parsedThreads.slice(0, maxThreads).map(thread => ({
+      name: thread.name,
+      samples: thread.samples,
+      frames: thread.frames.slice(-maxFrames),
+    })),
+  };
+}
+
+function sampleOneProcess(member) {
+  return new Promise(resolve => {
+    try {
+      execFile(
+        '/usr/bin/sample',
+        [String(member.pid), '1', '10', '-mayDie'],
+        { encoding: 'utf8', timeout: 2500, maxBuffer: 2 * 1024 * 1024 },
+        (error, stdout) => {
+          if (!error && typeof stdout === 'string') {
+            resolve({
+              pid: member.pid,
+              comm: member.comm,
+              stat: member.stat,
+              ...parseMacOsSampleSummary(stdout),
+            });
+          } else {
+            resolve({
+              pid: member.pid,
+              comm: member.comm,
+              stat: member.stat,
+              status: 'unavailable',
+              threadCount: 0,
+              truncated: false,
+              threads: [],
+            });
+          }
+        },
+      );
+    } catch {
+      resolve({
+        pid: member.pid,
+        comm: member.comm,
+        stat: member.stat,
+        status: 'unavailable',
+        threadCount: 0,
+        truncated: false,
+        threads: [],
+      });
+    }
+  });
+}
+
+async function captureOwnedPreKillStackSummary(
+  preKillProcessGroup,
+  { shouldSample = false, platform = process.platform } = {},
+) {
+  if (!shouldSample) {
+    return { status: 'skipped', reason: 'not-post-quit', processes: [] };
+  }
+  if (platform !== 'darwin') {
+    return { status: 'unsupported', reason: 'non-darwin', processes: [] };
+  }
+  if (!preKillProcessGroup || preKillProcessGroup.status !== 'captured') {
+    return { status: 'unavailable', reason: 'no-owned-process-snapshot', processes: [] };
+  }
+  const liveMembers = preKillProcessGroup.members
+    .filter(member => !/^Z/i.test(member.stat))
+    .slice(0, MAX_SAMPLE_PROCESSES);
+  if (liveMembers.length === 0) {
+    return { status: 'unavailable', reason: 'no-live-owned-members', processes: [] };
+  }
+  const processes = await Promise.all(liveMembers.map(sampleOneProcess));
+  return {
+    status: processes.some(proc => proc.status === 'captured') ? 'captured' : 'unavailable',
+    processes,
+  };
 }
 
 function extractFixtureStage(line) {
@@ -172,7 +336,7 @@ const readLog = path => {
  * timeouts, and parent interrupts clean up descendant helpers too.
  */
 export async function runShellSubprocess(command, args, options = {}) {
-  const { env = process.env, timeout = 30000, logDir, windowsHide = true } = options;
+  const { env = process.env, timeout = 30000, logDir, windowsHide = true, sampleOnTimeout = false } = options;
   const ownDir = logDir ? null : mkdtempSync(join(tmpdir(), 'orkworks-shell-io-'));
   const dir = logDir ?? ownDir;
   const stdoutPath = join(dir, 'shell-subprocess-stdout.log');
@@ -266,21 +430,40 @@ export async function runShellSubprocess(command, args, options = {}) {
       process.on('SIGTERM', forwardSignal);
       process.on('SIGINT', forwardSignal);
 
-      const timer = timeout > 0 ? setTimeout(() => {
+      const timer = timeout > 0 ? setTimeout(async () => {
         const timeoutElapsedMs = elapsedMs();
         const exitCode = child.exitCode;
         const signalCode = child.signalCode;
+        timeoutError = Object.assign(new Error(`Shell subprocess timed out after ${timeout}ms`), {
+          code: 'ETIMEDOUT',
+        });
         const preKillProcessGroup = captureOwnedProcessGroupSnapshot(child.pid, { detached });
+        const preKillClassification = classifyShellSubprocessTimeout({
+          lifecycle,
+          stderr: readLog(stderrPath),
+          preKillProcessGroup,
+        });
+        const shouldSample =
+          preKillClassification.boundary === 'post-quit-marker-watchdog' ||
+          Boolean(sampleOnTimeout) ||
+          env.ORKWORKS_SHELL_SAMPLE_ON_TIMEOUT === '1';
         lifecycle.timeout = {
           elapsedMs: timeoutElapsedMs,
           exitCode,
           signalCode,
           preKillProcessGroup,
+          preKillStackSummary: shouldSample
+            ? { status: 'unavailable', reason: 'exited-during-sample', processes: [] }
+            : { status: 'skipped', reason: 'not-post-quit', processes: [] },
           classification: null,
         };
-        timeoutError = Object.assign(new Error(`Shell subprocess timed out after ${timeout}ms`), {
-          code: 'ETIMEDOUT',
-        });
+        if (shouldSample) {
+          lifecycle.timeout.preKillStackSummary = await captureOwnedPreKillStackSummary(
+            preKillProcessGroup,
+            { shouldSample },
+          );
+        }
+        if (settled) return;
         killTree('SIGKILL');
         forceTimer = setTimeout(() => {
           child.unref();
