@@ -207,6 +207,7 @@ function App() {
       setBackendStatus("picker");
     } else if (event.state === "opening" || event.state === "closing") {
       setIsSwitchingWorkspace(true);
+      if (event.state === "opening") setWorkspaceSwitchDiagnostic(null);
       setBackendStatus("connecting…");
     } else if (event.state === "unresolved") {
       setIsSwitchingWorkspace(false);
@@ -438,7 +439,6 @@ function App() {
 
   const handleOpenRememberedWorkspace = useCallback(async (path: string) => {
     setPendingWorkspacePath(path);
-    setWorkspaceSwitchDiagnostic(null);
     setIsSwitchingWorkspace(true);
     try {
       const opened = await window.orkworks.openRememberedWorkspace(path);

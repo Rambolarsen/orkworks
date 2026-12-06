@@ -124,6 +124,15 @@ test("workspace picker exposes connecting progress above the shell", () => {
   assert.match(connectingSource, /role="status"\s+aria-live="polite"/);
 });
 
+test("handleOpenRememberedWorkspace preserves unresolved switch diagnostic until an opening lifecycle starts", () => {
+  const start = appSource.indexOf("const handleOpenRememberedWorkspace = useCallback");
+  const end = appSource.indexOf("const handleWorkspaceHistoryError = useCallback", start);
+  assert.ok(start !== -1 && end > start, "handleOpenRememberedWorkspace block not found");
+  const handler = appSource.slice(start, end);
+  assert.doesNotMatch(handler, /setWorkspaceSwitchDiagnostic\(null\)/);
+  assert.match(appSource, /event\.state === "opening" \|\| event\.state === "closing"[\s\S]{0,160}if \(event\.state === "opening"\) setWorkspaceSwitchDiagnostic\(null\);/);
+});
+
 test("active workspace history warnings remain visible above hidden sidebar controls", () => {
   const start = appSource.indexOf('<div className="titlebar">');
   const end = appSource.indexOf('{!workspace &&', start);
