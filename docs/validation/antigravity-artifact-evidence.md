@@ -410,6 +410,73 @@ processes. These checks do not prove complete descendant cleanup. Native
 artifacts and trust state remain native-owned; the local private collector
 directory, key, tags, and synthetic resume identity are disposable.
 
+## Focused child-body and reset follow-up
+
+The owner authorized a separate two-start trial in a fresh disposable
+workspace: eight total prompt or slash-command submissions, one child,
+180 seconds per start, and one workspace trust action if required. The
+[derived receipt](antigravity-artifact-child-body-1525-2026-12-06.json)
+records the outcomes on the same pinned 1.5.25 macOS arm64 executable;
+the process-only effort setting was low. No production hooks or reporting
+credentials were used.
+
+| Start | Observation | Result and limit |
+| --- | --- | --- |
+| 1 | Blank interactive; one approved trust action; root marker, native picker, one child request, then another picker request | Exact root body and native picker result verified. Sixteen receipts; a single distinct active child with five receipts, including a fully idle child Stop. Exact child marker and metadata verified in that child's own validated conversation directory. The later picker request yielded no review controls; no root fully idle Stop after the child completed. Child panel membership remains unverified. |
+| 2 | Exact resume of the privately verified fixture root to inspect the picker, then `/new` and the reset marker request | No new hook receipts, no reviewable picker controls or reset confirmation observed, no reset identity candidate. Native admission/execution of the requests could not be established. Stop early rather than spend the remaining submission on an unverified context. |
+
+### Exact distinct child artifact
+
+The fixture-only context verifier retained a candidate child UUID privately
+only when a hook event's active identity differed from its root field,
+the latter matched the independently verified root, and event name,
+artifact directory, cwd and workspace matched the fixture. It rejected
+ambiguous identities. After the child fully idle Stop, the bounded
+no-follow verifier opened only the exact known child marker and adjacent
+metadata at that identity; the body matched, and `userFacing` was true.
+The root marker had the same metadata shape as the child: `summary` and
+`updatedAt` strings, `userFacing` boolean, no `requestFeedback` field and
+no extra keys. This is positive exact child-directory evidence, not a
+claim about which child artifacts the root native picker would display.
+
+All sixteen events had the same root field and synthetic reporting session,
+and exact context agreement. Eleven carried the independently marked root
+as active; five carried the independently body-verified distinct child:
+SessionStart, three PreInvocation events and one fully idle Stop. A
+not-fully-idle root Stop was interleaved during child work and another
+followed the child Stop. This provides stronger distinct-child evidence
+than the preceding trial without requiring a label inferred solely from
+event ordering. It does not qualify a child artifact as readable by the
+selected root, or establish actual authenticated source admission.
+
+The native picker for the root initially showed its exact marker with
+review controls. After child completion, no reviewable picker result was
+observed on either the first or resumed root; absence of a child marker
+from those observations is not evidence that it was excluded by the
+native picker. No artifact approval or additional permission was granted.
+
+### Disposition
+
+**Investigate.** The exact child artifact and lifecycle evidence is now
+available, but native child panel membership and the reset transition
+remain unqualified. The reset attempt was coupled to a root whose
+post-child fully idle state was never observed. The next reset-only
+qualification should begin in a fresh, independently marked idle root,
+without a child or interrupted resume dependency; it should verify the
+new root identity on the same native process and the handling of any
+old-root reports. Consider whether the remaining native child-panel
+condition is essential to a fail-closed selected-root-only design during
+the concrete producer design review; do not silently relax the accepted
+gate. No runtime access or authority change is authorized here.
+
+Both authorized starts and the one child request were consumed; seven of
+eight total submissions were sent, including the three picker requests
+and `/new`. One unused submission does not authorize another native
+start. Both native roots exited 0, their owned groups were absent, and
+workspace open-file inventories were empty. No complete descendant
+cleanup claim is made. Discard the private collector directory and
+temporary synthetic identities; leave native-owned state untouched.
+
 The owner approved the read-only UX/access design on 2026-12-06 in connection
 with [PR #3060](https://github.com/Rambolarsen/orkworks/pull/3060).
 **Disposition: Investigate.** Root attribution and version/platform gates
