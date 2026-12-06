@@ -8,9 +8,11 @@ status: stable
 
 # Keep Codex capture custody in startup-sealed workers
 
-- Status: accepted
+- Status: superseded (retired 2026-12-06 — see [PR #3078](https://github.com/Rambolarsen/orkworks/pull/3078) and [PR #3090](https://github.com/Rambolarsen/orkworks/pull/3090))
 - Deciders: project owner
 - Date: 2026-11-27
+
+> **Retirement note (2026-12-06):** The automatic ordinary-session Taskmaster review-handoff chain ([#66](https://github.com/Rambolarsen/orkworks/issues/66), [#67](https://github.com/Rambolarsen/orkworks/issues/67), [#68](https://github.com/Rambolarsen/orkworks/issues/68), [#69](https://github.com/Rambolarsen/orkworks/issues/69), [#1899](https://github.com/Rambolarsen/orkworks/issues/1899), [#2353](https://github.com/Rambolarsen/orkworks/issues/2353), and PR [#2737](https://github.com/Rambolarsen/orkworks/pull/2737)) was closed as `not planned` in favor of in-session coding-agent skills and GitHub PR review. The dormant `codex_capture_owner` custody worker stack was removed in PR #3090; this ADR is kept as historical design provenance.
 
 ## Context
 

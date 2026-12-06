@@ -126,6 +126,17 @@ Good:
 
 ### Review-handoff preview design (#1899)
 
+> **Status: retired (2026-12-06).** [#1899](https://github.com/Rambolarsen/orkworks/issues/1899),
+> [#2353](https://github.com/Rambolarsen/orkworks/issues/2353), and PR
+> [#2737](https://github.com/Rambolarsen/orkworks/pull/2737) were closed as
+> `not planned` alongside the ordinary-session transition/launch chain (#66,
+> #67, #68, #69). The dormant sidecar Codex capture/custody stack was removed
+> in PR [#3090](https://github.com/Rambolarsen/orkworks/pull/3090), and the
+> unbundled Desktop preview fixture and offline ordinary-review JS/JSON
+> fixtures were removed; [ADR 0122](../docs/adr/0122-startup-sealed-codex-custody.md)
+> is marked superseded. Historical design records below are retained for
+> provenance.
+
 Before approving a review transition, the user should be able to inspect the
 exact source session, proposed reviewer/tool/model, source and reviewer work
 locations, selected anchored plan/spec or explicit missing state, and complete

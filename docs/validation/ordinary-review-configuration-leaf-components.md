@@ -17,17 +17,19 @@ This report is finite byte/conditional-join evidence for
 [#1899](https://github.com/Rambolarsen/orkworks/issues/1899), not actual capture,
 resolver correctness, native eligibility or Start.
 
+> **Status: retired (2026-12-06).** The ordinary-session review-handoff chain (#66, #67, #68, #69, #1899, #2353) was closed as `not planned` (PR #3078, PR #3090), and the dormant offline JS/JSON fixtures referenced below were removed while keeping this report as historical provenance.
+
 ## Reproduction and independent bytes
 
-Under the pinned Node22:
+Historical offline command (removed on 2026-12-06):
 
 ```sh
 node --test docs/validation/ordinary-review-configuration-leaf-components.test.mjs
 ```
 
-The [module](ordinary-review-configuration-leaf-components.mjs),
-[tests](ordinary-review-configuration-leaf-components.test.mjs) and
-[vectors](ordinary-review-configuration-leaf-vectors.json) are isolated in
+The historical module (`ordinary-review-configuration-leaf-components.mjs`),
+tests (`ordinary-review-configuration-leaf-components.test.mjs`) and
+vectors (`ordinary-review-configuration-leaf-vectors.json`) were isolated in
 docs/validation. Complete literal JSON bytes, lengths and domain-separated SHA-256
 were computed independently with Python JSON/hashlib before the encoder existed.
 The vector embeds the public 10,537-byte builtin document from audit base
