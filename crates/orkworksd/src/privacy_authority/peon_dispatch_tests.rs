@@ -851,6 +851,8 @@ fn peon_ollama_admitted_and_revoked_child() {
 
         // 8. In-flight revocation (server revokes grant before replying) discards both InputLabel and FinalScan (JSON + SQL).
         let store_revoke_in_flight = store.clone();
+        let revocations_done = Arc::new(AtomicUsize::new(0));
+        let revocations_done_cb = revocations_done.clone();
         let in_flight_server = LoopbackOllama::start(
             r#"{"observedStatus":"done","summary":"Stale final summary","confidence":0.9}"#.into(),
             Some(Arc::new(move |_| {
@@ -868,8 +870,19 @@ fn peon_ollama_admitted_and_revoked_child() {
                 store_revoke_in_flight
                     .revoke_purpose(snap.revision, Purpose::Peon)
                     .expect("in-flight Peon revocation must succeed");
+                revocations_done_cb.fetch_add(1, Ordering::AcqRel);
             })),
         );
+        let wait_revocations_done = |expected: usize| {
+            let started = std::time::Instant::now();
+            while revocations_done.load(Ordering::Acquire) < expected {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "timed out waiting for in-flight revocation #{expected} to release store lock"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
         configure_ollama(&state, &in_flight_server.origin, "qwen-peon", true);
         let route_in_flight = PreparedPeonRoute::capture(&state).unwrap();
         let binding_in_flight = route_in_flight.binding().unwrap();
@@ -942,6 +955,9 @@ fn peon_ollama_admitted_and_revoked_child() {
             .remove(sid_title_discard);
 
         // 8b. JSON FinalScan post-send discard.
+        // Wait for the server thread's 8a revocation to finish and drop `.lock`
+        // (Windows uses non-blocking `try_lock_exclusive` in `Owner::acquire`).
+        wait_revocations_done(1);
         let rev = store.inspect().unwrap().revision;
         let _ = store.approve(rev, binding_in_flight.clone()).unwrap();
         let end_discard_id = "sess-final-discarded";
@@ -971,6 +987,7 @@ fn peon_ollama_admitted_and_revoked_child() {
                 .map(|s| s.source.as_str()),
             Some("peon")
         );
+        wait_revocations_done(2);
 
         // 8c. SQL FinalScan blocked + post-send discard.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1093,6 +1110,7 @@ fn peon_ollama_admitted_and_revoked_child() {
                 rec["finalObservedStatusSnapshot"]["source"].as_str(),
                 Some("peon")
             );
+            wait_revocations_done(3);
             sql_store.close().await.unwrap();
         }
 
