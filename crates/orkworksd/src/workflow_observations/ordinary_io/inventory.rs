@@ -157,17 +157,43 @@ pub(super) struct Manifest {
 
 impl Manifest {
     pub(super) fn capture(dir: &File, deadline: Instant, limits: Limits) -> io::Result<Self> {
+        Self::capture_with_policy(dir, deadline, limits, false)
+    }
+
+    // Inert non-target names are ignored only for tolerant recovery, never
+    // for the strict starting proof. Every name still counts toward the
+    // entry budget and directory-stamp verification.
+    fn capture_recovery(dir: &File, deadline: Instant, limits: Limits) -> io::Result<Self> {
+        Self::capture_with_policy(dir, deadline, limits, true)
+    }
+
+    fn capture_with_policy(
+        dir: &File,
+        deadline: Instant,
+        limits: Limits,
+        tolerant: bool,
+    ) -> io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
         check(deadline)?;
         let directory = directory_stamp(dir)?;
         let mut entries = Names::new(dir)?;
         let mut files = Vec::new();
+        let mut inspected = 0usize;
         let mut segments = 0usize;
         let mut total = 0usize;
         while let Some(name) = entries.next(deadline)? {
-            if files.len() >= limits.entries {
+            if inspected >= limits.entries {
                 return Err(invalid(
                     "ordinary observation inventory entry limit exceeded",
                 ));
+            }
+            inspected += 1;
+            if tolerant
+                && name.as_c_str() != c"sequence"
+                && Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())).extension()
+                    != Some(std::ffi::OsStr::new("ndjson"))
+            {
+                continue;
             }
             let kind = Kind::from_name(&name)?;
             let limit = match &kind {
@@ -339,3 +365,9 @@ impl Drop for Names {
 fn invalid_utf8_entry_is_refused_even_when_filesystem_cannot_create_it() {
     assert!(Kind::from_name(CStr::from_bytes_with_nul(b"\xff.ndjson\0").unwrap()).is_err());
 }
+
+mod recovery;
+#[cfg(test)]
+pub(in crate::workflow_observations) use recovery::{
+    AFTER_RECOVERY_PLAN, AFTER_RECOVERY_TRUNCATE, BEFORE_RECOVERY_TRUNCATE,
+};

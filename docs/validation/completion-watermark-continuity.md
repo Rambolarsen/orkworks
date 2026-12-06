@@ -1229,3 +1229,124 @@ remain gates. Tolerant recovery/adoption, application retirement and
 coherent window/capture/publication, receipts and expiry remain gated. No
 Windows qualification, SQL activation, new access, format/retention change
 or pilot activation. Keep #2763 open.
+
+## Source-only anchored unqualified ordinary recovery - 2026-12-06
+
+[Task claim](https://github.com/Rambolarsen/orkworks/issues/2763#issuecomment-7454317286),
+merged base `e8fc4c1edfa3c23774cfe20d5c87f2966e4a0ca7`.
+The maintenance slice [#3051](https://github.com/Rambolarsen/orkworks/pull/3051)
+merged as `224c65f5835ac87553983b8de023bb0daea8c81e` after explicit owner
+authorization of its medium in-session review substitute; all 20 applicable
+hosted checks passed. Its [Linux Rust job](https://github.com/Rambolarsen/orkworks/actions/runs/47622777166/job/145997411299)
+passed 4,184 bulk tests (zero failed, 32 ignored), with all 19 new controls
+individually verified in actual logs.
+
+Recovery is a distinct **unqualified** replacement lifetime, not strict
+reconstruction. A source-only caller must explicitly retire the original idle
+generation; inert physical/SQL-marker preflight and the original
+`BoundDomain::replace` bind a new token on the same root/child/lease. One
+original admission and the unique recovery-state guard span a single
+Pending-to-Unavailable attempt and any eventual publication of the settled
+ordinary cache. There is no conversion from recovered state into a qualified
+starting state and no read/write/receipt grant. An uncertain attempt remains
+terminal; a fresh unqualified retry requires explicit idle retirement and
+replacement, never obtaining authority from a retired old token.
+
+The unchanged ordinary tolerant parser and cache construction are shared:
+whitespace and valid unterminated final rows are retained, malformed interior
+records are diagnosed and skipped without rewriting them, malformed final
+chunks plan a truncate to the unchanged consumed prefix; the same sorted
+rows/tombstones, retry entries, diagnostics and retained maximum are
+reconstructed. Missing counter and invalid UTF-8 follow the existing
+read-error fallback to the retained maximum; valid text follows trimmed
+u64/max semantics; malformed UTF-8-valid counter text degrades with the
+ordinary diagnostic. Recovery does not write, repair or infer a continuity
+counter. Existing ordinary path-based recovery continues its previous
+best-effort truncation and read-skip behavior unchanged.
+
+The anchored path captures a bounded native manifest with every name
+charged, ignoring non-target names (including ordinary temporary files
+and dotfiles) without opening them. Actual sequence/segment operands must
+be supported, non-followed, singly linked regular files within the existing
+inventory envelope (4,097 entries, 4,096 segments, 64 MiB aggregate,
+2 MiB segments, 64 counter bytes). The shared legacy preflight lexical
+reserved-SQL-record guard and aggregate 65,536-line / 64 KiB line limits
+apply to exact descriptor-derived segment bytes, including malformed
+interior/trailing chunks, before any repair. Unsupported names, links,
+ill-typed targets, read uncertainty, bounds or changed physical/SQL
+currentness refuse without repair at preflight. This is a conservative
+source-only anchored envelope; it does not weaken or replace ordinary
+tolerant compatibility on unsupported storage.
+
+Pure decoding and repair planning retain the original complete manifest.
+Before the first effect verify all original stamps/namespace and binding;
+before each effect recheck the original directory stamp, exact counter
+stamp or absence, physical/lease and marker/deadline currentness. The
+original file handle must match the exact planned regular-file stamp;
+shrink only to the original prefix, perform file synchronization and
+verify the definitive published stamp, identity/mode/UID/GID and exact
+prefix bytes. Update only the repaired manifest entry; in-place truncate
+does not re-baseline directory/counter/other leaves. Final reverify all
+original or definitively updated stamps, counter presence/absence,
+namespace and physical/marker binding before returning the candidate.
+Checks are cooperative within the approved single managed owner model,
+not a hard real-time guarantee or atomic whole-store repair against
+arbitrary external editors. A later failure can leave earlier original
+repairs in place; no rollback or partial cache publication.
+
+Local macOS arm64 TDD RED for missing recovery domain methods/types/hooks
+(E0425/E0432/E0433/E0599); initial implementation compilation caught
+test-hook re-export visibility (E0364/E0603), corrected before testing.
+Independent design review required reuse of the lexical SQL line guard
+and limits. Final independent source review confirmed exact manifest/counter
+and original-prefix settlement, distinct terminal old/recovery generations,
+legacy parity and no required findings. No native review gate claimed.
+
+All 17 new synthetic recovery tests passed (zero failed), covering ordinary
+byte/cache/diagnostic/tombstone parity, missing/regressed/malformed/invalid
+UTF-8/canonical counter behavior with no counter effect, multiple exact
+tail repairs, reserved SQL tags in valid and malformed interior/trailing
+records without markers, unsupported targets/names and aggregate/line
+limits, active/retired ownership and marker preflight, marker or non-target
+change after planning, leaf/child replacement before and after truncate,
+same-byte rebaseline refusal, counter change preventing a subsequent
+repair, sync uncertainty, fresh explicit unqualified retry and busy
+retirement/legacy/SQL exclusion. All use temporary synthetic stores.
+
+Final focused command (exit 0), 264 passed, zero failed:
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml \
+  --bin orkworksd workflow_observations::
+```
+
+Exact tested shared store module SHA-256:
+`c70f6beacc1e448d96e5ded12a7ccf947fa0464b12a4f609a09ce1ed4a8e84a5`;
+shared lexical preflight:
+`8b15981efc8f5342c6001661e497383980b5a0c5e461ad1808462f3ec1338743`;
+original inventory:
+`a55034dcd062a87c731a88f2a7eba2663bb960afd768077e0a1048a6e24cba12`;
+native recovery:
+`42a7928040d87571e6893e148a91328c3f083d7c65edaf68985a1504e6c2d054`;
+unqualified state:
+`fc48b355e5c85dccc1c365e9594d40742190eac248fdd3658f26a44fe7e9be68`;
+synthetic controls:
+`b4e91515b53a80432de3523e53bcf9c2de03c23d4f8f46a7c5337030219b2313`.
+
+Full local `bash scripts/verify-repo.sh` exited 0: formatting, policy graph
+and Rust build; 4,246 bulk Rust tests passed (zero failed, 36 ignored), plus
+isolated and integration controls; 59 reporter tests, desktop type/native
+checks, 2,125 desktop tests passed (five skipped); desktop and docs builds,
+docs 1 + 2,798 passed, diff and currency checks. Public-doc currency
+warning reviewed: shared legacy behavior unchanged and no production
+recovery caller or released feature added. Other-worktree warnings left
+untouched.
+
+Disposition: source-only anchored recovery and tested compatibility within
+the native envelope, not ordinary application adoption or feedback
+qualification. Linux fixture execution and applicable current-diff review
+remain gates. Application adoption/retirement with actual old captured
+writers, operational unqualified fallback, coherent window/capture/
+publication and later receipt/expiry gates are not implemented here.
+No production selection, new access, SQL activation, Windows qualification,
+format/retention change or pilot activation. Keep #2763 open.

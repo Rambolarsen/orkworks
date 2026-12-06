@@ -166,3 +166,5 @@ mod maintenance_tests;
 mod maintenance;
 #[cfg(test)]
 use maintenance::{AFTER_MAINTENANCE_EFFECT, AFTER_MAINTENANCE_PREPARE};
+
+mod recovery;
