@@ -213,27 +213,71 @@ fn validate_optional_prose_text(
     Ok(Some(text))
 }
 
-fn validate_evidence_path(field: &str, path: &str) -> Result<(), String> {
-    if path.is_empty() || path.len() > MAX_EVIDENCE_PATH_BYTES {
+fn is_digits_non_empty(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_line_citation(suffix: &str) -> bool {
+    if is_digits_non_empty(suffix) {
+        return true;
+    }
+    if let Some((start, end)) = suffix.split_once('-') {
+        return is_digits_non_empty(start) && is_digits_non_empty(end);
+    }
+    if let Some((line, col)) = suffix.split_once(':') {
+        return is_digits_non_empty(line) && is_digits_non_empty(col);
+    }
+    false
+}
+
+fn is_windows_drive_prefix(prefix: &str) -> bool {
+    prefix.len() == 1 && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn normalize_and_validate_evidence_path(field: &str, raw_path: &str) -> Result<String, String> {
+    if raw_path.is_empty() || raw_path.len() > MAX_EVIDENCE_PATH_BYTES {
         return Err(format!("{field} contains an empty or oversized path"));
     }
-    if path.starts_with('/') || path.contains('\\') || path.contains(':') {
-        return Err(format!("{field} contains an unsafe path: {path}"));
-    }
-    if path
+    if raw_path
         .chars()
         .any(|c| c.is_control() || is_forbidden_invisible(c))
     {
         return Err(format!("{field} path contains disallowed characters"));
     }
-    for segment in path.split('/') {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} contains an empty or oversized path"));
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\\') {
+        return Err(format!("{field} contains an unsafe path: {raw_path}"));
+    }
+
+    let without_dot = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let without_trailing_slash = without_dot.strip_suffix('/').unwrap_or(without_dot);
+    let normalized = match without_trailing_slash.split_once(':') {
+        Some((base, suffix)) => {
+            if !base.is_empty() && !is_windows_drive_prefix(base) && is_line_citation(suffix) {
+                base.strip_suffix('/').unwrap_or(base)
+            } else {
+                return Err(format!("{field} contains an unsafe path: {raw_path}"));
+            }
+        }
+        None => without_trailing_slash,
+    };
+
+    if normalized.is_empty() {
+        return Err(format!(
+            "{field} contains an invalid path segment in: {raw_path}"
+        ));
+    }
+    for segment in normalized.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(format!(
-                "{field} contains an invalid path segment in: {path}"
+                "{field} contains an invalid path segment in: {raw_path}"
             ));
         }
     }
-    Ok(())
+    Ok(normalized.to_string())
 }
 
 fn validate_evidence_paths(field: &str, paths: Vec<String>) -> Result<Vec<String>, String> {
@@ -245,9 +289,9 @@ fn validate_evidence_paths(field: &str, paths: Vec<String>) -> Result<Vec<String
     let mut seen = HashSet::with_capacity(paths.len());
     let mut deduped = Vec::with_capacity(paths.len());
     for path in paths {
-        validate_evidence_path(field, &path)?;
-        if seen.insert(path.clone()) {
-            deduped.push(path);
+        let normalized = normalize_and_validate_evidence_path(field, &path)?;
+        if seen.insert(normalized.clone()) {
+            deduped.push(normalized);
         }
     }
     Ok(deduped)
@@ -962,13 +1006,23 @@ mod tests {
 
         for bad_path in [
             "../secrets",
+            "./../secrets",
             "src/../secrets",
             "/etc/passwd",
+            "/",
+            ".",
+            "./",
             "dir\\file.txt",
             "C:/Windows/System32",
+            "C:42",
+            "foo:stream",
+            "src/main.rs:",
+            "src/main.rs:10-",
+            "src/main.rs:10:20:30",
             "src//main.rs",
-            "src/",
-            "./AGENTS.md",
+            "skills//",
+            "././AGENTS.md",
+            "   ",
             "",
         ] {
             let mut on_concept = valid_payload(&[Some(2); 14]);
@@ -1011,6 +1065,45 @@ mod tests {
             "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md", "i.md"
         ]);
         assert!(validate_and_score(&serde_json::to_string(&nine_paths).unwrap(), &rubric).is_err());
+    }
+
+    #[test]
+    fn validate_and_score_normalizes_benign_evidence_paths_and_deduplicates() {
+        let rubric = test_rubric();
+        let mut payload = valid_payload(&[Some(3); 14]);
+        payload["concepts"][0]["evidencePaths"] = serde_json::json!([
+            "skills/",
+            "./skills",
+            "docs/adr/",
+            "./AGENTS.md",
+            "AGENTS.md:42",
+            "crates/orkworksd/src/main.rs:10-25",
+            "crates/orkworksd/src/main.rs:10:5",
+        ]);
+        payload["recommendations"][0]["evidencePaths"] = serde_json::json!([
+            " skills/ ",
+            "docs/agents/index.md:12-30",
+            "docs/agents/index.md",
+        ]);
+
+        let (output, coverage, score) =
+            validate_and_score(&serde_json::to_string(&payload).unwrap(), &rubric)
+                .expect("benign directory, ./, and line-citation paths should normalize cleanly");
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(75));
+        assert_eq!(
+            output.concepts[0].evidence_paths,
+            vec![
+                "skills",
+                "docs/adr",
+                "AGENTS.md",
+                "crates/orkworksd/src/main.rs",
+            ]
+        );
+        assert_eq!(
+            output.recommendations[0].evidence_paths,
+            vec!["skills", "docs/agents/index.md"]
+        );
     }
 
     #[test]
