@@ -826,6 +826,20 @@ session labels and Peon hints bound to the clean user prompt. This is source
 delivery compatibility evidence, not qualification of all later releases or a
 claim about published installers.
 
+On 2026-12-06, live macOS arm64 PTY qualification of GitHub Copilot CLI
+(`copilot` 1.0.90 with `GPT-6 Luna` using plain paths inside
+`--interactive=<prompt>`, and `copilot` 1.0.121 with `MAI Code 2 Flash` using
+`@"path"` inside `--interactive=<prompt>`) did not qualify
+([#3071](https://github.com/Rambolarsen/orkworks/issues/3071)): in both cases
+Copilot stopped at its interactive `Allow path access` approval chooser for the
+private `0700`/`0600` `session-images` file outside the workspace. Per
+[ADR 0089](../adr/0089-new-session-image-context.md) and the
+[image-context contract](../../specs/session-image-context.md), OrkWorks does
+not automate approval dialogs, pass `--allow-all-paths`, pass `--add-dir`
+(which widens directory access and loads `.github/skills`/`.github/agents` as
+trusted configuration), or use Copilot's non-interactive `--attachment` flag
+for interactive sessions.
+
 Copilot, custom tools and platforms outside the qualified profiles remain
 unsupported for new-session image context. Existing text-only startup is
 unchanged. A capability response or synthetic argv test alone cannot qualify
