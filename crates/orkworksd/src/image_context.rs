@@ -88,6 +88,8 @@ pub(crate) use storage::{prepare_cleanup, ImageBundle};
 pub(crate) enum ImageDelivery {
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     NativeCodex,
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    NativeAntigravity,
     #[cfg(all(windows, target_arch = "x86_64"))]
     NativeWindowsCodex(WindowsExecutable),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -159,21 +161,44 @@ async fn delivery(
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = metadata_root;
-        if harness != "codex" {
-            return None;
-        }
-        // Compatible CLI upgrades inherit the qualified macOS arm64 route.
+        // Compatible CLI upgrades inherit the qualified macOS arm64 routes.
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return None;
         }
-        let tool = crate::harness::detect::probe_installed_tool(command)?;
-        let version = crate::harness::detect::probe_tool_version(&tool.executable).await?;
-        if crate::harness::detect::parse_version_token(&version)? < (0, 163, 0) {
-            return None;
+        match harness {
+            "codex" => macos_codex_delivery(command).await,
+            "antigravity" => macos_antigravity_delivery(command).await,
+            _ => None,
         }
-        let help = crate::harness::detect::probe_tool_help(&tool.executable).await?;
-        has_codex_image_option(&help).then_some(ImageDelivery::NativeCodex)
     }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+async fn macos_codex_delivery(command: &str) -> Option<ImageDelivery> {
+    let tool = crate::harness::detect::probe_installed_tool(command)?;
+    let version = crate::harness::detect::probe_tool_version(&tool.executable).await?;
+    if crate::harness::detect::parse_version_token(&version)? < (0, 163, 0) {
+        return None;
+    }
+    let help = crate::harness::detect::probe_tool_help(&tool.executable).await?;
+    has_codex_image_option(&help).then_some(ImageDelivery::NativeCodex)
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+async fn macos_antigravity_delivery(command: &str) -> Option<ImageDelivery> {
+    use crate::harness::detect::probe_image_output;
+
+    let tool = crate::harness::detect::probe_installed_tool(command)?;
+    let version = probe_image_output(&tool.executable, "--version").await?;
+    if !is_qualified_antigravity_version_at_least(
+        image_version_banner(&version)?,
+        MACOS_ANTIGRAVITY_MIN_VERSION,
+    ) {
+        return None;
+    }
+    let help = probe_image_output(&tool.executable, "--help").await?;
+    image_help_matches(&help, has_antigravity_prompt_interactive_option)
+        .then_some(ImageDelivery::NativeAntigravity)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -235,13 +260,18 @@ async fn windows_antigravity_delivery(
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+const WINDOWS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 20);
+
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+const MACOS_ANTIGRAVITY_MIN_VERSION: (u64, u64, u64) = (1, 5, 25);
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn is_antigravity_executable(executable: &Path) -> bool {
     executable
         .file_name()
         .is_some_and(|filename| filename.eq_ignore_ascii_case("agy.exe"))
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn stable_image_version(raw: &str) -> Option<(u64, u64, u64)> {
     let number = |part: &str| {
         if part.is_empty()
@@ -269,12 +299,15 @@ fn is_qualified_codex_version(raw: &str) -> bool {
         .is_some_and(|version| version >= (0, 172, 0))
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
-fn is_qualified_antigravity_version(raw: &str) -> bool {
-    stable_image_version(raw.trim()).is_some_and(|version| version >= (1, 5, 20))
+fn is_qualified_antigravity_version_at_least(raw: &str, min_version: (u64, u64, u64)) -> bool {
+    stable_image_version(raw.trim()).is_some_and(|version| version >= min_version)
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn is_qualified_antigravity_version(raw: &str) -> bool {
+    is_qualified_antigravity_version_at_least(raw, WINDOWS_ANTIGRAVITY_MIN_VERSION)
+}
+
 fn image_version_banner(output: &crate::probe_process::CapturedOutput) -> Option<&str> {
     let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
     let stderr = std::str::from_utf8(&output.stderr).ok()?.trim();
@@ -285,7 +318,6 @@ fn image_version_banner(output: &crate::probe_process::CapturedOutput) -> Option
     }
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn image_help_matches(
     output: &crate::probe_process::CapturedOutput,
     matches: fn(&str) -> bool,
@@ -296,7 +328,6 @@ fn image_help_matches(
         .any(matches)
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn has_antigravity_prompt_interactive_option(help: &str) -> bool {
     help.lines().any(|line| {
         let mut words = line.split_whitespace();
@@ -387,6 +418,30 @@ fn effective_image_prompt(prompt: &str) -> &str {
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn check_windows_antigravity_command_line(
+    command: &crate::harness::CommandSpec,
+) -> Result<(), &'static str> {
+    // Count a conservative upper bound for ConPTY's UTF-16 command line.
+    // Escaping can double quotes and backslashes. Three units per argument
+    // cover surrounding quotes and a separator, including the final NUL.
+    const WINDOWS_COMMAND_LINE_LIMIT: usize = 32_767;
+    let command_line_upper_bound: usize = std::iter::once(&command.program)
+        .chain(&command.args)
+        .map(|arg| {
+            arg.encode_utf16().count()
+                + arg
+                    .bytes()
+                    .filter(|&byte| matches!(byte, b'\\' | b'"'))
+                    .count()
+                + 3
+        })
+        .sum();
+    if command_line_upper_bound > WINDOWS_COMMAND_LINE_LIMIT {
+        return Err("Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.");
+    }
+    Ok(())
+}
+
 fn apply_antigravity_delivery(
     command: &mut crate::harness::CommandSpec,
     prompt: &str,
@@ -406,24 +461,8 @@ fn apply_antigravity_delivery(
     command
         .args
         .push(format!("--prompt-interactive={delivered}"));
-    // Count a conservative upper bound for ConPTY's UTF-16 command line.
-    // Escaping can double quotes and backslashes. Three units per argument
-    // cover surrounding quotes and a separator, including the final NUL.
-    const WINDOWS_COMMAND_LINE_LIMIT: usize = 32_767;
-    let command_line_upper_bound: usize = std::iter::once(&command.program)
-        .chain(&command.args)
-        .map(|arg| {
-            arg.encode_utf16().count()
-                + arg
-                    .bytes()
-                    .filter(|&byte| matches!(byte, b'\\' | b'"'))
-                    .count()
-                + 3
-        })
-        .sum();
-    if command_line_upper_bound > WINDOWS_COMMAND_LINE_LIMIT {
-        return Err("Windows Antigravity image startup exceeds the command-line limit. Shorten the prompt or remove attachments.");
-    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    check_windows_antigravity_command_line(command)?;
     Ok(user_prompt.to_owned())
 }
 
@@ -436,6 +475,8 @@ pub(crate) fn apply_delivery(
     match route {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         ImageDelivery::NativeCodex => Ok(apply_codex_delivery(command, prompt, paths)),
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        ImageDelivery::NativeAntigravity => apply_antigravity_delivery(command, prompt, paths),
         #[cfg(all(windows, target_arch = "x86_64"))]
         ImageDelivery::NativeWindowsCodex(_) => Ok(apply_codex_delivery(command, prompt, paths)),
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -542,6 +583,232 @@ mod tests {
         assert!(delivery("codex", "/nonexistent/codex", None)
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_antigravity_image_delivery_checks_minimum_version_streams_and_prompt_interactive_option(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("agy");
+        let write_script = |script: &str| {
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        let command = bin.to_str().unwrap();
+
+        for (label, script, expected) in [
+            (
+                "1.5.25 stdout version + stderr help (matches real agy)",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf '  --prompt-interactive  Run an initial prompt\\n' >&2;;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "1.5.26 stdout version + stdout help",
+                "case \"$1\" in\n--version) printf '1.5.26\\n';;\n--help) printf '  -i, --prompt-interactive <PROMPT>\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "2.0.0 stderr version + stdout help",
+                "case \"$1\" in\n--version) printf '2.0.0\\n' >&2;;\n--help) printf '  --prompt-interactive  Run interactively\\n';;\n*) exit 2;;\nesac",
+                true,
+            ),
+            (
+                "1.5.24 below macOS floor",
+                "case \"$1\" in\n--version) printf '1.5.24\\n';;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "1.5.20 Windows floor below macOS floor",
+                "case \"$1\" in\n--version) printf '1.5.20\\n';;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "prerelease rejected",
+                "case \"$1\" in\n--version) printf '1.5.25-beta\\n';;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "non-exact banner rejected",
+                "case \"$1\" in\n--version) printf 'agy 1.5.25\\n';;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "dual-stream version rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n'; printf 'warning\\n' >&2;;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "version non-zero exit rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n'; exit 1;;\n--help) printf '  --prompt-interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "missing help flag rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf 'Usage of agy:\\n  --print\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "prefix-only help flag rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf '  --prompt-interactive-extra\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "split-stream help flag rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf '  --prompt-'; printf 'interactive\\n' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help non-zero exit rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf '  --prompt-interactive\\n' >&2; exit 1;;\n*) exit 2;;\nesac",
+                false,
+            ),
+            (
+                "help overflow rejected",
+                "case \"$1\" in\n--version) printf '1.5.25\\n';;\n--help) printf '  --prompt-interactive\\n' >&2; dd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' 'x' >&2;;\n*) exit 2;;\nesac",
+                false,
+            ),
+        ] {
+            write_script(script);
+            assert_eq!(
+                delivery("antigravity", command, None).await.is_some(),
+                expected,
+                "{label}"
+            );
+        }
+
+        assert!(delivery("antigravity", "/nonexistent/agy", None)
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_antigravity_discovery_and_start_recheck_stock_args_and_eligibility() {
+        use crate::harness::{
+            definition::{
+                BuiltinDocument, HarnessUserDocument, LaunchCapability, EMBEDDED_BUILTINS,
+            },
+            registry::resolve_document,
+        };
+        use crate::session_application::{CreateSessionCommand, SessionApplication, SessionError};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("agy");
+        let write_agy = |version: &str| {
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\ncase \"$1\" in\n--version) printf '{version}\\n';;\n--help) printf '  --prompt-interactive  Run interactively\\n' >&2;;\n*) exit 2;;\nesac\n"
+                ),
+            )
+            .unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        write_agy("1.5.25");
+
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let configure = |extra_args: Option<Vec<String>>, prefix: Option<String>| {
+            let mut builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+            let tool = builtins
+                .builtins
+                .iter_mut()
+                .find(|tool| tool.id == "antigravity")
+                .unwrap();
+            let LaunchCapability::CommandTemplate {
+                command,
+                args,
+                model_prefix,
+            } = &mut tool.launch
+            else {
+                panic!("antigravity builtin must use CommandTemplate");
+            };
+            *command = bin.to_str().unwrap().to_owned();
+            if let Some(custom_args) = extra_args {
+                *args = custom_args;
+            }
+            *model_prefix = prefix;
+            let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+            *state.harness_catalog.write().unwrap() = Arc::new(registry);
+        };
+
+        configure(None, None);
+        let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+        assert!(discovered["supportedHarnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "antigravity"));
+
+        // Non-stock launch arguments or model prefix disable both discovery and Start.
+        for (extra_args, prefix) in [
+            (Some(vec!["--print".into()]), None),
+            (None, Some("prefix/".into())),
+        ] {
+            configure(extra_args, prefix);
+            let axum::Json(discovered) = capabilities(axum::extract::State(state.clone())).await;
+            assert!(!discovered["supportedHarnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "antigravity"));
+            let rejected = SessionApplication::new(state.clone())
+                .create_session(CreateSessionCommand {
+                    harness_id: Some("antigravity".into()),
+                    expected_workspace_path: Some(root.path().display().to_string()),
+                    initial_images: vec![png()],
+                    ..Default::default()
+                })
+                .await;
+            assert!(
+                matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+            );
+        }
+
+        // Restoring stock arguments then downgrading the binary below 1.5.25 fails Start closed.
+        configure(None, None);
+        write_agy("1.5.24");
+        let rejected = SessionApplication::new(state.clone())
+            .create_session(CreateSessionCommand {
+                harness_id: Some("antigravity".into()),
+                expected_workspace_path: Some(root.path().display().to_string()),
+                initial_images: vec![png()],
+                ..Default::default()
+            })
+            .await;
+        assert!(
+            matches!(rejected, Err(SessionError::BadRequest(message)) if message.starts_with("Image context is not verified"))
+        );
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(!root.path().join(".orkworks-test/session-images").exists());
+    }
+
+    #[test]
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn unix_antigravity_image_delivery_accepts_prompts_above_windows_conpty_limit() {
+        let paths = [PathBuf::from("/tmp/private images é/0.png")];
+        let prompt = "a".repeat(40_000);
+        let mut command = crate::harness::CommandSpec {
+            program: "agy".into(),
+            args: vec!["--model".into(), "gemini-4-neon-high".into()],
+            cwd: "/tmp/repo".into(),
+        };
+        let label_prompt = apply_delivery(
+            &ImageDelivery::NativeAntigravity,
+            &mut command,
+            &prompt,
+            &paths,
+        )
+        .expect(
+            "macOS/Unix Antigravity delivery should allow prompts within the 64 KiB spec limit",
+        );
+        assert_eq!(label_prompt, prompt);
+        let delivered = command.args[2]
+            .strip_prefix("--prompt-interactive=")
+            .expect("antigravity delivery must use --prompt-interactive=<prompt>");
+        assert!(delivered.contains("/tmp/private images é/0.png"));
+        assert!(delivered.ends_with(&prompt));
     }
     fn remove_bundle(root: &std::path::Path, id: &str) -> std::io::Result<()> {
         if let Some(cleanup) = prepare_cleanup(root, id)? {
@@ -661,6 +928,18 @@ mod tests {
                 "expected qualified version for {version:?}"
             );
         }
+        for version in ["1.5.25", "1.5.26\n", "2.0.0"] {
+            assert!(
+                is_qualified_antigravity_version_at_least(version, MACOS_ANTIGRAVITY_MIN_VERSION),
+                "expected qualified macOS version for {version:?}"
+            );
+        }
+        for version in ["1.5.20", "1.5.24", "1.5.25-beta"] {
+            assert!(
+                !is_qualified_antigravity_version_at_least(version, MACOS_ANTIGRAVITY_MIN_VERSION),
+                "expected rejected macOS version for {version:?}"
+            );
+        }
         for version in [
             "1.5.19",
             "1.5.020",
@@ -717,7 +996,13 @@ mod tests {
                 args: vec!["--model".into(), "gemini-4-neon-high".into()],
                 cwd: r"C:\repo".into(),
             };
+            #[cfg(all(windows, target_arch = "x86_64"))]
             assert!(apply_antigravity_delivery(&mut command, &prompt, &paths).is_err());
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            {
+                apply_antigravity_delivery(&mut command, &prompt, &paths).unwrap();
+                assert!(check_windows_antigravity_command_line(&command).is_err());
+            }
         }
     }
 

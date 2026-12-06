@@ -101,3 +101,23 @@ denied-read refusal. A model visual omission was reproduced in the direct
 Codex control. Antigravity 1.5.25 passed both visual starts and denied-read
 refusal. See the [qualification evidence](../superpowers/plans/2026-12-05-windows-image-compatibility.md).
 These compatibility checks do not claim every later release/model was tested.
+
+## Amendment — macOS arm64 Antigravity CLI delivery (2026-12-06)
+
+The owner authorized new-session image context for Antigravity CLI (`agy`) on
+macOS arm64 ([#3044](https://github.com/Rambolarsen/orkworks/issues/3044)).
+This route reuses the existing private Unix (`0700`/`0600`) session image
+bundle store and delivers explicit local image paths inside
+`--prompt-interactive=<prompt>` (with queued PTY prompt submission disabled and
+session labels/Peon hints bound to the clean user prompt), without widening
+filesystem permissions or automating trust/approval dialogs. Both capability
+discovery and session creation require stock Antigravity startup arguments
+(with an optional model selection) plus successful three-second, 64 KiB
+per-stream `--version` and `--help` probes (rejecting overflow) that report a
+complete single-stream stable version banner at or above `1.5.25` and advertise
+`--prompt-interactive` in a single stream. Live macOS arm64 OrkWorks PTY
+qualification against installed `agy` 1.5.25 (Gemini 4 Neon High) confirmed
+single-turn visual identification for both the two-image ordered prompt and the
+image-only prompt from private `0700`/`0600` storage containing spaces and `é`;
+compatibility admission for newer stable versions does not claim every future
+release or model was visually tested.

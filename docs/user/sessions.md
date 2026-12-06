@@ -68,15 +68,16 @@ launch button. If the failure leaves keyboard focus on the page, the composer
 returns it to the control you launched from, or to the prompt if that control
 is no longer available.
 
-Current source builds can include images when starting Codex 0.163.0 or later
-on macOS arm64. On Windows x64, image attachments require a workspace metadata
-directory on fixed local NTFS and either stable native Codex 0.172.0 or later
-or stable native Antigravity CLI (`agy.exe`) 1.5.20 or later. The installed
-CLI must pass its startup capability checks. Windows delivery was verified
-with Codex 0.174.0 and Antigravity 1.5.25; newer stable versions are admitted
-by compatibility evidence, not by a claim about every model or release.
-Antigravity image attachments require the standard launch arguments, which
-allow an optional model selection.
+Current source builds can include images on macOS arm64 when starting Codex
+0.163.0 or later or Antigravity CLI (`agy`) 1.5.25 or later. On Windows x64,
+image attachments require a workspace metadata directory on fixed local NTFS
+and either stable native Codex 0.172.0 or later or stable native Antigravity
+CLI (`agy.exe`) 1.5.20 or later. The installed CLI must pass its startup
+capability checks. macOS Antigravity delivery was verified with `agy` 1.5.25,
+and Windows delivery was verified with Codex 0.174.0 and Antigravity 1.5.25;
+newer stable versions are admitted by compatibility evidence, not by a claim
+about every model or release. Antigravity image attachments require the
+standard launch arguments, which allow an optional model selection.
 On Windows, shorten the prompt or remove attachments if Antigravity image
 delivery exceeds the operating system's command-line limit.
 Paste a screenshot, drop image files onto the highlighted composer, or choose
