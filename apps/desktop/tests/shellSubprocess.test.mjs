@@ -4,7 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assertShellSubprocess, runShellSubprocess } from './fixtures/shellSubprocess.mjs';
+import {
+  assertShellSubprocess,
+  classifyShellSubprocessTimeout,
+  parseOwnedProcessGroupOutput,
+  runShellSubprocess,
+} from './fixtures/shellSubprocess.mjs';
 
 const run = (source, options = {}) => spawnSync(process.execPath, ['-e', source], {
   encoding: 'utf8', ...options,
@@ -129,6 +134,13 @@ test('runShellSubprocess times out stalled child, terminates descendants, and re
     assert.equal(result.lifecycle.timeout.signalCode, null);
     assert.ok(['exit-event', 'force-fallback'].includes(result.lifecycle.completion));
     assert.ok(result.lifecycle.finishedMs >= result.lifecycle.timeout.elapsedMs);
+    assert.equal(result.lifecycle.timeout.classification.boundary, 'renderer-work-watchdog');
+    assert.equal(result.lifecycle.timeout.classification.markers.work, true);
+    if (process.platform !== 'win32') {
+      assert.equal(result.lifecycle.timeout.preKillProcessGroup.status, 'captured');
+      assert.ok(result.lifecycle.timeout.preKillProcessGroup.memberCount >= 2);
+      assert.equal(result.lifecycle.timeout.classification.processBoundary, 'main-alive-with-descendants');
+    }
     assert.throws(() => assertShellSubprocess(result), error => {
       assert.ok(error.message.includes(JSON.stringify(result.lifecycle)));
       assert.match(error.message, /stalled stdout/);
@@ -170,4 +182,153 @@ test('runShellSubprocess surfaces spawn errors without hanging', async () => {
     assert.equal(error.cause, result.error);
     return true;
   });
+});
+
+test('parseOwnedProcessGroupOutput keeps only owned processes, strips paths, and bounds members', () => {
+  const sample = [
+    '    1     0     1 Ss   /sbin/launchd',
+    '  999     1   999 S    /Users/secret-user/unrelated/app --token=abc',
+    ' 4200   100  4200 Ss   /Users/froomiebot/Library/Caches/Electron.app/Contents/MacOS/Electron',
+    ' 4205  4200  4200 S    /Users/froomiebot/Library/Caches/Electron Helper (Renderer)',
+    ' 4202  4200  4200 U    ' + '/opt/' + 'a'.repeat(80),
+  ].join('\n');
+
+  const bounded = parseOwnedProcessGroupOutput(sample, 4200, 2);
+  assert.equal(bounded.status, 'captured');
+  assert.equal(bounded.mainState, 'Ss');
+  assert.equal(bounded.memberCount, 3);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.members.length, 2);
+  assert.deepEqual(bounded.members[0], {
+    pid: 4200,
+    ppid: 100,
+    pgid: 4200,
+    stat: 'Ss',
+    comm: 'Electron',
+  });
+  assert.equal(bounded.members[1].pid, 4202);
+  assert.equal(bounded.members[1].stat, 'U');
+  assert.equal(bounded.members[1].comm.length, 64);
+  assert.ok(!JSON.stringify(bounded).includes('secret-user'));
+  assert.ok(!JSON.stringify(bounded).includes('/Users/'));
+
+  const empty = parseOwnedProcessGroupOutput('1 0 1 Ss /sbin/launchd\n', 4200);
+  assert.deepEqual(empty, {
+    status: 'empty',
+    mainState: null,
+    memberCount: 0,
+    truncated: false,
+    members: [],
+  });
+});
+
+test('classifyShellSubprocessTimeout distinguishes startup, renderer work, post-quit markers, and process boundaries', () => {
+  assert.equal(
+    classifyShellSubprocessTimeout({
+      lifecycle: { spawnedMs: null },
+      stderr: '',
+      preKillProcessGroup: { status: 'unavailable', mainState: null, memberCount: 0, truncated: false, members: [] },
+    }).boundary,
+    'pre-spawn-watchdog',
+  );
+
+  // Scenario text or unprefixed text must not spoof a quit marker.
+  const startupOnly = classifyShellSubprocessTimeout({
+    lifecycle: { spawnedMs: 1 },
+    stderr: [
+      'exiting app: 0',
+      '[shell-fixture] {"scenario":"app quit: 0","elapsedMs":10,"stage":"creating window"}',
+    ].join('\n'),
+    preKillProcessGroup: { status: 'captured', mainState: 'S', memberCount: 1, truncated: false, members: [] },
+  });
+  assert.equal(startupOnly.boundary, 'startup-watchdog');
+  assert.equal(startupOnly.processBoundary, 'main-alive-alone');
+  assert.equal(startupOnly.markers.startup, true);
+  assert.equal(startupOnly.markers.appQuit, false);
+
+  const rendererWork = classifyShellSubprocessTimeout({
+    lifecycle: { spawnedMs: 1 },
+    stderr: '[webgl-font] creating window\n[webgl-font] waiting for glyph samples\n',
+    preKillProcessGroup: { status: 'captured', mainState: 'R', memberCount: 2, truncated: false, members: [] },
+  });
+  assert.equal(rendererWork.boundary, 'renderer-work-watchdog');
+  assert.equal(rendererWork.processBoundary, 'main-alive-with-descendants');
+
+  const postQuitShell = classifyShellSubprocessTimeout({
+    lifecycle: { spawnedMs: 1 },
+    stderr: [
+      '[shell-fixture] {"scenario":"sidebar-icon-rail","elapsedMs":440,"stage":"exiting app: 0"}',
+      '[shell-fixture] {"scenario":"sidebar-icon-rail","elapsedMs":445,"stage":"app quit: 0"}',
+      '[shell-fixture] {"scenario":"sidebar-icon-rail","elapsedMs":445,"stage":"process exit: 0"}',
+    ].join('\n'),
+    preKillProcessGroup: { status: 'captured', mainState: 'Z+', memberCount: 2, truncated: false, members: [] },
+  });
+  assert.equal(postQuitShell.boundary, 'post-quit-marker-watchdog');
+  assert.equal(postQuitShell.processBoundary, 'main-zombie-or-gone-with-descendants');
+  assert.equal(postQuitShell.markers.exitingApp, true);
+  assert.equal(postQuitShell.markers.appQuit, true);
+  assert.equal(postQuitShell.markers.processExit, true);
+
+  assert.equal(
+    classifyShellSubprocessTimeout({
+      lifecycle: { spawnedMs: 1 },
+      stderr: '[color-reports] exiting app: 0\n',
+      preKillProcessGroup: { status: 'captured', mainState: 'Z', memberCount: 1, truncated: false, members: [] },
+    }).processBoundary,
+    'main-zombie-alone',
+  );
+  assert.equal(
+    classifyShellSubprocessTimeout({
+      lifecycle: { spawnedMs: 1 },
+      stderr: '[webgl-font] assertions passed; exiting app: 0\n',
+      preKillProcessGroup: { status: 'empty', mainState: null, memberCount: 0, truncated: false, members: [] },
+    }).processBoundary,
+    'no-owned-processes',
+  );
+  assert.equal(
+    classifyShellSubprocessTimeout({
+      lifecycle: { spawnedMs: 1 },
+      stderr: '[webgl-font] assertions passed; exiting app: 0\n',
+      preKillProcessGroup: { status: 'unsupported', mainState: null, memberCount: 0, truncated: false, members: [] },
+    }).processBoundary,
+    'unobserved',
+  );
+});
+
+test('runShellSubprocess classifies post-quit stall with pre-kill owned process snapshot and cleans up descendants', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-post-quit-'));
+  const pidFile = join(dir, 'post-quit-descendant.pid');
+  try {
+    const result = await runShellSubprocess(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process');
+      const { writeFileSync } = require('node:fs');
+      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
+      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 12, stage: 'exiting app: 0' }) + '\\n');
+      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 14, stage: 'app quit: 0' }) + '\\n');
+      setInterval(() => {}, 1000);
+    `], { timeout: 1200, logDir: dir });
+
+    assert.equal(result.error?.code, 'ETIMEDOUT');
+    assert.equal(result.lifecycle.timeout.classification.boundary, 'post-quit-marker-watchdog');
+    assert.equal(result.lifecycle.timeout.classification.markers.exitingApp, true);
+    assert.equal(result.lifecycle.timeout.classification.markers.appQuit, true);
+    if (process.platform !== 'win32') {
+      const snap = result.lifecycle.timeout.preKillProcessGroup;
+      assert.equal(snap.status, 'captured');
+      assert.ok(snap.memberCount >= 2);
+      assert.equal(snap.members[0].pid, result.pid);
+      assert.ok(snap.members.every(member => !member.comm.includes('/')));
+      assert.equal(result.lifecycle.timeout.classification.processBoundary, 'main-alive-with-descendants');
+    }
+    assert.throws(() => assertShellSubprocess(result), error => {
+      assert.match(error.message, /post-quit-marker-watchdog/);
+      assert.match(error.message, /preKillProcessGroup/);
+      return true;
+    });
+    await waitForDescendantExit(pidFile, 'post-quit descendant survived timeout cleanup');
+  } finally {
+    cleanupDescendant(pidFile);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
