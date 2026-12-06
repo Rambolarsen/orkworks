@@ -245,7 +245,6 @@ struct AppState {
     harness_store: Arc<HarnessStore>,
     integration_probe_cache: VersionProbeCache,
     retention_config: tokio::sync::RwLock<RetentionConfig>,
-    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
     brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager,
     bound_port: AtomicU16,
 }
@@ -597,6 +596,15 @@ pub(crate) fn build_router_with_access(
             post(crate::http::branch_documents_handlers::review),
         )
         .route("/settings/retention", post(set_retention))
+        .route(
+            "/taskmaster/brain-analysis",
+            get(http::brain_analysis_handlers::get_status)
+                .post(http::brain_analysis_handlers::trigger),
+        )
+        .route(
+            "/taskmaster/brain-analysis/cancel",
+            post(http::brain_analysis_handlers::cancel),
+        )
         .route("/taskmaster/analyze", post(analyze_taskmaster))
         .route("/taskmaster/assess-workflow", post(assess_workflow))
         .route(

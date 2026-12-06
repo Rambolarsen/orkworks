@@ -88,6 +88,9 @@ async fn request(
         }) {
             return failure(StatusCode::CONFLICT, "Inspection source changed; refresh.");
         }
+        if capturing && result.is_ok() {
+            crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(state.clone());
+        }
         match result{Ok(value)=>Json(value).into_response(),Err(e)=>failure(StatusCode::UNPROCESSABLE_ENTITY,e)}
     }).await.unwrap_or_else(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"Inspection failed; retry."))
 }

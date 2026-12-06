@@ -85,7 +85,8 @@ pub(crate) async fn periodic_evaluation(state: Arc<AppState>) {
         let tick_state = state.clone();
         let _ = tokio::task::spawn_blocking(move || {
             refresh_now(&tick_state);
-            schedule_model_evaluation(tick_state);
+            schedule_model_evaluation(tick_state.clone());
+            crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(tick_state);
         })
         .await;
     }

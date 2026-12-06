@@ -1478,3 +1478,22 @@ test("completion comparison counts only later-dated evidence retained in an exac
     withEvidence(successor, [{ ...successor.evidence[4], observationId: "" }]),
   ]) assert.ok(!retainedCompletionEvidence(item, predecessor));
 });
+
+test("recommendationOrigin classifies brain:v2: keys as analysis", () => {
+  assert.equal(recommendationOrigin("brain:v2:verification:add-verify-script"), "analysis");
+  assert.equal(recommendationOrigin("proactive:v1:legacy"), "analysis");
+  assert.equal(recommendationOrigin("rollup:v1:cluster"), "analysis");
+  assert.equal(recommendationOrigin("improve_workflow:v1:test:retry"), "observations");
+  assert.equal(recommendationOrigin("cleanup:v1:stale"), "cleanup");
+
+  const brainRec = recommendationWithDedupeKey("brain:v2:verification:add-verify-script", { id: "rec-brain-v2" });
+  const obsRec = recommendationWithDedupeKey("improve_workflow:v1:test:retry", { id: "rec-obs" });
+  assert.deepEqual(
+    filterPanelRecommendations([brainRec, obsRec], "analysis").map(item => item.id),
+    ["rec-brain-v2"],
+  );
+  assert.deepEqual(
+    filterPanelRecommendations([brainRec, obsRec], "observations").map(item => item.id),
+    ["rec-obs"],
+  );
+});

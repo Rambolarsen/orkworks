@@ -186,6 +186,9 @@ declare global {
     retrySettingsRecovery: () => Promise<AppSettings>;
       getTaskmasterSettings: () => Promise<import("./taskmasterSettings").TaskmasterSettingsStatus>;
       refreshTaskmasterModels: (provider: "codex" | "ollama", ollamaBaseUrl?: string) => Promise<{ id: string; displayName: string }[]>;
+      getBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
+      runBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
+      cancelBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
       getAdviceReadinessStatus: (workspacePath: string) => Promise<Record<string, unknown>>;
       getAdviceImprovementStatus: (workspacePath: string) => Promise<Record<string, unknown>>;
       requestAdviceImprovement: (workspacePath: string) => Promise<Record<string, unknown>>;

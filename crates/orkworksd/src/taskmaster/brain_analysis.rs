@@ -167,6 +167,7 @@ struct PreparedCliInvocation {
 #[derive(Default)]
 pub(crate) struct BrainAnalysisManager {
     active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
+    observed_git_heads: Mutex<HashMap<String, Option<String>>>,
     #[cfg(test)]
     test_knowledge_key: Mutex<Option<String>>,
     #[cfg(test)]
@@ -222,7 +223,6 @@ impl BrainAnalysisManager {
         resolve_cli_executable(profile)
     }
 
-    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
     pub(crate) fn status(
         &self,
         state: &AppState,
@@ -314,7 +314,6 @@ impl BrainAnalysisManager {
         }
     }
 
-    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
     pub(crate) fn trigger_manual(
         &self,
         state: Arc<AppState>,
@@ -323,7 +322,6 @@ impl BrainAnalysisManager {
         self.admit_run(state, runtime_root, true)
     }
 
-    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
     pub(crate) fn maybe_trigger_background(&self, state: Arc<AppState>, runtime_root: PathBuf) {
         let runtime = self.open_runtime(&runtime_root);
         if !runtime.is_background_brain_analysis_enabled() {
@@ -332,7 +330,58 @@ impl BrainAnalysisManager {
         let _ = self.admit_run(state, runtime_root, false);
     }
 
-    #[allow(dead_code)] // Consumed by HTTP handlers in Task 5
+    pub(crate) fn notify_workspace_selected(&self, state: Arc<AppState>, runtime_root: PathBuf) {
+        let workspace_path = {
+            state
+                .workspace
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().map(|ws| ws.path.clone()))
+        };
+        let Some(workspace_path) = workspace_path else {
+            return;
+        };
+        let key = workspace_key(&workspace_path);
+        let head = read_git_head(&workspace_path);
+        if let Ok(mut observed) = self.observed_git_heads.lock() {
+            observed.insert(key, head);
+        }
+        self.maybe_trigger_background(state, runtime_root);
+    }
+
+    pub(crate) fn observe_workspace_git_head(
+        &self,
+        state: Arc<AppState>,
+        runtime_root: PathBuf,
+    ) -> bool {
+        let workspace_path = {
+            state
+                .workspace
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().map(|ws| ws.path.clone()))
+        };
+        let Some(workspace_path) = workspace_path else {
+            return false;
+        };
+        let key = workspace_key(&workspace_path);
+        let current_head = read_git_head(&workspace_path);
+        let changed = match self.observed_git_heads.lock() {
+            Ok(mut observed) => match observed.get(&key) {
+                Some(previous) if previous == &current_head => false,
+                _ => {
+                    observed.insert(key, current_head);
+                    true
+                }
+            },
+            Err(_) => false,
+        };
+        if changed {
+            self.maybe_trigger_background(state, runtime_root);
+        }
+        changed
+    }
+
     pub(crate) fn cancel(&self, workspace_path: &Path) -> BrainAnalysisCancelResponse {
         let key = workspace_key(workspace_path);
         let active = {
@@ -515,6 +564,32 @@ impl BrainAnalysisManager {
             }
         }
     }
+}
+
+pub(crate) fn spawn_background_on_workspace_selected(state: Arc<AppState>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let runtime = crate::taskmaster::assessment_access::runtime_for(&state);
+        let runtime_root = runtime.root_path().to_path_buf();
+        state
+            .brain_analysis
+            .notify_workspace_selected(state.clone(), runtime_root);
+    });
+}
+
+pub(crate) fn spawn_background_on_git_head_change(state: Arc<AppState>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let runtime = crate::taskmaster::assessment_access::runtime_for(&state);
+        let runtime_root = runtime.root_path().to_path_buf();
+        state
+            .brain_analysis
+            .observe_workspace_git_head(state.clone(), runtime_root);
+    });
 }
 
 struct ActiveRunGuard {

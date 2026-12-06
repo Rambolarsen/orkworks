@@ -41,6 +41,7 @@ pub(crate) fn parse_bounded_json<T: serde::de::DeserializeOwned>(
     Ok(value)
 }
 
+pub(crate) mod brain_analysis_handlers;
 pub(crate) mod branch_documents_handlers;
 pub(crate) mod session_metadata_handlers;
 

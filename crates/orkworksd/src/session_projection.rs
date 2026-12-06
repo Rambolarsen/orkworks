@@ -1625,6 +1625,7 @@ impl SessionProjection {
         }
         {
             let locations_ref = std::cell::RefCell::new(&mut *document_locations);
+            let refreshed_git = std::cell::Cell::new(false);
             enrich_sessions_with_git_context_using(
                 &mut infos,
                 &effective_cwds,
@@ -1635,10 +1636,18 @@ impl SessionProjection {
                         &self.state.git_context_cache,
                         cwd,
                         Instant::now(),
-                        git::detect,
+                        |path| {
+                            refreshed_git.set(true);
+                            git::detect(path)
+                        },
                     )
                 },
             );
+            if refreshed_git.get() {
+                crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(
+                    self.state.clone(),
+                );
+            }
         }
 
         let conflict_warnings = detect_conflicts(&infos, &effective_cwds);

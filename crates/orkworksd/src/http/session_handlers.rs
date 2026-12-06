@@ -271,6 +271,9 @@ async fn set_workspace_inner(
                     .await,
                 )
             };
+            crate::taskmaster::brain_analysis::spawn_background_on_workspace_selected(
+                state.clone(),
+            );
             Json(WorkspaceResponse {
                 path: display_path,
                 workspace_identity: snapshot.canonical_path,

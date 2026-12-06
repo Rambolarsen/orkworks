@@ -48,8 +48,8 @@ async function boundedResponseText(response: Response, limit: number, assertCurr
   }
 }
 
-type TaskmasterResource = "settings" | "knowledge" | "inference" | "models" | "run-status" | "assess-workflow" | "readiness" | "assess-readiness" | "assess-and-suggest" | "improvement" | "start-improvement" | "cancel-improvement" | "recommendations" | "inbox-to-review" | "inbox-in-progress" | "inbox-needs-attention" | "inbox-history" | "recommendation" | "dismiss-recommendation" | "accept-recommendation" | "audit-recommendations" | "analyze";
-type AdviceResource = Exclude<TaskmasterResource, "settings" | "knowledge" | "inference" | "models">;
+type TaskmasterResource = "settings" | "knowledge" | "inference" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis" | "run-status" | "assess-workflow" | "readiness" | "assess-readiness" | "assess-and-suggest" | "improvement" | "start-improvement" | "cancel-improvement" | "recommendations" | "inbox-to-review" | "inbox-in-progress" | "inbox-needs-attention" | "inbox-history" | "recommendation" | "dismiss-recommendation" | "accept-recommendation" | "audit-recommendations" | "analyze";
+type AdviceResource = Exclude<TaskmasterResource, "settings" | "knowledge" | "inference" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis">;
 
 export class TaskmasterHttpError extends Error {
   readonly status: number;
@@ -84,7 +84,7 @@ export async function taskmasterRequest(
 ): Promise<Record<string, unknown>> {
   assertCurrent();
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !token) throw new Error("Taskmaster backend unavailable");
-  if ((resource === "assess-workflow" || resource === "assess-readiness" || resource === "assess-and-suggest" || resource === "readiness" || resource === "improvement" || resource === "start-improvement") && payload !== undefined) throw new Error("Workflow assessment does not accept a request body");
+  if ((resource === "brain-analysis" || resource === "run-brain-analysis" || resource === "cancel-brain-analysis" || resource === "assess-workflow" || resource === "assess-readiness" || resource === "assess-and-suggest" || resource === "readiness" || resource === "improvement" || resource === "start-improvement") && payload !== undefined) throw new Error("Workflow assessment does not accept a request body");
   const recordResource = resource === "recommendation" || resource === "dismiss-recommendation" || resource === "accept-recommendation";
   if (recordResource && (typeof advice?.recommendationId !== "string" || !advice.recommendationId || advice.recommendationId.length > 512)) throw Error("Invalid recommendation ID");
   if ((resource.startsWith("inbox-") || resource === "recommendation" || resource === "recommendations" || resource === "audit-recommendations" || resource === "analyze") && payload !== undefined) throw Error("Advice operation does not accept a request body");
@@ -99,6 +99,8 @@ export async function taskmasterRequest(
     : resource === "audit-recommendations" ? "/taskmaster/audit/recommendations"
     : resource === "analyze" ? "/taskmaster/analyze"
     : resource === "settings" ? "/settings/taskmaster"
+    : resource === "brain-analysis" || resource === "run-brain-analysis" ? "/taskmaster/brain-analysis"
+    : resource === "cancel-brain-analysis" ? "/taskmaster/brain-analysis/cancel"
     : resource === "run-status" ? "/taskmaster/run-status"
       : resource === "assess-workflow" ? "/taskmaster/assess-workflow"
       : resource === "readiness" ? "/taskmaster/readiness"
@@ -109,12 +111,12 @@ export async function taskmasterRequest(
       : resource === "cancel-improvement" ? "/taskmaster/improvement/cancel"
       : `/settings/taskmaster/${resource}`;
   const response = await fetcher(`http://127.0.0.1:${port}${path}`, {
-    method: resource === "assess-workflow" || resource === "assess-readiness" || resource === "assess-and-suggest" || resource === "start-improvement" || resource === "cancel-improvement" || resource === "audit-recommendations" || resource === "analyze" || resource === "dismiss-recommendation" || resource === "accept-recommendation" || body !== undefined ? "POST" : "GET",
+    method: resource === "run-brain-analysis" || resource === "cancel-brain-analysis" || resource === "assess-workflow" || resource === "assess-readiness" || resource === "assess-and-suggest" || resource === "start-improvement" || resource === "cancel-improvement" || resource === "audit-recommendations" || resource === "analyze" || resource === "dismiss-recommendation" || resource === "accept-recommendation" || body !== undefined ? "POST" : "GET",
     headers: { "Content-Type": "application/json", "x-orkworks-open-plan-token": token, ...(advice ? { "X-OrkWorks-Advice-Protocol": "3" } : {}) },
     body, signal: requestSignal ? AbortSignal.any([requestSignal, AbortSignal.timeout(resource === "models" ? 45_000 : 15_000)]) : AbortSignal.timeout(resource === "models" ? 45_000 : 15_000),
   });
   assertCurrent();
-  const responseLimit = resource === "readiness" || resource === "recommendations" || resource.startsWith("inbox-") ? 8 * 1024 * 1024 + 128 * 1024
+  const responseLimit = resource === "brain-analysis" || resource === "readiness" || resource === "recommendations" || resource.startsWith("inbox-") ? 8 * 1024 * 1024 + 128 * 1024
     : resource === "knowledge" ? 2 * 1024 * 1024
     : resource === "models" ? 256 * 1024
       : resource === "run-status" || resource === "improvement" || recordResource || resource === "audit-recommendations" ? 256 * 1024 : 64 * 1024;
