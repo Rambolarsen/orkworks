@@ -61,11 +61,67 @@ cat >"$fixture/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$RUST_RUNNER_CALLS"
 if [[ "$1" == tree ]]; then
-  printf '%s\n' 'hyper-util v0.1.20' 'reqwest v0.12.28' 'hyper-util feature "client-proxy"'
+  cat <<'GRAPH'
+http-body-util feature "default"
+http-body-util v0.1.3
+hyper feature "client"
+hyper feature "default"
+hyper feature "http1"
+hyper feature "server"
+hyper v1.10.1
+hyper-util feature "client"
+hyper-util feature "client-legacy"
+hyper-util feature "client-proxy"
+hyper-util feature "default"
+hyper-util feature "http1"
+hyper-util feature "server"
+hyper-util feature "service"
+hyper-util feature "tokio"
+hyper-util v0.1.20
+hyper-rustls feature "http1"
+hyper-rustls feature "ring"
+hyper-rustls feature "tls12"
+hyper-rustls feature "webpki-roots"
+hyper-rustls feature "webpki-tokio"
+hyper-rustls v0.27.9
+reqwest feature "__rustls"
+reqwest feature "__rustls-ring"
+reqwest feature "__tls"
+reqwest feature "json"
+reqwest feature "rustls-tls"
+reqwest feature "rustls-tls-webpki-roots"
+reqwest feature "rustls-tls-webpki-roots-no-provider"
+reqwest v0.12.28
+ring feature "alloc"
+ring feature "default"
+ring feature "dev_urandom_fallback"
+ring v0.17.14
+rustls feature "ring"
+rustls feature "std"
+rustls feature "tls12"
+rustls v0.23.46
+rustls-pki-types feature "alloc"
+rustls-pki-types feature "default"
+rustls-pki-types feature "std"
+rustls-pki-types v1.14.1
+rustls-webpki feature "alloc"
+rustls-webpki feature "ring"
+rustls-webpki feature "std"
+rustls-webpki v0.103.15
+tokio-rustls feature "ring"
+tokio-rustls feature "tls12"
+tokio-rustls v0.26.4
+webpki-roots feature "default"
+webpki-roots v1.0.8
+GRAPH
   if [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 1 ]]; then
     printf '%s\n' 'hyper-util feature "client-proxy-system"'
   elif [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 2 ]]; then
     printf '%s\n' 'reqwest v0.12.29'
+  elif [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 3 ]]; then
+    printf '%s\n' 'tokio-rustls feature "aws_lc_rs"'
+  elif [[ "${RUST_RUNNER_PROXY_SYSTEM:-0}" == 4 ]]; then
+    printf '%s\n' 'hyper v1.10.2'
   fi
 elif [[ "$*" == *' --list '* ]]; then
   if [[ "${RUST_RUNNER_HIDE_TEST:-0}" == 0 ]]; then
@@ -96,7 +152,7 @@ run_proxy_fixture() (
   bash "$repo_root/scripts/check-ollama-route-policy.sh"
 )
 run_proxy_fixture 0
-for drift in 1 2; do
+for drift in 1 2 3 4; do
   if run_proxy_fixture "$drift" >"$fixture/output" 2>&1; then
     echo 'proxy policy guard accepted unqualified dependency graph' >&2
     exit 1

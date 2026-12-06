@@ -1,10 +1,9 @@
 //! Non-activating qualification of a fixed Ollama HTTP route (#2174).
 //! No caller sends through this owner yet. Future admission must recheck the
 //! current route policy and existing workspace/provider/grant fences on every
-//! request-start decision (including pending HTTP polls).
+//! direct HTTP connection-driver poll, including actual transport writes.
 use super::{Binding, Error, Execution, Revision, Store};
 use crate::providers::{InferenceControl, ProviderDispatchGate};
-use reqwest::{Client, Request, Url};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
@@ -14,16 +13,21 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::{Duration, Instant},
 };
+use url::Url;
+
+mod direct;
+#[cfg(test)]
+mod direct_tests;
+use direct::{QualifiedRequest, TlsConnector};
 
 pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 // The initial direct-only policy deliberately rejects even NO_PROXY-exempt
 // configurations. A configured but malformed or ambiguous proxy must not
 // silently qualify as direct. Do not retain or disclose proxy values.
-// The frozen reqwest/hyper-util graph has ambient-env matching only; the
-// repository's check-ollama-route-policy.sh rejects a graph with OS proxy
-// discovery or unreviewed versions. No dispatch is qualified by this source
-// alone; the activated build must preserve that verified graph.
+// NO_PROXY does not exempt any configured proxy; alone it names no proxy.
+// The repository preflight pins the reviewed direct HTTP/TLS graph and
+// prohibits OS proxy discovery. This source alone does not activate dispatch.
 const PROXY_VARS: [&str; 6] = [
     "HTTP_PROXY",
     "http_proxy",
@@ -33,7 +37,7 @@ const PROXY_VARS: [&str; 6] = [
     "all_proxy",
 ];
 const TRANSPORT_VERSION: &[u8] =
-    b"orkworks:ollama:post:direct:no-redirect:reqwest-retry-never:v1\0";
+    b"orkworks:ollama:post:direct:http1:guarded-connection-write:no-retry:v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RouteError {
@@ -103,13 +107,13 @@ enum AdmitFailure {
 }
 
 /// The exact canonical origin, fixed request target, policy fingerprint, and
-/// private client are derived together. Nothing is supplied by IPC. This is
+/// private transport are derived together. Nothing is supplied by IPC. This is
 /// transport identity, not proof of where the model ultimately executes.
 pub(crate) struct QualifiedRoute {
     origin: String,
     endpoint: Url,
     fingerprint: String,
-    client: Client,
+    tls: Option<TlsConnector>,
 }
 
 struct AdmissionContext<'a, 'g, P> {
@@ -191,17 +195,13 @@ impl QualifiedRoute {
         let endpoint = Url::parse(&format!("{canonical}/api/generate"))
             .map_err(|_| RouteError::InvalidEndpoint)?;
         check_proxy(configured)?;
-        // Pin the already qualified direct route. This isn't a fallback from
-        // a proxy: every proxy candidate in the qualified locked graph was
-        // rejected above. Disable idle pooling so sockets are never reused
-        // across requests or revocations.
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .pool_max_idle_per_host(0)
-            .build()
-            .map_err(|_| RouteError::Unavailable)?;
+        let tls = if endpoint.scheme() == "https" {
+            Some(direct::tls_connector(
+                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+            )?)
+        } else {
+            None
+        };
         let mut hash = Sha256::new();
         hash.update(TRANSPORT_VERSION);
         hash.update(endpoint.as_str().as_bytes());
@@ -209,7 +209,7 @@ impl QualifiedRoute {
             origin: canonical,
             endpoint,
             fingerprint: hex::encode(hash.finalize()),
-            client,
+            tls,
         })
     }
 
@@ -232,21 +232,14 @@ impl QualifiedRoute {
     }
 
     /// Construct, but do not send, the only request qualified by this owner.
-    /// Keep the request private: a detached Request could be sent by a client
-    /// with a different policy. Future guarded execution belongs in this owner.
-    /// Lower-level pre-transmission connection recovery remains an activation
-    /// qualification concern; this check does not replace live admission.
-    fn build_request(&self, model: &str, prompt: &str) -> Result<Request, RouteError> {
+    /// The origin-form request and its sole transport remain private.
+    fn build_request(&self, model: &str, prompt: &str) -> Result<QualifiedRequest, RouteError> {
         self.check_current()?;
         self.make_request(model, prompt)
     }
 
-    fn make_request(&self, model: &str, prompt: &str) -> Result<Request, RouteError> {
-        self.client
-            .post(self.endpoint.clone())
-            .json(&serde_json::json!({"model": model, "prompt": prompt, "stream": false}))
-            .build()
-            .map_err(|_| RouteError::Unavailable)
+    fn make_request(&self, model: &str, prompt: &str) -> Result<QualifiedRequest, RouteError> {
+        direct::make_request(&self.endpoint, model, prompt)
     }
 
     pub(crate) fn matches_binding(&self, binding: &Binding, model: &str) -> bool {
@@ -261,8 +254,9 @@ impl QualifiedRoute {
 
     /// Execute one guarded POST `/api/generate` through this qualified direct
     /// owner. Composes caller's outer dispatch gate first, then route policy,
-    /// then `Store::with_admission` as the innermost lock on initial send, on
-    /// every pending HTTP poll, and again before returning response bytes.
+    /// then `Store::with_admission` as the innermost lock before connecting,
+    /// on every poll of the sole unspawned HTTP connection driver (enclosing
+    /// actual writes), and again before returning response bytes.
     /// Locks are never held across `.await`. Because `Store::with_admission`
     /// acquires the cross-process lock file synchronously on each poll, future
     /// callers should drive this off shared Tokio worker threads (matching
@@ -327,11 +321,18 @@ impl QualifiedRoute {
         };
 
         let operation = async {
+            admission
+                .admit_once(|| ())
+                .map_err(|failure| admission_error(failure, false, false))?;
             let response = self
-                .send_guarded_request(http_request, &mut admission, &transmitted)
+                .connect_exchange(
+                    http_request,
+                    &mut admission,
+                    &transmitted,
+                    &response_arrived,
+                )
                 .await?;
-            response_arrived.set(true);
-            finish_guarded_response(response, &mut admission).await
+            finish_guarded_response(response, &mut admission)
         };
 
         let timed = tokio::time::timeout(effective_timeout, async {
@@ -358,49 +359,35 @@ impl QualifiedRoute {
             Err(_) => Err(GuardedSendError::Timeout),
         }
     }
-
-    async fn send_guarded_request<P: FnMut() -> bool>(
-        &self,
-        request: Request,
-        admission: &mut AdmissionContext<'_, '_, P>,
-        transmitted: &Cell<bool>,
-    ) -> Result<reqwest::Response, GuardedSendError> {
-        let client = self.client.clone();
-        let mut init = Some(Box::new(move || client.execute(request)) as Box<dyn FnOnce() -> _>);
-        let mut send_fut = None;
-        std::future::poll_fn(|cx| {
-            poll_guarded_send(&mut send_fut, &mut init, cx, admission, transmitted)
-        })
-        .await
-    }
 }
 
-async fn finish_guarded_response<P: FnMut() -> bool>(
-    response: reqwest::Response,
+fn finish_guarded_response<P: FnMut() -> bool>(
+    response: GuardedResponse,
     admission: &mut AdmissionContext<'_, '_, P>,
 ) -> Result<GuardedResponse, GuardedSendError> {
-    let status = response.status();
-    if status.is_redirection() {
-        return Err(GuardedSendError::RedirectRejected(status.as_u16()));
-    }
-    if !status.is_success() {
-        return Err(GuardedSendError::HttpStatus(status.as_u16()));
-    }
-    let body = read_bounded_body(response).await?;
-
-    // Revalidate outer gate -> route policy -> privacy store before
-    // exposing response bytes; once sent, stale output is discarded.
+    // The connection has already been dropped. Revalidate before exposing
+    // any response bytes; once sent, stale output is discarded.
     admission
         .admit_once(|| ())
-        .map_err(|failure| match failure {
-            AdmitFailure::Blocked(reason) => GuardedSendError::DiscardedAfterSend(reason),
-            AdmitFailure::Timeout => GuardedSendError::Timeout,
-        })?;
+        .map_err(|failure| admission_error(failure, true, true))?;
+    Ok(response)
+}
 
-    Ok(GuardedResponse {
-        status: status.as_u16(),
-        body,
-    })
+fn admission_error(
+    failure: AdmitFailure,
+    maybe_transmitted: bool,
+    response_arrived: bool,
+) -> GuardedSendError {
+    match failure {
+        AdmitFailure::Blocked(reason) if response_arrived => {
+            GuardedSendError::DiscardedAfterSend(reason)
+        }
+        AdmitFailure::Blocked(reason) => GuardedSendError::Blocked {
+            reason,
+            maybe_transmitted,
+        },
+        AdmitFailure::Timeout => GuardedSendError::Timeout,
+    }
 }
 
 fn is_cancelled(control: Option<&InferenceControl>) -> bool {
@@ -439,27 +426,6 @@ async fn wait_cancelled(control: &InferenceControl) {
     }
 }
 
-async fn read_bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>, GuardedSendError> {
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err(GuardedSendError::OutputExceeded);
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| GuardedSendError::Transport)?
-    {
-        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(GuardedSendError::OutputExceeded);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
 fn map_store_error(error: Error) -> BlockedReason {
     match error {
         Error::RecoveryRequired(_) => BlockedReason::AuthorityRecoveryRequired,
@@ -468,9 +434,9 @@ fn map_store_error(error: Error) -> BlockedReason {
     }
 }
 
-fn poll_guarded_send<F, R, E, P>(
+fn poll_guarded_send<F, R, E, P, Init>(
     send_fut: &mut Option<Pin<Box<F>>>,
-    init_fut: &mut Option<Box<dyn FnOnce() -> F>>,
+    init_fut: &mut Option<Init>,
     cx: &mut TaskContext<'_>,
     admission: &mut AdmissionContext<'_, '_, P>,
     transmitted: &Cell<bool>,
@@ -478,6 +444,7 @@ fn poll_guarded_send<F, R, E, P>(
 where
     F: Future<Output = Result<R, E>>,
     P: FnMut() -> bool,
+    Init: FnOnce() -> F,
 {
     match admission.admit_once(|| {
         if send_fut.is_none() {
@@ -502,9 +469,9 @@ where
         }
         Err(AdmitFailure::Blocked(reason)) => {
             // Compute after admit_once: outer_gate could fail or invoke twice
-            // after client.execute() already ran on the initial poll.
+            // after the connection driver already ran on the initial poll.
             let maybe_transmitted = transmitted.get() || send_fut.is_some();
-            // Drop any in-flight send future immediately so hyper aborts the request.
+            // Drop the in-flight connection driver; never drain buffered output.
             *send_fut = None;
             Poll::Ready(Err(GuardedSendError::Blocked {
                 reason,
@@ -557,13 +524,21 @@ mod tests {
         let request = route
             .make_request("synthetic-model", "synthetic prompt")
             .unwrap();
+        assert_eq!(request.uri().path(), "/api/generate");
+        assert_eq!(request.method(), hyper::Method::POST);
+        assert_eq!(request.headers()[hyper::header::HOST], "127.0.0.1:11434");
         assert_eq!(
-            request.url().as_str(),
-            "http://127.0.0.1:11434/api/generate"
+            request.headers()[hyper::header::CONTENT_TYPE],
+            "application/json"
         );
-        assert_eq!(request.method(), reqwest::Method::POST);
-        let body: serde_json::Value =
-            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let body = http_body_util::BodyExt::collect(request.into_body());
+        let bytes = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(body)
+            .unwrap()
+            .to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             body,
             serde_json::json!({"model": "synthetic-model", "prompt": "synthetic prompt", "stream": false})
@@ -578,6 +553,22 @@ mod tests {
         );
         let tls = QualifiedRoute::prepare_with("https://127.0.0.1:11434", false).unwrap();
         assert_ne!(route.transport_fingerprint(), tls.transport_fingerprint());
+    }
+
+    #[test]
+    fn transport_write_qualification_requires_new_binding() {
+        let origin = "http://127.0.0.1:11434";
+        let route = QualifiedRoute::prepare_with(origin, false).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(b"orkworks:ollama:post:direct:no-redirect:reqwest-retry-never:v1\0");
+        hash.update(format!("{origin}/api/generate").as_bytes());
+        let mut old_binding = route_binding(&route, "synthetic-model");
+        old_binding.transport_fingerprint = hex::encode(hash.finalize());
+        assert!(old_binding.valid());
+        assert!(
+            !route.matches_binding(&old_binding, "synthetic-model"),
+            "prior queue-poll-only approval must not authorize the strict write transport"
+        );
     }
 
     #[test]
@@ -600,10 +591,7 @@ mod tests {
                 let request = route
                     .build_request("synthetic-model", "synthetic prompt")
                     .unwrap();
-                assert_eq!(
-                    request.url().as_str(),
-                    "http://127.0.0.1:11434/api/generate"
-                );
+                assert_eq!(request.uri().path(), "/api/generate");
             }
             "blocked" => {
                 assert!(matches!(
@@ -648,10 +636,11 @@ mod tests {
             .iter()
             .copied()
             .map(|key| Some((key, "http://127.0.0.1:8")));
-        for configured in std::iter::once(None)
-            .chain(configured_values)
-            .chain([Some(("HTTP_PROXY", "invalid proxy setting"))])
-        {
+        for configured in std::iter::once(None).chain(configured_values).chain([
+            Some(("HTTP_PROXY", "invalid proxy setting")),
+            Some(("NO_PROXY", "*")),
+            Some(("no_proxy", "*")),
+        ]) {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command.args([
                 "--exact",
@@ -669,7 +658,7 @@ mod tests {
             let output = command
                 .env(
                     "ORKWORKS_QUALIFIED_ROUTE_TEST",
-                    if configured.is_some() {
+                    if configured.is_some_and(|(key, _)| PROXY_VARS.contains(&key)) {
                         "blocked"
                     } else {
                         "direct"
@@ -685,7 +674,7 @@ mod tests {
         }
     }
 
-    fn route_binding(route: &QualifiedRoute, model: &str) -> Binding {
+    pub(super) fn route_binding(route: &QualifiedRoute, model: &str) -> Binding {
         Binding {
             workspace: crate::privacy_authority::WorkspaceScope {
                 canonical_path: std::env::temp_dir()
@@ -707,7 +696,7 @@ mod tests {
         }
     }
 
-    fn guarded_request<'a>(
+    pub(super) fn guarded_request<'a>(
         binding: &'a Binding,
         expected_grant: Revision,
         model: &'a str,
@@ -1583,10 +1572,12 @@ mod tests {
             };
             let transmitted = Cell::new(false);
             let req = route_b.make_request("synthetic-model", "prompt").unwrap();
+            let response_arrived = Cell::new(false);
             let response = route_b
-                .send_guarded_request(req, &mut admission, &transmitted)
+                .connect_exchange(req, &mut admission, &transmitted, &response_arrived)
                 .await
                 .unwrap();
+            assert!(response_arrived.get());
             assert!(transmitted.get());
 
             match invalidation {
@@ -1611,7 +1602,7 @@ mod tests {
                 }
             }
 
-            let res = finish_guarded_response(response, &mut admission).await;
+            let res = finish_guarded_response(response, &mut admission);
             assert_eq!(res, Err(expected_error));
         }
         server_b.abort();

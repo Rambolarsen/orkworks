@@ -32,6 +32,7 @@ rust:
   - '.github/workflows/main-ci.yml'
   - 'scripts/test-rust.sh'
   - 'scripts/check-ollama-route-policy.sh'
+  - 'scripts/test-ollama-write-admission.sh'
   - 'crates/orkworksd/**'
   - 'rust-toolchain.toml'
   - '.nvmrc'
@@ -70,6 +71,7 @@ windows_docs:
   - 'crates/orkworksd/tests/fixtures/parent-native-packet/**'
 windows_inference:
   - 'scripts/check-ollama-route-policy.sh'
+  - 'scripts/test-ollama-write-admission.sh'
   - '.nvmrc'
   - 'apps/desktop/package.json'
   - 'apps/desktop/electron/settingsMemory.ts'

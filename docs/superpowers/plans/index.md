@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Qualify actual Ollama transport-write admission](2026-12-06-ollama-write-admission.md) — Owner-approved source-only #2174 strict direct transport prerequisite.
+
 - [Windows image attachment upgrade compatibility](2026-12-05-windows-image-compatibility.md) - Approved policy and native qualification for #2375 and #2990.
 
 - [Offline installer derivative and provisioning controller](2026-12-05-claude-offline-provisioning-controller.md) — Approved offline-substitute implementation and proposed live Setup/custody gates for #2570.

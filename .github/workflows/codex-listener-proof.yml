@@ -5,6 +5,8 @@ name: Codex listener proof
     branches: [main]
     paths:
       - 'crates/orkworksd/**'
+      - 'scripts/check-ollama-route-policy.sh'
+      - 'scripts/test-ollama-write-admission.sh'
       - '.nvmrc'
       - 'apps/desktop/electron/settingsMemory.ts'
       - 'apps/desktop/electron/privacyAuthority.ts'
@@ -20,6 +22,8 @@ name: Codex listener proof
     branches: [main]
     paths:
       - 'crates/orkworksd/**'
+      - 'scripts/check-ollama-route-policy.sh'
+      - 'scripts/test-ollama-write-admission.sh'
       - '.nvmrc'
       - 'apps/desktop/electron/settingsMemory.ts'
       - 'apps/desktop/electron/privacyAuthority.ts'
@@ -99,6 +103,11 @@ jobs:
             printf '%s\n' "$listed" | grep -Fqx "$test: test" || exit 1
           done
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter"
+
+      - name: Check Ollama route policy graph on macOS
+        run: bash scripts/check-ollama-route-policy.sh
+      - name: Require and run native Ollama write admission proof on macOS
+        run: bash scripts/test-ollama-write-admission.sh
 
       - name: Test native desktop settings recovery against authenticated authority
         run: |
