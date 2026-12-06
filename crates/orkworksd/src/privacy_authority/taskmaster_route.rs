@@ -1,0 +1,499 @@
+//! Source-only Taskmaster Ollama workspace/route/context candidate. Not a grant,
+//! disclosure approval or atomic live admission lease.
+use super::{
+    ollama_route::QualifiedRoute,
+    peon_route::{route_error, AdoptedWorkspace},
+    safe_text, Context, Error, Execution, Purpose, WorkspaceScope,
+};
+use crate::{
+    providers::native_inference::NativeProfile,
+    taskmaster::{
+        assessment_context::{
+            improvement::{
+                MAX_BYTES as IMPROVEMENT_MAX_BYTES, MAX_FILES as IMPROVEMENT_MAX_FILES,
+                MAX_RANGES as IMPROVEMENT_MAX_RANGES,
+            },
+            MAX_CATALOG_BYTES, MAX_CATALOG_PATHS,
+        },
+        context::{
+            MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS, MAX_DEPTH, MAX_FILES, MAX_FILE_BYTES, MAX_PATHS,
+            MAX_PROPOSED_RECOMMENDATIONS, MAX_RECENT_WORKFLOW_OBSERVATIONS, MAX_TOTAL_BYTES,
+        },
+        improvement::model::MAX_RANGE_BYTES as IMPROVEMENT_MAX_RANGE_BYTES,
+        provider_catalog::NativeRevision,
+        rollup::MAX_ROLLUP_INPUT_BYTES,
+        runtime::{
+            effective_settings, ContextLevel, TaskmasterRuntime, TaskmasterSelection,
+            TaskmasterSettings,
+        },
+    },
+    AppState,
+};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(PartialEq, Eq)]
+struct EffectiveRoute {
+    runtime_root: PathBuf,
+    generation: u64,
+    settings: TaskmasterSettings,
+    selection: TaskmasterSelection,
+    native: NativeRevision,
+}
+
+impl EffectiveRoute {
+    fn capture(
+        state: &AppState,
+        runtime: &TaskmasterRuntime,
+        workspace: &Path,
+        purpose: Purpose,
+    ) -> Result<Self, Error> {
+        let mut snapshot = match purpose {
+            Purpose::TaskmasterManual => runtime.manual_evaluation_snapshot(workspace),
+            Purpose::TaskmasterBackground => runtime.evaluation_snapshot(workspace),
+            Purpose::Peon => return Err(Error::Invalid),
+        }
+        .ok_or(Error::Unavailable)?;
+        let selection = snapshot
+            .settings
+            .selection
+            .clone()
+            .ok_or(Error::Unavailable)?;
+        if selection.provider != "ollama" || selection.reasoning_effort.is_some() {
+            return Err(Error::Unavailable);
+        }
+        if !safe_text(&selection.model, 512)
+            || !selection
+                .ollama_base_url
+                .as_deref()
+                .is_some_and(|origin| safe_text(origin, 2048))
+            || snapshot.settings.excluded_paths.len() > 64
+            || !snapshot
+                .settings
+                .excluded_paths
+                .iter()
+                .all(|path| safe_text(path, 512))
+        {
+            return Err(Error::Invalid);
+        }
+        // Reuse the existing provider catalog and native binding path; a custom
+        // adapter named like a built-in route must not inherit Ollama authority.
+        runtime
+            .bind_ready_evaluation_provider(&state.harness_store, workspace, &mut snapshot)
+            .map_err(|_| Error::Unavailable)?;
+        let native = snapshot.native_revision.take().ok_or(Error::Unavailable)?;
+        if native.profile != NativeProfile::Ollama || snapshot.custom_inference.is_some() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            runtime_root: runtime.root_path().to_path_buf(),
+            generation: snapshot.generation,
+            settings: snapshot.settings,
+            selection,
+            native,
+        })
+    }
+}
+
+pub(crate) struct PreparedTaskmasterRoute {
+    workspace: AdoptedWorkspace,
+    purpose: Purpose,
+    effective: EffectiveRoute,
+    route: QualifiedRoute,
+}
+
+impl PreparedTaskmasterRoute {
+    /// The caller supplies its existing Taskmaster runtime owner, never a
+    /// renderer path or settings object. A missing explicit origin is blocked.
+    pub(crate) fn capture(
+        state: &AppState,
+        runtime: &TaskmasterRuntime,
+        purpose: Purpose,
+    ) -> Result<Self, Error> {
+        let workspace = AdoptedWorkspace::capture(state)?;
+        let effective = EffectiveRoute::capture(
+            state,
+            runtime,
+            Path::new(workspace.scope().canonical_path()),
+            purpose,
+        )?;
+        let origin = effective
+            .selection
+            .ollama_base_url
+            .as_deref()
+            .ok_or(Error::Unavailable)?;
+        let route = QualifiedRoute::prepare(origin).map_err(route_error)?;
+        let prepared = Self {
+            workspace,
+            purpose,
+            effective,
+            route,
+        };
+        prepared.revalidate(state, runtime)?;
+        Ok(prepared)
+    }
+
+    pub(crate) fn revalidate(
+        &self,
+        state: &AppState,
+        runtime: &TaskmasterRuntime,
+    ) -> Result<(), Error> {
+        self.workspace.revalidate(state)?;
+        if self.effective
+            != EffectiveRoute::capture(
+                state,
+                runtime,
+                Path::new(self.workspace.scope().canonical_path()),
+                self.purpose,
+            )?
+        {
+            return Err(Error::Conflict);
+        }
+        self.route.check_current().map_err(route_error)?;
+        self.workspace.check_same_owner(state)
+    }
+
+    pub(crate) fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+    pub(crate) fn workspace_scope(&self) -> &WorkspaceScope {
+        self.workspace.scope()
+    }
+    pub(crate) fn model(&self) -> &str {
+        &self.effective.selection.model
+    }
+    pub(crate) fn endpoint(&self) -> &str {
+        self.route.origin()
+    }
+    pub(crate) fn execution(&self) -> Execution {
+        self.route.execution()
+    }
+    pub(crate) fn transport_fingerprint(&self) -> &str {
+        self.route.transport_fingerprint()
+    }
+    pub(crate) fn context(&self) -> Context {
+        match self.effective.settings.context_level {
+            ContextLevel::SessionObservations => Context::SessionObservations,
+            ContextLevel::WorkflowContext => Context::Workflow,
+            ContextLevel::SourceCode => Context::SourceCode,
+        }
+    }
+    pub(crate) fn exclusions(&self) -> &[String] {
+        &self.effective.settings.excluded_paths
+    }
+}
+
+/// Version 1 reflects the code-owned Taskmaster workspace-observation,
+/// recommendation, rollup, catalog, and repository-context bounds for
+/// independent manual and background purpose scopes.
+const TASKMASTER_DISCLOSURE_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterContextLimits {
+    max_workflow_observations: usize,
+    max_proposed_recommendations: usize,
+    includes_rollup_snapshots: bool,
+    max_rollup_input_bytes: usize,
+    repository_files_enabled: bool,
+    max_files: usize,
+    max_single_file_bytes: usize,
+    max_range_bytes: usize,
+    max_ranges: usize,
+    max_total_bytes: usize,
+    max_depth: usize,
+    max_paths: usize,
+    max_catalog_paths: usize,
+    max_catalog_bytes: usize,
+}
+
+impl TaskmasterContextLimits {
+    fn for_purpose_and_context(purpose: Purpose, context: Context) -> Self {
+        if context == Context::SessionObservations {
+            Self {
+                max_workflow_observations: MAX_RECENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: false,
+                max_files: 0,
+                max_single_file_bytes: 0,
+                max_range_bytes: 0,
+                max_ranges: 0,
+                max_total_bytes: 0,
+                max_depth: 0,
+                max_paths: 0,
+                max_catalog_paths: 0,
+                max_catalog_bytes: 0,
+            }
+        } else if purpose == Purpose::TaskmasterManual {
+            // Manual Taskmaster covers evaluator, assessment, readiness, and
+            // progressive improvement investigation (which may read multiple
+            // 8 KiB ranges from one file up to the total 64 KiB budget and
+            // includes the bounded repository path catalog).
+            Self {
+                max_workflow_observations: MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: true,
+                max_files: MAX_FILES.max(IMPROVEMENT_MAX_FILES),
+                max_single_file_bytes: MAX_FILE_BYTES.max(IMPROVEMENT_MAX_BYTES),
+                max_range_bytes: MAX_FILE_BYTES.max(IMPROVEMENT_MAX_RANGE_BYTES),
+                max_ranges: MAX_FILES.max(IMPROVEMENT_MAX_RANGES),
+                max_total_bytes: MAX_TOTAL_BYTES.max(IMPROVEMENT_MAX_BYTES),
+                max_depth: MAX_DEPTH,
+                max_paths: MAX_PATHS,
+                max_catalog_paths: MAX_CATALOG_PATHS,
+                max_catalog_bytes: MAX_CATALOG_BYTES,
+            }
+        } else {
+            Self {
+                max_workflow_observations: MAX_RECENT_WORKFLOW_OBSERVATIONS,
+                max_proposed_recommendations: MAX_PROPOSED_RECOMMENDATIONS,
+                includes_rollup_snapshots: true,
+                max_rollup_input_bytes: MAX_ROLLUP_INPUT_BYTES,
+                repository_files_enabled: true,
+                max_files: MAX_FILES,
+                max_single_file_bytes: MAX_FILE_BYTES,
+                max_range_bytes: MAX_FILE_BYTES,
+                max_ranges: MAX_FILES,
+                max_total_bytes: MAX_TOTAL_BYTES,
+                max_depth: MAX_DEPTH,
+                max_paths: MAX_PATHS,
+                max_catalog_paths: 0,
+                max_catalog_bytes: 0,
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterPurposeDisclosure<'a> {
+    purpose: Purpose,
+    automatic: bool,
+    provider: &'static str,
+    model: &'a str,
+    endpoint: &'a str,
+    execution: Execution,
+    context: Context,
+    exclusions: &'a [String],
+    disclosure_version: u32,
+    includes_signed_reference_knowledge: bool,
+    existing_workflow_approval_gates_retained: bool,
+    context_limits: TaskmasterContextLimits,
+}
+
+impl<'a> TaskmasterPurposeDisclosure<'a> {
+    fn from_route(route: &'a PreparedTaskmasterRoute) -> Self {
+        let automatic = route.purpose() == Purpose::TaskmasterBackground;
+        Self {
+            purpose: route.purpose(),
+            automatic,
+            provider: "ollama",
+            model: route.model(),
+            endpoint: route.endpoint(),
+            execution: route.execution(),
+            context: route.context(),
+            exclusions: route.exclusions(),
+            disclosure_version: TASKMASTER_DISCLOSURE_VERSION,
+            includes_signed_reference_knowledge: true,
+            existing_workflow_approval_gates_retained: true,
+            context_limits: TaskmasterContextLimits::for_purpose_and_context(
+                route.purpose(),
+                route.context(),
+            ),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterDisclosurePreview<'a> {
+    state: &'static str,
+    dispatch_integration: &'static str,
+    workspace: &'a str,
+    manual: Option<TaskmasterPurposeDisclosure<'a>>,
+    background: Option<TaskmasterPurposeDisclosure<'a>>,
+}
+
+fn taskmaster_runtime_for_privacy(state: &AppState) -> Result<TaskmasterRuntime, Error> {
+    #[cfg(test)]
+    let root = {
+        let guard = state.workspace.lock().map_err(|_| Error::Unavailable)?;
+        guard
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .metadata
+            .root_path()
+            .join("taskmaster")
+    };
+    #[cfg(not(test))]
+    let root = {
+        let _ = state;
+        crate::taskmaster::runtime::taskmaster_global_dir().ok_or(Error::Unavailable)?
+    };
+    Ok(TaskmasterRuntime::open(root))
+}
+
+fn capture_optional(
+    state: &AppState,
+    runtime: &TaskmasterRuntime,
+    purpose: Purpose,
+) -> Result<Option<PreparedTaskmasterRoute>, Error> {
+    match PreparedTaskmasterRoute::capture(state, runtime, purpose) {
+        Ok(route) => {
+            if !safe_text(route.endpoint(), 2048) {
+                return Err(Error::Invalid);
+            }
+            Ok(Some(route))
+        }
+        Err(Error::Conflict) => Err(Error::Conflict),
+        Err(Error::Unavailable | Error::Invalid | Error::Limit | Error::RecoveryRequired(_)) => {
+            Ok(None)
+        }
+    }
+}
+
+/// Read-only desktop preview for the current adopted workspace's Taskmaster
+/// Ollama manual and background disclosures. No approval token or grant is
+/// constructed and live dispatch remains unintegrated.
+pub(crate) fn preview_taskmaster(state: &AppState) -> Result<serde_json::Value, Error> {
+    let runtime = taskmaster_runtime_for_privacy(state)?;
+    preview_taskmaster_with_runtime(state, &runtime)
+}
+
+fn preview_taskmaster_with_runtime(
+    state: &AppState,
+    runtime: &TaskmasterRuntime,
+) -> Result<serde_json::Value, Error> {
+    let manual = capture_optional(state, runtime, Purpose::TaskmasterManual)?;
+    let background = capture_optional(state, runtime, Purpose::TaskmasterBackground)?;
+    let workspace = match (&manual, &background) {
+        (Some(m), Some(b)) => {
+            if m.workspace_scope() != b.workspace_scope()
+                || m.effective != b.effective
+                || m.transport_fingerprint() != b.transport_fingerprint()
+            {
+                return Err(Error::Conflict);
+            }
+            m.workspace_scope().canonical_path()
+        }
+        (Some(route), None) => {
+            if route.effective.settings.enabled {
+                return Err(Error::Conflict);
+            }
+            route.workspace_scope().canonical_path()
+        }
+        (None, Some(_)) => return Err(Error::Conflict),
+        (None, None) => return Err(Error::Unavailable),
+    };
+    let preview = serde_json::to_value(TaskmasterDisclosurePreview {
+        state: "preview-only",
+        dispatch_integration: "not-integrated",
+        workspace,
+        manual: manual.as_ref().map(TaskmasterPurposeDisclosure::from_route),
+        background: background
+            .as_ref()
+            .map(TaskmasterPurposeDisclosure::from_route),
+    })
+    .map_err(|_| Error::Invalid)?;
+    if let Some(route) = &manual {
+        route.revalidate(state, runtime)?;
+    }
+    if let Some(route) = &background {
+        route.revalidate(state, runtime)?;
+    }
+    Ok(preview)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskmasterRevocationScope {
+    None,
+    BackgroundOnly,
+    ManualAndBackground,
+}
+
+fn manual_scope_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> bool {
+    old.selection != next.selection
+        || old.context_level != next.context_level
+        || old.excluded_paths != next.excluded_paths
+}
+
+fn background_trigger_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> bool {
+    old.enabled != next.enabled
+        || old.daily_evaluation_limit != next.daily_evaluation_limit
+        || old.min_interval_minutes != next.min_interval_minutes
+}
+
+fn required_revocation(
+    previous: Option<&TaskmasterSettings>,
+    next: &TaskmasterSettings,
+) -> TaskmasterRevocationScope {
+    let Some(old) = previous else {
+        // Missing or unreadable durable settings.json cannot prove unchanged
+        // preferences; fail safe by revoking both Taskmaster purposes.
+        return TaskmasterRevocationScope::ManualAndBackground;
+    };
+    if manual_scope_changed(old, next) {
+        return TaskmasterRevocationScope::ManualAndBackground;
+    }
+    let mut background_only = background_trigger_changed(old, next);
+    for workspace in old
+        .workspace_overrides
+        .keys()
+        .chain(next.workspace_overrides.keys())
+    {
+        let eff_old = effective_settings(old, workspace);
+        let eff_next = effective_settings(next, workspace);
+        if manual_scope_changed(&eff_old, &eff_next) {
+            return TaskmasterRevocationScope::ManualAndBackground;
+        }
+        if background_trigger_changed(&eff_old, &eff_next) {
+            background_only = true;
+        }
+    }
+    if background_only {
+        TaskmasterRevocationScope::BackgroundOnly
+    } else {
+        TaskmasterRevocationScope::None
+    }
+}
+
+/// Revoke affected Taskmaster grants before persisting changed Taskmaster
+/// settings. Caller must hold the Taskmaster settings persistence owner and
+/// must not persist settings or ledger updates on any error. Authority is the
+/// innermost lock.
+pub(crate) fn revoke_taskmaster_for_settings_change(
+    state: &AppState,
+    previous: Option<&TaskmasterSettings>,
+    next: &TaskmasterSettings,
+) -> Result<(), Error> {
+    let scope = required_revocation(previous, next);
+    if scope == TaskmasterRevocationScope::None {
+        return Ok(());
+    }
+    let Some(store) = state.providers.privacy_authority() else {
+        #[cfg(test)]
+        return Ok(()); // Ordinary Taskmaster fixtures have no real profile store.
+        #[cfg(not(test))]
+        return Err(Error::Unavailable);
+    };
+    // Even a failed inspection must enter the revoke owner so an unsuccessful
+    // denial retains the local fence. An unobserved existing document cannot
+    // match the missing-document revision.
+    let expected = store
+        .inspect()
+        .map(|snapshot| snapshot.revision)
+        .unwrap_or(None);
+    match scope {
+        TaskmasterRevocationScope::None => Ok(()),
+        TaskmasterRevocationScope::BackgroundOnly => store
+            .revoke_purpose(expected, Purpose::TaskmasterBackground)
+            .map(|_| ()),
+        TaskmasterRevocationScope::ManualAndBackground => {
+            store.revoke_taskmaster(expected).map(|_| ())
+        }
+    }
+}

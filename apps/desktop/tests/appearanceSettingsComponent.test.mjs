@@ -34,8 +34,9 @@ function text(tree) {
   return tree == null || typeof tree === "boolean" ? "" : String(tree);
 }
 
-async function createAppearanceModalFixture(t, { initialAppearance, saveAppearanceImpl, getInitialAppearanceImpl, osPrefersDark = true } = {}) {
+async function createAppearanceModalFixture(t, { initialAppearance, saveAppearanceImpl, getInitialAppearanceImpl, osPrefersDark = true, initialSection = "appearance", recoveryFlags = {}, retrySettingsRecoveryImpl } = {}) {
   const savedPayloads = [];
+  const verifyCalls = [];
   const onSavedCalls = [];
   const rootProps = new Map();
   const fakeRoot = {
@@ -54,6 +55,9 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     matchMedia: () => ({ matches: osPrefersDark }),
     orkworks: {
       ...(getInitialAppearanceImpl ? { getInitialAppearance: getInitialAppearanceImpl } : {}),
+      retrySettingsRecovery: async () => retrySettingsRecoveryImpl
+        ? retrySettingsRecoveryImpl()
+        : Object.fromEntries(Object.entries(props.initialSettings).filter(([key]) => key !== "settingsRecoveryRequired" && key !== "providerSettingsRestorePending")),
       saveAppearance: async (next) => {
         savedPayloads.push(next);
         if (saveAppearanceImpl) return saveAppearanceImpl(next);
@@ -66,15 +70,20 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
       },
       getHarnessIntegrationStatus: async () => ({ ok: true, status: { harnessId: "codex", enabled: false, toolDetected: true, registration: "absent", ownership: "none", activation: "inactive", coverage: "none", diagnostics: [], confirmation: null } }),
       getGroupedHarnessIntegrationStatus: async () => ({ ok: true, group: { key: { adapterId: "codex", targetId: "codex" }, consumers: [], status: { harnessId: "codex", enabled: false, toolDetected: true, registration: "absent", ownership: "none", activation: "inactive", coverage: "none", diagnostics: [], confirmation: null } } }),
+      verifyPeonProvider: async (...args) => {
+        verifyCalls.push(args);
+        throw Error("synthetic verification unavailable");
+      },
       getAppliedPeonProvider: async () => ({ provider: null, model: null, reasoningEffort: null, ollamaBaseUrl: null, appliedAt: null, connectionRevision: 0 }),
     },
   };
 
   const hotkeys = { newSession: "Ctrl+N", toggleSessionsPanel: "Ctrl+1", toggleDetailPanel: "Ctrl+2", toggleTerminalPanel: "Ctrl+3", toggleRecommendationsPanel: "Ctrl+5", resetLayout: null };
   const props = {
-    initialSection: "appearance",
+    initialSection,
     initialSettings: {
       version: 1,
+      ...recoveryFlags,
       appearance: initialAppearance ?? { mode: "dark", palette: "phosphor", terminalFollowsLightMode: false },
       hotkeys,
       defaultHotkeys: hotkeys,
@@ -167,6 +176,7 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     fakeRoot,
     rootProps,
     savedPayloads,
+    verifyCalls,
     onSavedCalls,
     allNodes: () => expand(render()),
     radioByLabel: (label) => expand(render()).find((el) => el.props?.role === "radio" && text(el).trim().startsWith(label)),
@@ -411,4 +421,34 @@ test("a rejected save from a closed modal cannot roll back a newer preview", asy
   const second = pending[1];
   second.resolve({ ok: true, settings: { appearance: second.next }, resolved: { ...second.next, resolvedTheme: "dark" } });
   await new Promise(setImmediate);
+});
+
+test("settings recovery banner disables desktop preference controls but lets the user reach authority recovery and retry", async t => {
+  const view = await createAppearanceModalFixture(t, { recoveryFlags: {settingsRecoveryRequired:true} });
+  const content = view.allNodes().find(el => el.type === "fieldset" && el.props.className?.includes("settings-content"));
+  assert.equal(content.props.disabled, true);
+  assert.equal(view.verifyCalls.length, 0);
+  assert.match(view.statusText().text, /Desktop preference writes are paused/);
+  const recommendations = view.allNodes().find(el => el.type === "button" && text(el) === "Recommendations");
+  recommendations.props.onClick();
+  const authorityContent = view.allNodes().find(el => el.type === "fieldset" && el.props.className?.includes("settings-content"));
+  assert.equal(authorityContent.props.disabled, false);
+  const retry = view.allNodes().find(el => text(el) === "Retry settings recovery" && typeof el.props?.onClick === "function");
+  assert.ok(retry);
+  retry.props.onClick();
+  await new Promise(setImmediate);
+  assert.ok(view.onSavedCalls.length > 0);
+  assert.equal(view.onSavedCalls.at(-1).settingsRecoveryRequired, undefined);
+});
+
+test("committed recovery with pending provider sync offers retry without disabling unrelated desktop preferences", async t => {
+  const view = await createAppearanceModalFixture(t, { recoveryFlags: {providerSettingsRestorePending:true} });
+  const content = view.allNodes().find(el => el.type === "fieldset" && el.props.className?.includes("settings-content"));
+  assert.equal(content.props.disabled, false);
+  assert.equal(view.verifyCalls.length, 0);
+  assert.match(view.statusText().text, /provider settings have not finished restoring/i);
+  const providers = view.allNodes().find(el => el.type === "button" && text(el) === "Model providers");
+  providers.props.onClick();
+  const providerContent = view.allNodes().find(el => el.type === "fieldset" && el.props.className?.includes("settings-content"));
+  assert.equal(providerContent.props.disabled, true);
 });

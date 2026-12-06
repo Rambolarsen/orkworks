@@ -284,6 +284,78 @@ The observed QEMU build advertised KVM and listed `q35` aliases for both
 sampled runner. Recheck them on the job selected for provisioning or
 qualification.
 
+#### Host-only fingerprint refresh — 2026-12-04
+
+After the [disk-first diagnostic refused the changed package](2026-12-04-claude-disk-first-paused-inventory.md#authorized-attempt-and-result--2026-12-04),
+the owner replied “keep going” to the recommendation to refresh host-only
+fingerprints and review a new toolchain baseline. This authorized a separate
+host-only assessment, not a rerun of the consumed paused diagnostic.
+
+The [one-shot host job](https://github.com/Rambolarsen/orkworks/actions/runs/47400540774/job/145277470866)
+completed successfully on attempt 1 in 12 seconds from
+[commit `cc676da7f5d98aa8f044dccf331e0744a2a4ad00`](https://github.com/Rambolarsen/orkworks/blob/cc676da7f5d98aa8f044dccf331e0744a2a4ad00/.github/workflows/claude-guest-host-evidence.yml).
+Its source SHA-256 was
+`f43b65fce9e36af336aa2de487af5d9048d8645822bd2a66f608a6a4ea229404`.
+The exact source of the [previous host diagnostic](https://github.com/Rambolarsen/orkworks/blob/20564dd4c5ab264b8f14a65eb766b76a0fc9e7d3/.github/workflows/claude-guest-host-evidence.yml)
+was reused except for the workflow name, a separate unused narrow push
+trigger, and the machine help filter to include explicit `pc-q35-8.2`.
+YAML parsing and shell syntax checks passed. QEMU was invoked only for
+version, machine help and accelerator help; the retained KVM probe queries
+API version and two capabilities and never creates a VM. No unrelated push
+workflow matched the chosen branch and path. The exact-job check API and
+GitHub connector's decoded job log corroborated the result.
+
+| Host input | Observed value | Comparison to archived baseline |
+| --- | --- | --- |
+| Runner | `ubuntu24`, image `20261129.29.1`, kernel `7.0.0-1020-azure` | Image changed; kernel matches the previous paused runner. |
+| QEMU packages (`qemu-system-x86`, `qemu-system-common`, `qemu-system-data`) | `1:8.2.2+ds-0ubuntu1.20` | All three match the version listing in the refused run; x86 package differs from the approved `0ubuntu1.18` pin. |
+| `/usr/bin/qemu-system-x86_64` SHA-256 | `774bfda7b6e41beece5b3abff3568b08b268e0df126eb3b301c1d533a25f2510` | Changed from `8a35ccba41582fc6c38b9df85fc9e35fa1d42f414d2d7d8090ee9b2f5e7c0854`. |
+| OVMF package | `2024.02-2ubuntu0.10` | Unchanged. |
+| `OVMF_CODE_4M.secboot.fd` | 3,653,632 bytes; `1286f2a3217d09b374d05951355d7a561c8bacecd74845c8a1fbb71a48c0de8d` | SHA-256 matches archived pin. |
+| `OVMF_VARS_4M.fd` | 540,672 bytes; `5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e` | SHA-256 matches archived pin. |
+| `OVMF_VARS_4M.ms.fd` | 540,672 bytes; `a9b2b13aba3d4629593913471af7545bd8eef1d414f33cab4c86fff7d5bc09b9` | SHA-256 matches archived pin. |
+| Machine and accelerator help | `pc-q35-8.2` listed explicitly, `q35` alias for it, `kvm` and `tcg` listed | Machine name remains available; no device or backend observation. |
+| KVM host API | `/dev/kvm` `root:kvm`, mode `0660`; non-root UID 1001, effective GID 993, API 12, user memory 1, IRQ chip 1 | Host capability checks match; no VM creation. |
+| Capacity | Four host CPUs, 16,367,500 KiB RAM; runner scratch and `/mnt` on `/` with 90,974,412,800 bytes free after package installation; 16 MiB pre-install scratch allocation succeeded | Sampled host only, not provisioning capacity qualification. |
+
+**Review disposition — proposed refreshed host baseline; guest profile approval
+pending.** The package and executable identity changed despite the same
+upstream QEMU version and advertised machine name. The unchanged firmware
+hashes and successful KVM host checks support proposing the observed
+`0ubuntu1.20` toolchain as a new candidate, not assuming equivalence with
+the archived `0ubuntu1.18` configuration. No source-diff audit or running
+firmware observation is asserted. Keep the old pins and device inventory as
+historical evidence, and require all three newly observed QEMU package
+versions, the new executable hash and the existing firmware hashes before
+any new paused observation. Do not relax the version or digest gate.
+
+Propose a separately reviewed, bounded synthetic paused diagnostic on this
+candidate that re-observes **all three** exact configurations: the original
+installer-first and installed-image qualification profiles and the unsampled
+disk-first provisioning restart. Compare the complete device multisets,
+argv, flash, block and character backends and empty network inventory to
+the archived approved shapes and the proposed restart shape. An expected
+multiset is a comparison input, not self-approval. A new executable, package,
+firmware, configuration or run-budget change requires renewed review.
+Capacity and KVM accessibility must be rechecked for the selected job. No
+paused diagnostic, VM, guest boot, provisioning, native Claude invocation
+or model-provider request was performed in this host assessment. Separate
+owner authorization of the precise diagnostic packet remains required; actual
+provisioning, guest qualification boot and native Claude execution remain
+separately gated.
+
+**Owner decision — refreshed toolchain adopted for offline preparation.**
+The owner replied “keep going” to the recommendation following #2961 to
+adopt the refreshed baseline and prepare a bounded packet. The
+[three-profile paused diagnostic](2026-12-04-claude-three-profile-paused-inventory.md)
+records exact pins, source delta and the separately approved one-job
+observation. All three paused configurations matched their comparison shapes
+on the refreshed binary. The owner accepted the three observed shapes for
+offline preparation on 2026-12-05. The [offline provisioning design](2026-12-05-claude-offline-provisioning-controller.md)
+proposes the installer derivative, phase evidence and private base custody;
+its concrete new design and execution gates remain pending. No guest boot
+or provisioning is authorized.
+
 #### Proposed machine and firmware profile
 
 Use the explicit `pc-q35-8.2` machine from the fingerprinted QEMU build in
@@ -387,7 +459,7 @@ controller sent only observational QMP requests after negotiation, then
 zero; the synthetic disks and variables retained their original SHA-256
 digests and COM1 stayed empty. The job removed its scratch directory.
 
-**Result — paused observation passed; profile approval pending.** No NIC,
+**Result at observation — paused inventory passed; profile approval was pending.** No NIC,
 network backend, vsock or host-share device was observed. Review the full
 inventory and backend configuration, including the machine's implicit
 `fw_cfg_io`, `vmport` and `vmmouse` interfaces, before adopting an
@@ -422,11 +494,78 @@ vary, and the attached raw node must have a corresponding named node.
 An unexpected attachment, access mode, backing chain, node identity or
 character backend yields unavailable even when device counts match.
 
-The device multiset remains an independently reviewed run-packet input.
+The device multiset is an independently reviewed run-packet input (see the
+owner decision below).
 These local checks use fabricated QMP replies shaped from the paused
 receipt, so they prepare the qualification verifier. The exact
 provisioning profiles, disk-first inventory, installer derivative and
 installed base image still require evidence before the guest run.
+
+#### Independent archived-inventory review — 2026-12-04
+
+A fresh offline review used the [original inventory job](https://github.com/Rambolarsen/orkworks/actions/runs/46822795558/job/143260401860)
+and its [exact diagnostic source](https://github.com/Rambolarsen/orkworks/blob/61ec0bd96386eed0d1c304b8508caf33ddedf935/.github/workflows/claude-paused-inventory.yml),
+not just the summarized receipt or the fabricated Python fixtures. The local
+copy of the job log had SHA-256
+`52e4534138eeced613ae8161e9b6ba78e1ea7a43ce0c50b3b21b8ce60d394ae2`.
+Recounting the raw `QTREE` rows matched the published multiset exactly for
+both profiles (38 and 37 devices). The logged effective qualification argv
+matched the current command builder byte for byte; replaying the archived
+QMP responses through the current inventory parser and verifier passed using
+the independently recounted candidate devices. This is a compatibility check
+with historical observations, not an approval or live isolation check.
+
+| Boundary reviewed | Archived observation | Proposed disposition |
+| --- | --- | --- |
+| Machine and implicit devices | Pinned q35/KVM profile, complete counts above, including firmware configuration, mouse compatibility, clocks, interrupt controllers, DMA and eight EEPROMs | Retain exactly this machine-generated multiset; do not infer that every emulated interface is absent or harmless. |
+| Firmware configuration and compatibility I/O | One `fw_cfg_io`, one `vmport`, one `vmmouse`; no explicit external firmware item or added communication device in argv | Accept only the observed implicit interfaces for this profile; no additional file-backed firmware configuration, shared-device or remote-display configuration. |
+| Storage and secure flash | Two secure flash devices. Initial provisioning: five raw attachments and ten raw/file nodes; qualification: four and eight. All reported backing depths zero; code and CD media read-only, boot and variables writable. Attached raw node identities agree with named nodes. | Allow only the staged roles and access modes above, bound to private scratch or the pinned firmware. Generated flash node names are not stable identifiers. |
+| Host and guest channels | Empty network inventory in both instances. Exactly two open character backends: private Unix QMP and file COM1. Effective argv specifies no display server, NIC, host share or additional backend. | QMP is controller-only; COM1 is bounded guest output, not a terminal or host command channel. No general-purpose guest/host data exchange or external network backend is authorized. |
+| Lifecycle | KVM present and enabled, both status checks `prelaunch`/not running, clean exit, unchanged synthetic media and empty COM1 | Evidence applies only to these paused instances; no observations of running firmware, Windows or teardown after a boot. |
+
+The review supports proposing the 37-device qualification multiset together
+with the exact measured command and backend constraints for owner adoption.
+It also supports the 38-device inventory as the **initial installer-first**
+provisioning candidate only. The disk-first provisioning restart profile is
+not qualified: changing boot order is a separate effective configuration even
+if the device counts remain unchanged. Require its own paused inventory and
+review before approving a provisioning controller or any provisioning boot.
+
+These are configured-channel constraints for a disposable, cooperative test,
+not a claim of a hardened hypervisor, absence of side channels, or containment
+of arbitrary hostile guest code. Firmware configuration is guest-visible
+machine data ([QEMU firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html));
+the observed implicit compatibility devices remain part of the trusted
+virtualization boundary. A trusted, fingerprinted host, QEMU/KVM and firmware,
+private staged media and no real credentials remain prerequisites. The
+archived receipt does not establish the content of all firmware configuration
+items, Secure Boot enforcement or the absence of host-side defects.
+
+The verifier checks the supplied evidence, not the provenance of live handles,
+filesystem identity, input digests or process settlement. In particular, its
+qualification backend check is not a provisioning verifier, and matching
+counts alone neither binds the disk roles nor verifies the controller owns
+the observations. The proposed controller must retain process/QMP ownership,
+verify the actual staged inputs and host capacity, check the full approved
+configuration before release and at teardown, and collect the independent
+canary and Windows witnesses specified below. Missing or changed evidence
+leaves the result unavailable. No new code, media, guest or native invocation
+was needed for this review.
+
+**Owner decision — approved 2026-12-04 for further offline preparation only.**
+In response to the explicit adoption request in the review conversation for
+[PR #2931](https://github.com/Rambolarsen/orkworks/pull/2931), the owner replied
+“approved.” The reviewed initial and qualification shapes may serve as
+expected configuration inputs, not as permission to release vCPUs. The disk-first profile, installer derivative,
+installed base and final run packet remain unresolved. Separate express
+approval is required for provisioning, qualification boot and native Claude
+execution; the structured review design review in #2570 remains open.
+
+The [separate disk-first paused-inventory packet](2026-12-04-claude-disk-first-paused-inventory.md)
+records the narrow approved diagnostic and its single attempt. The host
+pin gate rejected the newer QEMU package before QEMU launch; the restart
+inventory remains unavailable. A new toolchain assessment and separately
+approved diagnostic are required. No guest boot is authorized.
 
 #### Qualification evidence
 
@@ -457,9 +596,10 @@ teardown, with no reruns.
 **Disposition — Investigate.** The ISO bytes and source image are pinned.
 A host-only run measured runner capacity, KVM access, and toolchain
 fingerprints. The machine, variables template, and installer boot image
-are proposed for review. The initial paused inventories are observed;
-their approval, the installed image, and capacity recheck on the selected
-provisioning runner remain pending. Dependencies **4**
+are proposed for review. The initial paused inventories are observed and their configured-channel
+boundary is approved for offline preparation only. The disk-first inventory,
+installed image, and capacity recheck on the selected provisioning runner
+remain pending. Dependencies **4**
 and uncertainty **4**
 reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and

@@ -2325,53 +2325,65 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    fn git_control_fifos_fail_closed_without_hanging() {
+    fn git_control_fifo_gitattributes_fails_closed_without_hanging() {
+        assert_git_control_fifo_fails_closed(
+            ".gitattributes",
+            "git_changes::tests::git_control_fifo_gitattributes_fails_closed_without_hanging",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_control_fifo_gitignore_fails_closed_without_hanging() {
+        assert_git_control_fifo_fails_closed(
+            ".gitignore",
+            "git_changes::tests::git_control_fifo_gitignore_fails_closed_without_hanging",
+        );
+    }
+
+    #[cfg(unix)]
+    fn assert_git_control_fifo_fails_closed(name: &str, test_name: &str) {
         const CHILD: &str = "ORKWORKS_CONTROL_FIFO_TEST";
         if let Some(repo) = std::env::var_os(CHILD) {
             use std::ffi::CString;
             let repo = std::path::PathBuf::from(repo);
             let start = Instant::now();
-            eprintln!("FIFO child: setup started");
-            for name in [".gitattributes", ".gitignore"] {
-                let path = repo.join(name);
-                let c = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-                assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-                eprintln!(
-                    "FIFO child: {name} capture started after {:?}",
+            eprintln!("FIFO child: {name} setup started");
+            let path = repo.join(name);
+            let c = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: c is a valid NUL-terminated path in the owned fixture repo.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            eprintln!(
+                "FIFO child: {name} capture started after {:?}",
+                start.elapsed()
+            );
+            let outcome = capture(&repo, Comparison::Uncommitted, None);
+            match &outcome {
+                Err(error) => eprintln!(
+                    "FIFO child: {name} capture finished after {:?}; err={error}",
                     start.elapsed()
-                );
-                let outcome = capture(&repo, Comparison::Uncommitted, None);
-                match &outcome {
-                    Err(error) => eprintln!(
-                        "FIFO child: {name} capture finished after {:?}; err={error}",
-                        start.elapsed()
-                    ),
-                    Ok(captured) => panic!(
-                        "{name}: expected fail-closed error after {:?}, got Ok(partial={}, files={}, notice={:?})",
-                        start.elapsed(),
-                        captured.partial,
-                        captured.files.len(),
-                        captured.notice
-                    ),
-                }
-                std::fs::remove_file(path).unwrap();
+                ),
+                Ok(captured) => panic!(
+                    "{name}: expected fail-closed error after {:?}, got Ok(partial={}, files={}, notice={:?})",
+                    start.elapsed(),
+                    captured.partial,
+                    captured.files.len(),
+                    captured.notice
+                ),
             }
+            std::fs::remove_file(path).unwrap();
             return;
         }
-        // Prepare the synthetic repo before starting the 3-second hang watchdog
-        // so slow git subprocess setup under parallel test load is not billed as
-        // a FIFO capture hang.
+        // Each control file gets its own repo, child and unchanged 3-second
+        // hang watchdog: another capture must not consume its budget. Prepare
+        // the repo first so Git subprocess setup is not billed as a capture hang.
         let d = init();
         let log_dir = tempfile::tempdir().unwrap();
         let child_stderr_path = log_dir.path().join("fifo-child.stderr");
         let child_stderr = std::fs::File::create(&child_stderr_path).unwrap();
         let start = Instant::now();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "git_changes::tests::git_control_fifos_fail_closed_without_hanging",
-                "--nocapture",
-            ])
+            .args(["--exact", test_name, "--nocapture"])
             .env(CHILD, d.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::from(child_stderr))
@@ -2380,15 +2392,19 @@ mod tests {
         let deadline = start + Duration::from_secs(3);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                if !status.success() {
-                    let diagnostics =
-                        std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
-                    panic!(
-                        "Git control FIFO child exited with {status} after {:?}; child diagnostics:\n{}",
-                        start.elapsed(),
-                        diagnostics.trim()
-                    );
-                }
+                let diagnostics = std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
+                assert!(
+                    status.success(),
+                    "{name}: Git control FIFO child exited with {status} after {:?}; child diagnostics:\n{}",
+                    start.elapsed(),
+                    diagnostics.trim()
+                );
+                // libtest can exit successfully after matching zero tests.
+                assert!(
+                    diagnostics.contains(&format!("FIFO child: {name} capture finished after ")),
+                    "{name}: Git control FIFO child did not report capture completion; child diagnostics:\n{}",
+                    diagnostics.trim()
+                );
                 break;
             }
             if Instant::now() > deadline {
@@ -2396,7 +2412,7 @@ mod tests {
                 let _ = child.wait();
                 let diagnostics = std::fs::read_to_string(&child_stderr_path).unwrap_or_default();
                 panic!(
-                    "Git control FIFO fixture parent deadline exceeded after {:?}; child diagnostics:\n{}",
+                    "{name}: Git control FIFO fixture parent deadline exceeded after {:?}; child diagnostics:\n{}",
                     start.elapsed(),
                     diagnostics.trim()
                 );

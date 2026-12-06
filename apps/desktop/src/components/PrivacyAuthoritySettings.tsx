@@ -1,0 +1,206 @@
+import { useEffect, useRef, useState } from "react";
+import type { PeonDisclosurePreview, PeonDisclosureReview, PrivacyAuthorityMutation, PrivacyAuthorityView, PrivacyGrantView } from "../privacyAuthority";
+
+const purposes: Record<PrivacyGrantView["purpose"], string> = {
+  peon: "Peon automatic observation",
+  taskmaster_manual: "Taskmaster explicit analysis",
+  taskmaster_background: "Taskmaster automatic analysis",
+};
+const contexts: Record<PrivacyGrantView["context"], string> = {
+  peon_terminal: "Recent terminal output and user input for status, summaries, observations and titles",
+  session_observations: "Session observations",
+  workflow: "Workflow context",
+  source_code: "Relevant source code",
+};
+const execution: Record<PrivacyGrantView["execution"], string> = {
+  local: "Local execution recorded", external: "External execution recorded", unknown: "Unknown execution location",
+};
+
+function peonPreviewFailureMessage(err: unknown): string {
+  const detail = err instanceof Error ? err.message : "";
+  if (detail.includes("(409)")) {
+    return "Peon route changed while reading the preview. Refresh Peon preview to inspect the current disclosure.";
+  }
+  if (detail.includes("(503)")) {
+    return "No qualified Peon Ollama route preview is available for the current workspace. Configure and apply a direct Ollama Peon route without a proxy to preview what automatic observation would send.";
+  }
+  return "Peon disclosure preview is currently unavailable. Refresh Peon preview to retry.";
+}
+
+function peonReviewFailureMessage(err: unknown): string {
+  const detail = err instanceof Error ? err.message : "";
+  if (detail.includes("(409)")) {
+    return "Peon route or stored authority changed, or authority requires recovery. Refresh and start a new review.";
+  }
+  if (detail.includes("(503)")) {
+    return "Peon approval is unavailable for the current workspace. Configure and apply a direct Ollama Peon route without a proxy, and resolve any local denial, before starting a review.";
+  }
+  return "Peon disclosure review is currently unavailable. Retry when ready.";
+}
+
+function renderPeonDisclosureFacts(disclosure: PeonDisclosurePreview | PeonDisclosureReview) {
+  return <dl className="recommendation-facts" style={{ overflowWrap: "anywhere" }}>
+    <div><dt>Workspace</dt><dd>{disclosure.workspace}</dd></div>
+    <div><dt>Purpose</dt><dd>{purposes[disclosure.purpose]}</dd></div>
+    <div><dt>Provider / model</dt><dd>{disclosure.provider} / {disclosure.model}</dd></div>
+    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint}</dd></div>
+    <div><dt>Execution</dt><dd>{execution[disclosure.execution]}</dd></div>
+    <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}. Terminal text and typed/pasted input may contain private content; OrkWorks does not promise secret detection.</dd></div>
+    <div><dt>Outgoing text limits</dt><dd>Output/final-scan prefix: up to {disclosure.contextLimits.outputPrefixMaxScalars} Unicode scalars; title instruction prefix: up to {disclosure.contextLimits.titleInstructionPrefixMaxScalars} Unicode scalars; title recent-output suffix: up to {disclosure.contextLimits.titleRecentOutputSuffixMaxScalars} Unicode scalars (includes contextual refinement flag).</dd></div>
+    <div><dt>Derived PR references</dt><dd>Up to {disclosure.contextLimits.derivedPrReferenceMaxCount} distinct positive IDs (up to {disclosure.contextLimits.derivedPrReferenceMaxDigits} digits each), scanned from full available terminal output (output/final scan) and full user instruction (title).</dd></div>
+    <div><dt>Disclosure version</dt><dd>{disclosure.disclosureVersion}</dd></div>
+  </dl>;
+}
+
+export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = false }: { settingsRecoveryRequired?: boolean } = {}) {
+  const [view, setView] = useState<PrivacyAuthorityView | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PeonDisclosurePreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [review, setReview] = useState<PeonDisclosureReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const generation = useRef(0);
+  const inFlight = useRef(false);
+  const previewGeneration = useRef(0);
+  const previewInFlight = useRef(false);
+  const reviewGeneration = useRef(0);
+  const reviewInFlight = useRef(false);
+
+  function clearReview() {
+    reviewGeneration.current += 1;
+    reviewInFlight.current = false;
+    setReview(null);
+    setReviewBusy(false);
+    setReviewError(null);
+  }
+
+  async function update(request?: PrivacyAuthorityMutation) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    clearReview();
+    const current = ++generation.current;
+    setBusy(true); setError(null); setMessage(null);
+    try {
+      const next = request ? await window.orkworks.mutatePrivacyAuthority(request) : await window.orkworks.getPrivacyAuthority();
+      if (generation.current !== current) return;
+      setView(next);
+      if (request) {
+        setMessage(request.action === "approvePeon"
+          ? "Peon authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
+          : "Stored authority updated. Live dispatch enforcement is not integrated yet.");
+      }
+    } catch {
+      if (generation.current !== current) return;
+      setView(null);
+      setError(request
+        ? request.action === "approvePeon"
+          ? "Peon authorization was not confirmed. Refresh and start a new Peon disclosure review before retrying; live dispatch is not affected by this control yet."
+          : "Stored authority update not confirmed. Refresh before retrying; live dispatch is not affected by this control yet."
+        : "Stored authorizations unavailable. Refresh to retry.");
+    } finally {
+      if (generation.current === current) { inFlight.current = false; setBusy(false); }
+    }
+  }
+  async function refreshPreview() {
+    if (previewInFlight.current) return;
+    previewInFlight.current = true;
+    clearReview();
+    const current = ++previewGeneration.current;
+    setPreviewBusy(true); setPreviewError(null);
+    try {
+      const next = await window.orkworks.getPeonDisclosure();
+      if (previewGeneration.current !== current) return;
+      setPreview(next);
+    } catch (err) {
+      if (previewGeneration.current !== current) return;
+      setPreview(null);
+      setPreviewError(peonPreviewFailureMessage(err));
+    } finally {
+      if (previewGeneration.current === current) { previewInFlight.current = false; setPreviewBusy(false); }
+    }
+  }
+  async function startPeonReview() {
+    if (reviewInFlight.current || inFlight.current) return;
+    reviewInFlight.current = true;
+    const current = ++reviewGeneration.current;
+    setReviewBusy(true); setReviewError(null);
+    try {
+      const next = await window.orkworks.preparePeonDisclosureReview();
+      if (reviewGeneration.current !== current) return;
+      setReview(next);
+    } catch (err) {
+      if (reviewGeneration.current !== current) return;
+      setReview(null);
+      setReviewError(peonReviewFailureMessage(err));
+    } finally {
+      if (reviewGeneration.current === current) { reviewInFlight.current = false; setReviewBusy(false); }
+    }
+  }
+  useEffect(() => {
+    void update();
+    void refreshPreview();
+    return () => {
+      generation.current += 1; inFlight.current = false;
+      previewGeneration.current += 1; previewInFlight.current = false;
+      reviewGeneration.current += 1; reviewInFlight.current = false;
+    };
+  }, []);
+
+  const canStartPeonReview = !settingsRecoveryRequired && !busy && !reviewBusy && view?.state === "stored" && !view.locallyDenied;
+
+  return <section aria-labelledby="privacy-authority-heading" className="settings-section">
+    <h3 id="privacy-authority-heading">Stored provider authorizations</h3>
+    <p className="settings-section-copy">Peon and Taskmaster authorizations across all workspaces. These records are not yet enforced at live dispatch; creating or removing them does not start or stop current provider requests or change provider preferences. Changes apply immediately, independently of Save recommendation settings.</p>
+    {view?.state === "stored" && <>
+      {view.locallyDenied && <p role="alert">The authority owner has a pending local denial. Refresh, then retry the same failed revocation or explicitly revoke all stored grants.</p>}
+      {view.grants.length === 0 && <p>No stored grants.</p>}
+      {view.grants.map(grant => <fieldset key={grant.grantRevision.join("-")}>
+        <legend>{purposes[grant.purpose]}</legend>
+        <dl className="recommendation-facts" style={{overflowWrap:"anywhere"}}>
+          <div><dt>Workspace</dt><dd>{grant.workspace}</dd></div>
+          <div><dt>Provider / model</dt><dd>{grant.provider} / {grant.model}</dd></div>
+          <div><dt>Configured endpoint</dt><dd>{grant.endpoint ?? "Not disclosed"}</dd></div>
+          <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
+          <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
+          <div><dt>Excluded paths</dt><dd>{grant.exclusions.length ? <ul>{grant.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
+          <div><dt>Disclosure version</dt><dd>{grant.disclosureVersion}</dd></div>
+        </dl>
+        <button type="button" aria-label={`Revoke stored grant: ${purposes[grant.purpose]} for ${grant.workspace}`} disabled={busy} onClick={() => void update({action:"revokeGrant",expectedRevision:view.revision,grantRevision:grant.grantRevision})}>Revoke stored grant</button>
+      </fieldset>)}
+      <button type="button" disabled={busy || (!view.grants.length && !view.locallyDenied)} onClick={() => void update({action:"revokeAll",expectedRevision:view.revision})}>Revoke all stored grants across workspaces</button>
+    </>}
+    {(view?.state === "recovery-required" || view?.state === "corrupt") && <>
+      <p role="alert">{view.state === "corrupt" ? "Stored authority is corrupt." : "Stored authority requires recovery."} Recovery replaces the authority document with an empty document for all workspaces. Existing grants will not be restored.</p>
+      <button type="button" disabled={busy} onClick={() => void update(view.state === "corrupt" ? {action:"recoverCorrupt",recoveryToken:view.recoveryToken} : {action:"recoverPending",pendingId:view.pendingId})}>Recover with no grants</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+    {message && <p role="status">{message}</p>}
+    <button type="button" disabled={busy} onClick={() => void update()}>{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</button>
+
+    <fieldset aria-labelledby="peon-disclosure-preview-heading">
+      <legend id="peon-disclosure-preview-heading">Current Peon disclosure preview</legend>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Peon route and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+      {preview && renderPeonDisclosureFacts(preview)}
+      {previewError && <p role="status">{previewError}</p>}
+      <button type="button" disabled={previewBusy} onClick={() => void refreshPreview()}>{previewBusy ? "Loading Peon preview…" : "Refresh Peon preview"}</button>
+    </fieldset>
+
+    <fieldset aria-labelledby="peon-consent-review-heading">
+      <legend id="peon-consent-review-heading">Approve Peon automatic observation</legend>
+      {review ? <>
+        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving stores a Peon grant for this workspace only; live dispatch enforcement is not integrated yet.</p>
+        {renderPeonDisclosureFacts(review)}
+        <button type="button" disabled={busy || reviewBusy || settingsRecoveryRequired} onClick={() => void update({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
+        <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button>
+      </> : <>
+        <p className="settings-section-copy">Review a fresh sidecar disclosure before storing a Peon automatic-observation authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+        {reviewError && <p role="alert">{reviewError}</p>}
+        <button type="button" disabled={!canStartPeonReview} onClick={() => void startPeonReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
+      </>}
+    </fieldset>
+  </section>;
+}

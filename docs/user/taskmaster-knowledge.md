@@ -55,6 +55,19 @@ model values are rejected when saving. Reasoning effort must be
 supported by the selected adapter; choose **Provider default** to remove an
 unsupported setting. Ollama currently does not support this effort setting.
 
+In current Windows x64 source builds, Taskmaster can reuse an eligible stable
+Codex CLI from the registered system or user PATH when the app's inherited
+PATH is stale. This route verifies the exact executable for model suggestions
+and background analysis using the existing stable compatibility gate. An opaque
+or unverifiable registered candidate does not enable a different installation
+or a Store prerelease fallback. No additional install or global PATH change is
+required for an eligible registered CLI. If a PATH entry cannot be verified by
+bounded local lookup (for example, an inaccessible, network, or redirected
+location), Taskmaster refuses that analysis or model refresh rather than
+retrying an uncertain bare command. Older installers may need to be
+reopened after a CLI installation or update; wait for active coding sessions to
+finish before restarting OrkWorks.
+
 Background discovery is read-only. Choose **Session observations**, **Workflow
 context**, or **Relevant source code** to control what may be sent to the model
 provider. Workflow context includes selected instructions, documentation,
@@ -113,6 +126,18 @@ replacement or workspace metadata deletion. Reports and their cited snapshots
 stay local; permitted context goes only to the selected inference provider.
 Unchanged inputs can reuse a report. Changed repository facts, settings,
 provider configuration, or verified knowledge invalidate it before display or use.
+
+Readiness failure details in current source builds distinguish unavailable
+instruction coverage, inaccessible or excluded evidence, sensitive-content
+rejection, and invalid text prefixes during evidence admission. The failed run
+retains no new score; the reason contains no rejected file contents or paths.
+
+Current source readiness v6 accepts bounded explanations as plain reference text,
+including references to documented checks, without treating them as instructions.
+Evidence, score and verification-claim validation still apply. Suggested improvements
+use fresh evidence and signed rubric criteria rather than generated transitions.
+Prior readiness scores remain readable but are not directly comparable to v6;
+no live model qualification or guarantee of a score follows from this change.
 
 Interrupted publication is recovered before a pending recommendation becomes
 visible or actionable. After an assessment report exists, recovery uses a fixed

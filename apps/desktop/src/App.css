@@ -372,6 +372,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 20px 24px;
 }
 
+.settings-content-fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+}
+
 .settings-section {
   padding: 0;
 }
@@ -1170,6 +1176,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--text-on-accent);
 }
 
+.ui-toggle--on.ui-toggle--healthy .ui-toggle-thumb {
+  /* Match the contrasting palette surface rather than text on an accent. */
+  background: var(--surface-0);
+}
+
 .ui-toggle-row {
   display: inline-flex;
   align-items: center;
@@ -1606,7 +1617,15 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 
 
+/* Keep the State control outside the history scrollport. */
+.session-list-panel { display: flex; flex-direction: column; }
 .session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  container: session-list / inline-size;
+  /* A heading has one space-4 line plus space-4/space-1 vertical padding. */
+  scroll-padding-top: calc(2 * var(--space-4) + var(--space-1));
   list-style: none;
   padding: 0;
   margin: 0;
@@ -1624,7 +1643,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
-  scroll-margin-top: 26px;
   scroll-margin-bottom: var(--space-2);
   content-visibility: auto;
   contain-intrinsic-block-size: auto 20px;
@@ -1694,10 +1712,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   justify-content: flex-end;
   gap: 0;
   flex-shrink: 0;
-  /* Fixed so the kill (×) vs forget (trash) glyph — whichever the
-     lifecycle renders, or neither for creating/stopping — never shifts
-     the tool icon/timestamp column that sits to its left. */
-  width: 20px;
+  /* Keep metadata aligned and row height stable; the 24px button extends
+     into the row's existing vertical padding. */
+  width: 24px;
+  height: 20px;
 }
 
 .session-row-label {
@@ -1794,6 +1812,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 @media (prefers-reduced-motion: no-preference) {
   .status-indicator-spin { animation: status-indicator-spin 1s linear infinite; }
+  /* Persistent working icons should not drive a frame for every refresh. */
+  .status-indicator[data-attention="working"] > .status-indicator-spin {
+    animation-timing-function: steps(8, end);
+  }
 }
 @keyframes status-indicator-spin { to { transform: rotate(360deg); } }
 
@@ -1851,19 +1873,19 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-row-forget:focus-visible { opacity: 1; pointer-events: auto; }
 
 .session-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: block;
   padding: var(--space-4) var(--space-5) var(--space-1);
   font-size: var(--text-xs);
+  line-height: var(--space-4);
+  background: var(--surface-0);
   font-weight: 600;
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   color: var(--text-faint);
   cursor: default;
-  pointer-events: none;
-}
-
-.session-group-header:hover {
-  background: transparent;
 }
 
 
@@ -2721,6 +2743,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .shell-main > .shell-region { flex: 1; }
 /* The terminal canvas fills the main pane; other surfaces retain their gutter. */
 .shell-layout:not([data-mode="compact"]) .shell-main > [data-shell-region="terminal"] { margin-left: calc(-1 * var(--space-3)); }
+/* Let the terminal paint under the Sessions resize strip, which stays interactive. */
+.shell-grid > .shell-region-separator + .shell-main > [data-shell-region="terminal"] { margin-left: calc(-1 * (var(--space-3) + 6px)); }
+.shell-grid > .shell-region-separator:has(+ .shell-main > [data-shell-region="terminal"]) { z-index: 1; }
 /* Cover the main gutter while preserving toolbar content alignment. */
 .shell-layout:not([data-mode="compact"]) .shell-toolbar { margin-left: calc(-1 * var(--space-3)); padding-left: calc(2 * var(--space-3)); }
 /* Paint beneath the Sessions resize strip without intercepting its input. */
@@ -2735,6 +2760,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   pointer-events: none;
 }
 .shell-region { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-0); }
+/* Let the Sessions scrollports use the themed WebKit thumb instead of the inherited native scrollbar. */
+.shell-region--sessions { scrollbar-color: auto; }
 .shell-region--central { position: relative; isolation: isolate; }
 .shell-region--inspector { background: var(--surface-1); }
 .shell-layout:not([data-mode="compact"]) :is(.shell-region--sessions, .shell-sidebar-rail) {
@@ -3044,7 +3071,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendations-list-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-5); margin-bottom: var(--space-3); }
 .recommendations-list-heading h3 { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-medium); }
 .recommendations-list-heading h3 span { margin-left: var(--space-1); color: var(--text-muted); }
-.recommendation-menu summary:focus-visible, .recommendations-panel button:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.recommendation-menu summary:focus-visible, .recommendations-panel button:focus-visible, .recommendation-area-controls select:focus-visible, .recommendation-area-controls input:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .recommendation-analysis-status { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); }
 .recommendation-analysis-status p { margin: 0; color: var(--text-secondary); }
 .recommendation-analysis-run { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: 0.9rem; }
@@ -3062,13 +3089,22 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-primary); background: var(--surface-2); font: inherit; cursor: pointer;
 }
 .recommendations-panel-header button:hover, .recommendation-sessions button:hover, .recommendation-evidence-row button:hover, .recommendation-dismiss:hover:not(:disabled), .recommendation-fix:hover:not(:disabled) { background: var(--surface-active); }
-.recommendation-actions { display: flex; gap: var(--space-2); }
+.recommendation-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .recommendation-fix { border-color: var(--accent-strong); color: var(--accent-strong); }
 .recommendation-fix:disabled { cursor: not-allowed; opacity: .5; }
-.recommendation-card { margin-bottom: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-2); }
-.recommendation-status-row { display: flex; gap: var(--space-2); align-items: center; margin-top: var(--space-2); font-size: 0.75rem; }
+.recommendation-card { margin-bottom: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-2); overflow-wrap: anywhere; }
+.recommendation-card .recommendation-benefit { margin-top: var(--space-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.recommendation-card .recommendation-benefit--expanded { display: block; }
+.recommendation-card .recommendation-card-warning { margin-top: var(--space-2); color: var(--state-warn); }
+.recommendation-expand { margin-top: var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3); color: var(--text-primary); background: var(--surface-2); font: inherit; cursor: pointer; }
+.recommendation-expand:hover { background: var(--surface-active); }
+
+.recommendation-status-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-2); font-size: 0.75rem; }
 .recommendation-status { padding: 0.15rem 0.4rem; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-muted); text-transform: capitalize; }
 .recommendation-status--completed { color: var(--state-ok); }
+/* Keep card layout and the disclosure control while a guarded read is pending;
+   conceal old evidence and controls without unmounting a focused card. */
+.recommendation-card--refreshing > :not(.recommendation-expand) { visibility: hidden; }
 .recommendation-card--focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .recommendation-updated { color: var(--text-muted); }
 .recommendation-target, .recommendation-impact, .recommendation-evidence-row span { font-size: var(--text-sm); color: var(--text-muted); }
@@ -3094,6 +3130,32 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-origin-filter .recommendation-origin-filter-option--active { background: var(--surface-active); color: var(--text-primary); }
 .recommendation-origin-filter .recommendation-origin-filter-option:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
 .recommendation-origin-filter .recommendation-origin-filter-option:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.recommendation-best-next { margin-bottom: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-2); overflow-wrap: anywhere; }
+.recommendation-best-next h3 { margin: 0 0 var(--space-1); font-size: var(--text-sm); color: var(--text-secondary); }
+.recommendation-best-next button { margin-top: var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3); color: var(--text-primary); background: var(--surface-2); font: inherit; cursor: pointer; }
+.recommendation-status-strip { display: grid; gap: var(--space-1); padding: var(--space-2); margin-bottom: var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.taskmaster-workflow-review-report { display: grid; gap: var(--space-2); margin: var(--space-2) 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.taskmaster-workflow-review-report p { margin: 0; }
+.recommendation-status-strip > p { margin: 0; }
+.recommendation-status-strip > details { margin: 0; }
+.recommendation-status-strip summary, .improvement-panel > summary { cursor: pointer; }
+.recommendation-lifecycle-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.recommendation-lifecycle-controls button, .recommendation-handling-session button, .recommendation-outcome-details button { border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: var(--text-sm); padding: var(--space-1) var(--space-2); cursor: pointer; }
+.recommendation-lifecycle-controls button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); }
+.recommendation-history-window, .recommendation-handling-session, .recommendation-outcome-summary { color: var(--text-muted); font-size: var(--text-sm); margin: var(--space-2) 0; overflow-wrap: anywhere; }
+.recommendation-outcome-details { margin: var(--space-3) 0; padding: var(--space-3); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.recommendation-outcome-details h4 { margin-bottom: var(--space-2); color: var(--text-primary); }
+.recommendation-outcome-facts { display: grid; gap: var(--space-2); margin-bottom: var(--space-2); }
+.recommendation-outcome-facts dt { color: var(--text-muted); }
+.recommendation-outcome-facts dd { margin: 0; color: var(--text-primary); }
+.recommendation-outcome-facts ul { margin: var(--space-1) 0; padding-left: var(--space-4); }
+.recommendation-outcome-details p + p { margin-top: var(--space-2); }
+.recommendation-area-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); font-size: var(--text-sm); }
+.recommendation-area-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.recommendation-area-controls select, .recommendation-clear-filters { min-width: 0; max-width: 100%; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); font: inherit; }
+.recommendation-clear-filters:disabled { opacity: .5; }
+.recommendation-area-heading { margin: var(--space-4) 0 var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.recommendation-area-note { margin: var(--space-1) 0; color: var(--text-muted); font-size: var(--text-sm); }
 .recommendations-filter-empty { margin-bottom: var(--space-4); color: var(--text-muted); font-style: italic; }
 .recommendation-run-details, .recommendation-assessment-details { margin-block: var(--space-3); color: var(--text-muted); font-size: var(--text-sm); }
 .recommendation-run-details > summary, .recommendation-assessment-details > summary { cursor: pointer; }
@@ -3116,6 +3178,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 .recommendation-facts dt { color: var(--text-muted); } .recommendation-facts dd { color: var(--text-primary); text-align: right; }
 .recommendation-sessions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.recommendation-evidence-summary, .recommendation-action-explanation { margin: var(--space-3) 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.recommendation-action-explanation { padding: var(--space-2) var(--space-3); border-left: 2px solid var(--border-default); }
+.recommendation-action-explanation p + p { margin-top: var(--space-1); }
 .recommendation-evidence { margin: var(--space-4) 0; } .recommendation-evidence summary { cursor: pointer; color: var(--text-primary); }
 .recommendation-evidence-row { display: grid; gap: var(--space-1); margin-top: var(--space-3); padding-left: var(--space-3); border-left: 2px solid var(--border-subtle); }
 .recommendation-evidence-row p { margin: 0; } .recommendation-error { color: var(--state-error) !important; }
@@ -3404,13 +3469,18 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-select--truncate { text-overflow: ellipsis; }
 .new-session-composer .new-session-select:hover:not(:disabled) { border-color: var(--accent-strong); }
 .new-session-composer .new-session-select:disabled { cursor: default; color: var(--text-secondary); }
-.new-session-composer #nsd-model:only-child { padding-inline-end: 10px; }
+.new-session-composer .new-session-choice > select:only-child { padding-inline-end: 10px; }
 .new-session-composer .new-session-custom-model { flex: 0 1 auto; padding-right: 10px; min-width: min(12ch, 90%); cursor: text; text-overflow: ellipsis; }
 .new-session-composer .new-session-custom-model:focus { outline: none; border-color: var(--accent-focus); text-overflow: clip; }
 .new-session-composer .new-session-select option { background: var(--surface-1); color: var(--text-primary); font-size: var(--text-md); }
 .new-session-composer .new-session-header h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 500; line-height: 1.25; letter-spacing: -0.025em; }
 .new-session-composer .new-session-body { padding: 0; gap: 0; background: var(--surface-2); border: 1px solid var(--border-default); border-radius: 16px; }
 .new-session-composer .new-session-body:focus-within { border-color: var(--accent-focus); }
+.new-session-composer[data-image-drop-active] .new-session-body {
+  border-color: var(--accent-focus);
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
+}
 .new-session-composer .new-session-row { min-width: 0; flex-direction: column; align-items: stretch; }
 .new-session-composer .new-session-textarea {
   min-width: 0; width: 100%; min-height: 180px; box-sizing: border-box; padding: 20px;
@@ -3420,11 +3490,17 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer .new-session-textarea:focus { outline: none; }
 .new-session-composer .new-session-images { margin: 0; padding: 0 16px 16px; }
 .new-session-composer .new-session-attach { display: inline-flex; align-items: center; gap: 6px; border-color: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); }
-.new-session-composer .new-session-attach:hover:not(:disabled) { background: var(--surface-active); color: var(--text-primary); }
-.new-session-composer .new-session-attach:disabled { opacity: .5; cursor: default; }
+.new-session-composer .new-session-attach:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-active); color: var(--text-primary); }
+.new-session-composer .new-session-attach:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .new-session-composer .new-session-image-hint { opacity: 1; color: var(--text-muted); font-size: var(--text-xs); }
 .new-session-composer .new-session-footer { padding: 14px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .new-session-launch-error { width: 100%; margin: 0; color: var(--state-error); overflow-wrap: anywhere; }
+.new-session-draft-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 16px; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.new-session-draft-recovery p { margin: 0; }
+.new-session-draft-recovery label { display: flex; align-items: flex-start; gap: 8px; }
+.new-session-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.new-session-footer .new-session-draft-recovery { width: 100%; padding: 0; border: 0; }
+
 .new-session-prompt-hint { color: var(--text-muted); font-size: var(--text-xs); max-width: 30ch; line-height: 1.5; }
 .new-session-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .new-session-composer .new-session-cancel { border-color: transparent; padding: 9px 12px; }
@@ -3499,9 +3575,37 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 /* Selection and More are sibling buttons in a native list. */
 .session-row-select { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.session-row-more { display: inline-flex; align-items: center; justify-content: center; border: 0; padding: 2px; background: transparent; color: var(--text-secondary); cursor: pointer; }
-.session-row-more:hover { color: var(--text-primary); }
-.session-state-filter { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); font-size: var(--text-xs); }
+.session-row-more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm); padding: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.session-row-more:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--surface-active); color: var(--text-primary); }
+.session-row-more:disabled { opacity: 0.5; cursor: default; }
+/* At narrow Sessions widths, status and title outrank the relative age.
+   Keep age text in the accessibility tree and restore it when widened. */
+@container session-list (max-width: 240px) {
+  .session-row, .session-row-select, .session-row-primary { gap: var(--space-1); }
+  .session-row-meta { column-gap: var(--space-1); }
+  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-meta { grid-template-columns: 12px; column-gap: 0; }
+  .session-row-secondary:has(> :not(.session-row-meta)) .session-row-time {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* Multiple status/warning messages can exceed even the expanded sidebar.
+   Give only those rows a separate title line and let the messages wrap. */
+@container session-list (max-width: 320px) {
+  .session-row-select:has(.session-row-secondary > :not(.session-row-meta) + :not(.session-row-meta)) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+  .session-row-secondary:has(> :not(.session-row-meta) + :not(.session-row-meta)) {
+    min-inline-size: 0;
+    flex-wrap: wrap;
+  }
+}
+.session-state-filter { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); font-size: var(--text-xs); }
 .session-state-filter select { min-width: 0; flex: 1; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px; }
 .session-context-menu { z-index: 1000; display: flex; flex-direction: column; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-toast); }
 .session-context-menu button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 3px; text-align: left; padding: 8px 12px; color: inherit; background: transparent; cursor: pointer; }
@@ -3519,7 +3623,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-image-list img { width: 64px; height: 64px; object-fit: contain; grid-row: span 2; }
 .new-session-image-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-session-image-list button { justify-self: start; border: 0; color: inherit; background: transparent; text-decoration: underline; cursor: pointer; }
-.new-session-image-error { color: var(--state-error); width: 100%; }
+.new-session-image-list button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
+.new-session-image-error { color: var(--state-error); width: 100%; overflow-wrap: anywhere; }
 
 .session-app-menu { position: relative; flex-shrink: 0; }
 .session-app-popover {
@@ -3652,7 +3757,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .readiness-history-controls label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .readiness-history-controls select { max-width: 100%; }
 .readiness-area { border-bottom: 1px solid var(--border-subtle); padding: 10px 0; }
-.readiness-area summary { display: flex; align-items: baseline; gap: 12px; cursor: pointer; }
+.readiness-area summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; cursor: pointer; }
+.readiness-area-link-count { color: var(--text-muted); font-size: var(--text-sm); }
+.readiness-area-links button { text-align: left; overflow-wrap: anywhere; max-width: 100%; }
 .readiness-area summary > span:first-child { flex: 1; }
 .readiness-summary > details { margin: 12px 0; }
 .readiness-summary p, .readiness-summary li { overflow-wrap: anywhere; }
@@ -3739,16 +3846,14 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .resume-menu-popover .resume-option { width: 100%; text-align: left; white-space: normal; padding: 10px; height: auto; }
 .resume-menu-popover .resume-option:disabled { opacity: .55; cursor: default; }
 .resume-option-label > svg { margin-left: 6px; vertical-align: middle; }
-:is(.resume-warning, .start-task-dialog) { margin: auto; max-height: calc(100vh - 32px); overflow: auto; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; padding: 22px; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-default); border-radius: 10px; box-shadow: var(--shadow-modal); }
-:is(.resume-warning, .start-task-dialog)::backdrop { background: var(--scrim); }
-:is(.resume-warning, .start-task-dialog) h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; font-size: 18px; }
+.resume-warning { margin: auto; max-height: calc(100vh - 32px); overflow: auto; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; padding: 22px; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-default); border-radius: 10px; box-shadow: var(--shadow-modal); }
+.resume-warning::backdrop { background: var(--scrim); }
+.resume-warning h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; font-size: 18px; }
 .resume-warning h2 svg { flex-shrink: 0; color: var(--attention-blocked); }
-:is(.resume-warning, .start-task-dialog) p { line-height: 1.5; font-size: 14px; }
+.resume-warning p { line-height: 1.5; font-size: 14px; }
 .resume-warning footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
-:is(.resume-warning, .start-task-dialog) button { padding: 8px 12px; border: 1px solid var(--border-default); border-radius: 5px; color: var(--text-primary); background: var(--surface-2); cursor: pointer; }
+.resume-warning button { padding: 8px 12px; border: 1px solid var(--border-default); border-radius: 5px; color: var(--text-primary); background: var(--surface-2); cursor: pointer; }
 .resume-warning [data-resume-confirm] { border-color: var(--attention-blocked); }
-.start-task-dialog input { width: 100%; box-sizing: border-box; }
-.start-task-dialog .session-title-actions { justify-content: flex-end; margin-top: 12px; }
 
 .resume-menu--details { min-width: 0; }
 .resume-menu--details .resume-menu-popover { position: static; width: 100%; box-sizing: border-box; margin-top: 6px; }

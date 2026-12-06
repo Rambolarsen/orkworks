@@ -88,6 +88,48 @@ and 15 native Windows checks for the harmless launcher. After launcher
 death, the observer confirms both retained process handles have exited.
 The independent observer has no Job census in this case.
 
+The [independent archived-inventory review](../../../superpowers/plans/2026-12-01-claude-structured-review-windows-trial.md#independent-archived-inventory-review--2026-12-04)
+recounted both observed device multisets and replayed the actual paused
+qualification QMP responses through the verifier. The configured-channel
+boundary was owner-approved for offline preparation only on 2026-12-04,
+not qualified for boot. The
+installer-first profile is distinct from the still-unsampled disk-first
+provisioning restart profile. No provisioning, qualification boot or native
+execution is authorized by this evidence.
+
+## Offline installer and provisioning substitutions
+
+The [offline provisioning design](../../../superpowers/plans/2026-12-05-claude-offline-provisioning-controller.md)
+records the separate approval and evidence boundaries. The helper exercises
+only a fake ISO/UDF layout; the controller checks supplied phase evidence
+and uses a harmless owned subprocess, with no QEMU launch authority. Run
+from the repository root on a POSIX host using a fresh private test venv:
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+python3 -m venv "$scratch/venv"
+"$scratch/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
+"$scratch/venv/bin/python" -B scripts/qualification/claude_installer_derivative.test.py
+python3 -B scripts/qualification/claude_provisioning.test.py
+python3 -B scripts/qualification/claude_stopped_evidence.test.py
+python3 -B scripts/qualification/claude_synthetic_readers.test.py
+```
+
+These fixtures do not establish actual ISO layout, a bootable derivative,
+Windows Setup state, live process/QMP provenance or a provisioning run.
+The synthetic stopped-image normalizer checks extracted record shapes and
+exact byte fingerprints; the draft answer and serial witness artifacts are
+intentionally non-runnable and exercised with fake records only. See the
+[read-only collection and witness proposal](../../../superpowers/plans/2026-12-05-claude-offline-provisioning-controller.md#stopped-inspection-and-witness-artifact-preparation--2026-12-05).
+The [hosted synthetic-reader observations](../../../superpowers/plans/2026-12-05-claude-offline-provisioning-controller.md#hosted-synthetic-reader-observations--2026-12-05)
+measure candidate Noble reader packages on generated toy disk and data-only
+firmware records. Successful byte reads do not qualify the actual reader:
+missing-name success status and a non-preserved synthetic variable identity
+set require independent validation. The actual source, complete dependency
+and reader custody, real extracted evidence, Windows answer-file validation
+and executable witness scripts remain separate prerequisites.
+
 The checks prepare the isolation and launcher boundaries. The reviewed
 guest media, actual no-NIC boot, SDK adapter binding, native child-input
 evidence and execution decision remain required before the Claude trial.

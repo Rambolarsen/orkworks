@@ -344,6 +344,17 @@ fn subscribe_shared(
     workspace: String,
     root: PathBuf,
 ) -> Option<(Owner, u64, watch::Receiver<Option<Arc<Display>>>)> {
+    subscribe_shared_with_watcher(state, workspace, root, watch_metadata)
+}
+
+fn subscribe_shared_with_watcher(
+    state: Arc<AppState>,
+    workspace: String,
+    root: PathBuf,
+    watch: impl Fn(&Path, &Path, UpdateHub) -> notify::Result<notify::RecommendedWatcher>
+        + Send
+        + 'static,
+) -> Option<(Owner, u64, watch::Receiver<Option<Arc<Display>>>)> {
     let mut shared = state.updates.shared.lock().unwrap();
     if let Some(existing) = shared.as_ref().filter(|entry| {
         entry.owner.workspace == workspace
@@ -384,7 +395,13 @@ fn subscribe_shared(
         sender: sender.clone(),
         status_requests,
     });
-    tokio::spawn(publish(state.clone(), owner.clone(), sender, requests));
+    tokio::spawn(publish(
+        state.clone(),
+        owner.clone(),
+        sender,
+        requests,
+        watch,
+    ));
     Some((owner, 1, receiver))
 }
 
@@ -393,12 +410,13 @@ async fn publish(
     owner: Owner,
     sender: watch::Sender<Option<Arc<Display>>>,
     mut requests: watch::Receiver<u64>,
+    watch: impl Fn(&Path, &Path, UpdateHub) -> notify::Result<notify::RecommendedWatcher>,
 ) {
     let mut revisions = state.updates.subscribe();
     let global = crate::taskmaster::assessment_access::runtime_for(&state)
         .root_path()
         .to_owned();
-    let mut watcher = watch_metadata(&owner.root, &global, state.updates.clone()).ok();
+    let mut watcher = watch(&owner.root, &global, state.updates.clone()).ok();
     let mut consumed = *revisions.borrow_and_update();
     let mut display = Display::default();
     let mut archived_status = HashMap::new();
@@ -448,7 +466,7 @@ async fn publish(
             reconcile = now + Duration::from_secs(30);
         }
         if reconcile_due || current.watcher != consumed.watcher {
-            watcher = watch_metadata(&owner.root, &global, state.updates.clone()).ok();
+            watcher = watch(&owner.root, &global, state.updates.clone()).ok();
         }
         if reconcile_due || current.recommendations != consumed.recommendations {
             // Keep the published revision independent so a missed watcher
@@ -795,10 +813,19 @@ mod tests {
     #[tokio::test]
     async fn periodic_reconciliation_invalidates_recommendations_without_a_watcher_event() {
         let (dir, state, metadata) = fixture_with_layout(0, 1);
-        let (_, required, mut rx) = subscribe_shared(
+        let watch_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts = watch_attempts.clone();
+        // Simulate the unavailable native watcher explicitly. A real FSEvents
+        // subscription may deliver queued fixture setup notifications after
+        // the initial snapshot, even though the test performs no new writes.
+        let (_, required, mut rx) = subscribe_shared_with_watcher(
             state.clone(),
             dir.path().to_string_lossy().into_owned(),
             metadata.root_path(),
+            move |_, _, _| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(notify::Error::generic("fixture watcher unavailable"))
+            },
         )
         .unwrap();
         let initial = display_where(&mut rx, |display| {
@@ -806,6 +833,7 @@ mod tests {
         })
         .await;
         let producer_revision = state.updates.revisions.borrow().recommendations;
+        assert_eq!(watch_attempts.load(Ordering::SeqCst), 1);
 
         // Arm the publisher on real time, then advance its existing quiet
         // workspace deadline without making any metadata changes.
@@ -823,6 +851,7 @@ mod tests {
         })
         .await
         .expect("periodic reconciliation should invalidate recommendations");
+        assert_eq!(watch_attempts.load(Ordering::SeqCst), 2);
         assert_eq!(
             state.updates.revisions.borrow().recommendations,
             producer_revision
@@ -1129,7 +1158,8 @@ mod tests {
     async fn adaptive_reconnect_uses_new_owner_while_old_inspection_is_blocked() {
         use futures_util::StreamExt;
 
-        let (dir, state, _) = fixture();
+        let (dir, mut state, _) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let (replacement_dir, replacement, metadata) = fixture();
         let mut record = metadata
             .try_read_revisioned_session("row-0")
@@ -1156,6 +1186,25 @@ mod tests {
         })
         .await
         .unwrap();
+
+        // Establish the old owner's independent recommendation event before
+        // replacing it. A valid frame sent before replacement may otherwise
+        // still be queued when the client begins checking for unavailable.
+        state.updates.recommendations_changed();
+        let invalidation: Value = serde_json::from_str(
+            tokio::time::timeout(Duration::from_secs(8), old.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .to_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invalidation["type"], "recommendations-invalidated");
+        assert_eq!(invalidation["generation"], 0);
+        assert_eq!(invalidation["base"], 0);
+        assert_eq!(invalidation["sequence"], 1);
 
         *state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
         state
@@ -1194,7 +1243,8 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_captures_status_without_invalidating_shared_enrichment() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let workspace = dir.path().display().to_string();
         tokio::time::pause();
         let (_, _, mut first) =
@@ -1232,7 +1282,8 @@ mod tests {
 
     #[tokio::test]
     async fn subscribers_share_inspection_and_persisted_output_only_updates_status() {
-        let (dir, state, metadata) = fixture();
+        let (dir, mut state, metadata) = fixture();
+        simulate_unavailable_native_watcher(&mut state);
         let root = metadata.root_path();
         tokio::time::pause();
         let (_, _, mut first) = subscribe_shared(

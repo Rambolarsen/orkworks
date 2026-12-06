@@ -10,7 +10,8 @@ import type { CreateSessionOptions } from "../src/harnessTypes.ts";
 import type { PollScheduler } from "../src/sessionPolling.ts";
 import { startWorkspaceUpdates } from "../src/workspaceUpdates.ts";
 import { workspaceUpdateSignal } from "../src/workspaceUpdateSignals.ts";
-import { ResumeSessionError } from "../src/api.ts";
+import { ResumeSessionError, createSession as apiCreateSession } from "../src/api.ts";
+import type { CreationReceiptOutcome } from "../src/creationDraftRecovery.ts";
 
 function session(id: string, lifecycle: SessionInfo["lifecycle"] = "alive", status = "running"): SessionInfo {
   return {
@@ -675,6 +676,74 @@ for (const invalidation of ["admission", "workspace", "dispose"] as const) {
   });
 }
 
+for (const result of ["accepted", "workspace-unavailable", "unknown", "invalid-receipt"] as const) {
+  test(`creation recovery observes ${result} after workspace invalidation without publishing stale state`, async (t) => {
+    const reply = deferred<Response>();
+    const sent = deferred<void>();
+    const outcomes: CreationReceiptOutcome[] = [];
+    const selected: Array<string | null> = [];
+    const snapshots: string[][] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      assert.equal(init?.method, "POST");
+      sent.resolve();
+      return reply.promise;
+    });
+    const controller = createWorkspaceSessionController({
+      deps: deps({ createSession: apiCreateSession }),
+      onActiveSession: id => selected.push(id),
+      onSessions: rows => snapshots.push(rows.map(row => row.id)),
+    });
+    const pending = controller.createSession({ initialPrompt: "Original draft" }, () => true, outcome => outcomes.push(outcome));
+    await sent.promise;
+    assert.deepEqual(outcomes, ["unconfirmed"]);
+    controller.setAdmissionEnabled(false);
+    if (result === "accepted") reply.resolve(Response.json(session("late")));
+    else if (result === "workspace-unavailable") reply.resolve(new Response(null, { status: 409 }));
+    else if (result === "invalid-receipt") reply.resolve(Response.json({}));
+    else reply.reject(new Error("network lost"));
+    assert.equal(await pending, false);
+    assert.deepEqual(outcomes, result === "accepted" || result === "workspace-unavailable" ? ["unconfirmed", result] : ["unconfirmed"]);
+    assert.deepEqual(selected, []);
+    assert.deepEqual(snapshots, []);
+    controller.dispose();
+  });
+}
+
+test("malformed current creation receipts keep recovery unconfirmed and publish no session", async (t) => {
+  const outcomes: CreationReceiptOutcome[] = [];
+  const selected: Array<string | null> = [];
+  const snapshots: string[][] = [];
+  let receipt: unknown = {};
+  t.mock.method(globalThis, "fetch", async () => Response.json(receipt));
+  const controller = createWorkspaceSessionController({
+    deps: deps({ createSession: apiCreateSession }),
+    onActiveSession: id => selected.push(id),
+    onSessions: rows => snapshots.push(rows.map(row => row.id)),
+  });
+  for (const value of [{}, { id: " " }]) {
+    receipt = value;
+    await assert.rejects(controller.createSession({ initialPrompt: "Keep draft" }, () => true, outcome => outcomes.push(outcome)), /Couldn't start a new session/);
+  }
+  assert.deepEqual(outcomes, ["unconfirmed", "unconfirmed"]);
+  assert.deepEqual(selected, []);
+  assert.deepEqual(snapshots, []);
+  controller.dispose();
+});
+
+test("recovery does not classify a creation invalidated before dispatch as unconfirmed", async () => {
+  const backend = deferred<string>();
+  const outcomes: CreationReceiptOutcome[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({ getBackendUrl: () => backend.promise, createSession: async () => assert.fail("stale request dispatched") }),
+  });
+  const pending = controller.createSession({ initialPrompt: "Draft" }, () => true, outcome => outcomes.push(outcome));
+  controller.setAdmissionEnabled(false);
+  backend.resolve("http://backend");
+  assert.equal(await pending, false);
+  assert.deepEqual(outcomes, []);
+  controller.dispose();
+});
+
 test("disabling admission invalidates an in-flight create", async () => {
   const create = deferred<SessionInfo>();
   const active: Array<string | null> = [];
@@ -719,6 +788,64 @@ test("active-session writes commit in renderer selection order", async () => {
   assert.deepEqual(await Promise.all([older, newer]), [true, true]);
   assert.deepEqual(writes, ["one", "two"]);
   assert.equal(remembered, "two");
+  controller.dispose();
+});
+
+test("background active-session saves skip superseded queued selections without skipping explicit submissions", async () => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      setActiveWorkspaceSession: async (_baseUrl, id) => {
+        writes.push(id);
+        if (id === "one") {
+          started.resolve();
+          await release.promise;
+        }
+      },
+    }),
+  });
+
+  controller.selectSession("one");
+  const inFlight = controller.rememberActiveSession("one");
+  await started.promise;
+  controller.selectSession("two");
+  const obsolete = controller.rememberActiveSession("two");
+  const explicit = controller.submitActiveSession("handoff", controller.captureAdmission());
+  controller.selectSession("three");
+  const latest = controller.rememberActiveSession("three");
+  controller.selectSession("three"); // React selection ID is unchanged, so no new background effect.
+  assert.equal(await controller.rememberActiveSession("two"), false, "a stale effect cannot replace the current save");
+  assert.deepEqual(writes, ["one"]);
+  release.resolve();
+  assert.deepEqual(await Promise.all([inFlight, obsolete, explicit, latest]), [true, false, true, true]);
+  assert.deepEqual(writes, ["one", "handoff", "three"]);
+  controller.dispose();
+});
+
+test("background active-session saves recheck selection after backend lookup", async () => {
+  const lookupStarted = deferred<void>();
+  const backend = deferred<string>();
+  const writes: string[] = [];
+  const controller = createWorkspaceSessionController({
+    deps: deps({
+      getBackendUrl: () => {
+        lookupStarted.resolve();
+        return backend.promise;
+      },
+      setActiveWorkspaceSession: async (_baseUrl, id) => { writes.push(id); },
+    }),
+  });
+
+  controller.selectSession("one");
+  const obsolete = controller.rememberActiveSession("one");
+  await lookupStarted.promise;
+  controller.selectSession("two");
+  const latest = controller.rememberActiveSession("two");
+  backend.resolve("http://127.0.0.1:1234");
+  assert.deepEqual(await Promise.all([obsolete, latest]), [false, true]);
+  assert.deepEqual(writes, ["two"]);
   controller.dispose();
 });
 
@@ -1494,7 +1621,7 @@ for (const entry of ["restore", "open"] as const) {
       }),
     } as MessageEvent);
     assert.deepEqual(snapshots.at(-1), ["pushed"]);
-    assert.equal(workspaceUpdateSignal(path).healthy, true);
+    assert.equal(workspaceUpdateSignal(workspaceIdentity).healthy, true);
   });
 }
 

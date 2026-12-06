@@ -748,7 +748,7 @@ async fn evidence_composition_cannot_adopt_store_replaced_since_original_capture
 }
 
 async fn captured_provider(capture: &CapturedEndingEvidence) {
-    capture
+    let _ = capture
         .persist_provider_context(crate::providers::ProviderObservation {
             provider_id: "evidence-provider".into(),
             provider_label: "Evidence provider".into(),

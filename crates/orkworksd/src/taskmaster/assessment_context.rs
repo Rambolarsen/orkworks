@@ -13,6 +13,8 @@ pub(super) const COLLECTOR_VERSION: u8 = 3;
 pub(super) const READINESS_COLLECTOR_VERSION: u8 = 4;
 const MAX_PREFIX: usize = 8192;
 const MAX_TOTAL: usize = 65536;
+pub(crate) const MAX_CATALOG_PATHS: usize = 512;
+pub(crate) const MAX_CATALOG_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +82,7 @@ impl InputManifest {
                         self.prompt_version.as_str(),
                         "taskmaster-readiness-v3"
                             | "taskmaster-readiness-v4"
+                            | "taskmaster-readiness-v5"
                             | super::readiness::PROMPT_VERSION
                     )
                 } else {
@@ -106,6 +109,7 @@ impl InputManifest {
                     self.prompt_version.as_str(),
                     "taskmaster-readiness-v3"
                         | "taskmaster-readiness-v4"
+                        | "taskmaster-readiness-v5"
                         | super::readiness::PROMPT_VERSION
                 )
                 || self.preferred_file_ids.len() > 8
@@ -312,12 +316,12 @@ impl RepositoryContext {
             permitted.insert(relative.clone());
             // Keep permission metadata for governing instructions after the cap,
             // but never open contents that cannot enter the catalog.
-            if catalog.len() == 512 {
+            if catalog.len() == MAX_CATALOG_PATHS {
                 complete = false;
                 continue;
             }
             let encoded = serde_json::to_string(&relative).map_err(|_| "Invalid catalog path")?;
-            if size + encoded.len() + 1 > 16384 {
+            if size + encoded.len() + 1 > MAX_CATALOG_BYTES {
                 complete = false;
                 continue;
             }

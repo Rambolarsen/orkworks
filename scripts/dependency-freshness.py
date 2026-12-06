@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import shutil
 import subprocess
 import tempfile
 import urllib.request
@@ -140,12 +139,65 @@ def snapshot(root):
             for path in root.rglob("*") if path.is_file()}
 
 
+def partition_ponytail(manifest):
+    # APM 0.39.4 ignores lightweight tags and can propose a downgrade to the
+    # old annotated v4.2.0 tag, where the newer standalone skills do not exist.
+    # Only the explicit reviewed standalone group is checked separately.
+    pattern = re.compile(r"(?m)^    - git: DietrichGebert/ponytail\n"
+                         r"      path: skills/ponytail(?:-audit|-debt|-gain|-help|-review)?\n"
+                         r"      ref: ([0-9a-f]{40})\n"
+                         r"      targets: \[copilot, opencode\]\n")
+    matches = list(pattern.finditer(manifest))
+    declarations = manifest.count("    - git: DietrichGebert/ponytail\n")
+    if len(matches) != declarations or len({match[1] for match in matches}) > 1:
+        raise ValueError("Ponytail freshness scope is malformed or has mixed pins")
+    return pattern.sub("", manifest), matches[0][1] if matches else None
+
+
+def github_json(path, evidence):
+    request = urllib.request.Request("https://api.github.com/" + path,
+                                     headers={"User-Agent": "orkworks-dependency-sweep"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        raw = response.read().decode()
+    evidence.write_text(raw)
+    return json.loads(raw)
+
+
+def collect_ponytail_release(root, output):
+    _, pin = partition_ponytail((root / "apm.yml").read_text())
+    if pin is None:
+        return "No standalone Ponytail group to check separately."
+    repository = "repos/DietrichGebert/ponytail/"
+    release = github_json(repository + "releases/latest", output / "ponytail-release.json")
+    tag = release.get("tag_name", "") if isinstance(release, dict) else ""
+    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or release.get("draft") is not False or release.get("prerelease") is not False:
+        raise ValueError("Missing or invalid stable Ponytail release metadata")
+    ref = github_json(repository + "git/ref/tags/" + tag, output / "ponytail-ref.json")
+    for depth in range(4):
+        obj = ref.get("object", {}) if isinstance(ref, dict) else {}
+        if not isinstance(obj, dict):
+            raise ValueError("Invalid Ponytail tag object")
+        kind, sha = obj.get("type"), obj.get("sha")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Invalid Ponytail tag object identity")
+        if kind == "commit":
+            verdict = ("Pin matches published stable release" if sha == pin else
+                       "MANUAL REVIEW — published release commit differs; compatibility unverified")
+            return f"Ponytail standalone skills: declared {pin}\nPublished stable {tag}: {sha}\n{verdict}. No ref changes applied."
+        if kind != "tag":
+            raise ValueError("Ponytail release tag does not resolve to a commit")
+        ref = github_json(repository + "git/tags/" + sha, output / f"ponytail-tag-{depth}.json")
+    raise ValueError("Ponytail annotated tag chain did not resolve within the limit")
+
+
 def collect_apm(root, output, apm):
     # No install, trust, or deployment in the repository under observation.
     with tempfile.TemporaryDirectory(prefix="dependency-apm-") as tmp:
         stage = Path(tmp) / "checkout"
         stage.mkdir()
-        shutil.copy2(root / "apm.yml", stage / "apm.yml")
+        manifest, ponytail_pin = partition_ponytail((root / "apm.yml").read_text())
+        (stage / "apm.yml").write_text(manifest)
+        (output / "apm-manifest.yml").write_text(manifest)
         before = snapshot(stage)
         env = dict(os.environ, APM_HOME=str(Path(tmp) / "home"), GIT_TERMINAL_PROMPT="0",
                    APM_NO_SCRIPTS="1", NO_COLOR="1", TERM="dumb")
@@ -158,7 +210,9 @@ def collect_apm(root, output, apm):
             raise ValueError("APM dry-run changed disposable checkout files")
         if code:
             raise ValueError(f"APM collector exited {code}; see raw evidence")
-        return stdout + stderr
+        scope = ("Ponytail standalone pins checked in the separate published-release section; "
+                 "the APM resolver cannot safely propose updates for this group.\n" if ponytail_pin else "")
+        return scope + stdout + stderr
 
 
 def main():
@@ -189,6 +243,7 @@ def main():
 
     section("APM freshness", lambda: collect_apm(root, output, args.apm) +
             "\nRetained pins are not proof of freshness; proposed ref changes and retained pins are shown above.")
+    section("Ponytail published release", lambda: collect_ponytail_release(root, output))
 
     def audit():
         desktop = root / "apps/desktop"

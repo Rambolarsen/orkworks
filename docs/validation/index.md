@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Completion follow-up watermark continuity](completion-watermark-continuity.md) — Synthetic ordering and counter controls; follow-up window remains unqualified.
+
 - [Windows ConPTY input mode visibility](windows-conpty-input-mode.md) — Native host pipe and attached child input mode evidence for #2599.
 
 - [Read-only Agent Host observation source qualification](ahp-observation-source-qualification.md) — Pinned AHP source, synthetic workspace/attention/reconnect fixture and the remaining local-host gate for #2495.
@@ -25,6 +27,8 @@ Capability research, validation results, and evidence fixtures.
 - [Antigravity resume identity evidence](antigravity-resume-identity.md) — Pinned 1.5.18 continue/exact identity captures, reporter replay, exact-resume native question status, and one source-built resumed desktop question cancellation with explicit limits.
 
 - [Antigravity native status qualification](antigravity-native-status.md) — Native terminal evidence for macOS arm64 1.5.16–1.5.18 plus source-build desktop checks: startup permission for 1.5.17, question answering for 1.5.17/1.5.18, and question cancellation/command rejection for 1.5.18; source eligibility and remaining limits stay explicit.
+
+- [Expected PR gates versus workflow friction](pr-approval-evidence-qualification.md) — Retained approval-state evidence, synthetic contrast replay and the remaining semantic-quality gate for #1077.
 
 - [Offline workflow evidence boundary replay](workflow-evidence-replay.md) — Explicit-input current Rust policy checks, synthetic controls and unqualified historical/usefulness boundaries.
 
@@ -145,6 +149,10 @@ Capability research, validation results, and evidence fixtures.
 - [Legacy adoption evidence-owner audit](legacy-adoption-evidence-owners.md) — Pinned private primitives, scoped cleanup authority and unqualified actual receipt/backup/application guarantees.
 
 - [Backup maintenance writer admission and drain audit](backup-maintenance-writer-audit.md) — Pinned current writer families, local ownership/SQL close and missing complete capture/restore admission/settlement guarantees.
+
+- [Codex local scripted parent-continuation canary](parent-codex-continuation.md) — Native tool delivery, gap recovery and exact paginated resume witness; no hosted-model or production qualification.
+
+- [Codex 0.173.0 orchestrator qualification proposal](codex-173-orchestrator-qualification.md) — Version-delta evidence and scoped offline handoff; no native or runtime execution authority.
 
 - [Model-free parent continuation oracles](parent-continuation-fixture.md) — Synthetic direct-call event/gap/revocation/resume tests and pinned receipt evidence; no native qualification.
 

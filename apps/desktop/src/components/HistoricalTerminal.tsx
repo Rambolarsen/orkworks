@@ -41,6 +41,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     let terminal: Terminal | null = null;
     let observer: ResizeObserver | null = null;
     let planLinks: { dispose(): void } | undefined;
@@ -59,7 +60,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
     void window.orkworks.getBackendUrl()
       .then((baseUrl) => loadTerminalReplay(
-        () => getTerminalOutput(baseUrl, sessionId),
+        () => getTerminalOutput(baseUrl, sessionId, { signal: controller.signal }),
         () => current,
         ({ cols, rows }) => {
           const container = containerRef.current;
@@ -169,6 +170,7 @@ export default function HistoricalTerminal({ sessionId, onSelectPlan }: {
 
     return () => {
       current = false;
+      controller.abort();
       unsubscribeAppearance();
       observer?.disconnect();
       disposeMouseGuards?.();

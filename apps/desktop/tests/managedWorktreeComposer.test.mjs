@@ -31,21 +31,34 @@ if (process.versions.electron) {
       const eligibleBranches = await evaluate("fixture.branchResponse");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       const location = 'document.querySelector("#nsd-location")';
+      const staticLocation = '[...document.querySelectorAll(".new-session-introduction span")].find(span=>span.textContent==="working in the current workspace.")';
       const startButton = 'document.querySelector(".new-session-confirm")';
       const branchStatus = 'document.querySelector("#nsd-branch-status")';
+      const assertCurrentWorkspaceText = async () => {
+        assert.match(await evaluate('document.querySelector(".new-session-introduction").textContent'), /,\s+working in the current workspace\.$/);
+        assert.equal(await evaluate(staticLocation + '?.title'), "/tmp/selected-wt-workspace");
+        assert.equal(await evaluate('!!' + location), false, "plain text does not present an unavailable choice");
+      };
       await wait('typeof fixture.finishBranchResponse === "function"');
       await wait(branchStatus + '?.textContent.includes("Checking which branches are available")');
       assert.equal(await evaluate(branchStatus + '.getAttribute("role")'), "status");
-      assert.equal(await evaluate('!!' + location), false);
+      await assertCurrentWorkspaceText();
       await wait('!' + startButton + '.disabled');
+      assert.deepEqual(await evaluate(`(() => {
+        const tool = document.querySelector("#nsd-harness");
+        return { value: tool.value, label: tool.getAttribute("aria-label"), title: tool.title, disabled: tool.disabled,
+          chevron: !!tool.parentElement.querySelector("svg"), padding: getComputedStyle(tool).paddingInlineEnd };
+      })()`), {value: "generic-shell", label: "Coding tool", title: "Shell", disabled: true, chevron: false, padding: "10px"});
       await evaluate(startButton + '.click()');
       await wait('fixture.submitted.length === 1');
+      assert.equal(await evaluate('fixture.submitted[0].harnessId'), "generic-shell");
       assert.equal(await evaluate('Object.hasOwn(fixture.submitted.pop(), "worktreeMode")'), false);
       await evaluate('fixture.deferBranchResponse = false; fixture.finishBranchResponse(200); fixture.finishBranchResponse = null');
       await wait('document.querySelector("[data-worktree-controls]")');
       assert.equal(await evaluate(branchStatus + '.textContent'), "");
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
+      assert.equal(await evaluate('!!(' + staticLocation + ')'), false);
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
@@ -76,6 +89,8 @@ if (process.versions.electron) {
       });
       await evaluate('fixture.choose("#nsd-location", "new")');
       await wait('document.querySelector("#nsd-base-ref")?.value === "refs/remotes/origin/main"');
+      assert.equal(await evaluate('document.querySelector("#nsd-base-ref").disabled'), false);
+      assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref + svg")'), true);
       assert.deepEqual(await locationDisplay(), {
         fits: true, wholePhrase: true, overflow: "ellipsis", endsWithPeriod: false, option: "a new worktree",
       });
@@ -160,6 +175,7 @@ if (process.versions.electron) {
       await evaluate('fixture.setBranchResponse({ eligible: false, reason: "unborn", defaultRef: null, refs: [] }); fixture.reopen()');
       await wait('document.querySelector("[data-worktree-ineligible=unborn]")');
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
       // 5) Non-Git and bare repos hide worktree controls completely.
@@ -169,6 +185,7 @@ if (process.versions.electron) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false, `${reason} hides controls`);
         assert.equal(await evaluate('!!document.querySelector("[data-worktree-ineligible]")'), false, `${reason} hides hint`);
+        await assertCurrentWorkspaceText();
       }
 
       // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
@@ -181,6 +198,7 @@ if (process.versions.electron) {
       assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
       assert.match(await evaluate(branchNotice + '.textContent'), /start in the current workspace/i);
       assert.equal(await evaluate('!!document.querySelector("[data-worktree-controls]")'), false);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
       const retryBranches = 'document.querySelector(".new-session-worktree-retry")';
       assert.equal(await evaluate(retryBranches + '?.textContent.trim()'), "Retry branch lookup");
@@ -188,6 +206,7 @@ if (process.versions.electron) {
       await evaluate('fixture.finishBranchResponse = null; ' + retryBranches + '.focus(); ' + retryBranches + '.click()');
       await wait('typeof fixture.finishBranchResponse === "function"');
       assert.equal(await evaluate(retryBranches + ' === document.activeElement'), true);
+      await assertCurrentWorkspaceText();
       assert.equal(await evaluate(retryBranches + '.getAttribute("aria-disabled")'), "true");
       await evaluate(retryBranches + '.click()');
       assert.equal(await evaluate('fixture.branchReads'), branchReads + 1, "repeat clicks do not start another lookup");
@@ -217,6 +236,27 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.activeElement.matches(".new-session-cancel")'), true);
       await evaluate('fixture.finishStart()');
       await wait('fixture.submitted.length === 3');
+
+      // 8) With only one available base ref, keep its exact value visible without a false menu affordance.
+      await evaluate(`fixture.deferBranchResponse = false; fixture.deferStart = false;
+        fixture.setBranchResponse({ eligible: true, reason: null, defaultRef: "main", defaultFullRef: "refs/heads/main",
+          refs: [{ name: "main", fullRef: "refs/heads/main", kind: "local" }] }); fixture.reopen()`);
+      await wait(location);
+      await evaluate('fixture.choose("#nsd-location", "new")');
+      await wait('document.querySelector("#nsd-base-ref")?.value === "refs/heads/main"');
+      assert.deepEqual(await evaluate(`(() => {
+        const branch = document.querySelector("#nsd-base-ref");
+        return { value: branch.value, title: branch.title, label: branch.getAttribute("aria-label"),
+          disabled: branch.disabled, chevron: !!branch.parentElement.querySelector("svg"),
+          padding: getComputedStyle(branch).paddingInlineEnd };
+      })()`), {value: "refs/heads/main", title: "main", label: "Base branch", disabled: true, chevron: false, padding: "10px"});
+      assert.equal(await evaluate('document.querySelector("#nsd-base-ref").getBoundingClientRect().height'),
+        await evaluate(location + '.getBoundingClientRect().height'));
+      assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
+      await evaluate(startButton + '.click()');
+      await wait('fixture.submitted.length === 4');
+      assert.equal(await evaluate('fixture.submitted[3].worktreeMode'), "new");
+      assert.equal(await evaluate('fixture.submitted[3].baseRef'), "refs/heads/main");
 
       assert.deepEqual(await evaluate("fixture.errors"), []);
     } catch (error) {

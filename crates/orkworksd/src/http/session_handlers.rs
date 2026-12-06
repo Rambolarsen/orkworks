@@ -7822,6 +7822,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -8606,7 +8607,7 @@ mod tests {
             },
         );
 
-        list_sessions(State(state.clone())).await.into_response();
+        let _ = list_sessions(State(state.clone())).await.into_response();
 
         let response = state.providers.get_providers_response();
         let opencode = response
@@ -9273,6 +9274,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(Some(WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -10006,8 +10008,8 @@ mod tests {
             .read_session("plan-session")
             .unwrap();
         assert_eq!(
-            metadata.plan_path.as_deref(),
-            Some("docs/superpowers/plans/plan.md")
+            metadata.plan_path.as_deref().map(std::path::Path::new),
+            Some(std::path::Path::new("docs/superpowers/plans/plan.md"))
         );
         assert_eq!(metadata.attention.as_deref(), Some("working"));
     }

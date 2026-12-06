@@ -84,6 +84,8 @@ if (process.versions.electron) {
           await evaluate('document.getElementById("sessions-list").focus()');
           const readsBefore = await evaluate('fixture.activityReads');
           assert.ok(readsBefore >= 709, 'initial age calculation read the fixture timestamps');
+          const elementsBefore = await evaluate('fixture.sessionRowElements');
+          assert.ok(elementsBefore >= 709, 'the initial render constructed session row elements');
           const key = async direction => evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' + javascriptLiteral(direction) + ',bubbles:true}))');
           await key('ArrowDown');
           await wait('document.querySelector("[data-session-id=closed]").dataset.selected==="true"');
@@ -91,10 +93,21 @@ if (process.versions.electron) {
           await wait('document.querySelector("[data-session-id=live]").dataset.selected==="true"');
           assert.deepEqual(await evaluate('fixture.selections'), ['closed','live']);
           assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+          assert.equal(await evaluate('fixture.sessionRowElements'), elementsBefore,
+            'selection-only renders reuse the default row JSX elements');
           assert.equal(await evaluate('fixture.activityReads'), readsBefore,
             'selection-only renders must reuse activity labels for the unchanged session data');
-          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z"}:r))');
-          await wait('document.querySelector("[data-session-id=history-706] .session-row-time").textContent==="1d ago"');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=closed] .session-row-time").title'),
+            await evaluate('new Date("2026-10-18T10:00:00Z").toLocaleString()'),'the tooltip uses the existing creation-time fallback');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z",lastActivityAt:"2026-10-30T09:00:00Z"}:r))');
+          const age = 'document.querySelector("[data-session-id=history-706] .session-row-time")';
+          await wait(age+'.textContent==="1d ago"');
+          assert.equal(await evaluate(age+'.title'),await evaluate('new Date("2026-10-30T10:00:00Z").toLocaleString()'),'latest output drives both age and tooltip');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:01:00Z"}:r))');
+          await wait(age+'.title===new Date("2026-10-30T10:01:00Z").toLocaleString()');
+          assert.equal(await evaluate(age+'.textContent'),'1d ago','exact timestamp updates within the same displayed age bucket');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"invalid",lastActivityAt:"invalid",created_at:"invalid"}:r))');
+          await wait(age+'.textContent==="" && !'+age+'.hasAttribute("title")');
         } else if (scenario === 'row-rendering') {
           await wait('document.querySelector("[data-session-id=closed] .session-row-tool")');
           await evaluate('fixture.reads={};fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,label:"updated live session"}:r))');
@@ -303,6 +316,27 @@ if (process.versions.electron) {
     try {
       const { build } = await import('esbuild');
       const root = fileURLToPath(new URL('..', import.meta.url));
+      const countRowElements = {
+        name: 'count-session-row-elements',
+        setup(builder) {
+          builder.onResolve({ filter: /^react\/jsx-runtime$/ }, () => ({ path: 'jsx-runtime', namespace: 'count-row-elements' }));
+          builder.onLoad({ filter: /.*/, namespace: 'count-row-elements' }, () => ({
+            contents: [
+              'import { jsx as runtimeJsx, jsxs as runtimeJsxs, Fragment } from ' + JSON.stringify(require.resolve('react/jsx-runtime')) + ';',
+              'export { Fragment };',
+              'const count = factory => (...args) => {',
+              '  if (args[0]?.type?.name?.startsWith("SessionListRow") && window.fixture) {',
+              '    fixture.sessionRowElements = (fixture.sessionRowElements ?? 0) + 1;',
+              '  }',
+              '  return factory(...args);',
+              '};',
+              'export const jsx = count(runtimeJsx);',
+              'export const jsxs = count(runtimeJsxs);',
+            ].join('\n'),
+            loader: 'js', resolveDir: root,
+          }));
+        },
+      };
       const bundle = await build({ stdin: { contents: `
         import React,{useCallback,useState} from 'react';import{createRoot}from'react-dom/client';
         import SessionListPanel from './src/components/SessionListPanel';import './src/styles/tokens.css';import './src/App.css';
@@ -320,7 +354,7 @@ if (process.versions.electron) {
             actionsEnabled={enabled} onSelectSession={select} onFocusTerminal={()=>{}} onOpenWorkspace={()=>{}}
             onSessionAction={async(id,action,token)=>{fixture.calls.push([id,action,token]);if(fixture.pauseAction)await new Promise(resolve=>fixture.finishAction=resolve);if(fixture.failAction)throw new Error("Close failed");setRows(rows=>action==='delete'?rows.filter(r=>r.id!==id):rows.map(r=>r.id===id?(action==='favorite'||action==='unfavorite'?{...r,favorited:action==='favorite',autoArchiveWarning:action==='favorite'?null:r.autoArchiveWarning,sessionActionToken:r.sessionActionToken+'-next'}:{...r,sessionState:action==='archive'?'archived':'closed',sessionActionToken:r.sessionActionToken+'-next',lifecycle:'dead',lifecyclePhase:'ended'}):r))}}/>{${javascriptLiteral(scenario)}==='menu-tab' && <button id="after-sessions">After Sessions</button>}</>}
         createRoot(document.getElementById('root')).render(<Harness/>);
-      `, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, outdir: directory, format: 'iife', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' } });
+      `, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, outdir: directory, format: 'iife', platform: 'browser', define: { 'process.env.NODE_ENV': '"development"' }, plugins: scenario === 'row-selection' ? [countRowElements] : [] });
       const fixture = join(directory, 'index.html');
       writeFileSync(fixture, '<style>'+(bundle.outputFiles.find(f=>f.path.endsWith('.css'))?.text||'')+'</style><div id="root"></div><script>'+bundle.outputFiles.find(f=>f.path.endsWith('.js')).text+'</script>');
       const electron = require('electron');

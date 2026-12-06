@@ -37,8 +37,15 @@ test('older responses cannot restore a score after a newer redacted history',asy
  newer.resolve(status([{...snapshot(),redacted:true,data:null}]));await view.settle();assert.equal(view.summary().redacted,true);
  old.resolve(status([snapshot()]));await view.settle();assert.equal(view.summary().redacted,true);
 });
-test('an unavailable history read clears retained source-derived presentation',async t=>{
- const view=await fixture(t,status([snapshot()]));assert.equal(view.summary().data.overallScore,50);const error=deferred();view.queue.push(error.promise);view.tick();error.reject(Error('access changed'));await view.settle();assert.equal(view.summary(),undefined);
+test('an unavailable history read clears retained source-derived presentation and links',async t=>{
+ const histories=[];
+ const view=await fixture(t,status([snapshot()]),{onHistory:items=>histories.push(items)});
+ assert.equal(view.summary().data.overallScore,50);
+ assert.equal(histories.at(-1).length,1);
+ const error=deferred();view.queue.push(error.promise);view.tick();error.reject(Error('access changed'));await view.settle();
+ assert.equal(view.summary(),undefined);
+ assert.deepEqual(histories.at(-1),[]);
+
 });
 
 function displayedText(tree){return nodes(tree).flatMap(node=>{const children=node.props?.children;return(Array.isArray(children)?children:[children]).filter(x=>typeof x==='string');}).join(' ');}
@@ -51,9 +58,9 @@ test('unknown readiness error codes never become displayed provider text',async 
  const view=await fixture(t,initial);assert.doesNotMatch(displayedText(view.render()),/private-account-secret/);
 });
 
-for(const [code,expected] of [['evidence_inputs_changed',/inputs changed/i],['publication_metadata_unavailable',/history could not be read or saved/i],['assessment_failed',/try check agent readiness again/i]]){
+for(const [code,expected] of [['evidence_inputs_changed',/inputs changed/i],['evidence_guard_inputs_changed',/currentness check/i],['evidence_preference_inputs_changed',/selected evidence changed/i],['evidence_git_inputs_changed',/Git identity changed/i],['evidence_identity_inputs_changed',/could not refresh the assessment identity/i],['publication_guard_repository_inputs_changed',/repository evidence could not be revalidated/i],['publication_guard_observations_inputs_changed',/recent session observations/i],['publication_guard_git_inputs_changed',/Git identity/i],['publication_guard_evaluation_inputs_changed',/provider or assessment configuration/i],['publication_guard_workspace_inputs_changed',/workspace identity/i],['publication_guard_identity_inputs_changed',/assessment identity could not be revalidated/i],['publication_metadata_unavailable',/history could not be read or saved/i],['assessment_failed',/try check agent readiness again/i]]){
  test(`readiness describes ${code} without exposing the code`,async t=>{
-  const initial=status();initial.run={id:'failed',state:code==='evidence_inputs_changed'?'interrupted':'failed',phase:null,startedAt:'2026-10-25T00:00:00Z',completedAt:'2026-10-25T00:01:00Z',errorCode:code};
+  const initial=status();initial.run={id:'failed',state:code.endsWith('_inputs_changed')?'interrupted':'failed',phase:null,startedAt:'2026-10-25T00:00:00Z',completedAt:'2026-10-25T00:01:00Z',errorCode:code};
   const view=await fixture(t,initial);const text=displayedText(view.render());assert.match(text,expected);assert.doesNotMatch(text,new RegExp(code));
  });
 }
@@ -178,6 +185,19 @@ test('each source click reopens its saved assessment without polling overriding 
  view.render(); await view.settle();
  assert.equal(view.summary().id, other.id);
  assert.equal(scrolls, 2);
+});
+
+test('eviction of an explicit selection does not substitute a different saved report', async t => {
+ const latest = snapshot(), old = snapshot(); old.id = 'old';
+ const view = await fixture(t, status([latest, old]));
+ const choose = id => nodes(view.render()).find(node => node.type === 'select').props.onChange({ target: { value: id } });
+ choose(old.id);
+ assert.equal(view.summary().id, old.id);
+ view.queue.push(Promise.resolve(status([latest]))); view.tick(); await view.settle();
+ assert.equal(view.summary(), undefined);
+ assert.match(displayedText(view.render()), /Selected saved assessment unavailable/);
+ choose(latest.id);
+ assert.equal(view.summary().id, latest.id);
 });
 
 test('the compact overview opens its saved report and comparison history without a new assessment', async t => {
@@ -306,6 +326,11 @@ for (const [errorCode, guidance, irrelevant] of [
  ['scoring_provider_timeout', /provider is available/, /Sign in/],
  ['publication_metadata_unavailable', /local storage access/, /Taskmaster settings/],
  ['evidence_evidence_unavailable', /repository access/, /updated app build/],
+ ['evidence_instruction_coverage_incomplete', /instruction coverage/, /model provider/],
+ ['evidence_instruction_unavailable', /governing instructions/, /model provider/],
+ ['evidence_access_denied', /excluded or ignored paths/, /model provider/],
+ ['evidence_sensitive_content', /sensitive content/, /model provider/],
+ ['evidence_not_text', /text encoding/, /model provider/],
  ['scoring_provider_model', /model and coding tool configuration/, /local storage access/],
  ['scoring_prompt_limit', /context access and exclusions/, /Sign in/],
 ]) test(`failure recovery for ${errorCode} addresses the cause`, async t => {

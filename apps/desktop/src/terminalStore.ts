@@ -2,7 +2,7 @@ import { openBackendSocket } from "./backendAccess.ts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { attachWebglAddon } from "./terminalWebgl";
+import { attachWebglAddon, deferWebglPromotion } from "./terminalWebgl";
 import { terminalPtySize } from "./terminalSize";
 import { installTerminalWheelHandler } from "./terminalWheel";
 import { getTerminalAppearanceOptions, orkworksTerminalOptions } from "./terminalTheme";
@@ -32,11 +32,13 @@ export interface TerminalHandle {
   fitAddon: FitAddon;
   wrapper: HTMLDivElement;
   terminalHost: HTMLDivElement;
+  releaseWebgl?: () => void;
   terminalColorMode?: ResolvedTheme;
   ended: boolean;
   /** Set once the server reports the terminal transport itself can't be attached (distinct from `ended`, which means the session's process is gone). Keeps later effects from re-enabling stdin on a handle whose socket is already dead. */
   unavailable: boolean;
   disposed: boolean;
+  recordedReplayGrid: boolean;
   pendingInput: string;
   pendingInputOverflowed: boolean;
   resizeObserver: ResizeObserver;
@@ -57,6 +59,41 @@ subscribeAppearance((appearance) => {
     }
   }
 });
+
+export function showTerminal(handle: TerminalHandle): void {
+  handle.wrapper.style.display = "";
+  handle.wrapper.style.visibility = "visible";
+  if (!handle.terminal.element) {
+    handle.terminal.open(handle.terminalHost);
+  }
+  handle.releaseWebgl ??= deferWebglPromotion(() => {
+    const release = attachWebglAddon(handle.terminal, () => new WebglAddon());
+    // WebGL can have different cell metrics from the default renderer.
+    // Fit again only after the selected renderer has settled.
+    if (!handle.disposed && !handle.recordedReplayGrid && handle.terminalHost.isConnected
+      && handle.terminalHost.clientWidth > 0 && handle.terminalHost.clientHeight > 0) {
+      try {
+        handle.fitAddon.fit();
+      } catch (err) {
+        console.warn("[terminalStore] fit() failed for session", handle.id, err);
+      }
+    }
+    return release;
+  });
+}
+
+export function hideTerminal(handle: TerminalHandle): void {
+  if (handle.terminalColorMode && handle.wrapper.style.visibility === "visible") {
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-bg");
+    handle.wrapper.parentElement?.style.removeProperty("--live-term-blue");
+  }
+  handle.wrapper.style.visibility = "hidden";
+  handle.wrapper.style.display = "none";
+  handle.resizeObserver.disconnect();
+  const release = handle.releaseWebgl;
+  handle.releaseWebgl = undefined;
+  release?.();
+}
 
 export function syncTerminalSurface(handle: TerminalHandle): void {
   const surface = handle.wrapper.parentElement?.style;
@@ -118,12 +155,11 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
 
-  attachWebglAddon(term, () => new WebglAddon());
-
   const wrapper = document.createElement("div");
   wrapper.dataset.sessionId = id;
   wrapper.className = "live-terminal";
   wrapper.style.visibility = "hidden";
+  wrapper.style.display = "none";
   const outputStatus = document.createElement("div");
   outputStatus.className = "terminal-output-gap";
   outputStatus.setAttribute("role", "status");
@@ -142,7 +178,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     if (fitRaf !== null) cancelAnimationFrame(fitRaf);
     fitRaf = requestAnimationFrame(() => {
       fitRaf = null;
-      if (!terminalHost.isConnected || terminalHost.clientWidth === 0 || terminalHost.clientHeight === 0) return;
+      // Disconnecting the observer does not cancel an already queued frame.
+      if (handle.recordedReplayGrid || handle.disposed || !terminalHost.isConnected || terminalHost.clientWidth === 0 || terminalHost.clientHeight === 0) return;
       try {
         fitAddon.fit();
       } catch (err) {
@@ -161,6 +198,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     ended: false,
     unavailable: false,
     disposed: false,
+    recordedReplayGrid: false,
     pendingInput: "",
     pendingInputOverflowed: false,
     resizeObserver,
@@ -304,6 +342,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
           // Replay at the recorded grid (ADR 0046): stop fit-to-container
           // resizing, then reshape the terminal before writing, matching
           // HistoricalTerminal's recorded-size behavior.
+          handle.recordedReplayGrid = true;
           handle.resizeObserver.disconnect();
           term.resize(size.cols, size.rows);
         }
@@ -361,11 +400,7 @@ export function disposeTerminal(id: string): void {
 }
 
 function teardownHandle(handle: TerminalHandle): void {
-  if (handle.terminalColorMode && handle.wrapper.style.visibility === "visible") {
-    handle.wrapper.parentElement?.style.removeProperty("--live-term-bg");
-    handle.wrapper.parentElement?.style.removeProperty("--live-term-blue");
-  }
-  handle.resizeObserver.disconnect();
+  hideTerminal(handle);
   handle.disposeMouseGuards();
   try {
     handle.ws.close();

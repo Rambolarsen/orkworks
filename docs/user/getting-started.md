@@ -81,6 +81,23 @@ menu keyboard shortcuts remain available while it is hidden.
 5. To enable AI observation, configure a model provider and Peon selection in
    Settings. Check that the provider works before relying on its summaries.
 
+Current source builds can block a changed Peon selection when removing its
+stored provider authority does not complete. Inspect **Recommendations →
+Privacy & Authority**, resolve the reported recovery or revocation issue,
+then retry the selection change. This is preparation for provider privacy
+enforcement, not a claim that live dispatch is already gated; published
+installers may differ.
+
+Current source builds also leave missing, invalid, backup or migrated settings
+pending until Peon authority is durably revoked. Open a workspace to finish
+recovery; desktop preference writes and Peon approval are paused while it is
+pending. If it fails, inspect **Recommendations → Privacy & Authority**, resolve
+the authority issue, and choose **Retry settings recovery**. If the settings
+file is recovered but syncing the provider fails, retry remains available and
+only Peon provider changes and approval remain paused. Recovered settings do
+not reauthorize Peon dispatch; ordinary current-primary restoration does not
+discard existing grants.
+
 Current source builds show session creation in the main content pane, including
 when the workspace has no sessions. Published installers may still use a popup.
 **Cancel** returns to the previous view.

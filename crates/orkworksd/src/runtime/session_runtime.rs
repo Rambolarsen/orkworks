@@ -345,6 +345,7 @@ pub(crate) enum RuntimeCommand {
         cols: u16,
         accepted: Option<tokio::sync::oneshot::Sender<Result<TerminalSizePersistCompletion, ()>>>,
     },
+    #[cfg(test)]
     Kill,
 }
 
@@ -363,8 +364,9 @@ fn reject_runtime_command(command: RuntimeCommand) {
             let _ = accepted.send(Err(()));
         }
         RuntimeCommand::Input { accepted: None, .. }
-        | RuntimeCommand::Resize { accepted: None, .. }
-        | RuntimeCommand::Kill => {}
+        | RuntimeCommand::Resize { accepted: None, .. } => {}
+        #[cfg(test)]
+        RuntimeCommand::Kill => {}
     }
 }
 
@@ -1682,6 +1684,7 @@ pub(crate) fn close_runtime_generation(
     Some(captured.identity)
 }
 
+#[cfg(test)]
 pub(crate) async fn send_runtime_command(
     state: &Arc<AppState>,
     id: &str,
@@ -3616,6 +3619,7 @@ async fn run_session_runtime(
                             }
                             continue;
                         }
+                        #[cfg(test)]
                         RuntimeCommand::Kill => {
                             kill_requested = true;
                             revocation.close();
@@ -4339,6 +4343,74 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct TerminalColorFixtureProgress {
+        pending: &'static str,
+        output_bytes: usize,
+    }
+
+    #[cfg(unix)]
+    async fn collect_terminal_color_fixture_until(
+        events: &mut broadcast::Receiver<RuntimeEvent>,
+        marker: &'static str,
+        progress: &mut TerminalColorFixtureProgress,
+    ) -> String {
+        progress.pending = marker.trim_end_matches('\n');
+        let mut captured = Vec::new();
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::Output { chunk, .. } => {
+                    progress.output_bytes += chunk.len();
+                    captured.extend(chunk);
+                }
+                event => panic!("terminal stopped before {marker}: {event:?}"),
+            }
+            let text = String::from_utf8_lossy(&captured);
+            if text.contains(marker) {
+                return text.into_owned();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn confirm_terminal_color_fixture_completion(
+        result: Result<(), tokio::time::error::Elapsed>,
+        progress: &TerminalColorFixtureProgress,
+        cleanup_wait_finished: bool,
+    ) {
+        result.unwrap_or_else(|error| {
+            panic!(
+                "managed shell did not receive the exact fresh replies: {error:?}, pending={:?}, output_bytes={}, cleanup_wait_finished={cleanup_wait_finished}",
+                progress.pending, progress.output_bytes,
+            )
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    #[should_panic(
+        expected = "pending=\"ready-for-input\", output_bytes=3, cleanup_wait_finished=true"
+    )]
+    async fn terminal_color_fixture_timeout_retains_partial_stage_evidence() {
+        let (tx, mut events) = broadcast::channel(4);
+        tx.send(RuntimeEvent::Output {
+            cursor: 0,
+            chunk: b"abc".to_vec(),
+        })
+        .unwrap();
+        let mut progress = TerminalColorFixtureProgress {
+            pending: "not-started",
+            output_bytes: 0,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_millis(20),
+            collect_terminal_color_fixture_until(&mut events, "ready-for-input\n", &mut progress),
+        )
+        .await;
+        assert!(result.is_err());
+        confirm_terminal_color_fixture_completion(result.map(|_| ()), &progress, true);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_color_driver_replies_to_fresh_output_and_never_to_replay() {
         use super::super::terminal_color::{
@@ -4414,22 +4486,6 @@ mod tests {
         .await
         .unwrap();
 
-        async fn collect_until(
-            events: &mut broadcast::Receiver<RuntimeEvent>,
-            marker: &str,
-        ) -> String {
-            let mut captured = Vec::new();
-            loop {
-                match events.recv().await.unwrap() {
-                    RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
-                    event => panic!("terminal stopped before {marker}: {event:?}"),
-                }
-                let text = String::from_utf8_lossy(&captured);
-                if text.contains(marker) {
-                    return text.into_owned();
-                }
-            }
-        }
         fn hex_bytes(bytes: &[u8]) -> String {
             bytes
                 .iter()
@@ -4443,8 +4499,19 @@ mod tests {
                 .collect()
         }
 
+        // Keep fixed stage/byte receipts outside the cancellable observation.
+        // They describe only what this synthetic test observed, not the cause.
+        let mut progress = TerminalColorFixtureProgress {
+            pending: "not-started",
+            output_bytes: 0,
+        };
         let observed = AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(5), async {
-            let first = collect_until(&mut events, "ready-for-input\n").await;
+            let first = collect_terminal_color_fixture_until(
+                &mut events,
+                "ready-for-input\n",
+                &mut progress,
+            )
+            .await;
             assert!(
                 compact(&first).contains(&format!(
                     "background={}",
@@ -4452,6 +4519,7 @@ mod tests {
                 )),
                 "{first:?}"
             );
+            progress.pending = "attachment-replay";
             for _ in 0..2 {
                 let attachment = claim_renderer_attachment(&state, id, true)
                     .ok()
@@ -4492,6 +4560,7 @@ mod tests {
                 .runtime
                 .replay
                 .capacity = 0;
+            progress.pending = "send-eviction-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4502,7 +4571,8 @@ mod tests {
             )
             .await
             .unwrap();
-            collect_until(&mut events, "evict-input=g\n").await;
+            collect_terminal_color_fixture_until(&mut events, "evict-input=g\n", &mut progress)
+                .await;
             let retained_from = {
                 let mut sessions = state.sessions.lock().unwrap();
                 let replay = &mut sessions.get_mut(id).unwrap().runtime.replay;
@@ -4511,9 +4581,11 @@ mod tests {
                 replay.start_cursor()
             };
             assert!(retained_from > 0);
+            progress.pending = "resize";
             apply_runtime_size_without_waiting_for_persistence(&state, id, 31, 97)
                 .await
                 .unwrap();
+            progress.pending = "send-ordinary-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4524,7 +4596,12 @@ mod tests {
             )
             .await
             .unwrap();
-            let second = collect_until(&mut events, "ready-for-recovery\n").await;
+            let second = collect_terminal_color_fixture_until(
+                &mut events,
+                "ready-for-recovery\n",
+                &mut progress,
+            )
+            .await;
             assert!(compact(&second).contains("input=xsize=3197"), "{second:?}");
             assert!(
                 compact(&second).contains(&format!(
@@ -4533,6 +4610,7 @@ mod tests {
                 )),
                 "{second:?}"
             );
+            progress.pending = "gap-recovery";
             let attachment = claim_renderer_attachment(&state, id, true)
                 .ok()
                 .expect("managed gap-recovery attachment");
@@ -4553,6 +4631,7 @@ mod tests {
             let retained = recovery.chunks.concat();
             assert_eq!(retained, second.as_bytes());
             assert!(retained.windows(8).any(|bytes| bytes == b"\x1b]10;?\x1b\\"));
+            progress.pending = "send-recovery-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4563,11 +4642,17 @@ mod tests {
             )
             .await
             .unwrap();
-            let after_recovery = collect_until(&mut events, "canonical-ready\n").await;
+            let after_recovery = collect_terminal_color_fixture_until(
+                &mut events,
+                "canonical-ready\n",
+                &mut progress,
+            )
+            .await;
             assert!(
                 after_recovery.contains("recovery-input=r\n"),
                 "{after_recovery:?}"
             );
+            progress.pending = "send-canonical-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4578,11 +4663,14 @@ mod tests {
             )
             .await
             .unwrap();
-            let after_setter = collect_until(&mut events, "after-setter").await;
+            let after_setter =
+                collect_terminal_color_fixture_until(&mut events, "after-setter", &mut progress)
+                    .await;
             assert!(
                 after_setter.contains("canonical-input=c"),
                 "{after_setter:?}"
             );
+            progress.pending = "send-final-input";
             send_runtime_command(
                 &state,
                 id,
@@ -4593,7 +4681,9 @@ mod tests {
             )
             .await
             .unwrap();
-            let last = collect_until(&mut events, "last-input=y").await;
+            let last =
+                collect_terminal_color_fixture_until(&mut events, "last-input=y", &mut progress)
+                    .await;
             assert!(last.contains("last-input=y"), "{last:?}");
         }))
         .catch_unwind()
@@ -4612,7 +4702,11 @@ mod tests {
         })
         .await;
         match observed {
-            Ok(result) => result.expect("managed shell did not receive the exact fresh replies"),
+            // This flag means the existing drain wait settled, not that an
+            // independent OS child-exit observation was made.
+            Ok(result) => {
+                confirm_terminal_color_fixture_completion(result, &progress, cleanup.is_ok())
+            }
             Err(panic) => std::panic::resume_unwind(panic),
         }
         cleanup.expect("managed Shell fixture did not stop");
@@ -5708,6 +5802,7 @@ mod tests {
         let state = test_state_with_runtime_session(&id);
         let metadata_root = dir.path().join("metadata");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().into(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -7099,6 +7194,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -7271,6 +7367,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     fn ingestion_test_workspace(state: &Arc<crate::AppState>, dir: &tempfile::TempDir) {
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -7297,7 +7394,34 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     }
 
     #[cfg(windows)]
-    fn windows_hard_wrap_fixture(
+    fn confirm_hard_wrap_preparation(
+        cwd: &std::path::Path,
+        result: Result<
+            (crate::probe_process::CapturedOutput, bool),
+            crate::probe_process::ProbeError,
+        >,
+    ) {
+        let stage = if cwd.join("wrap-prepare-compiled").is_file() {
+            "compile-completed"
+        } else if cwd.join("wrap-prepare-entered").is_file() {
+            "compile-entered"
+        } else {
+            "script-entry-not-observed"
+        };
+        let assembly_present = cwd.join("wrap-fixture.dll").is_file();
+        let (output, prepared) = result.unwrap_or_else(|error| {
+            panic!("prepare hard-wrap fixture assembly outside the PTY: {error:?}, stage={stage}, assembly_present={assembly_present}")
+        });
+        assert!(
+            prepared && assembly_present,
+            "hard-wrap fixture assembly preparation failed: stage={stage}, process_success={prepared}, assembly_present={assembly_present}, stdout_bytes={}, stderr_bytes={}",
+            output.stdout.len(),
+            output.stderr.len(),
+        );
+    }
+
+    #[cfg(windows)]
+    async fn windows_hard_wrap_fixture(
         cwd: &std::path::Path,
         payload: &str,
         hold_open: bool,
@@ -7320,6 +7444,21 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 .expect("hard-wrap fixture script path")
                 .into(),
         ];
+        // The child must exercise console transport, not C# compiler startup.
+        // Prepare the owned fixture DLL outside the PTY with bounded cleanup.
+        let mut prepare = std::process::Command::new(&program);
+        prepare.args(&args).arg("-Prepare").current_dir(cwd);
+        let result = crate::probe_process::run_allowing_failure(
+            &mut prepare,
+            crate::probe_process::ProbePolicy {
+                max_bytes: 8 * 1024,
+                reject_overflow: true,
+                require_success: false,
+            },
+            Duration::from_secs(30),
+        )
+        .await;
+        confirm_hard_wrap_preparation(cwd, result);
         if hold_open {
             args.push("-HoldOpen".into());
         }
@@ -7331,12 +7470,55 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
     }
 
     #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_hard_wrap_fixture_prepares_assembly_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = windows_hard_wrap_fixture(dir.path(), "fixture", false).await;
+        assert!(dir.path().join("wrap-fixture.dll").is_file());
+        assert!(dir.path().join("wrap-prepare-entered").is_file());
+        assert!(dir.path().join("wrap-prepare-compiled").is_file());
+        assert!(!dir.path().join("wrap-progress.txt").exists());
+        assert!(!command.args.iter().any(|arg| arg == "-Prepare"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hard_wrap_preparation_timeout_retains_observed_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        for (receipt, stage, assembly_present) in [
+            (None, "script-entry-not-observed", false),
+            (Some("wrap-prepare-entered"), "compile-entered", false),
+            (Some("wrap-prepare-compiled"), "compile-completed", true),
+        ] {
+            if let Some(receipt) = receipt {
+                std::fs::write(dir.path().join(receipt), b"").unwrap();
+            }
+            if assembly_present {
+                std::fs::write(dir.path().join("wrap-fixture.dll"), b"").unwrap();
+            }
+            let failure = std::panic::catch_unwind(|| {
+                confirm_hard_wrap_preparation(
+                    dir.path(),
+                    Err(crate::probe_process::ProbeError::Timeout),
+                );
+            })
+            .expect_err("preparation failure must remain a failure");
+            assert_eq!(
+                failure.downcast_ref::<String>().unwrap(),
+                &format!("prepare hard-wrap fixture assembly outside the PTY: Timeout, stage={stage}, assembly_present={assembly_present}")
+            );
+        }
+    }
+
+    #[cfg(windows)]
     async fn collect_hard_wrap_output(
         mut events: tokio::sync::broadcast::Receiver<RuntimeEvent>,
+        mut exit_observed: mpsc::UnboundedReceiver<()>,
+        cwd: &std::path::Path,
         limit: Duration,
     ) -> Vec<u8> {
-        tokio::time::timeout(limit, async {
-            let mut captured = Vec::new();
+        let mut captured = Vec::new();
+        let completion = tokio::time::timeout(limit, async {
             loop {
                 match events
                     .recv()
@@ -7346,7 +7528,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                     RuntimeEvent::Output { chunk, .. } => captured.extend(chunk),
                     RuntimeEvent::Ended { status } => {
                         assert_eq!(status, "ended");
-                        break captured;
+                        break;
                     }
                     event @ RuntimeEvent::Error { .. } => {
                         panic!(
@@ -7354,12 +7536,41 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                             String::from_utf8_lossy(&captured)
                         )
                     }
-                    _ => {}
                 }
             }
         })
-        .await
-        .expect("hard-wrap fixture completion event")
+        .await;
+        if completion.is_err() {
+            let progress = std::fs::read_to_string(cwd.join("wrap-progress.txt"))
+                .unwrap_or_else(|error| format!("unavailable ({:?})", error.kind()));
+            panic!(
+                "hard-wrap fixture completion event timed out: captured_bytes={}, child_exit_observed={:?}, progress={}",
+                captured.len(),
+                exit_observed.try_recv(),
+                progress
+            );
+        }
+        captured
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[should_panic(
+        expected = "captured_bytes=3, child_exit_observed=Ok(()), progress=payload-written"
+    )]
+    async fn hard_wrap_completion_timeout_retains_observed_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("wrap-progress.txt"), "payload-written").unwrap();
+        let (tx, events) = tokio::sync::broadcast::channel(4);
+        tx.send(RuntimeEvent::Output {
+            cursor: 0,
+            chunk: b"abc".to_vec(),
+        })
+        .unwrap();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        exit_tx.send(()).unwrap();
+        let _ =
+            collect_hard_wrap_output(events, exit_rx, dir.path(), Duration::from_millis(20)).await;
     }
 
     fn hard_wrap_logical_lines(snapshot: Vec<String>) -> Vec<String> {
@@ -7384,7 +7595,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let row = "a".repeat(cols);
         #[cfg(windows)]
         let command =
-            windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\ntail\r\nafter\r\n"), false);
+            windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\ntail\r\nafter\r\n"), false)
+                .await;
         #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
@@ -7400,6 +7612,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7407,7 +7621,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -7421,13 +7635,20 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
 
         let joined = format!("{row}tail");
         #[cfg(windows)]
-        let captured = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
+        let captured =
+            collect_hard_wrap_output(events, exit_observed_rx, dir.path(), Duration::from_secs(5))
+                .await;
         #[cfg(not(windows))]
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -7475,7 +7696,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let row = "a".repeat(usize::from(cols));
         let expected_raw = format!("{}tail", format!("{row}\r\n").repeat(row_count));
         #[cfg(windows)]
-        let command = windows_hard_wrap_fixture(dir.path(), &expected_raw, false);
+        let command = windows_hard_wrap_fixture(dir.path(), &expected_raw, false).await;
         #[cfg(not(windows))]
         let script = format!(
             "awk 'BEGIN{{s=\"\";for(i=0;i<{cols};i++)s=s \"a\";for(i=0;i<{row_count};i++)print s}}';printf tail"
@@ -7491,6 +7712,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7498,7 +7721,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -7512,6 +7735,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -7534,7 +7762,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .expect("the short-lived fixture should end within 10s");
 
         #[cfg(windows)]
-        let captured = collect_hard_wrap_output(events, Duration::from_secs(10)).await;
+        let captured = collect_hard_wrap_output(
+            events,
+            exit_observed_rx,
+            dir.path(),
+            Duration::from_secs(10),
+        )
+        .await;
 
         let sessions = state.sessions.lock().unwrap();
         let handle = &sessions[session_id];
@@ -7979,7 +8213,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let cols = DEFAULT_TERMINAL_COLS as usize;
         let row = "a".repeat(cols);
         #[cfg(windows)]
-        let command = windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\n"), true);
+        let command = windows_hard_wrap_fixture(dir.path(), &format!("{row}\r\n"), true).await;
         #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
@@ -7992,6 +8226,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         #[cfg(windows)]
         let events = output_tx.subscribe();
+        #[cfg(windows)]
+        let (exit_observed_tx, exit_observed_rx) = mpsc::unbounded_channel();
         {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(session_id).unwrap();
@@ -7999,7 +8235,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         }
 
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        start_session_runtime(
+        start_session_runtime_inner(
             state.clone(),
             session_id.to_string(),
             command,
@@ -8013,6 +8249,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            #[cfg(windows)]
+            Some(exit_observed_tx),
+            #[cfg(not(windows))]
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -8036,7 +8277,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .await
             .expect("Windows fixture should hold a full-width row before exit");
             std::fs::write(dir.path().join("allow-exit"), b"").expect("release hard-wrap fixture");
-            let _ = collect_hard_wrap_output(events, Duration::from_secs(5)).await;
+            let _ = collect_hard_wrap_output(
+                events,
+                exit_observed_rx,
+                dir.path(),
+                Duration::from_secs(5),
+            )
+            .await;
         }
 
         #[cfg(not(windows))]
@@ -8097,6 +8344,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -8182,6 +8430,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -8355,6 +8604,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -9908,6 +10158,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let state = test_state_with_runtime_session(session_id);
         let metadata_root = dir.path().join(".orkworks-test");
         *state.workspace.lock().unwrap() = Some(crate::WorkspaceState {
+            adopted_identity: None,
             evaluation_revocation: None,
             path: dir.path().to_path_buf(),
             metadata: crate::metadata::MetadataStore::new(&metadata_root),
@@ -9978,7 +10229,6 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
                     event @ RuntimeEvent::Error { .. } => {
                         panic!("replay fixture failed: {event:?}")
                     }
-                    _ => {}
                 }
             }
         })

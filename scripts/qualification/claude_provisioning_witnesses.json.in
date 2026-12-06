@@ -1,0 +1,5 @@
+{
+  "winpe-start": {"kind": "winpe-start", "challenge": "__RUN_CHALLENGE__"},
+  "specialize-ready": {"kind": "specialize-ready", "challenge": "__RUN_CHALLENGE__"},
+  "provision-complete": {"kind": "provision-complete", "challenge": "__RUN_CHALLENGE__", "build": 20348, "revision": 587, "edition": "ServerStandardEval", "imageState": "IMAGE_STATE_COMPLETE", "secureBoot": true, "probeTaskReady": true}
+}

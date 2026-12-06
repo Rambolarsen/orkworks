@@ -39,7 +39,6 @@ import ResumeChooser from "./ResumeChooser";
 import GitChangesPanel from "./GitChangesPanel";
 import SessionDetailPanel from "./SessionDetailPanel";
 import DocumentPreview, { type PreviewReadingPosition } from "./DocumentPreview";
-import SessionTitleEditor from "./SessionTitleEditor";
 import TerminalPanel from "./TerminalPanel";
 import RecommendationsPanel from "./RecommendationsPanel";
 import SkillsSettings from "./SkillsSettings";
@@ -159,7 +158,6 @@ export interface ShellComposerProps {
 export interface ShellRecommendationsProps {
   canFixWithAi: boolean;
   taskmasterReady: boolean;
-  focusedId: string | null;
   onOpen: (id: string) => void;
   onFixWithAi: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup: (recommendation: WorkflowRecommendation) => void;
@@ -232,7 +230,6 @@ export default function ApplicationShell(props: Props) {
       ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
       : prev);
   }, []);
-  const visibleJumpSessions = orderedSessionsForList(sessions.items, sessionFilter);
   const jumpWorkspaceKey = workspace.info?.workspaceIdentity || workspace.info?.path || "";
   useEffect(() => {
     if (!jumpWorkspaceKey || !sessions.activeId || !sessions.items.some(session => session.id === sessions.activeId)) return;
@@ -274,13 +271,25 @@ export default function ApplicationShell(props: Props) {
   const [sessionsPage, setSessionsPage] = useState(false);
   const [toolbarResumeWarningOpen, setToolbarResumeWarningOpen] = useState(false);
   const [detailsResumeWarningOpen, setDetailsResumeWarningOpen] = useState(false);
-  const [startTaskDialogOpen, setStartTaskDialogOpen] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const [actionFocusRequest, setActionFocusRequest] = useState<{ scope: string; sequence: number }>({ scope: "", sequence: 0 });
   const [actionInspection, setActionInspection] = useState<{ scope: string; row: ActionRow | null }>({ scope: "", row: null });
   const actionsScope = `${workspace.info?.workspaceIdentity || workspace.info?.path || ""}:${workspaceGeneration}`;
+  const [recommendationExpansion, setRecommendationExpansion] = useState<{ scope: string; id: string | null; linkedId: string | null; focusPending: boolean }>({ scope: "", id: null, linkedId: null, focusPending: false });
+  const expandedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.id : null;
+  const linkedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.linkedId : null;
+  const toggleRecommendation = (id: string) => setRecommendationExpansion(previous => ({
+    scope: actionsScope,
+    id: previous.scope === actionsScope && previous.id === id ? null : id,
+    linkedId: previous.scope === actionsScope ? previous.linkedId : null,
+    focusPending: false,
+  }));
+  const openRecommendation = (id: string) => {
+    setRecommendationExpansion({ scope: actionsScope, id, linkedId: id, focusPending: true });
+    recommendations.onOpen(id);
+  };
   const sourcesReady = !!workspace.info && !isSwitchingWorkspace && backendStatus === "connected";
-  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.path ?? "");
+  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.workspaceIdentity ?? "");
   const actionsModel = useMemo(() => buildActionsOverview(
     sourcesReady ? sessions.items : [],
     sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
@@ -288,6 +297,14 @@ export default function ApplicationShell(props: Props) {
     recommendationSource.status,
   ), [sourcesReady, sessions.items, sessions.sourceStatus, recommendationSource.items, recommendationSource.status]);
   const recommendationsPage = inspector === "recommendations";
+  useEffect(() => {
+    if (!recommendationsPage) setRecommendationExpansion(previous => previous.focusPending
+      ? { ...previous, focusPending: false } : previous);
+  }, [recommendationsPage]);
+  const handleRecommendationFocus = (id: string) => setRecommendationExpansion(previous =>
+    previous.scope === actionsScope && previous.id === id && previous.focusPending
+      ? { ...previous, focusPending: false } : previous);
+
   const skillsPage = inspector === "skills";
   const changesPage = inspector === "changes";
   const centralUtility = recommendationsPage || skillsPage || changesPage;
@@ -502,7 +519,7 @@ export default function ApplicationShell(props: Props) {
     scope: sourcesReady && sessions.sourceStatus === "ready" ? actionsScope : null,
     sessions: sessions.items,
     visibleSessionId: showTerminal ? sessions.activeId : null,
-    dialogOpen: sessions.alertNavigationBlocked === true || toolbarResumeWarningOpen || detailsResumeWarningOpen || startTaskDialogOpen,
+    dialogOpen: sessions.alertNavigationBlocked === true || toolbarResumeWarningOpen || detailsResumeWarningOpen,
     desktopEnabled: preferences.desktopSessionNotifications === true,
     openSession: (id) => {
       selectSession(id);
@@ -723,7 +740,7 @@ export default function ApplicationShell(props: Props) {
       actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
       onSessionAction={sessions.onAction}
       onRemoveManagedWorktree={sessions.onRemoveManagedWorktree}
-      onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={recommendations.onOpen}
+      onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={openRecommendation}
       showDebugMetadata={preferences.debugSettings.showSessionIds} />;
     if (inspector === "actions") return <ActionsOverview key={actionsScope} model={actionsModel} focusRequest={actionFocusRequest.scope === actionsScope ? actionFocusRequest.sequence : 0}
       inspected={actionInspection.scope === actionsScope ? actionInspection.row : null}
@@ -735,14 +752,18 @@ export default function ApplicationShell(props: Props) {
         navigation.onInspect(null);
         setSessionsPage(false);
         requestFocus("terminal");
-      }} onOpenRecommendation={recommendations.onOpen} />;
+      }} onOpenRecommendation={openRecommendation} />;
     return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
-      workspacePath={workspace.info?.path ?? null}
+      workspacePath={workspace.info?.workspaceIdentity ?? null}
       recommendationSource={recommendationSource}
       taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
+      knownSessionIds={sourcesReady && (sessions.sourceStatus === "ready" || sessions.sourceStatus === "partial") ? new Set(sessions.items.map(item => item.id)) : undefined}
       onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
       onOpenSettings={() => preferences.onOpenSettings("recommendations")}
-      focusedRecommendationId={recommendations.focusedId} />;
+      focusedRecommendationId={linkedRecommendationId} expandedRecommendationId={expandedRecommendationId}
+      onToggleRecommendation={toggleRecommendation}
+      focusRecommendationId={recommendationExpansion.focusPending ? expandedRecommendationId : null}
+      onRecommendationFocusHandled={handleRecommendationFocus} />;
   };
   const utilityHeader = (temporary: boolean) => <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
     <h2 data-shell-page-heading tabIndex={-1}>{inspector === "document" && preview.state.target
@@ -868,10 +889,6 @@ export default function ApplicationShell(props: Props) {
           <div className="shell-session-controls" role="group" aria-label="Session controls">
           {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspaceGeneration}:${session.id}:${sourcesReady}`}
             workspacePath={workspace.info.workspaceIdentity || workspace.info.path} session={session} disabled={!sourcesReady} compact={compact} />}
-          {showTerminal && sourcesReady && workspace.info && isSessionAlive(session) && <SessionTitleEditor
-            key={`${actionsScope}:${session.id}`} sessionId={session.id} title={session.label}
-            workspaceIdentity={workspace.info.workspaceIdentity || workspace.info.path} onUpdated={sessions.onTitleUpdated}
-            onTaskStarted={sessions.onFocusTerminal} onDialogOpenChange={setStartTaskDialogOpen} />}
           {showTerminal && sourcesReady && isSessionAlive(session) && session.attention === "idle" &&
             <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
           {!showComposer && canResume && session && <ResumeChooser key={`${workspaceGeneration}:${session.id}`} header compact={compact}
@@ -964,7 +981,7 @@ export default function ApplicationShell(props: Props) {
     </div>
     {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
       && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
-      sessions={visibleJumpSessions} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
+      sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
       harnesses={sessions.harnesses} onPick={pickJump} onClose={() => closeJump(true)} />}
   </div>;
 }

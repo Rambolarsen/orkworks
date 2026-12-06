@@ -10,6 +10,9 @@ Read this guide once, then load only the instructions, spec sections, and source
 files relevant to the task. Follow links when their trigger applies; the
 [knowledge index](docs/agents/index.md) is a map, not a reading checklist.
 Use **pnpm** for all Node.js package management, including desktop and docs.
+At session start, load `using-superpowers` when available: the Superpowers
+skills are installed without automatic bootstrap hooks. This guide's concrete
+skill triggers and preparation sizing take precedence.
 
 If a repo-owned skill is missing from the harness catalog, open its
 `skills/<name>/SKILL.md` directly. To populate this checkout's discovery
@@ -107,6 +110,12 @@ Before GitHub work, use
 to confirm an authorized path to the exact target. A sandbox block is not an
 authentication failure; read access does not establish write permission.
 
+A Git warning that the user-level ignore file is unreadable does not by itself
+establish command failure. Check the command's exit status and actual output;
+qualify findings that depend on ignore rules (such as untracked/ignored file
+classification). Leave user-level Git configuration and access permissions
+unchanged without owner authorization.
+
 If the verified diff implements an active Taskmaster recommendation, complete
 it through the authenticated sidecar API **before the PR reaches a terminal
 state**, following [recommendation tie-off](docs/agents/development-workflow.md#taskmaster-recommendation-tie-off).
@@ -116,16 +125,24 @@ Use `working-on-recommendation` when starting from one; never edit
 ## Branch and PR workflow
 
 Every change, including docs, uses a branch and PR. Invoke
-[starting-work](skills/starting-work/SKILL.md) before editing. Default to an owned
-sibling worktree; the primary-checkout exception requires the skill's residue
-check and explicit confirmation that it stays unshared. Do not commit on
-another owner's branch without authorization. Only the primary checkout may
+[starting-work](skills/starting-work/SKILL.md) before editing. Check for
+overlapping task ownership, then publish and recheck a scoped advisory issue
+claim; checkout isolation alone does not establish logical task ownership.
+Default to an owned sibling worktree; the primary-checkout exception requires
+the skill's residue check and explicit confirmation that it stays unshared. Do
+not commit on another owner's branch without authorization. Only the primary
+checkout may
 hold `main`; never detach or force another worktree to recover it.
 
-One session owns one logical task through its PR's terminal state or a bounded,
-explicit handoff. Do not launch another coding harness. For delegation, apply
-`orchestrating-task-graphs` and the current lower-cost model tier first; use
-explicit task ownership and isolated worktrees for concurrent writers.
+One session owns at most one active logical task through its PR's terminal
+state or a bounded, explicit handoff. After completion or handoff, a user may
+authorize another task in the same session; repeat task preflight and keep
+branch/PR ownership separate. After merge, summarize verified work and suggest
+evidence-grounded follow-up tasks without starting them. Let the coding tool
+manage conversation context. Do not launch another coding harness. For
+delegation, apply `orchestrating-task-graphs` and the current lower-cost model
+tier first; use explicit task ownership and isolated worktrees for concurrent
+writers.
 See [branch procedures](docs/agents/development-workflow.md#branch-and-pr-workflow)
 for session budgets, review evidence, recovery, and cleanup.
 
@@ -137,6 +154,7 @@ passing required checks and the applicable review gate; no direct-to-main
 pushes. Squash by default. Use `babysitting-pull-requests` after opening/adopting
 a PR, with the bounded budget and complete comment inventory. Clean up owned
 merged worktrees using `bash scripts/finish-pr.sh <PR_NUMBER_OR_URL>`.
+If cleanup fails, follow the [worktree cleanup failure procedure](docs/agents/development-workflow.md#when-worktree-cleanup-fails) before retrying.
 
 GitHub rejects approval from the PR author; do not retry `gh pr review --approve`.
 Non-maintainers stop at the external approval gate. As maintainer, wait for every required status check to pass

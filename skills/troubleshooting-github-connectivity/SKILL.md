@@ -70,12 +70,30 @@ gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
 If the bytes are still unavailable through the authorized API, record the
 file and commit as an evidence gap in the review.
 
+## Actions job log downloads blocked by a storage host
+
+If `gh run view --log` or `--log-failed` is denied at a redirected storage
+host but the repository's Actions and Checks API is reachable, do not retry
+that storage host or change credentials. Follow the exact-job evidence helper
+and evidence-gap rules in [When an Actions log download is blocked](../../docs/agents/development-workflow.md#when-an-actions-log-download-is-blocked).
+The helper retrieves check evidence, not log contents; a successful job can
+still have unavailable diagnostic output. `gh run view --log` can itself use a
+previously downloaded run-log archive, even when invoked through `rtk proxy`.
+A successful historical log read is evidence for that job, not proof that a
+different job's storage host is reachable. Do not clear the CLI cache or retry
+a denied download solely to probe reachability.
+
 ## Auxiliary requests blocked during PR monitoring
 
 Retain the exact failed command, denied hostname and error. An auxiliary-host
 denial (for example, one naming `cafe.github.com`) does not establish that the
 repository API, authentication or all GitHub access failed. Do not infer which
 feature used that host when the command is missing from the evidence.
+GitHub CLI 2.106.1 added an event-subscription eligibility request before
+printing some agent-facing hints on ordinary PR/run/API commands
+([upstream change](https://github.com/cli/cli/pull/15223)). This is one reason
+a read may make an auxiliary request; it does not identify the cause of every
+historical `cafe.github.com` denial or justify changing the allowlist.
 
 If PR/check snapshots still work through the verified authorized path, continue
 with them. Set `task_repo` and `task_pr` to the exact repository and PR:
@@ -97,8 +115,42 @@ probe or repeat subscription attempts after a transport denial. Check the
 installed command's help when selecting it for an actual wait. Exit 8 means
 pending checks for `gh pr checks`, but a timeout without an event for
 `gh event listen`; neither means all checks passed or proves a network failure.
-If snapshot reads also fail, return to the ordered diagnostics above rather
-than changing credentials, accounts or allowlists to bypass a denial.
+If snapshot reads also fail, use the ordered diagnostics and, where available,
+the independently authorized connector path below. Do not change credentials,
+accounts or allowlists to bypass a denial.
+
+### Preserve partial status evidence through a connector
+
+Inspect the connected GitHub tool descriptions for the exact authorized
+read operations. Do not assume the shell CLI and a connector share an identity,
+permissions, pagination or returned fields. For the selected repository and
+numeric PR:
+
+1. Read PR metadata (for example, `get_pr_info`), recording the head SHA, base
+   ref, state and draft status. Resolve the head repository explicitly for a
+   cross-repository PR; do not guess where checks ran.
+2. When provided, list Actions runs for that exact head SHA and PR event
+   (`fetch_commit_workflow_runs`), then read jobs for each identified run
+   (`fetch_workflow_run_jobs`). Record run/job IDs, attempt if supplied,
+   status and conclusion. A first-page or latest-attempt-only tool provides
+   only that bounded evidence; absent jobs are unknown, not passed.
+3. A legacy combined commit-status read (`get_commit_combined_status`) is not
+   a Checks API inventory. On PR #2927, the connected tool returned no legacy
+   statuses even though Actions workflow jobs reported Desktop/Rust success.
+   Do not infer no CI or successful required checks from an empty status list.
+4. Re-read PR metadata after the evidence reads; discard the snapshot if the
+   head SHA or base ref changed. Record which channels were available and any
+   pagination, attempt, required-context or non-Actions check gaps.
+
+The example tool names are capability hints, not a fixed runtime contract.
+Even a successful Actions job list may omit other Checks API/status contexts
+or the branch's required-check policy. Preserve the existing full
+[PR comment and review inventory](../babysitting-pull-requests/SKILL.md) and
+[required-context comparison](../../docs/agents/development-workflow.md#when-github-cli-reports-no-required-checks).
+A merged discussion snapshot is not automatically complete inline/thread
+coverage. If the authorized tools cannot establish these gates, report the
+specific missing evidence and keep the merge decision unresolved. Connector
+read access does not establish permission to write or create subscriptions.
 
 ## Guardrails
 

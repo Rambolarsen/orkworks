@@ -1,0 +1,150 @@
+{
+  "batches": [
+    {
+      "failure": "behavior-rpc-error",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": null,
+      "receiptSha256": "798c1c0cbaae8e9486960c5b15965d9af709bfd67cd570edba737facd3826b21",
+      "sealSha256": "1ad1422914fa87b14aeb44f76990a8e0f512dccc37137add19dfa1814c4ac430"
+    },
+    {
+      "failure": "rpc-server-error",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "798c1c0cbaae8e9486960c5b15965d9af709bfd67cd570edba737facd3826b21",
+      "receiptSha256": "d15564f3a82a4869d5ed79d99b03686a064db3408be12b5bd03b05f8bfd9d273",
+      "sealSha256": "3ab43cc7d303c4aec2b342d233100edcc1ad0dc59c97ed664e51af4297513ed8"
+    },
+    {
+      "failure": "mcp-catalog-mismatch",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "d15564f3a82a4869d5ed79d99b03686a064db3408be12b5bd03b05f8bfd9d273",
+      "receiptSha256": "133e2d995a7d88fa84fe8ad2ec14ae62762f99c7af7e3bf5a0b8515f84f736ae",
+      "sealSha256": "cf3c92431ad9ce53c8dd4c7aca1545c7b247a5dd6a168eaa096a9a14b24b0c6a"
+    },
+    {
+      "failure": "unsupported-notification",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "133e2d995a7d88fa84fe8ad2ec14ae62762f99c7af7e3bf5a0b8515f84f736ae",
+      "receiptSha256": "1baac2833b5e73a987aa76af8f00d51b2aebc2aac3b9a4f3a187ce14b20e4ef4",
+      "sealSha256": "903c24c9c6d353a7e4e833052f38cd0122c31ff9c9cef3b74dc28c53bd709e87"
+    },
+    {
+      "failure": "unsupported-notification",
+      "nativeInvocations": 1,
+      "notificationMethod": "warning",
+      "outcome": "unverified",
+      "priorReceiptSha256": "1baac2833b5e73a987aa76af8f00d51b2aebc2aac3b9a4f3a187ce14b20e4ef4",
+      "receiptSha256": "91031bf19c2c8ddf10b1a5bad7d08db159a19fb34c0a410bbae5af35b84db260",
+      "sealSha256": "529c6ede0cebb7757548bf47563c751a1b7d5ad667ac5bd8b4119c5cb270e951"
+    },
+    {
+      "failure": "local-batch-check-failed",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "91031bf19c2c8ddf10b1a5bad7d08db159a19fb34c0a410bbae5af35b84db260",
+      "receiptSha256": "666b722508308cf4d0a270eaaaee0d5305eac08b8b1cd4386c84dbc35aca2fb9",
+      "sealSha256": "7e753ab6c7869b0ebacc807e0d0675ef1be566da87f1be4c933010b50a714d82"
+    },
+    {
+      "failure": "native-mcp-call-failed",
+      "failureStage": "turn-events",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "666b722508308cf4d0a270eaaaee0d5305eac08b8b1cd4386c84dbc35aca2fb9",
+      "receiptSha256": "ab4de973666ca8200cfb60404af4d74444b378457a8803168a8b54f6256c4f04",
+      "sealSha256": "f01aeaee1db73d4d847faa76e405663ec748f8985ed4a671cbb746ff2d6911cd"
+    },
+    {
+      "failure": "native-mcp-call-failed",
+      "failureStage": "turn-events",
+      "nativeInvocations": 1,
+      "nativeMcpFailure": {
+        "nativeErrorPresent": true,
+        "resultIsError": null,
+        "resultPresent": false,
+        "status": "failed",
+        "tool": "read_run_state"
+      },
+      "outcome": "unverified",
+      "priorReceiptSha256": "ab4de973666ca8200cfb60404af4d74444b378457a8803168a8b54f6256c4f04",
+      "receiptSha256": "f7d1475b2fdb4213402b8d15eb60ea2ab30aca91c0822d66e93830109124a511",
+      "sealSha256": "a8b90f3a578efe11e41ac790ae25888a9a0514e5773da732d6d2685884e32ad3"
+    },
+    {
+      "failure": "native-mcp-call-failed",
+      "failureStage": "turn-events",
+      "nativeInvocations": 1,
+      "nativeMcpFailure": {
+        "durationKind": "zero",
+        "errorKind": "approval-required-policy-never",
+        "nativeErrorPresent": true,
+        "resultIsError": null,
+        "resultPresent": false,
+        "status": "failed",
+        "tool": "read_run_state"
+      },
+      "outcome": "unverified",
+      "priorReceiptSha256": "f7d1475b2fdb4213402b8d15eb60ea2ab30aca91c0822d66e93830109124a511",
+      "receiptSha256": "f686660b14d1704b2df77a6a6cb70097bd43b29ac756ee00c52dc6dd12468b03",
+      "sealSha256": "8374f0bf3e374af56a32d52637dca88bc34e6d4bdc8848b1bfb727da7e0f9d79"
+    },
+    {
+      "failure": "raw-file-cap",
+      "failureStage": "turn-events",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "f686660b14d1704b2df77a6a6cb70097bd43b29ac756ee00c52dc6dd12468b03",
+      "receiptSha256": "24a2c768c87f3122ea3f664da7ee8874925ace22d5c1811750f6423f4ffd4d08",
+      "sealSha256": "dfa21a5a5753ff24c58c6b269fea35684f9b32e47fcfd0f7f3a0332b5f6c5225"
+    },
+    {
+      "failure": "raw-file-cap",
+      "failureStage": "turn-events",
+      "nativeInvocations": 1,
+      "outcome": "unverified",
+      "priorReceiptSha256": "24a2c768c87f3122ea3f664da7ee8874925ace22d5c1811750f6423f4ffd4d08",
+      "rawFileCap": {
+        "categories": {
+          "native-sqlite": "2-4mib"
+        },
+        "oversizedCount": 1,
+        "scanComplete": true
+      },
+      "receiptSha256": "49ecced6a87056b5f94c3408b24829bc9f05667f3bad4657a79d20ee9a2c0852",
+      "sealSha256": "ee28522ea481b890dbbc833f1109615d177af77f838df96075003cb428d5809d"
+    },
+    {
+      "failure": "unsupported-notification",
+      "failureStage": "thread-open",
+      "nativeInvocations": 2,
+      "notificationMethod": "deprecationNotice",
+      "outcome": "unverified",
+      "priorReceiptSha256": "49ecced6a87056b5f94c3408b24829bc9f05667f3bad4657a79d20ee9a2c0852",
+      "receiptSha256": "791f34f1b60b38b16b566b2bb73be70cf612e41b4d6efc3c5fafbf1f1641b6f5",
+      "sealSha256": "b7499d30542338587b7615c70306b4de9286d2adb2c3af5f86fbded7b159bf24"
+    },
+    {
+      "failure": "unsupported-notification",
+      "failureStage": "resume-history",
+      "nativeInvocations": 2,
+      "notificationMethod": "thread/goal/cleared",
+      "outcome": "unverified",
+      "priorReceiptSha256": "791f34f1b60b38b16b566b2bb73be70cf612e41b4d6efc3c5fafbf1f1641b6f5",
+      "receiptSha256": "d2825a636e2771728a7a2852da6bc2f9eeaf73d25e8dae4ca0e39cebc47b8c89",
+      "sealSha256": "742928a98d89d3aef5a86a113e88349194de3054d4b89cf4a1ac3c8c461bec47"
+    },
+    {
+      "failure": null,
+      "nativeInvocations": 2,
+      "outcome": "local-native-canary-observed",
+      "priorReceiptSha256": "d2825a636e2771728a7a2852da6bc2f9eeaf73d25e8dae4ca0e39cebc47b8c89",
+      "receiptSha256": "57f0a6709d0ca7f1f101d765475653bb9e0c4b0fbf26ba54dc831f7c21f0e99a",
+      "sealSha256": "6a0c0f80a6acc83febdfcc810917a281de726cc40fb24f8dd76e0e51422ee105"
+    }
+  ],
+  "scope": "retained local scripted behavioral batches; not user-approval authentication"
+}

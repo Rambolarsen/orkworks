@@ -42,6 +42,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+// Source-only retained-slot selection; no owner or feedback caller yet.
+mod window;
+#[cfg(test)]
+mod window_tests;
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -397,6 +402,8 @@ static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct WorkflowObservationStore {
     instance_id: u64,
     owner: Arc<operation::Owner>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    registration: operation::Registration,
     dir: Arc<PathBuf>,
     #[cfg(unix)]
     cleanup_anchor: Arc<std::io::Result<deletion::Anchor>>,
@@ -411,13 +418,41 @@ impl WorkflowObservationStore {
     /// the given workspace metadata root, rebuilding idempotency state and
     /// the sequence counter from whatever is durably retained on disk.
     pub(crate) fn open(root: PathBuf) -> Result<Self, StoreError> {
-        let owner = operation::for_root(&operation::root_key(&root)?)?;
+        let initial = operation::for_root(&operation::root_key(&root)?)?;
+        let owner = initial.owner.clone();
         let _operation = owner.legacy()?;
         operation::legacy_preflight(&root)?;
         let dir = root.join("workflow-observations");
         fs::create_dir_all(&dir)?;
+        // A missing child may have been created during this open. Enroll the
+        // actual directory before parsing/repair, while the original permit
+        // and initial physical root registration are still held.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = operation::for_root(&operation::root_key(&root)?)?.finish_legacy()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !Arc::ptr_eq(&owner, &registration.owner) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "observation owner changed during open",
+            )
+            .into());
+        }
         #[cfg(unix)]
         let cleanup_anchor = Arc::new(deletion::Anchor::open(&root));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let registration = {
+            // Legacy alias paths may intentionally lack the no-follow cleanup
+            // anchor. Recheck the canonical pair without granting cleanup;
+            // if even this proof fails, retain an unresolved lifetime before
+            // tolerant pathname parsing or recovery.
+            let observed = match cleanup_anchor.as_ref() {
+                Ok(anchor) => anchor.physical_identity(),
+                Err(_) => operation::root_key(&root)
+                    .and_then(|canonical| deletion::Anchor::open(&canonical))
+                    .and_then(|anchor| anchor.physical_identity()),
+            };
+            registration.verify_legacy_anchor(observed)?
+        };
 
         let mut session_cache: HashMap<String, SessionCache> = HashMap::new();
         let mut diagnostics: HashMap<String, Vec<ObservationDiagnostic>> = HashMap::new();
@@ -519,6 +554,8 @@ impl WorkflowObservationStore {
         Ok(Self {
             instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             owner,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            registration,
             dir: Arc::new(dir),
             #[cfg(unix)]
             cleanup_anchor,
@@ -563,116 +600,14 @@ impl WorkflowObservationStore {
         idempotency_key: &str,
         candidate: ObservationCandidate,
     ) -> Result<RecordOutcome, RecordError> {
-        if session_id.trim().is_empty() {
-            return Err(RecordError::EmptySessionId);
-        }
-        if idempotency_key.is_empty() {
-            return Err(RecordError::EmptyIdempotencyKey);
-        }
-        let (source, confidence) = validate_candidate(origin, &candidate)?;
-
-        let canonical_problem_area = candidate
-            .problem_area
-            .as_deref()
-            .map(canonicalize_problem_area)
-            .transpose()?;
-        let fingerprint = match canonical_problem_area.as_deref() {
-            Some(problem_area) => fingerprint_v2(candidate.kind, problem_area),
-            None => format!(
-                "v1:{}:{}",
-                candidate.kind.as_str(),
-                normalize_description(&candidate.description)
-            ),
-        };
-        let key_hash = hash_key(session_id, idempotency_key);
-        let payload_hash = hash_payload(
-            candidate.kind,
-            &candidate.description,
-            &candidate.evidence,
-            candidate.reported_impact,
-            canonical_problem_area.as_deref(),
-        );
-
-        if inner.degraded {
-            return Err(RecordError::Degraded);
-        }
-        let now = current_time(&inner);
-
-        let cache_key = (session_id.to_string(), key_hash.clone());
-        if let Some(entry) = inner.idempotency.get(&cache_key).cloned() {
-            if within_window(now, &entry.accepted_at) {
-                if entry.payload_hash == payload_hash {
-                    return Ok(RecordOutcome::Duplicate {
-                        observation_id: entry.observation_id,
-                        sequence: entry.sequence,
-                        accepted_at: entry.accepted_at,
-                    });
-                }
-                return Err(RecordError::IdempotencyConflict);
-            }
-            inner.idempotency.remove(&cache_key);
-        }
-
-        if let Some(cache) = inner.session_cache.get(session_id) {
-            let accepted_in_window = cache
-                .observations
-                .iter()
-                .filter(|stored| within_rate_window(now, &stored.observation.observed_at))
-                .count()
-                // Tombstones within the rate window count too: the
-                // anti-spam trim can remove recently accepted spam from
-                // `observations`, and without this the same burst could
-                // exceed the per-minute cap the tombstone reservation math
-                // depends on.
-                + cache
-                    .tombstones
-                    .iter()
-                    .filter(|tomb| within_rate_window(now, &tomb.accepted_at))
-                    .count();
-            if accepted_in_window >= MAX_ACCEPTED_PER_SESSION_MINUTE {
-                return Err(RecordError::RateLimited);
-            }
-        }
-
-        let new_sequence = inner.last_issued_sequence + 1;
-        self.write_counter(new_sequence)
-            .map_err(|_| RecordError::PersistFailed)?;
-        inner.last_issued_sequence = new_sequence;
-
-        let observation = WorkflowObservation {
-            id: uuid::Uuid::new_v4().to_string(),
-            sequence: new_sequence,
-            session_id: session_id.to_string(),
-            observed_at: now.to_rfc3339(),
-            kind: candidate.kind,
-            description: candidate.description.clone(),
-            evidence: candidate.evidence.clone(),
-            problem_area: canonical_problem_area,
-            reported_impact: candidate.reported_impact,
-            source,
-            confidence,
-            fingerprint,
-        };
-        let stored = StoredObservation {
-            observation: observation.clone(),
-            idempotency_key_hash: key_hash.clone(),
-            payload_hash: payload_hash.clone(),
-        };
-
-        self.append_or_rewrite(inner, session_id, stored, now)
-            .map_err(|_| RecordError::PersistFailed)?;
-
-        inner.idempotency.insert(
-            cache_key,
-            IdempotencyEntry {
-                observation_id: observation.id.clone(),
-                sequence: observation.sequence,
-                accepted_at: observation.observed_at.clone(),
-                payload_hash,
-            },
-        );
-
-        Ok(RecordOutcome::Accepted(observation))
+        record_locked_with(
+            &mut &*self,
+            inner,
+            session_id,
+            origin,
+            idempotency_key,
+            candidate,
+        )
     }
 
     /// Aggregates retained observations across every session segment, newest
@@ -976,66 +911,249 @@ impl WorkflowObservationStore {
             .entry(session_id.to_string())
             .or_default();
 
-        let unexpired_tombs: Vec<Tombstone> = cache
-            .tombstones
-            .iter()
-            .cloned()
-            .filter(|t| within_window(now, &t.accepted_at))
-            .collect();
-        let tombs_changed = unexpired_tombs.len() != cache.tombstones.len();
-
-        let line = serialize_observation_line(&stored).map_err(std::io::Error::other)?;
-        let line_len = line.len() as u64 + 1;
         let current_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let projected_count = cache.observations.len() + 1;
-        let projected_len = current_len + line_len;
+        append_or_rewrite_cache(cache, current_len, stored, now, |effect| match effect {
+            SegmentWrite::Append(line) => append_line(&path, line),
+            SegmentWrite::Replace(bytes) => durable_write(&path, bytes),
+        })
+    }
+}
 
-        if !tombs_changed
-            && projected_count <= MAX_SEGMENT_OBSERVATIONS
-            && projected_len <= MAX_SEGMENT_BYTES
-        {
-            append_line(&path, &line)?;
-            cache.observations.push(stored);
-            return Ok(());
-        }
-
-        let mut obs = cache.observations.clone();
-        obs.push(stored);
-        let mut tombs = unexpired_tombs;
-
-        while obs.len() > MAX_SEGMENT_OBSERVATIONS {
-            let evicted = obs.remove(0);
-            maybe_tombstone(&mut tombs, evicted, now);
-        }
-        while !obs.is_empty() && segment_size(&tombs, &obs) > MAX_SEGMENT_BYTES {
-            let evicted = obs.remove(0);
-            maybe_tombstone(&mut tombs, evicted, now);
-        }
-        if tombs.len() > MAX_TOMBSTONES {
-            tombs.sort_by_key(|t| t.sequence);
-            let excess = tombs.len() - MAX_TOMBSTONES;
-            tombs.drain(0..excess);
-        }
-        tombs.sort_by_key(|t| t.sequence);
-        obs.sort_by_key(|o| o.observation.sequence);
-
-        let mut buf: Vec<u8> = Vec::new();
-        for t in &tombs {
-            let json = serialize_tombstone_line(t).map_err(std::io::Error::other)?;
-            buf.extend_from_slice(json.as_bytes());
-            buf.push(b'\n');
-        }
-        for o in &obs {
-            let json = serialize_observation_line(o).map_err(std::io::Error::other)?;
-            buf.extend_from_slice(json.as_bytes());
-            buf.push(b'\n');
-        }
-        durable_write(&path, &buf)?;
-
-        cache.observations = obs;
-        cache.tombstones = tombs;
+trait RecordEffects {
+    fn prepare(
+        &mut self,
+        _inner: &StoreInner,
+        _session_id: &str,
+        _now: DateTime<Utc>,
+    ) -> std::io::Result<()> {
         Ok(())
     }
+
+    fn reserve_counter(&mut self, expected: u64) -> std::io::Result<u64>;
+
+    fn persist_observation(
+        &mut self,
+        inner: &mut StoreInner,
+        session_id: &str,
+        stored: StoredObservation,
+        now: DateTime<Utc>,
+    ) -> std::io::Result<()>;
+}
+
+impl RecordEffects for &WorkflowObservationStore {
+    fn reserve_counter(&mut self, expected: u64) -> std::io::Result<u64> {
+        let next = expected + 1;
+        self.write_counter(next)?;
+        Ok(next)
+    }
+
+    fn persist_observation(
+        &mut self,
+        inner: &mut StoreInner,
+        session_id: &str,
+        stored: StoredObservation,
+        now: DateTime<Utc>,
+    ) -> std::io::Result<()> {
+        self.append_or_rewrite(inner, session_id, stored, now)
+    }
+}
+
+/// The existing acceptance policy, shared by both persistence authorities.
+fn record_locked_with(
+    effects: &mut impl RecordEffects,
+    inner: &mut StoreInner,
+    session_id: &str,
+    origin: ObservationOrigin,
+    idempotency_key: &str,
+    candidate: ObservationCandidate,
+) -> Result<RecordOutcome, RecordError> {
+    if session_id.trim().is_empty() {
+        return Err(RecordError::EmptySessionId);
+    }
+    if idempotency_key.is_empty() {
+        return Err(RecordError::EmptyIdempotencyKey);
+    }
+    let (source, confidence) = validate_candidate(origin, &candidate)?;
+
+    let canonical_problem_area = candidate
+        .problem_area
+        .as_deref()
+        .map(canonicalize_problem_area)
+        .transpose()?;
+    let fingerprint = match canonical_problem_area.as_deref() {
+        Some(problem_area) => fingerprint_v2(candidate.kind, problem_area),
+        None => format!(
+            "v1:{}:{}",
+            candidate.kind.as_str(),
+            normalize_description(&candidate.description)
+        ),
+    };
+    let key_hash = hash_key(session_id, idempotency_key);
+    let payload_hash = hash_payload(
+        candidate.kind,
+        &candidate.description,
+        &candidate.evidence,
+        candidate.reported_impact,
+        canonical_problem_area.as_deref(),
+    );
+
+    if inner.degraded {
+        return Err(RecordError::Degraded);
+    }
+    let now = current_time(inner);
+    effects
+        .prepare(inner, session_id, now)
+        .map_err(|_| RecordError::PersistFailed)?;
+
+    let cache_key = (session_id.to_string(), key_hash.clone());
+    if let Some(entry) = inner.idempotency.get(&cache_key).cloned() {
+        if within_window(now, &entry.accepted_at) {
+            if entry.payload_hash == payload_hash {
+                return Ok(RecordOutcome::Duplicate {
+                    observation_id: entry.observation_id,
+                    sequence: entry.sequence,
+                    accepted_at: entry.accepted_at,
+                });
+            }
+            return Err(RecordError::IdempotencyConflict);
+        }
+        inner.idempotency.remove(&cache_key);
+    }
+
+    if let Some(cache) = inner.session_cache.get(session_id) {
+        let accepted_in_window = cache
+                .observations
+                .iter()
+                .filter(|stored| within_rate_window(now, &stored.observation.observed_at))
+                .count()
+                // Tombstones within the rate window count too: the
+                // anti-spam trim can remove recently accepted spam from
+                // `observations`, and without this the same burst could
+                // exceed the per-minute cap the tombstone reservation math
+                // depends on.
+                + cache
+                    .tombstones
+                    .iter()
+                    .filter(|tomb| within_rate_window(now, &tomb.accepted_at))
+                    .count();
+        if accepted_in_window >= MAX_ACCEPTED_PER_SESSION_MINUTE {
+            return Err(RecordError::RateLimited);
+        }
+    }
+
+    let new_sequence = effects
+        .reserve_counter(inner.last_issued_sequence)
+        .map_err(|_| RecordError::PersistFailed)?;
+    inner.last_issued_sequence = new_sequence;
+
+    let observation = WorkflowObservation {
+        id: uuid::Uuid::new_v4().to_string(),
+        sequence: new_sequence,
+        session_id: session_id.to_string(),
+        observed_at: now.to_rfc3339(),
+        kind: candidate.kind,
+        description: candidate.description.clone(),
+        evidence: candidate.evidence.clone(),
+        problem_area: canonical_problem_area,
+        reported_impact: candidate.reported_impact,
+        source,
+        confidence,
+        fingerprint,
+    };
+    let stored = StoredObservation {
+        observation: observation.clone(),
+        idempotency_key_hash: key_hash.clone(),
+        payload_hash: payload_hash.clone(),
+    };
+
+    effects
+        .persist_observation(inner, session_id, stored, now)
+        .map_err(|_| RecordError::PersistFailed)?;
+
+    inner.idempotency.insert(
+        cache_key,
+        IdempotencyEntry {
+            observation_id: observation.id.clone(),
+            sequence: observation.sequence,
+            accepted_at: observation.observed_at.clone(),
+            payload_hash,
+        },
+    );
+
+    Ok(RecordOutcome::Accepted(observation))
+}
+
+enum SegmentWrite<'a> {
+    Append(&'a str),
+    Replace(&'a [u8]),
+}
+
+/// Use exactly the ordinary retention policy regardless of the admitted file effect.
+fn append_or_rewrite_cache(
+    cache: &mut SessionCache,
+    current_len: u64,
+    stored: StoredObservation,
+    now: DateTime<Utc>,
+    persist: impl FnOnce(SegmentWrite<'_>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let unexpired_tombs: Vec<Tombstone> = cache
+        .tombstones
+        .iter()
+        .cloned()
+        .filter(|t| within_window(now, &t.accepted_at))
+        .collect();
+    let tombs_changed = unexpired_tombs.len() != cache.tombstones.len();
+
+    let line = serialize_observation_line(&stored).map_err(std::io::Error::other)?;
+    let line_len = line.len() as u64 + 1;
+    let projected_count = cache.observations.len() + 1;
+    let projected_len = current_len + line_len;
+
+    if !tombs_changed
+        && projected_count <= MAX_SEGMENT_OBSERVATIONS
+        && projected_len <= MAX_SEGMENT_BYTES
+    {
+        persist(SegmentWrite::Append(&line))?;
+        cache.observations.push(stored);
+        return Ok(());
+    }
+
+    let mut obs = cache.observations.clone();
+    obs.push(stored);
+    let mut tombs = unexpired_tombs;
+
+    while obs.len() > MAX_SEGMENT_OBSERVATIONS {
+        let evicted = obs.remove(0);
+        maybe_tombstone(&mut tombs, evicted, now);
+    }
+    while !obs.is_empty() && segment_size(&tombs, &obs) > MAX_SEGMENT_BYTES {
+        let evicted = obs.remove(0);
+        maybe_tombstone(&mut tombs, evicted, now);
+    }
+    if tombs.len() > MAX_TOMBSTONES {
+        tombs.sort_by_key(|t| t.sequence);
+        let excess = tombs.len() - MAX_TOMBSTONES;
+        tombs.drain(0..excess);
+    }
+    tombs.sort_by_key(|t| t.sequence);
+    obs.sort_by_key(|o| o.observation.sequence);
+
+    let mut buf: Vec<u8> = Vec::new();
+    for t in &tombs {
+        let json = serialize_tombstone_line(t).map_err(std::io::Error::other)?;
+        buf.extend_from_slice(json.as_bytes());
+        buf.push(b'\n');
+    }
+    for o in &obs {
+        let json = serialize_observation_line(o).map_err(std::io::Error::other)?;
+        buf.extend_from_slice(json.as_bytes());
+        buf.push(b'\n');
+    }
+    persist(SegmentWrite::Replace(&buf))?;
+
+    cache.observations = obs;
+    cache.tombstones = tombs;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2920,6 +3038,83 @@ mod tests {
         }
     }
 
+    // A compatibility control only: the real legacy store, with its original
+    // publication semantics, can operate under the existing Windows pins.
+    // This does not qualify an exclusive observation-authority lifetime.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_pinned_namespace_preserves_legacy_observation_file_effects() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = crate::workspace_runtime::WorkspaceLease::acquire(root.path()).unwrap();
+        let store = open_store(root.path());
+        let _root_pins =
+            crate::workspace_runtime::pin_metadata_root(root.path(), Some(&lease)).unwrap();
+        let _directory_pin = crate::windows_fs::Anchor::open(store.dir.as_ref()).unwrap();
+
+        let t0 = Utc::now();
+        let first = record_fingerprint_hit(&store, "session-1", t0, 0);
+        let middle = record_fingerprint_hit(&store, "session-1", t0, 10);
+        let middle2 = record_fingerprint_hit(&store, "session-1", t0, 20);
+        store.test_set_clock(t0 + chrono::Duration::minutes(25));
+        let capture = store.capture_writer("session-1".into(), "synthetic-creation".into());
+        let mut records = capture
+            .record_batch(
+                &FileClaim::new(),
+                1,
+                vec![(
+                    0,
+                    ObservationCandidate {
+                        kind: ObservationKind::Obstacle,
+                        description: "model detection".into(),
+                        evidence: "synthetic latest evidence".into(),
+                        problem_area: None,
+                        reported_impact: Impact::Medium,
+                        confidence: Some(0.8),
+                    },
+                )],
+            )
+            .unwrap();
+        let (_, result) = records.pop().unwrap();
+        let RecordOutcome::Accepted(latest) = result.unwrap() else {
+            panic!("expected an accepted synthetic observation");
+        };
+        assert_eq!(latest.sequence, 4);
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        assert_eq!(store.workspace_observations().unwrap().len(), 4);
+
+        let removed = store
+            .trim_redundant_occurrences(t0 + chrono::Duration::minutes(30), &HashSet::new())
+            .unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&middle));
+        assert!(removed.contains(&middle2));
+        let remaining = store.workspace_observations().unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, first.as_str()), (4, latest.id.as_str())]
+        );
+
+        store.delete_session_observations("session-1").unwrap();
+        assert!(store.workspace_observations().unwrap().is_empty());
+        assert!(!store.segment_path("session-1").exists());
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "4");
+        let next = record_fingerprint_hit(&store, "session-2", t0, 35);
+        assert_eq!(
+            store
+                .workspace_observations()
+                .unwrap()
+                .iter()
+                .map(|row| (row.sequence, row.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(5, next.as_str())]
+        );
+        assert_eq!(fs::read_to_string(store.dir.join("sequence")).unwrap(), "5");
+        assert_eq!(store.inner.lock().unwrap().last_issued_sequence, 5);
+    }
+
     #[test]
     fn trim_keeps_first_and_latest_and_drops_close_gap_rehashes() {
         let dir = tempfile::tempdir().unwrap();
@@ -3407,3 +3602,14 @@ mod owner_tests;
 
 mod operation;
 pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod ordinary_io_tests;
+
+// Source-only adapter until physical registry and exclusive domain adoption are qualified.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod ordinary_io;
+
+// Strict reconstruction is staged independently of ordinary tolerant recovery.
+mod ordinary_reconstruction;

@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateImageSelection, validateImageDimensions, imageDimensions, prepareImageBatch } from "../src/sessionImages.ts";
+import { validateImageSelection, validateImageDimensions, imageDimensions, prepareImageBatch, formatImageBytes } from "../src/sessionImages.ts";
+
+test("attachment usage formats bytes in readable binary units", () => {
+  assert.equal(formatImageBytes(68), "68 B");
+  assert.equal(formatImageBytes(1536), "1.5 KiB");
+  assert.equal(formatImageBytes(2.5 * 1024 * 1024), "2.5 MiB");
+  assert.equal(formatImageBytes(20 * 1024 * 1024), "20 MiB");
+});
 
 // Catches admitting oversized batches before file reads or image decoding.
 test("selection rejects a whole batch when it would exceed count or byte limits", () => {

@@ -13,22 +13,26 @@ Use this skill at the start of any task that will produce changes (code or docs)
 
 ## Session scope and supported handoff
 
-One coding session owns one task from its prompt through its PR reaching a
-terminal state (merged or closed) — a task is not complete just because it
-opened a PR. A session may keep checking on its own PR (CI, comments,
-reviews) rather than handing off immediately once the PR is open.
+One coding session owns at most one active logical task from its prompt
+through its PR reaching a terminal state (merged or closed) or an explicit
+handoff — a task is not complete just because it opened a PR. A session may
+keep checking its own PR (CI, comments, reviews) rather than handing off
+immediately. Let the coding tool manage conversation context; a completed
+task does not require a fresh conversation.
 
 Bound that self-babysitting so it never runs unattended waiting on human
 review: use `ScheduleWakeup` on a spaced cadence (20-30 minutes) up to a
 2-hour wall-clock budget measured from when the PR opened. If the PR has not
-reached a terminal state when that budget expires, stop, report the handoff
-point, and let the user start a fresh session to continue.
+reached a terminal state when that budget expires, stop automatic check-ins
+and report the handoff point. The user may explicitly authorize a finite
+continuation in the same session or hand the PR to another session.
 
-When a fresh session explicitly adopts an already-open PR, start a new bounded
+When another session explicitly adopts an already-open PR, start a new bounded
 2-hour babysit budget at adoption rather than inheriting the prior session's
-elapsed time. Do not reset the budget repeatedly within the same session, and
-still require ownership or explicit authorization before modifying the PR
-branch.
+elapsed time. A same-session continuation requires explicit finite user
+authorization; do not reset the budget merely because a new turn begins.
+Still require ownership or explicit authorization before modifying the PR
+branch, and preserve the PR's shared feedback-cycle budget.
 
 Do not launch another coding harness from an active session. The user may
 start a separate remote Codex session for review only; it must not edit, commit,
@@ -39,14 +43,73 @@ The owning session must verify that the reviewed code diff matches the current
 code diff. A later code change needs a fresh review; a docs-only follow-up does
 not when the code diff is unchanged.
 
-If a separate task or follow-up needs its own coding context — not just watching
-the PR this session opened, or the check-in budget above has expired — finish
-or pause the current task, report the handoff point, and stop and let the user
-start a separate session from the appropriate repository root or sibling
-worktree. For code changes that need parallel isolation, use the sibling-worktree path
-below and let the new coding session start there. When review is required,
-use the repository's explicit `/code-review <effort>` gate in this session or
-verify the user-started remote Codex review as described above.
+After a verified merge, provide the post-merge summary and suggested
+follow-up described in `babysitting-pull-requests`, then return control to the
+user. The user may authorize another task in this session, including a task
+different from the suggestion. If the previous task is unresolved, explicitly
+hand it off and stop its check-ins before starting unrelated work. Do not
+carry its branch, PR, review or implementation approval into the new task.
+
+On each newly authorized task, repeat the issue/scope checks and checkout
+preflight below, select a fresh branch from the appropriate refreshed base,
+and report the owned task worktree before editing. Reuse an existing checkout
+only if clean and permitted by its ownership and managed-worktree rules.
+Parallel independent tasks require separate sessions and isolated worktrees.
+Orchestrated tasks remain bound to their approved plan and ownership rules.
+When review is required, use the repository's explicit
+`/code-review <effort>` gate in this session or verify the user-started
+remote Codex review as described above.
+
+## Preflight: establish task ownership
+
+Checkout isolation prevents two writers on one branch, not two sessions doing
+the same issue. Before editing (including in a pre-provisioned worktree),
+resolve the tracked issue and the exact deliverable or acceptance-criteria
+slice. For a new task:
+
+1. Read the issue and its comment history, look for open PRs referencing the
+   issue (including drafts and branch names), and inspect local
+   `git worktree list --porcelain`. Verify candidate references against the
+   issue and their stated scope; a matching number is not proof of ownership.
+   A local worktree inventory cannot establish what is happening on other hosts.
+   Treat a credible overlapping local branch without a claim or PR as unresolved.
+2. If an open PR or unreleased claim covers the same slice, do not start a
+   competing implementation. Report the issue, claim/PR and overlap; obtain
+   explicit scope separation or handoff from the owner before proceeding.
+   A separate subtask on the same issue is fine when the scopes are explicitly
+   disjoint and coordinated. An old claim without a terminal PR or release is
+   ambiguous, not automatically abandoned. Never infer authorization to resume
+   another session or modify its branch.
+3. Confirm the proposed slice is still needed on the refreshed base and in
+   the current issue; a released claim is not proof of unfinished work. If a
+   terminal PR addressed or superseded it, verify that disposition first.
+   When the slice is available, publish a brief issue comment before editing:
+   `Task claim: <owned or intended branch> — <exact deliverable/slice>; owned
+   through linked PR terminal state or explicit handoff.` Use the comment URL
+   as the claim reference. In a managed worktree, use its actual owned branch;
+   note any later rename. Do not include session tokens, private paths or
+   sensitive context. A GitHub assignee shared by several sessions is not a
+   per-task claim.
+4. Re-read the issue comments and relevant open PRs after publishing, before
+   editing. Verify the claim was published and no earlier active claim or
+   overlapping open PR exists. If two claims were published concurrently,
+   defer to the earlier unambiguous claim (the later claimant releases its
+   claim); if order, scope, or ownership is uncertain, stop for coordination.
+   Recheck before expensive verification and before opening/updating the PR.
+   If overlap appears, stop the duplicate work rather than trying to merge first.
+
+Use the claim link and issue reference in the PR description so the release
+can be verified. A linked merged/closed PR ends that claim; if abandoning or
+handing off before terminal state, record an explicit release or handoff on
+the issue, identifying the claim and remaining work (and the new owner for
+a handoff). Do not release or edit someone else's claim. Review-only work
+should not claim another owner's implementation slice.
+
+This is an advisory discovery and coordination procedure, not an atomic lock,
+product ownership protocol, or permission grant. Missing or incomplete evidence
+(e.g. inaccessible issue comments or PR inventory) means ownership is unresolved;
+report the limitation and obtain explicit coordination before editing. Follow
+existing approved orchestration ownership and worktree admission rules.
 
 ## Preflight: establish checkout ownership
 
@@ -88,20 +151,9 @@ Even with all three met, a mid-task entry by another session stays possible — 
 
 ## Decide where the work lives
 
-Pick the lowest-overhead option that satisfies the rules in `AGENTS.md`.
+Use a worktree on your own branch for any change, including docs. The only primary-checkout exception is a branch you own or are explicitly authorized to use, with **all** shared-checkout exception preconditions above satisfied. Foreign residue rules still apply; flag it and touch nothing. Change size or type does not waive those checks.
 
-| Change shape | Where to work |
-| ------------ | ------------- |
-| Any change (code or docs), default | Worktree on your own branch (see "Detect a shared checkout" above) |
-| Docs-only or trivial code fix <~20 lines, all exception preconditions met | Branch in the primary checkout |
-| Code change in `apps/desktop/` or `crates/orkworksd/`, all exception preconditions met, branch is **yours or explicitly authorized by its owner** | Branch in the primary checkout |
-| Code change while the active branch in the primary checkout is **not yours and not explicitly authorized by its owner** | Worktree (do not add commits to someone else's branch) |
-| Any residue of another session found (foreign branches, unfamiliar reflog entries, untracked files you didn't create) | Worktree — treat the checkout as possibly-shared; flag the residue, touch nothing |
-| Parallel agents on independent tasks | One worktree per agent, always |
-
-If the work itself is a multi-agent effort being planned or dispatched (not just this skill's one-checkout-per-agent isolation), structure it with the `orchestrating-task-graphs` skill first — it decides whether to fan out at all and how to verify and merge the results.
-
-The triggers for a worktree are **concurrency**, **shared-checkout risk**, and **foreign-branch ownership**. If the primary checkout is on a branch you didn't create and its owner has not explicitly authorized your work, use a worktree — don't stack commits on branches you don't own. The point of the ownership rule is preventing two writers on one branch, not blocking legitimate changes: with the branch owner's explicit permission (e.g. they ask you to land review fixes on their PR branch), pushing to their branch is fine. See "Branch and PR workflow" in `AGENTS.md`.
+Parallel independent tasks always require separate worktrees. If planning or dispatching multi-agent work, use `orchestrating-task-graphs` first to decide whether to fan out and how to verify and merge the results.
 
 ## Path and naming convention
 
@@ -177,7 +229,7 @@ received the helper; use normal integration reconciliation for installation.
 
 - Commit frequently inside the worktree or branch; rebase onto `main` rather than merging `main` in.
 - Do not edit the same files from the primary checkout and a worktree at the same time — git will let you, the build tools will not.
-- If you start a second concurrent task, open a second worktree. Do not branch-switch inside an existing worktree mid-task.
+- Do not start a second concurrent task in this session. Independent parallel sessions need separate worktrees. Do not branch-switch inside an existing worktree mid-task.
 
 ## Wrapping up
 

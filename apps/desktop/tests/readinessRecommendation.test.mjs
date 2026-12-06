@@ -17,11 +17,21 @@ test('linked recommendations name the capability and offer the exact retained so
  const html=render([source]);assert.match(html,/Verification/);assert.match(html,/View saved assessment/);assert.doesNotMatch(html,/score gain|points/);
 });
 test('evicted, unrelated or redacted sources cannot be opened',()=>{
- for(const sources of [[],[{...source,id:'other'}],[{...source,redacted:true}], [{...source,data:{...source.data,workspacePath:'/other'}}]]) {
+ for(const sources of [[],[{...source,id:'other'}],[{...source,redacted:true}], [{...source,data:{...source.data,workspacePath:'/other'}}],[{...source,data:{...source.data,rubricDigest:'b'.repeat(64)}}],[{...source,improvementVersion:999}]]) {
   const html=render(sources);assert.match(html,/Saved assessment unavailable/);assert.doesNotMatch(html,/<button/);
  }
 });
 test('redacted or malformed capability provenance is never displayed',()=>{
  assert.equal(render([source],{...recommendation,assessment:{...recommendation.assessment,accessRedacted:true}}),'');
  assert.equal(render([source],{...recommendation,assessment:{readinessReference:{...reference,conceptIds:['invented']}}}),'');
+});
+
+test('only explicit activation selects the exact retained snapshot',()=>{
+ const ids=[];
+ const component=Link({recommendation,snapshots:[source],onOpen:id=>ids.push(id)});
+ assert.deepEqual(ids,[]);
+ const button=component.props.children[1];
+ assert.equal(button.type,'button');
+ button.props.onClick();
+ assert.deepEqual(ids,[id]);
 });

@@ -106,3 +106,40 @@ output events. Before the final fixture exits, it waits for the test to
 confirm the full-width row is held and that the logical buffer is empty.
 [Sidecar fixture source](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/tests/fixtures/windows-terminal-wrap.ps1) ·
 [Native CI and review](https://github.com/Rambolarsen/orkworks/pull/2684)
+
+## Completion timeout diagnostics
+
+On 2026-12-03, the [Windows custom inference job for PR #2823](https://github.com/Rambolarsen/orkworks/actions/runs/47107067446/job/144255717862)
+timed out waiting for the natural completion events of the logical-lines and
+read-spanning fixtures. The exit-flush fixture passed. The terminal runtime
+and fixtures were unchanged by that PR. At source base `1ddfc9c0`, an
+isolated local Windows build passed the first test once and all three fixtures
+in three repeated rounds (10 successful tests; the rounds each took about
+1.5 seconds per test). That does not establish the cause of the hosted failures.
+
+The test-only diagnostics retain the consumed byte count, the driver's
+direct-child-exit observation, and four fixed child progress stages with
+elapsed milliseconds: script start, type compilation, payload write, and
+readiness to exit. The observer records the driver's receipt of the child
+wait result, not a separate OS process-status proof. The existing timeouts,
+natural-exit and logical/raw-output assertions are unchanged. A synthetic
+timeout regression verifies the failure message retains partial evidence.
+[#2827](https://github.com/Rambolarsen/orkworks/issues/2827) remains the
+root-cause investigation; no production terminal behavior changed.
+
+## Isolating fixture compilation from the transport assertion
+
+The instrumented [Windows job on PR #2842](https://github.com/Rambolarsen/orkworks/actions/runs/47177701147/job/144508183164)
+reported the logical-lines fixture timing out with 115 captured bytes,
+no direct-child exit receipt and only `script-started 10ms`. It had not
+recorded `type-compiled` or emitted the fixture payload. The other two
+native fixtures passed. This locates the observed overrun in fixture
+preparation (the PowerShell `Add-Type` stage), not the logical line
+assertion; the underlying compiler latency mechanism is not established.
+
+The revised fixture compiles its owned DLL in a bounded piped setup process
+before launching the native ConPTY child. The child loads that DLL instead
+of compiling source; its progress records `type-loaded` before the unchanged
+payload and exit stages. A preparation-specific test checks the DLL exists
+before launch and no child progress has been written. The three native
+transport assertions and their existing time budgets remain unchanged.

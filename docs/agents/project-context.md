@@ -19,7 +19,7 @@ OpenCode, Gemini CLI, or Aider.
 ## State of the repository
 
 This is an APM-bootstrapped project: agent skills, hooks, and plugins are
-installed through [APM](https://github.com/anthropics/apm) at the repository
+installed through [APM](https://github.com/microsoft/apm) at the repository
 root. M1 (the Electron app shell and Rust sidecar scaffold) is implemented;
 subsequent milestones are tracked as GitHub issues.
 
@@ -170,7 +170,7 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   These checks use no actual guest, Claude SDK or hosted provider.
   Existing Linux job names and branch-protection requirements are unchanged.
 - `.github/workflows/codex-listener-proof.yml` runs the dormant connected-stream
-  proof and SDK decoder tests on a macOS arm64 runner for Rust changes on PRs
+  proof, SDK decoder and ordinary observation file-compatibility tests on a macOS arm64 runner for Rust changes on PRs
   and `main`, plus manual dispatch. It requires supported-platform test discovery
   before execution; this does not qualify an installed Codex binary or enable
   native startup. [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

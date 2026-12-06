@@ -6,7 +6,7 @@ interface Props {
 
 export default function TaskmasterAssessmentSummary({ assessment }: Props) {
   const report = assessment.report;
-  return <section className="recommendation-analysis-status" aria-label="Workflow assessment" role="status">
+  return <section className="taskmaster-workflow-review-report" aria-label="Workflow assessment" role="status">
     <p>{formatTaskmasterAssessment(assessment)}</p>
     {report && <>
       {report.outcome === "proposed" && report.recommendationId && <p>Assessment recommendation ID: {report.recommendationId}.</p>}

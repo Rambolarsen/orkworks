@@ -23,10 +23,43 @@ adjacent **Other assessment options** arrow for **Review workflow** (suggest
 without scoring), **Check agent readiness** (score only), or **Run discovery**
 (the same analysis as background discovery).
 
+In current source builds, recommendation cards start collapsed. Scan the title,
+impact, confidence, status and any reported benefit; warnings stay visible.
+Choose **Show details** on a card to inspect its evidence, proposed change and
+available actions. Opening details is read-only. Only one card expands at a time,
+and its expansion is remembered while navigating within the current workspace.
+
+The expanded card distinguishes recorded observations, repository snapshots and
+Brain guidance from the proposed change and its verification instructions.
+Missing or redacted sources remain clearly identified. When advice returns
+after dismissal, the earlier recommendation and available qualifying evidence
+explain the recorded lineage. Review the action explanation before choosing
+**Fix with AI**, **Investigate with AI**, **Run cleanup**, or **Dismiss**.
+
+In current source builds, completed cards in **History** distinguish recorded
+completion from verification and measured benefit. Expand a card to see its
+record update time, available handling-session link and recorded packet checks
+for the captured snapshot. Completion-report text belongs to the handling
+session’s retained Activity checkpoints. A completed cleanup does not state
+which originally flagged entries were applied or skipped. Later recurrence and
+readiness changes are not automatically attributed to a completion. In current
+source builds, a later recommendation in the same observation family can show
+**Retained evidence dated after recorded completion** in its expanded lineage.
+That comparison counts only the later-dated observations retained in that card;
+it is not proof of when friction occurred, that the improvement failed, or that
+no other observations exist. If the comparison is unavailable, the panel does
+not report zero recurrence or success.
+
 The compact **Agent readiness** summary shows the latest saved assessment, its
 date, coverage and whether inputs changed. **View report** opens ratings,
 evidence, confidence and model limits; **History** opens saved assessments and
 comparison controls. Opening a report or history never starts an assessment.
+In current source, expand **Individual scores** to see exact links from each
+readiness capability to the recommendations loaded in the selected lifecycle
+view. Open a linked card to inspect it without running analysis or approving
+work. A card's **View saved assessment** opens the exact retained source if
+available. Lack of a link is not proof that an improvement is absent, and a
+proposed change does not predict a score increase.
 
 The **••• Recommendation maintenance** menu contains **Check recommendation
 backlog**, **Refresh list**, and **Taskmaster settings**. Backlog checking looks
@@ -66,6 +99,54 @@ a time.
   If a later audit finds that every recommendation is healthy, it retires the
   older cleanup proposal without dismissing its listed recommendations.
 
+In current source builds, use **Problem area** alongside the origin filter to
+find cards about agent instructions, skills and workflow, verification and
+testing, context and documentation, configuration and tooling, or backlog
+maintenance. The counts reflect the selected origin. **Group by area** organizes
+the visible list without duplicating cards; a recommendation spanning several
+areas appears under **Multiple areas** and matches each relevant area filter.
+**Other / unknown** means the existing structured metadata does not establish
+an area. These labels describe the reported target and observation types, not
+proven root causes. Linked and blocking recommendations remain visible even
+when they do not match. **Clear filters** restores all origins and areas.
+Older installers may not have these controls.
+
+Current source builds also separate **To review**, **In progress**, **Needs
+attention**, and **History**. In progress means the record is accepted or
+executing, not that OrkWorks proved a coding tool is running. Failed records
+need attention; completed, dismissed, superseded, and expired records appear
+in History. History loads up to 50 of the most recent accessible records;
+the loaded/total notice explains when older records are not loaded, and the
+origin and area counts apply to the loaded cards. Missing or inaccessible
+records are not reported as zero history. During a same-view background
+refresh, counts are labelled as last loaded rather than current. Protected
+card details and actions wait for revalidation. Selecting a view or a known
+handling/source session does not start an assessment or resume work.
+Older sidecars may only support the existing actionable list.
+
+In current source builds, **Best next improvement** may highlight one matching
+proposed improvement in To review, using the recorded impact, confidence, and
+available observation reports or repository snapshots. An observation-only tie
+may be broken by supported recorded recurrence. Equal or insufficient evidence
+means no highlight; sensitive, blocked, cleanup and completion-packet decisions
+remain in the ordinary inbox. The suggestion is for review, not proof of
+comparative benefit or successful checks. **Review details** opens the existing
+card; approval and all other recommendations remain unchanged. The highlight is
+not shown while a current inbox read is pending or unavailable, or on older
+sidecars without lifecycle views.
+
+In current source builds, the compact Taskmaster status area distinguishes
+recorded discovery, workflow review, readiness and improvement investigation
+states. Expand discovery or workflow review details to inspect the saved result;
+readiness score, reports and history remain separate. A loaded empty inbox does
+not mean a failed or incomplete assessment produced no proposal. Loading,
+partial evidence, unavailable prerequisites, cached outcomes and explicit
+failures are labeled according to the available status. Taskmaster settings and
+refresh controls do not start analysis. Disabled background discovery alone
+still permits the separately governed manual modes. When advice blocks another
+request, **Review blocking recommendation** opens its exact visible card without
+approving it.
+
 Analysis recommendations judge what your workflow is missing; Observations
 recommendations target what already went wrong (and an Analysis rollup may
 bundle both angles). Both are suggestions you review and act on yourself.
@@ -78,6 +159,21 @@ and rejects a result if that selected input changes before it can be applied.
 A recent report still needs your judgment: its wording does not prove the
 problem remains unresolved. Older installers may retain the earlier selection
 behavior.
+
+## Stored provider authorizations
+
+Current source builds include **Stored provider authorizations** under
+**Settings → Recommendations** for Peon and Taskmaster across workspaces.
+Inspect the recorded destination, model, execution classification and content
+scope, remove an individual grant or all stored grants, or explicitly recover
+an interrupted or corrupt authority document as empty. The same section also
+includes a read-only Peon disclosure preview and an explicit two-step Peon
+disclosure review and approval flow for the current workspace. These actions
+apply immediately and independently of **Save recommendation settings**. Refresh
+before retrying an unconfirmed update. Taskmaster grant issuance and live
+provider dispatch enforcement are not integrated yet; creating or removing a
+stored grant does not start or stop current provider requests or change
+preferences. Older installers may not have this section.
 
 ## Model choices and analysis status
 

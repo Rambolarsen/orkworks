@@ -117,7 +117,7 @@ without platform-specific criteria below.
 | Coding tool | Delivery route | Current evidence and remaining gate |
 | --- | --- | --- |
 | Codex | Generated file arguments through native `--image` and the text as one positional argv prompt; disable queued PTY submission for this route | [Official CLI documentation](https://learn.chatgpt.com/docs/codex/cli) documents image context; installed `codex --help` advertises `--image <FILE>...` on 2026-10-23. Verify images and queued text form exactly one initial turn, including image-only starts; help alone does not establish that behavior. |
-| Antigravity CLI | Explicit local image path references inside `--prompt-interactive=<prompt>` instructing the agent to inspect each attached image in order; disable queued PTY submission for this route | Installed `agy.exe 1.5.20` on Windows x64 advertises `--prompt-interactive` and reads local images through its built-in `read_file` tool. Windows x64 fixed local NTFS delivery requires a pinned native `agy.exe` reporting exactly `1.5.20` and advertising `--prompt-interactive`. Both capability discovery and session creation require the standard startup arguments with an optional model selection. Reject an oversized Windows command line before session creation, accounting for the executable, model, image paths, and quoting. Qualification verifies single-turn visual identification for multiple-image and image-only starts, paths with spaces/non-ASCII, and preflight denial on unreadable attachments without widening filesystem permissions or automating approval dialogs ([#2330](https://github.com/Rambolarsen/orkworks/issues/2330)). |
+| Antigravity CLI | Explicit local image path references inside `--prompt-interactive=<prompt>` instructing the agent to inspect each attached image in order; disable queued PTY submission for this route | Native `agy.exe` 1.5.20 and 1.5.25 on Windows x64 were qualified with `--prompt-interactive` and built-in `read_file` image reads. Windows x64 fixed local NTFS delivery requires pinned native `agy.exe` reporting a stable version at or above `1.5.20` and advertising `--prompt-interactive`. Both capability discovery and session creation require the standard startup arguments with an optional model selection. Reject an oversized Windows command line before session creation, accounting for the executable, model, image paths, and quoting. Qualification verifies single-turn visual identification for multiple-image and image-only starts, paths with spaces/non-ASCII, and preflight denial on unreadable attachments without widening filesystem permissions or automating approval dialogs ([#2330](https://github.com/Rambolarsen/orkworks/issues/2330)). |
 | Claude Code | Explicit local image references in the initial prompt, instructing the agent to inspect each image | [Official image workflow](https://code.claude.com/docs/en/common-workflows#work-with-images) supports image paths. Verify private-storage reads under ordinary permissions and paths with spaces. |
 | OpenCode 2 | Explicit local image references and image-capable `read` in the initial prompt | [Official attachments documentation](https://dev.opencode.ai/v2/docs/attachments/) documents image processing by `read`. Verify the installed V2 runtime reads private files and passes their images to the model. |
 | Copilot | Interactive image file references using documented `@` syntax | [Official CLI workflow](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview) documents image references. Verify bracketed-paste interpretation and filenames with spaces before enabling. Do not use its noninteractive-only attachment flag for an interactive session. |
@@ -141,10 +141,18 @@ attachments produce a visible failure before launch. Record the model's
 visual answer for diagnosis. Follow the [Windows qualification plan](../docs/superpowers/plans/2026-11-26-windows-codex-image-storage.md)
 for the remaining native storage evidence.
 
-The [Windows upgrade compatibility proposal](../docs/superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
-tracks broader admission under #2375. It requires owner approval and newer
-Windows x64 native delivery evidence before activation. The qualified source
-route remains at native Codex 0.172.0.
+The owner approved [Windows upgrade compatibility](../docs/superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
+under #2375 and #2990 on 2026-12-05. Windows x64 accepts stable native Codex
+0.172.0 or later and native Antigravity 1.5.20 or later when the pinned
+executable passes successful three-second, 64 KiB per-stream version and
+help probes. Require exactly one complete tool-specific version banner
+(`codex-cli MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH`) in one stream and only
+whitespace in the other. Exclude malformed, prerelease, older and overflow
+output. The required help option must appear in one stream, not combined
+streams. Both discovery and Start enforce the same storage and executable
+custody criteria. Newer native Codex 0.174.0 and Antigravity 1.5.25 delivery
+were qualified on Windows x64 fixed local NTFS; the [qualification record](../docs/superpowers/plans/2026-12-05-windows-image-compatibility.md)
+distinguishes byte/turn delivery from visual model interpretation.
 
 Any unverified route remains disabled with an honest reason. Record exact tool
 version, platform, fixture outcome, and provider/model with delivery evidence.

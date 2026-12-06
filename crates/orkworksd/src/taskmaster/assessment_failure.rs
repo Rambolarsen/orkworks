@@ -26,7 +26,7 @@ pub(super) fn provider_code(error: &ProviderOperationError) -> &'static str {
         {
             "provider_request"
         }
-        UnknownProvider | ProviderFailure => "provider_unavailable",
+        UnknownProvider | ProviderFailure | PrivacyRevocationRequired => "provider_unavailable",
     }
 }
 
@@ -76,6 +76,10 @@ mod tests {
             ),
             (
                 ProviderOperationErrorCode::ProviderFailure,
+                "provider_unavailable",
+            ),
+            (
+                ProviderOperationErrorCode::PrivacyRevocationRequired,
                 "provider_unavailable",
             ),
         ] {

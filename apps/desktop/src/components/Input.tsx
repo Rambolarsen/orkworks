@@ -2,6 +2,9 @@ import type { ChangeEvent, CSSProperties, FocusEvent } from "react";
 
 interface InputProps {
   label?: string;
+  id?: string;
+  "aria-describedby"?: string;
+  "aria-label"?: string;
   type?: "text" | "number";
   value: string | number;
   placeholder?: string;

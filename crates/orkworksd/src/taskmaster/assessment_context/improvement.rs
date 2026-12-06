@@ -9,9 +9,9 @@ use std::{
     sync::Arc,
 };
 
-const MAX_FILES: usize = 32;
-const MAX_RANGES: usize = 32;
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_FILES: usize = 32;
+pub(crate) const MAX_RANGES: usize = 32;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

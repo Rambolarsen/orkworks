@@ -69,7 +69,7 @@ without an existing-session format migration. The initial Windows x64 route
 pins native Codex 0.172.0 through launch and requires fixed local NTFS.
 
 The [Windows Codex upgrade compatibility proposal](../superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
-is pending review. The accepted Windows decision above remains in force.
+was approved on 2026-12-05; see the final amendment for the qualified compatibility policy.
 
 ## Amendment for Windows Antigravity CLI delivery (2026-11-29)
 
@@ -86,3 +86,18 @@ probe reports exactly `1.5.20` and whose successful `--help` probe
 advertises `--prompt-interactive`, gated on real Windows x64 launch
 qualification before activation. Capability discovery and session creation
 require the standard startup arguments with an optional model selection.
+
+## Amendment - approved Windows upgrade compatibility (2026-12-05)
+
+The owner approved the [compatibility design](../superpowers/specs/2026-11-30-windows-codex-image-upgrade-design.md)
+for Codex (#2375) and Antigravity (#2990). Stable native versions at or above
+the respective qualified floors (0.172.0 and 1.5.20) require complete,
+strict version banners and successful bounded help probes on the pinned
+executable; overflow and ambiguous version streams fail closed. Existing
+storage and launch custody remain unchanged. Native qualification on Windows
+x64 fixed local NTFS confirmed Codex 0.174.0 byte-identical, ordered delivery
+and exactly one initial image-bearing turn for both starts, plus typed
+denied-read refusal. A model visual omission was reproduced in the direct
+Codex control. Antigravity 1.5.25 passed both visual starts and denied-read
+refusal. See the [qualification evidence](../superpowers/plans/2026-12-05-windows-image-compatibility.md).
+These compatibility checks do not claim every later release/model was tested.

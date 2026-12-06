@@ -10,13 +10,19 @@ import {
   buildCompletionPacketAcceptOptions,
   formatImpact,
   formatRecurrence,
+  retainedResurfacingReasons,
+  retainedCompletionEvidence,
   formatPacketReadiness,
   formatPacketEvidence,
   formatTargetSurface,
   formatAuditCriterion,
   formatAuditSummary,
   recommendationOrigin,
+  recommendationProblemAreas,
+  recommendationProblemAreaGroup,
+  recommendationProblemAreaCounts,
   filterPanelRecommendations,
+  bestNextImprovement,
   panelEmptyMessage,
   sortedEvidence,
   proposedChangeReference,
@@ -132,6 +138,39 @@ const recommendation: WorkflowRecommendation = {
   completionPacket: null,
 };
 
+test("best next improvement ranks recorded impact then confidence, not free-text benefit", () => {
+  const high = recommendationWithDedupeKey("improve_workflow:v1:high", { priority: "high", confidence: "medium" });
+  const medium = recommendationWithDedupeKey("improve_workflow:v1:medium", { priority: "medium", confidence: "high" });
+  const confident = recommendationWithDedupeKey("improve_workflow:v1:confident", { priority: "high", confidence: "high" });
+  assert.equal(bestNextImprovement([medium, high])?.recommendation.id, high.id);
+  assert.equal(bestNextImprovement([high, confident, medium])?.recommendation.id, confident.id);
+  assert.equal(bestNextImprovement([confident, medium, high])?.recommendation.id, confident.id);
+  assert.match(bestNextImprovement([high, confident])!.reason, /High reported impact.*High confidence.*2 observation reports/i);
+});
+
+test("best next improvement uses only supported current evidence and an unambiguous observation recurrence tie-break", () => {
+  const one = recommendationWithDedupeKey("improve_workflow:v1:one", { evidence: [recommendation.evidence[0]], workflowImprovement: {...recommendation.workflowImprovement, recurrenceCount: 1} });
+  const two = recommendationWithDedupeKey("improve_workflow:v1:two");
+  assert.equal(bestNextImprovement([one,two])?.recommendation.id, two.id);
+  assert.match(bestNextImprovement([one,two])!.reason, /recurrence/i);
+  const tied = {...two, id: "tied"};
+  assert.equal(bestNextImprovement([two,tied]), null);
+  const repo = {...two, id: "repo", dedupeKey: "proactive:v1:repo", evidence: [], repositoryEvidence: [{path:"AGENTS.md",sha256:"a".repeat(64),excerpt:"Recorded snapshot",observedAt:"2026-01-01T00:00:00Z"}]};
+  assert.equal(bestNextImprovement([repo,two]), null, "do not compare different evidence kinds as recurrence");
+  assert.match(bestNextImprovement([repo])!.reason, /1 repository snapshot/i);
+  const invalid = [
+    {...two, status: "accepted"}, {...two, status: "failed"}, {...two, type: "cleanup"},
+    {...two, priority: "low"}, {...two, confidence: "low"}, {...two, confidence: "unknown"},
+    {...two, evidence: [], repositoryEvidence: [], knowledgeEvidence: [{pageId:"brain"}]},
+    {...two, assessment: {accessRedacted:true}}, {...two, assessment: {improvementReference:{version:99,intent:"implementation"}}},
+    {...two, proposedChange: {targets:[{sensitive:true}]}}, {...two, rolledUpBy: "parent"},
+    {...two, expiresAt: "2020-01-01T00:00:00Z"}, {...two, expiresAt: "not-a-date"},
+    {...two, completionPacket},
+  ] as WorkflowRecommendation[];
+  for (const item of invalid) assert.equal(bestNextImprovement([item]), null, JSON.stringify(item));
+  assert.equal(bestNextImprovement([]), null);
+});
+
 test("completion packet helpers expose readiness and bounded provenance", () => {
   assert.equal(formatPacketReadiness(completionPacket.readiness), "Review Ready");
   assert.equal(
@@ -238,6 +277,62 @@ test("Cleanup origin maps to the cleanup chip and stays proposed-visible under A
   assert.deepEqual(visible("analysis"), []);
   assert.deepEqual(visible("observations"), []);
   assert.equal(panelEmptyMessage("cleanup"), "Check the recommendation backlog to review stale recommendations.");
+});
+
+test("Problem areas use only existing structured surfaces and observation kinds", () => {
+  const withSurface = (targetSurface: string, evidence: WorkflowRecommendation["evidence"] = []) => ({
+    ...recommendation,
+    evidence,
+    workflowImprovement: { ...recommendation.workflowImprovement, targetSurface: targetSurface as WorkflowRecommendation["workflowImprovement"]["targetSurface"] },
+  });
+  for (const [surface, area] of [
+    ["instructions", "instructions"], ["skill", "workflow"], ["test", "verification"],
+    ["tooling", "configuration"], ["documentation", "context"], ["future", "other"],
+  ]) assert.deepEqual(recommendationProblemAreas(withSurface(surface)), [area]);
+  assert.deepEqual(recommendationProblemAreas(withSurface(undefined as never)), ["other"]);
+  assert.equal(formatTargetSurface(undefined as never), "Unknown target");
+  const verification = { ...recommendation.evidence[0], kind: "verification_gap" as const };
+  const context = { ...verification, kind: "missing_context" as const };
+  const multi = withSurface("instructions", [verification, context, verification]);
+  assert.deepEqual(recommendationProblemAreas(multi), ["instructions", "verification", "context"]);
+  assert.equal(recommendationProblemAreaGroup(multi), "multiple");
+  assert.deepEqual(recommendationProblemAreas(withSurface("future", recommendation.evidence)), ["other"],
+    "free-text problem names and generic recurrence are not classifiers");
+  assert.deepEqual(recommendationProblemAreas({ ...multi, type: "cleanup" }), ["maintenance"]);
+  assert.deepEqual(recommendationProblemAreas({ ...multi, assessment: { improvementReference: { version: 99 } } as never }), ["other"]);
+});
+
+test("Area filter composes with origin and lifecycle with linked/blocking exceptions", () => {
+  const analysis = recommendationWithDedupeKey("proactive:v1:instructions:1", { evidence: [] });
+  const multi = recommendationWithDedupeKey("rollup:v1:2", {
+    evidence: [{ ...recommendation.evidence[0], kind: "verification_gap" }],
+    status: "executing", rollupMemberIds: ["a", "b"],
+  });
+  const observation = recommendationWithDedupeKey("improve_workflow:v1:test:3", {
+    workflowImprovement: { ...recommendation.workflowImprovement, targetSurface: "test" },
+  });
+  const cleanup = recommendationWithDedupeKey("cleanup:v1", { type: "cleanup" });
+  const history = recommendationWithDedupeKey("handoff", { status: "completed" });
+  const items = [analysis, multi, observation, cleanup, history];
+  assert.deepEqual(filterPanelRecommendations(items, "analysis", null, [], "verification"), [multi]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "multiple"), [multi]);
+  assert.deepEqual(filterPanelRecommendations(items, "analysis", history.id, [cleanup.id], "verification"), [multi, cleanup, history]);
+  const counts = recommendationProblemAreaCounts(filterPanelRecommendations(items, "analysis"));
+  assert.equal(counts.all, 2);
+  assert.equal(counts.instructions, 2);
+  assert.equal(counts.verification, 1);
+  assert.equal(counts.multiple, 1);
+  assert.equal(counts.maintenance, 0);
+});
+
+test("Lifecycle view filters use explicit stored statuses while Actions keeps old eligibility", () => {
+  const items = (["proposed","accepted","executing","completed","dismissed","rolled_up","superseded","expired","failed"] as const).map(status =>
+    recommendationWithDedupeKey("improve_workflow:v1:instructions:"+status, {status}));
+  assert.deepEqual(filterPanelRecommendations(items, "all").map(item => item.status), ["proposed"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "in-progress").map(item => item.status), ["accepted","executing"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "history").map(item => item.status), ["completed","dismissed","superseded","expired"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "needs-attention").map(item => item.status), ["failed"]);
+  assert.deepEqual(filterPanelRecommendations(items, "all", items[5].id, [items[1].id], "all", "history").map(item => item.status), ["accepted","completed","dismissed","rolled_up","superseded","expired"]);
 });
 
 test("Empty state names the active origin filter, not just 'no recommendations yet'", () => {
@@ -665,7 +760,7 @@ test("a resurfaced recommendation is visibly marked instead of reading as a firs
   assert.match(lineage, /if \(!supersedesRecommendationId\)/);
   assert.match(lineage, /return null;/);
   // The card actually renders the note.
-  assert.match(panel, /<ResurfacedLineage recommendation=\{recommendation\} \/>/);
+  assert.match(panel, /<ResurfacedLineage recommendation=\{recommendation\} refreshing=\{refreshing\} evidenceRevision=\{evidenceRevision\} \/>/);
 });
 
 test("the lineage note distinguishes a resurfaced dismissal from a rollup replacement", () => {
@@ -679,7 +774,7 @@ test("the lineage note distinguishes a resurfaced dismissal from a rollup replac
   const lineage = panel.slice(panel.indexOf("function ResurfacedLineage"));
 
   assert.match(lineage, /status === "dismissed"/);
-  assert.match(lineage, /Resurfaced after you dismissed/);
+  assert.match(lineage, /Resurfaced after a recorded dismissal/);
   // Non-dismissed predecessors can be terminal for reasons other than
   // supersession (accepted, completed, expired, failed), so the note shows
   // the predecessor's actual status instead of hardcoding "superseded".
@@ -687,7 +782,7 @@ test("the lineage note distinguishes a resurfaced dismissal from a rollup replac
   // The predecessor's own identity is shown, and a failed lookup still
   // surfaces the lineage rather than hiding it.
   assert.match(lineage, /predecessor\.title/);
-  assert.match(lineage, /supersedesRecommendationId\.slice\(0, 8\)/);
+  assert.match(lineage, /Recorded predecessor: \{supersedesRecommendationId\}/);
 });
 
 test("the resurfaced lineage note is styled as a distinct card line", () => {
@@ -752,7 +847,9 @@ test("a successful audit lands the user on Cleanup and reports the outcome", () 
   assert.match(handler, /setAuditError/);
   // Re-entry is guarded by the busy flag and the workspace generation.
   assert.match(handler, /auditBusy\) return/);
-  assert.match(handler, /generation !== workspaceGeneration\.current\) return/);
+  assert.match(handler, /const isCurrent = captureWorkspaceGuard\(\)/);
+  assert.match(handler, /!isCurrent\(\)\) return/);
+  assert.match(panel, /workspaceScopeRef.current === scope/);
 });
 
 test("the Cleanup filter's empty state can check the backlog directly", () => {
@@ -888,7 +985,8 @@ test("Recommendations panel ignores out-of-order focused detail refresh response
   assert.match(source, /const refreshGeneration = useRef\(0\)/);
   assert.match(source, /const generation = \+\+refreshGeneration\.current/);
   const detailFetchIndex = source.indexOf("await getTaskmasterRecommendation");
-  const staleGuardIndex = source.indexOf("generation !== refreshGeneration.current", detailFetchIndex);
+  assert.match(source, /generation === refreshGeneration.current && currentViewKey.current === key/);
+  const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", detailFetchIndex);
   const recommendationsUpdateIndex = source.indexOf("setRecommendations", detailFetchIndex);
   assert.ok(detailFetchIndex >= 0, "expected focused detail fetch");
   assert.ok(staleGuardIndex > detailFetchIndex, "expected a stale-response guard after detail fetch");
@@ -902,13 +1000,14 @@ test("Recommendations panel ignores a stale 404 while refreshing the blocked rec
   );
 
   const blockedFetchIndex = source.indexOf('await getTaskmasterRecommendation(baseUrl, blockedRecommendationId, workspacePath ?? "")');
-  const notFoundIndex = source.indexOf("cause.status === 404", blockedFetchIndex);
-  const staleGuardIndex = source.indexOf("generation !== refreshGeneration.current", notFoundIndex);
-  const clearStateIndex = source.indexOf("setBlockedRecommendation(undefined)", notFoundIndex);
+  const catchIndex = source.indexOf("catch (cause)", blockedFetchIndex);
+  const notFoundIndex = source.indexOf("cause.status === 404", catchIndex);
+  const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", catchIndex);
+  const clearStateIndex = source.indexOf("setBlockedRecommendation(undefined)", catchIndex);
   assert.ok(blockedFetchIndex >= 0, "expected blocked recommendation detail fetch");
-  assert.ok(notFoundIndex > blockedFetchIndex, "expected a 404 recovery branch");
-  assert.ok(staleGuardIndex > notFoundIndex && staleGuardIndex < clearStateIndex,
-    "expected stale 404 responses to be ignored before clearing the current workspace blocker");
+  assert.ok(notFoundIndex > catchIndex && catchIndex > blockedFetchIndex, "expected a 404 recovery branch");
+  assert.ok(staleGuardIndex > catchIndex && staleGuardIndex < clearStateIndex,
+    "expected stale failures to be ignored before clearing the current workspace blocker");
 });
 
 test("Recommendations panel treats readiness as explicit Taskmaster admission", () => {
@@ -959,21 +1058,15 @@ test("Filtered empty state renders even when observation diagnostics exist", () 
   // #811: the Cleanup filter's empty state is now an actionable form (a
   // sentence plus a Run audit button) selected by a ternary; the Analysis/
   // Observations filters keep the bare filtered-out message.
-  const filteredEmpty = panel.match(
-    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter !== "all" && \(\s*\n\s*originFilter === "cleanup" \? \([\s\S]{0,600}?panelEmptyMessage\("cleanup"\)[\s\S]{0,600}?\) : \(\s*\n\s*<p className="recommendations-filter-empty" role="status">\{panelEmptyMessage\(originFilter\)\}<\/p>\s*\n\s*\)\s*\n\s*\)\}/,
-  );
-  assert.ok(
-    filteredEmpty,
-    "filtered empty state must be gated on workspace/taskmaster readiness and render independent of diagnostics",
-  );
-
-  const emptyStateBlock = panel.match(
-    /\{visibleRecommendations\.length === 0 && !error\s*\n\s*&& hasWorkspace && taskmasterReady && originFilter === "all"[\s\S]*?<EmptyState message=\{panelEmptyMessage\("all"\)\} \/>/,
-  );
-  assert.ok(
-    emptyStateBlock,
-    "all-filter empty state must be gated on workspace/taskmaster readiness",
-  );
+  assert.match(panel, /const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error/);
+  const start = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter !== "all"/);
+  const end = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter === "all"/);
+  assert.ok(start >= 0 && end > start, "filtered messages require a settled current view");
+  const filteredEmpty = panel.slice(start, end);
+  assert.match(filteredEmpty, /panelEmptyMessage\("cleanup"\)/);
+  assert.match(filteredEmpty, /panelEmptyMessage\(originFilter\)/);
+  assert.doesNotMatch(filteredEmpty, /diagnostics\.length/);
+  assert.match(panel.slice(end), /<EmptyState message=/);
 });
 
 test("A scheduled analysis lands the user on the Analysis filter view", () => {
@@ -1010,7 +1103,7 @@ test("Recommendations panel links affected sessions through the shared selection
     "utf8",
   );
 
-  assert.match(panel, /onSelectSession\?\./);
+  assert.match(panel, /<EvidenceSessionLink[^>]*label="Affected session" knownSessionIds=\{knownSessionIds\} onSelectSession=\{onSelectSession\}/);
   assert.match(shell, /onSelectSession=\{sessions\.onSelect\}/);
 });
 
@@ -1305,4 +1398,83 @@ test("producer three handoff uses fixed warned instructions and requires its pub
     delete value.verificationStatus;
     assert.throws(() => buildFixPromptDraft(value), /protocol|Unsupported|unverified/i);
   }
+});
+
+test("resurfacing only explains qualifying evidence retained on the exact observation-family successor", () => {
+  const dedupeKey = "improve_workflow:v1:instructions:fixture";
+  const predecessor: WorkflowRecommendation = {
+    ...recommendation, id: "old", status: "dismissed", dedupeKey,
+    workflowImprovement: { ...recommendation.workflowImprovement, dismissalWatermark: {
+      dismissedAt: "2026-08-21T10:00:00Z", dismissedThroughSequence: 1,
+      observationIds: ["observation-1"], qualifyingCount: 1, highestImpact: "medium", affectedSessionIds: ["session-1"],
+    }},
+  };
+  const successor: WorkflowRecommendation = {
+    ...recommendation, dedupeKey,
+    workflowImprovement: { ...recommendation.workflowImprovement, supersedesRecommendationId: predecessor.id },
+  };
+  assert.deepEqual(retainedResurfacingReasons(successor, predecessor), [], "one later observation alone does not establish the gate");
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: [
+    {...successor.evidence[0], reportedImpact: "high"}
+  ]}, predecessor), ["Retained evidence includes a higher reported impact than the dismissal watermark."]);
+  const later = [...successor.evidence, {...successor.evidence[0], observationId: "observation-3", sequence: 3}];
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later}, predecessor),
+    ["Retained observations include 2 with sequences beyond the dismissal watermark, including a session not listed in that watermark."]);
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: [...successor.evidence, successor.evidence[0]]}, predecessor), []);
+  assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later.map(item => ({...item, sessionId: "session-1"}))}, predecessor), []);
+  for (const item of [
+    {...predecessor, workspaceId: "different"},
+    {...predecessor, dedupeKey: "different"},
+    {...predecessor, rollupMemberIds: ["other"]},
+    {...predecessor, status: "superseded" as const},
+    {...predecessor, assessment: { id: "old-assessment", inputFingerprint: "fingerprint", contextLevel: "restricted", excludedPaths: [], accessRedacted: true }},
+    {...predecessor, workflowImprovement: {...predecessor.workflowImprovement, dismissalWatermark: null}},
+  ]) assert.deepEqual(retainedResurfacingReasons({...successor, evidence: later}, item), []);
+});
+
+
+test("completion comparison counts only later-dated evidence retained in an exact ordinary successor", () => {
+  const key = "improve_workflow:v1:instructions:fixture";
+  const completion = "2026-08-21T10:30:00Z";
+  const old = recommendation.evidence[0];
+  const evidence = (id: string, sequence: number, observedAt: string) => ({ ...old, observationId: id, sequence, observedAt });
+  const withEvidence = (item: WorkflowRecommendation, rows: WorkflowRecommendation["evidence"]): WorkflowRecommendation => ({
+    ...item, evidence: rows,
+    workflowImprovement: { ...item.workflowImprovement, observationIds: rows.map(row => row.observationId), recurrenceCount: rows.length },
+  });
+  const predecessor = withEvidence({ ...recommendation, id: "old", dedupeKey: key, status: "completed", updatedAt: completion }, [old]);
+  const successor = withEvidence({ ...recommendation, dedupeKey: key, chainDepth: 1,
+    workflowImprovement: { ...recommendation.workflowImprovement, supersedesRecommendationId: predecessor.id },
+  }, [old, evidence("before", 3, "2026-08-21T10:29:59Z"), evidence("equal", 4, completion),
+    evidence("invalid", 5, "2026-09-31T11:00:00Z"), evidence("later", 6, "2026-08-21T11:00:00Z"),
+    evidence("later-2", 7, "2026-08-21T13:00:00+01:00")]);
+  assert.deepEqual(retainedCompletionEvidence(successor, predecessor), {
+    count: 2, completedAt: completion, latestObservedAt: "2026-08-21T13:00:00+01:00",
+  });
+  assert.equal(retainedCompletionEvidence(withEvidence(successor, successor.evidence.slice(0, 4)), predecessor), null);
+  const fineGrainedCompletion = { ...predecessor, updatedAt: "2026-08-21T11:00:00.123100Z" };
+  assert.deepEqual(retainedCompletionEvidence(withEvidence(successor, [
+    evidence("same-instant", 3, "2026-08-21T12:00:00.123100+01:00"),
+    evidence("later-fraction", 4, "2026-08-21T11:00:00.123101Z"),
+    evidence("latest-fraction", 5, "2026-08-21T12:00:00.123999999+01:00"),
+  ]), fineGrainedCompletion), {count: 2, completedAt: fineGrainedCompletion.updatedAt, latestObservedAt: "2026-08-21T12:00:00.123999999+01:00"});
+  assert.equal(retainedCompletionEvidence(successor, { ...predecessor, type: "cleanup" }), undefined);
+  assert.equal(retainedCompletionEvidence(withEvidence(successor, [evidence("lower", 1, "2026-08-21T15:00:00Z")]), predecessor), null);
+  for (const item of [
+    { ...predecessor, status: "dismissed" as const }, { ...predecessor, status: "accepted" as const }, { ...predecessor, status: "failed" as const },
+    { ...predecessor, id: "wrong" }, { ...predecessor, workspaceId: "other" }, { ...predecessor, dedupeKey: "other" },
+    { ...predecessor, type: "cleanup" as const }, { ...predecessor, updatedAt: "2026-02-30T10:00:00Z" },
+    { ...predecessor, updatedAt: "2026-08-21" }, { ...predecessor, rollupMemberIds: ["other"] },
+    { ...predecessor, assessment: { id: "redacted", inputFingerprint: "x", contextLevel: "restricted" as const, excludedPaths: [], accessRedacted: true } },
+    { ...predecessor, protocolVersion: 99 } as unknown as WorkflowRecommendation,
+    withEvidence(predecessor, []), withEvidence(predecessor, [{ ...old, sequence: Number.MAX_SAFE_INTEGER + 1 }]),
+  ]) assert.ok(!retainedCompletionEvidence(successor, item));
+  for (const item of [
+    { ...successor, rolledUpBy: "parent" }, { ...successor, dedupeKey: "rollup:v1:fixture" },
+    { ...successor, verificationStatus: "unverified" as const }, { ...successor, evidence: [] },
+    withEvidence(successor, [successor.evidence[4], successor.evidence[4]]),
+    withEvidence(successor, [successor.evidence[4], { ...successor.evidence[5], sequence: 6 }]),
+    withEvidence(successor, [successor.evidence[4], { ...old, sequence: 8 }]),
+    withEvidence(successor, [{ ...successor.evidence[4], observationId: "" }]),
+  ]) assert.ok(!retainedCompletionEvidence(item, predecessor));
 });

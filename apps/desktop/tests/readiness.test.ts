@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareReadiness, conceptIds, defaultBaseline, parseReadinessStatus, readinessFailureMessage, readinessFailureRecovery } from '../src/readiness.ts';
+import { compareReadiness, conceptIds, defaultBaseline, parseReadinessStatus, readinessFailureMessage, readinessFailureRecovery, readinessQualification } from '../src/readiness.ts';
 import { taskmasterRequest } from '../electron/taskmasterSettings.ts';
 const snapshot=(id:string,score:number,comparison='same',coverage=14)=>({id,startedAt:'2026-10-25T00:00:00.000Z',completedAt:'2026-10-25T00:00:00.000Z',redacted:false,data:{comparisonFingerprint:comparison,coverage,overallScore:score,concepts:[{conceptId:'verification',maturity:score/25,confidence:'medium'}]}} as any);
 test('readiness deltas use displayed complete totals and comparable conditions',()=>{
@@ -43,6 +43,23 @@ function validStatus() {
   }],
  };
 }
+
+test('v6 readiness displays inert descriptions without inheriting historical qualification', () => {
+ const value = validStatus();
+ const data = value.snapshots[0].data;
+ Object.assign(data, {
+  versions: { collector: 4, prompt: 'taskmaster-readiness-v6', discoverySchema: 2, finalSchema: 1, scoring: 1 },
+  inputManifest: { purpose: 'readiness', collector: { collectorVersion: 4, purpose: 'readiness', promptVersion: 'taskmaster-readiness-v6', requestedFileIds: [] } },
+  inferenceIdentity: { selection: { provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'low' }, custom: null, native: { profile: 'Codex' } },
+  knowledgeIdentity: { version: 'brain-3', bundle_sha256: 'ac2d1750c76163cad6226eb94ee316cae46788623380589025753adca69fa511' },
+  rubricDigest: '9f2c7c21b0edfa0e96fd806d9bcc50e2dd983dbf3ab2a45cf5395b0e1aea1a5e',
+ });
+ data.concepts[0].rationale = 'The documented pnpm test invocation does not establish runtime behavior.';
+ const parsed = parseReadinessStatus(value).snapshots[0].data!;
+ assert.equal(parsed.overallScore, 75);
+ assert.equal(parsed.concepts[0].rationale, data.concepts[0].rationale);
+ assert.match(readinessQualification(parsed), /no retained readiness qualification/i);
+});
 
 test('readiness accepts complete scores and partial coverage without inventing an overall score', () => {
  const complete = validStatus();

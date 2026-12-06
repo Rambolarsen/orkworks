@@ -156,6 +156,13 @@ Because these are untyped strings threaded through many call sites rather than a
 
 ## Transition ownership and observation windows
 
+New internal lifecycle intents validate their status using `TransitionStatus`
+and their finalization fallback using the terminal-only `TerminalStatus` in
+`metadata/lifecycle_mutations.rs`. The application rejects invalid new intents
+before changing live or durable state. Persisted and wire fields remain strings;
+legacy normalization, pending-outcome precedence, and independent SQL command
+validation are unchanged.
+
 `SessionApplication` owns production application of lifecycle and attention
 changes. `runtime/observed_status.rs` supplies the shared attention field
 operations and `ProcessTransition` decisions described by ADR 0027. Hook/debug

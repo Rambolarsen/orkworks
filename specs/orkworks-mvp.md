@@ -848,6 +848,10 @@ original validated evidence; do not normalize the candidate or alter terminal
 replay, situation/label/capacity inference or explicit agent-report validation.
 The [accepted first #1077 policy slice](../docs/superpowers/specs/2026-11-23-workflow-evidence-policy-design.md)
 records parser limits and preservation of existing observation history.
+The [owner-approved one-shot evaluation capture](../docs/superpowers/specs/2026-12-04-peon-one-shot-evaluation-capture-design.md)
+(ADR 0131) permits a bounded opt-in local diagnostic only; actual capture
+activation remains gated by #2174 dispatch integration, privacy and platform
+qualification. It changes no ordinary retention or provider grant.
 
 ### Explicit agent reporting
 
@@ -936,6 +940,10 @@ The first useful MVP should include:
   composer. Cancel returns to previous content; Start opens the created terminal
   only after successful creation. Existing sessions continue running. Creation
   drafts are workspace-scoped presentation state and never restored as actions.
+  Explicitly attempted ordinary text-only drafts may be retained in renderer memory
+  on a workspace transition and recovered only for their original workspace under
+  the [interrupted creation draft recovery contract](../docs/superpowers/specs/2026-12-02-session-creation-draft-recovery-design.md).
+  A fresh Start remains explicit; uncertain outcomes require acknowledgment.
 - central context shows Terminal, the reusable Review surface, transient Recommendations or Skills, or Workflow when
   a validated and separately gated orchestration projection is available
 - no user-arranged panels, drag-and-drop docking, movable floating panels, or
@@ -974,12 +982,10 @@ The first useful MVP should include:
   title editing, source/confidence, Git details and diagnostics. Resume and
   actionable recovery warnings remain directly available. Changing the visible
   subject resets the activity subpage and disclosure.
-- The selected live session's Terminal header offers **Start new task**.
-  Saving a task title uses the existing desktop-authorized title operation
-  and focuses the same terminal. The title is explicitly user-owned and
-  replaces the previous title. The user submits the task prompt in the
-  terminal. Cancel or change of session or workspace discards an unsaved
-  draft. This action sends no terminal input.
+- Users may enter a new task directly in the existing live session's terminal.
+  Conversation context management belongs to the coding tool. Session titles
+  remain independently editable in Details; no separate task-boundary control,
+  automated prompt submission or context-renewal handoff is introduced.
 - The Terminal header for a live session shown as Idle offers **Copy
   continuation prompt**. The explicit click copies the fixed text “Keep going
   with the current task.” to the clipboard and reports success or failure.

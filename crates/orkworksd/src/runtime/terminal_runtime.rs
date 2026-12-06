@@ -711,6 +711,7 @@ fn record_peon_input_side_effects(
 
 /// Submits a sidecar-owned, user-approved prompt through the same accepted-input
 /// bookkeeping used by the terminal transport.
+#[cfg(test)]
 pub(crate) async fn submit_approved_input(
     state: &Arc<AppState>,
     id: &str,
@@ -725,6 +726,7 @@ pub(crate) async fn submit_approved_input(
 }
 
 /// Uses the runtime selected at approval, never a sender resolved after resume.
+#[cfg(test)]
 pub(crate) async fn submit_approved_input_to_runtime(
     state: &Arc<AppState>,
     id: &str,
@@ -2932,6 +2934,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5591,6 +5594,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5752,6 +5756,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -5949,6 +5954,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),
@@ -6195,6 +6201,7 @@ mod tests {
             git_context_cache: Default::default(),
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(Some(crate::WorkspaceState {
+                adopted_identity: None,
                 evaluation_revocation: None,
                 path: dir.path().to_path_buf(),
                 metadata: metadata::MetadataStore::new(&orkworks),

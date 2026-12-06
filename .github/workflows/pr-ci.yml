@@ -74,6 +74,42 @@ jobs:
         timeout-minutes: 5
         run: node scripts/qualification/pair-root-diagnostic-windows-build.test.mjs
 
+  claude-synthetic-readers:
+    needs: changes
+    if: needs.changes.outputs.claude_harmless_changed == 'true'
+    name: Claude synthetic readers (Ubuntu)
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test synthetic reader helpers
+        run: /usr/bin/python3 -B scripts/qualification/claude_synthetic_readers.test.py
+      - name: Measure candidate read-only readers on generated fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/claude-reader-packages.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          sudo apt-get update -qq
+          (cd "$scratch" && apt-get download sleuthkit=4.12.1+dfsg-1.1ubuntu2 python3-virt-firmware=24.1.1-2)
+          (cd "$scratch" && sha256sum -c <<'CHECKSUMS'
+          27f1b7e0f7370fb05b97e0e61681c3a8df0f6811c160637c4c5306a5027bae62  python3-virt-firmware_24.1.1-2_all.deb
+          c29bd74d30081d72c18b7300611c1aee8c4f19c3b23a8d92f536cf505ce85d5e  sleuthkit_4.12.1+dfsg-1.1ubuntu2_amd64.deb
+          CHECKSUMS
+          )
+          sha256sum "$scratch"/*.deb
+          sudo apt-get install -y --no-install-recommends "$scratch"/*.deb gdisk dosfstools mtools ntfs-3g
+          dpkg-query -W sleuthkit python3-virt-firmware gdisk dosfstools mtools ntfs-3g
+          test "$(dpkg-query -W -f='${Version}' sleuthkit)" = 4.12.1+dfsg-1.1ubuntu2
+          test "$(dpkg-query -W -f='${Version}' python3-virt-firmware)" = 24.1.1-2
+          package_drift=$(dpkg -V sleuthkit python3-virt-firmware)
+          test -z "$package_drift"
+          /usr/bin/python3 -B scripts/qualification/claude_synthetic_readers.py
+
   claude-harmless-fixtures:
     needs: changes
     if: needs.changes.outputs.claude_harmless_changed == 'true'
@@ -92,6 +128,15 @@ jobs:
       - name: Test synthetic host isolation checks
         if: runner.os == 'Linux'
         run: python3 -B scripts/qualification/claude_guest_isolation.test.py
+      - name: Test offline synthetic media and provisioning evidence
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/claude-media-venv"
+          python="$RUNNER_TEMP/claude-media-venv/bin/python"
+          "$python" -m pip install --require-hashes --only-binary=:all: --no-deps -r scripts/qualification/claude_installer_derivative.requirements.txt
+          "$python" -B scripts/qualification/claude_installer_derivative.test.py
+          python3 -B scripts/qualification/claude_provisioning.test.py
+          python3 -B scripts/qualification/claude_stopped_evidence.test.py
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
@@ -139,6 +184,8 @@ jobs:
           ProducerTests.test_session_start_delivers_narrow_worktree_context_across_hook_formats
           ProducerTests.test_unrelated_and_capabilityless_starts_do_not_emit_worktree_context
           ProducerTests.test_powershell_session_start_uses_each_native_context_envelope
+          ProducerTests.test_context_commands_use_native_python_launcher
+          ProducerTests.test_delivered_worktree_proxy_example_reports_to_the_pinned_session
 
       - name: Replay retained Antigravity hooks through native Windows PowerShell
         if: runner.os == 'Windows'
@@ -258,6 +305,10 @@ jobs:
         run: python3 -B scripts/session-cpu-baseline_test.py
       - name: Test workspace signal qualification probe
         run: python3 scripts/qualify-workspace-signals.test.py
+      - name: Test Actions job evidence fallback
+        run: python3 -B scripts/actions-job-evidence.test.py
+      - name: Test PR check status snapshot
+        run: python3 -B scripts/pr-check-evidence.test.py
       - name: Test workflow evidence packet inventory
         run: python3 scripts/workflow-evidence-inventory.test.py
       - name: Test repository verifier prerequisites and ordering
@@ -408,6 +459,9 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check
 
+      - name: Check Ollama route policy dependency graph
+        run: bash scripts/check-ollama-route-policy.sh
+
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 
@@ -464,10 +518,28 @@ jobs:
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
+            "harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route",
             "harness::detect::tests::registered_windows_fallback_dirs_reads_current_registry_paths",
             "harness::detect::tests::probe_installed_tool_resolves_windows_style_executable_name",
             "taskmaster::inference_trust::identity::tests::defaulted_identity_is_stable_but_execution_changes_invalidate_it",
             "workspace_runtime::tests::native_identity_rejects_missing_windows_identity_parts",
+            "privacy_authority::tests::cross_process_lock_and_recovery",
+            "privacy_authority::tests::captured_workspace_identity_rejects_replacement_and_foreign_origin",
+            "privacy_authority::tests::malformed_state_has_revision_checked_deny_all_recovery",
+            "privacy_authority::ollama_route::tests::fixed_route_rejects_noncanonical_origins_and_unknown_execution_is_explicit",
+            "privacy_authority::ollama_route::tests::configured_proxy_is_not_qualified_as_direct",
+            "privacy_authority::ollama_route::tests::actual_environment_policy_does_not_ignore_configured_proxy",
+            "privacy_authority::tests::adopted_peon_route_revalidates_workspace_and_applied_selection",
+            "privacy_authority::taskmaster_route_tests::taskmaster_ollama_route_keeps_purpose_workspace_and_effective_context",
+            "privacy_authority::taskmaster_route_tests::taskmaster_disclosure_preview_requires_desktop_and_reports_exact_bounds",
+            "privacy_authority::taskmaster_route_tests::taskmaster_store_revoke_taskmaster_removes_both_purposes_preserves_peon_and_fences_failures",
+            "privacy_authority::taskmaster_route_tests::taskmaster_settings_change_revokes_authority_before_durable_publication",
+            "privacy_authority::tests::peon_review_queue_enforces_single_use_ttl_and_capacity",
+            "privacy_authority::tests::peon_reviewed_disclosure_approval_enforces_auth_revalidation_and_atomicity",
+            "privacy_authority::tests::peon_locked_approval_and_preference_change_serialize_without_stale_grant",
+            "privacy_authority::tests::changed_saved_peon_selection_revokes_before_publication",
+            "providers::tests::changed_applied_peon_selection_requires_durable_revocation",
+            "peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata",
             "repository_identity::platform::windows_tests::primary_and_linked_share_common_directory_but_clone_is_distinct",
             "repository_identity::platform::windows_tests::case_alias_and_long_unicode_locator_reopen_exactly",
             "repository_identity::platform::windows_tests::retained_handle_distinguishes_relocation_from_same_path_replacement",
@@ -480,6 +552,9 @@ jobs:
             "runtime::session_runtime::tests::session_exit_clears_pending_input_buffer",
             "runtime::session_runtime::tests::runtime_exit_reports_nonzero_child_status",
             "runtime::session_runtime::tests::session_exit_persists_and_replays_unterminated_output_suffix",
+            "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
+            "runtime::session_runtime::tests::hard_wrap_preparation_timeout_retains_observed_stage",
+            "runtime::session_runtime::tests::windows_hard_wrap_fixture_prepares_assembly_before_launch",
             "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer",
@@ -507,6 +582,9 @@ jobs:
         shell: pwsh
         run: |
           $fixtures = @(
+            "runtime::session_runtime::tests::hard_wrap_completion_timeout_retains_observed_output",
+            "runtime::session_runtime::tests::hard_wrap_preparation_timeout_retains_observed_stage",
+            "runtime::session_runtime::tests::windows_hard_wrap_fixture_prepares_assembly_before_launch",
             "runtime::session_runtime::tests::ingested_hard_wrapped_rows_enter_output_buffer_as_logical_lines",
             "runtime::session_runtime::tests::a_hard_wrapped_line_straddling_read_chunks_stays_one_logical_line",
             "runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer"
@@ -540,6 +618,15 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml activation_tests
       - name: Test inference trust persistence and identity
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml inference_trust
+      - name: Check Ollama route policy dependency graph on Windows
+        shell: bash
+        run: bash scripts/check-ollama-route-policy.sh
+      - name: Test private provider authorization on Windows
+        run: 'cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::'
+      - name: Test Peon applied preference revocation on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact providers::tests::changed_applied_peon_selection_requires_durable_revocation
+      - name: Test bounded Peon prompt context on Windows
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact peon::tests::prompt_context_bounds_preserve_valid_refs_without_unbounded_metadata
       - name: Test Windows context exclusions and workspace settings
         run: |
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::context
@@ -568,6 +655,8 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources -- --exact --test-threads=1
       - name: Test PowerShell native scalar transport and fallback
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion -- --exact --test-threads=1
+      - name: Test PowerShell plan-path reporter
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route -- --exact --test-threads=1
       - name: Test Windows recommendation persistence and handoff
         shell: pwsh
         run: |

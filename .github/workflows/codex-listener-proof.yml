@@ -60,3 +60,21 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process
       - name: Test non-exec version probe timeout
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml version_probe_timeout_stops_non_exec_wrapper_descendant
+      - name: Test ordinary observation file compatibility on macOS
+        run: |
+          filter=workflow_observations::ordinary_io
+          listed="$(cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter" -- --list)"
+          for test in \
+            workflow_observations::ordinary_io_tests::ordinary_file_effects_preserve_bytes_and_directory_identity \
+            workflow_observations::ordinary_io_tests::ordinary_reads_are_bounded_and_reject_unsupported_operands \
+            workflow_observations::ordinary_io_tests::physical_binding_rejects_an_unrelated_lease_and_replaced_directory \
+            workflow_observations::ordinary_io_tests::physical_binding_rejects_reopened_metadata_root \
+            workflow_observations::ordinary_io_tests::ordinary_replacement_preserves_existing_posix_mode \
+            workflow_observations::ordinary_io_tests::ordinary_filename_limit_includes_segment_suffix \
+            workflow_observations::ordinary_io::tests::held_directory_publication_never_adopts_a_replacement_directory \
+            workflow_observations::ordinary_io::tests::preclassify_only_regular_single_link_operands \
+            workflow_observations::ordinary_io::tests::expected_deletion_refuses_changed_entry \
+            workflow_observations::ordinary_io::tests::refused_scratch_publication_preserves_current_contents; do
+            printf '%s\n' "$listed" | grep -Fqx "$test: test" || exit 1
+          done
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter"

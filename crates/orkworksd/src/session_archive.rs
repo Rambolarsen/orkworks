@@ -8,11 +8,11 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::SystemTime,
 };
 
-const MAX_RECORD_BYTES: u64 = 4096;
+pub(crate) const MAX_RECORD_BYTES: u64 = 4096;
 const MAX_CACHED_ACTION_TOKENS: usize = 4096;
 const RECORD_VERSION_V1: u8 = 1;
 const RECORD_VERSION_V2: u8 = 2;
@@ -211,6 +211,49 @@ pub(crate) struct OrganizationStore {
     cache: Mutex<OrganizationCache>,
 }
 
+/// Optional request-local decode candidates. Neither ownership nor bytes may
+/// be inferred from a matching path, directory entry or file stamp.
+pub(crate) struct PreparedOrganization {
+    owner: Weak<OrganizationStore>,
+    records: HashMap<String, PreparedOrganizationRecord>,
+}
+
+impl PreparedOrganization {
+    #[cfg(unix)]
+    pub(crate) fn new(
+        owner: Weak<OrganizationStore>,
+        records: HashMap<String, PreparedOrganizationRecord>,
+    ) -> Self {
+        Self { owner, records }
+    }
+
+    fn take(&mut self, owner: &OrganizationStore, id: &str) -> Option<PreparedOrganizationRecord> {
+        if !std::ptr::eq(self.owner.as_ptr(), owner) {
+            return None;
+        }
+        self.records.remove(id)
+    }
+}
+
+pub(crate) struct PreparedOrganizationRecord {
+    bytes: Vec<u8>,
+    record: OrganizationRecord,
+}
+
+impl PreparedOrganizationRecord {
+    #[cfg(unix)]
+    pub(crate) fn decode(bytes: Vec<u8>, id: &str) -> io::Result<Self> {
+        if bytes.len() as u64 > MAX_RECORD_BYTES || !is_valid_session_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid session state record",
+            ));
+        }
+        let record = parse_record_bytes(&bytes, id)?;
+        Ok(Self { bytes, record })
+    }
+}
+
 /// Whether any durable organization record under `root` (the
 /// `session-state/` directory) requires the same retention protection the
 /// staged cleanup loop applies: the owning read path
@@ -262,7 +305,7 @@ pub(crate) fn dir_has_retention_protected_records(root: &Path) -> bool {
     false
 }
 
-fn is_valid_session_id(id: &str) -> bool {
+pub(crate) fn is_valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id
@@ -276,10 +319,14 @@ fn is_valid_session_id(id: &str) -> bool {
 /// persisted `active` state is rejected as invalid (and therefore protected).
 fn read_record_file(path: &Path, expected_id: &str) -> io::Result<OrganizationRecord> {
     let file = fs::File::open(path)?;
-    decode_record_from_reader(file, expected_id)
+    decode_record_from_reader(file, expected_id, None)
 }
 
-fn decode_record_from_reader(file: fs::File, expected_id: &str) -> io::Result<OrganizationRecord> {
+fn decode_record_from_reader(
+    file: fs::File,
+    expected_id: &str,
+    prepared: Option<PreparedOrganizationRecord>,
+) -> io::Result<OrganizationRecord> {
     let mut bytes = Vec::new();
     file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RECORD_BYTES {
@@ -287,6 +334,13 @@ fn decode_record_from_reader(file: fs::File, expected_id: &str) -> io::Result<Or
             io::ErrorKind::InvalidData,
             "Session state exceeds limit",
         ));
+    }
+    if let Some(prepared) =
+        prepared.filter(|value| value.bytes == bytes && value.record.session_id == expected_id)
+    {
+        #[cfg(all(test, unix))]
+        PREPARED_ORGANIZATION_REUSES.with(|count| count.set(count.get() + 1));
+        return Ok(prepared.record);
     }
     parse_record_bytes(&bytes, expected_id)
 }
@@ -383,6 +437,18 @@ impl Drop for Reservation {
 thread_local! {
     static ORG_FILE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+#[cfg(all(test, unix))]
+thread_local! {
+    static PREPARED_ORGANIZATION_REUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(all(test, unix))]
+pub(crate) fn take_prepared_organization_reuses() -> usize {
+    PREPARED_ORGANIZATION_REUSES.with(|count| count.replace(0))
+}
+#[cfg(all(test, unix))]
+pub(crate) fn take_organization_file_opens() -> usize {
+    ORG_FILE_OPENS.with(|count| count.replace(0))
+}
 
 impl OrganizationStore {
     pub(crate) fn new(root: &Path) -> Self {
@@ -447,13 +513,14 @@ impl OrganizationStore {
         id: &str,
         created_at: &str,
     ) -> io::Result<Option<OrganizationRecord>> {
-        self.read_cached(id, created_at, None)
+        self.read_cached(id, created_at, None, None)
     }
     fn read_cached(
         &self,
         id: &str,
         created_at: &str,
         snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
     ) -> io::Result<Option<OrganizationRecord>> {
         let path = self.path(id)?;
         if snapshot
@@ -499,7 +566,10 @@ impl OrganizationStore {
                 return Err(e);
             }
         };
-        let record = match decode_record_from_reader(file, id) {
+        // Consult preparation only after a cache miss and successful current
+        // open. The bounded authoritative read still precedes exact reuse.
+        let candidate = preparation.and_then(|prepared| prepared.take(self, id));
+        let record = match decode_record_from_reader(file, id, candidate) {
             Ok(record) => record,
             Err(e) => {
                 self.cache.lock().unwrap().records.remove(id);
@@ -539,7 +609,7 @@ impl OrganizationStore {
         closed: bool,
         runtime_active: bool,
     ) -> io::Result<OrganizationStateDetails> {
-        self.read_details_cached(id, created_at, closed, runtime_active, None)
+        self.read_details_cached(id, created_at, closed, runtime_active, None, None)
     }
     fn read_details_cached(
         &self,
@@ -548,8 +618,9 @@ impl OrganizationStore {
         closed: bool,
         runtime_active: bool,
         snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
     ) -> io::Result<OrganizationStateDetails> {
-        let record = self.read_cached(id, created_at, snapshot)?;
+        let record = self.read_cached(id, created_at, snapshot, preparation)?;
         let revision = record.as_ref().map_or(0, |r| r.revision);
         let stored_state = record.as_ref().map(|r| r.state);
         let state = if stored_state == Some(SessionState::Archived) && !runtime_active {
@@ -892,7 +963,15 @@ impl OrganizationStore {
         runtime_active: bool,
         runtime_key: &str,
     ) -> OrganizationProjection {
-        self.project_with_snapshot(id, created_at, closed, runtime_active, runtime_key, None)
+        self.project_with_snapshot(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            runtime_key,
+            None,
+            None,
+        )
     }
     pub(crate) fn project_with_snapshot(
         &self,
@@ -902,8 +981,16 @@ impl OrganizationStore {
         runtime_active: bool,
         runtime_key: &str,
         snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
     ) -> OrganizationProjection {
-        match self.read_details_cached(id, created_at, closed, runtime_active, snapshot) {
+        match self.read_details_cached(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            snapshot,
+            preparation,
+        ) {
             Ok(details) => {
                 let cleanup_status = details
                     .managed_worktree
@@ -963,6 +1050,45 @@ fn publish_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn prepared_organization_preserves_legacy_promotion_and_current_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        let bytes = serde_json::to_vec(&RecordV1 {
+            version: RECORD_VERSION_V1,
+            session_id: "legacy".into(),
+            created_at: "2026-11-30T10:00:00Z".into(),
+            state: SessionState::Archived,
+            revision: 1,
+            changed_at: "2026-12-01T00:00:00Z".into(),
+        })
+        .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let candidate = PreparedOrganizationRecord::decode(bytes.clone(), "legacy").unwrap();
+        let current = decode_record_from_reader(
+            crate::durable_file::open_metadata_file(&path).unwrap(),
+            "legacy",
+            Some(candidate),
+        )
+        .unwrap();
+        assert_eq!(current, parse_record_bytes(&bytes, "legacy").unwrap());
+        assert!(current.favorited && current.state == SessionState::Archived);
+        assert_eq!(take_prepared_organization_reuses(), 1);
+        for changed in [b"{".to_vec(), vec![b' '; MAX_RECORD_BYTES as usize + 1]] {
+            let candidate = PreparedOrganizationRecord::decode(bytes.clone(), "legacy").unwrap();
+            fs::write(&path, changed).unwrap();
+            assert!(decode_record_from_reader(
+                crate::durable_file::open_metadata_file(&path).unwrap(),
+                "legacy",
+                Some(candidate)
+            )
+            .is_err());
+            assert_eq!(take_prepared_organization_reuses(), 0);
+        }
+        assert!(PreparedOrganizationRecord::decode(bytes, "other-id").is_err());
+    }
+
     #[test]
     fn publication_cannot_acknowledge_a_failed_directory_sync() {
         let dir = tempfile::tempdir().unwrap();
@@ -1408,6 +1534,7 @@ mod tests {
                 false,
                 "remembered",
                 Some(&snapshot),
+                None,
             );
             assert_eq!(projected.session_state, Some(SessionState::Closed));
         }

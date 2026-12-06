@@ -26,6 +26,7 @@ import Toggle, { ToggleStatusText } from "./Toggle";
 import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
+import PrivacyAuthoritySettings from "./PrivacyAuthoritySettings";
 import AppearanceSettingsSection from "./AppearanceSettingsSection";
 import type { UpdateStatus } from "../orkworksWindow";
 
@@ -113,6 +114,22 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
 
 export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: SettingsModalProps) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  async function retrySettingsRecovery() {
+    if (recoveryBusy) return;
+    setRecoveryBusy(true);
+    setRecoveryError(null);
+    try {
+      const restored = await window.orkworks.retrySettingsRecovery();
+      updateSavedSettings(restored);
+      if (!restored.settingsRecoveryRequired && !restored.providerSettingsRestorePending) discardDraftsAndClose();
+    } catch {
+      setRecoveryError("Recovery could not complete. Inspect provider authority and retry.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
   const defaultHotkeys = initialSettings.defaultHotkeys;
   const toolHarnesses = selectableHarnesses(harnesses)
     .filter((h) => h.id !== "generic-shell")
@@ -125,6 +142,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     .filter((key, index, all) => all.indexOf(key) === index)
     .join("\0");
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
+  const recoveryRequired = initialSettings.settingsRecoveryRequired === true;
+  const peonSettingsBlocked = recoveryRequired || initialSettings.providerSettingsRestorePending === true;
+  const desktopPreferenceSection = ["appearance", "notifications", "debug", "hotkeys", "retention", "providers"].includes(activeSection);
+  const preferenceControlsBlocked = (recoveryRequired && desktopPreferenceSection)
+    || (peonSettingsBlocked && activeSection === "providers");
   useEffect(() => {
     setActiveSection(initialSection);
   }, [initialSection]);
@@ -723,6 +745,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       verificationTimer.current = null;
     }
     const requestGeneration = ++peonVerificationGeneration.current;
+    if (peonSettingsBlocked) {
+      setPeonBusy(false);
+      return;
+    }
     setPeonBusy(true);
     setPeonError(null);
     setPeonVerification(null);
@@ -918,6 +944,17 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
           </button>
         </header>
 
+        {peonSettingsBlocked && (
+          <div className="settings-section" role="status">
+            <p>{recoveryRequired
+              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Recommendations → Privacy & Authority if recovery fails."
+              : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}</p>
+            <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={() => void retrySettingsRecovery()}>
+              {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
+            </Button>
+            {recoveryError && <p role="alert">{recoveryError}</p>}
+          </div>
+        )}
         <div className="settings-body">
           <nav className="settings-nav">
             {NAV_ITEMS.map((item) => (
@@ -939,7 +976,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             ))}
           </nav>
 
-          <div className="settings-content">
+          <fieldset className="settings-content settings-content-fieldset" disabled={preferenceControlsBlocked}>
             {activeSection === "tools" && (
               <div className="settings-section">
                 {harnessEditor ? (
@@ -1096,7 +1133,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             )}
 
 
-            {activeSection === "recommendations" && <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />}
+            {activeSection === "recommendations" && <>
+              <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />
+              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
+            </>}
 
             {activeSection === "appearance" && (
               <AppearanceSettingsSection
@@ -1182,7 +1222,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; OrkWorks will not switch automatically.
                       </div>
                     )}
-                    {peonSelection.provider === "ollama" && <Input value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => {
+                    {peonSelection.provider === "ollama" && <Input aria-label="Peon Ollama base URL" value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => {
                       const next = { ...peonSelection, ollamaBaseUrl: event.target.value };
                       setPeonSelection(next);
                       setPeonLocallyApplied(false);
@@ -1205,7 +1245,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       </> : null;
                     })()}
                     <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => { setManualModelOverride(event.target.checked); setPeonLocallyApplied(false); if (!event.target.checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null }); }} /> Enter model manually</label>
-                    {manualModelOverride && <input className="provider-model-select" type="text" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); setPeonLocallyApplied(false); }} placeholder="Enter model name" />}
+                    {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); setPeonLocallyApplied(false); }} placeholder="Enter model name" />}
                     <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
                     <div className="provider-label">Applied Peon configuration</div>
                     <div role="status">{peonApplied ? `${peonApplied.provider} · ${peonApplied.model ?? "Codex default"}${peonApplied.reasoningEffort ? ` · ${peonApplied.reasoningEffort}` : ""}${peonApplied.ollamaBaseUrl ? ` · ${peonApplied.ollamaBaseUrl}` : ""}` : "No staged configuration applied."}</div>
@@ -1281,8 +1321,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
                 <div className="retention-list">
                   <div className="retention-row">
-                    <div className="retention-label">{retentionDayRows[0].label}</div>
+                    <label className="retention-label" htmlFor="retention-auto-archive-days">{retentionDayRows[0].label}</label>
                     <Input
+                      id="retention-auto-archive-days"
+                      aria-describedby="retention-auto-archive-hint"
                       type="number"
                       min={0}
                       max={999}
@@ -1311,7 +1353,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         });
                       }}
                     />
-                    <span className="retention-hint">{retentionDayRows[0].hint}</span>
+                    <span className="retention-hint" id="retention-auto-archive-hint">{retentionDayRows[0].hint}</span>
                   </div>
 
                   <div className="retention-row retention-row--toggle">
@@ -1335,8 +1377,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   </div>
 
                   <div className="retention-row">
-                    <div className="retention-label">{retentionDayRows[1].label}</div>
+                    <label className="retention-label" htmlFor="retention-delete-archived-days">{retentionDayRows[1].label}</label>
                     <Input
+                      id="retention-delete-archived-days"
+                      aria-describedby="retention-delete-archived-hint"
                       type="number"
                       min={0}
                       max={999}
@@ -1365,7 +1409,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                         });
                       }}
                     />
-                    <span className="retention-hint">{retentionDayRows[1].hint}</span>
+                    <span className="retention-hint" id="retention-delete-archived-hint">{retentionDayRows[1].hint}</span>
                   </div>
                 </div>
 
@@ -1380,7 +1424,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                 )}
               </div>
             )}
-          </div>
+          </fieldset>
         </div>
       </section>
     </ModalBackdrop>

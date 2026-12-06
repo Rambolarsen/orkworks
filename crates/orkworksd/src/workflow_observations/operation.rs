@@ -1,12 +1,17 @@
 //! Observation-specific weak shared admission. No filesystem work under registry/state locks.
 use super::*;
-use std::{io, sync::OnceLock};
+use std::io;
 type SqlResult<T> = std::result::Result<T, crate::session_store::StoreError>;
 #[derive(Default)]
 struct State {
     legacy: usize,
     sql: bool,
     busy: bool,
+    domain: Option<DomainState>,
+}
+struct DomainState {
+    identity: Arc<()>,
+    retired: bool,
 }
 pub(super) struct Owner {
     state: Mutex<State>,
@@ -16,6 +21,7 @@ pub(super) struct Legacy {
 }
 pub(crate) struct SqlOwner {
     _owner: Arc<Owner>,
+    _registration: Option<Registration>,
 }
 /// Original admitted file ownership; read-only opening never constructs this type.
 pub(crate) struct SqlWriter {
@@ -94,11 +100,16 @@ impl SqlCleanup {
 }
 pub(crate) struct SqlCandidate {
     owner: Arc<Owner>,
+    registration: Option<Registration>,
     directory: fs::File,
     admitted: bool,
 }
 impl Owner {
     pub(super) fn legacy(self: &Arc<Self>) -> io::Result<Legacy> {
+        self.admit_legacy(None)
+    }
+
+    fn admit_legacy(self: &Arc<Self>, identity: Option<&Arc<()>>) -> io::Result<Legacy> {
         let mut state = self
             .state
             .lock()
@@ -115,6 +126,12 @@ impl Owner {
                 "observation opening is active",
             ));
         }
+        match (&state.domain, identity) {
+            (None, None) => {}
+            (Some(domain), Some(identity))
+                if !domain.retired && Arc::ptr_eq(&domain.identity, identity) => {}
+            _ => return Err(domain_conflict()),
+        }
         state.legacy = state
             .legacy
             .checked_add(1)
@@ -128,17 +145,116 @@ impl Owner {
             .state
             .lock()
             .map_err(|_| crate::session_store::StoreError::Unavailable)?;
-        if state.legacy != 0 || state.busy {
+        if state.legacy != 0 || state.busy || state.domain.is_some() {
             return Err(crate::session_store::StoreError::Busy);
         }
         state.busy = true;
         Ok(SqlCandidate {
             owner: self.clone(),
+            registration: None,
             directory,
             admitted: false,
         })
     }
 }
+// A reservation is not proof of physical ownership. The checked physical
+// registry and application store binding must be implemented before this
+// private source-only seam gets any production caller.
+#[derive(Clone)]
+#[allow(dead_code)]
+struct Domain {
+    owner: Arc<Owner>,
+    identity: Arc<()>,
+}
+
+fn domain_conflict() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "observation domain changed",
+    )
+}
+
+fn domain_busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "observation operations are active",
+    )
+}
+
+impl Owner {
+    #[allow(dead_code)]
+    fn begin_domain(self: &Arc<Self>) -> io::Result<Domain> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("observation admission unavailable"))?;
+        if state.sql || state.domain.is_some() {
+            return Err(domain_conflict());
+        }
+        if state.legacy != 0 || state.busy {
+            return Err(domain_busy());
+        }
+        Ok(Domain::reserve(self, &mut state))
+    }
+}
+
+#[allow(dead_code)]
+impl Domain {
+    fn reserve(owner: &Arc<Owner>, state: &mut State) -> Self {
+        let identity = Arc::new(());
+        state.domain = Some(DomainState {
+            identity: identity.clone(),
+            retired: false,
+        });
+        Self {
+            owner: owner.clone(),
+            identity,
+        }
+    }
+
+    fn legacy(&self) -> io::Result<Legacy> {
+        self.owner.admit_legacy(Some(&self.identity))
+    }
+
+    /// Only idle authority can retire. A busy return leaves its state intact;
+    /// callers must not wait for a filesystem effect under application guards.
+    fn try_retire(&self) -> io::Result<()> {
+        let mut state = self
+            .owner
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("observation admission unavailable"))?;
+        if state.legacy != 0 || state.busy {
+            return Err(domain_busy());
+        }
+        let domain = state.domain.as_mut().ok_or_else(domain_conflict)?;
+        if domain.retired || !Arc::ptr_eq(&domain.identity, &self.identity) {
+            return Err(domain_conflict());
+        }
+        domain.retired = true;
+        Ok(())
+    }
+
+    /// Keep the owner reserved across the retirement/rebuild interval; no
+    /// unbound legacy or SQL admission can slip in. The eventual checked
+    /// registry must prove the replacement's identity before calling this.
+    fn replace(&self) -> io::Result<Self> {
+        let mut state = self
+            .owner
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("observation admission unavailable"))?;
+        if state.legacy != 0 || state.busy {
+            return Err(domain_busy());
+        }
+        let domain = state.domain.as_ref().ok_or_else(domain_conflict)?;
+        if state.sql || !domain.retired || !Arc::ptr_eq(&domain.identity, &self.identity) {
+            return Err(domain_conflict());
+        }
+        Ok(Self::reserve(&self.owner, &mut state))
+    }
+}
+
 impl Drop for Legacy {
     fn drop(&mut self) {
         self.owner.state.lock().unwrap().legacy -= 1;
@@ -179,6 +295,7 @@ impl SqlCandidate {
         }
         Ok(SqlOwner {
             _owner: self.owner.clone(),
+            _registration: self.registration.clone(),
         })
     }
     /// Only a checked application opener can turn this read-only binding into admission.
@@ -189,9 +306,14 @@ impl SqlCandidate {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let canonical = root_key(root)?;
-            let owner = for_root(&canonical)?;
+            let registration = for_root(&canonical)?;
             let anchor = deletion::Anchor::open(&canonical)?;
-            owner.sql(anchor.checked_directory(lease)?)
+            registration.check_identity(anchor.physical_identity()?)?;
+            let directory = anchor.checked_directory(lease)?;
+            let registration = registration.checked()?;
+            let mut candidate = registration.owner.sql(directory)?;
+            candidate.registration = Some(registration);
+            Ok(candidate)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -291,22 +413,11 @@ impl SqlCandidate {
         )
     }
 }
-pub(super) fn for_root(root: &Path) -> io::Result<Arc<Owner>> {
-    static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<Owner>>>> = OnceLock::new();
-    let mut owners = OWNERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .map_err(|_| io::Error::other("observation registry unavailable"))?;
-    owners.retain(|_, owner| owner.strong_count() > 0);
-    if let Some(owner) = owners.get(root).and_then(Weak::upgrade) {
-        return Ok(owner);
-    }
-    let owner = Arc::new(Owner {
-        state: Mutex::new(State::default()),
-    });
-    owners.insert(root.into(), Arc::downgrade(&owner));
-    Ok(owner)
-}
+mod registry;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+use registry::BoundDomain;
+pub(super) use registry::{for_root, Registration};
+
 pub(super) fn root_key(root: &Path) -> io::Result<PathBuf> {
     let mut current = std::path::absolute(root)?;
     let mut suffix = Vec::new();
@@ -352,7 +463,12 @@ impl WorkflowObservationStore {
                 ))
             })?;
             let directory = anchor.checked_directory(_lease)?;
-            self.owner.sql(directory)
+            self.registration
+                .check_identity(anchor.physical_identity()?)?;
+            let registration = self.registration.checked()?;
+            let mut candidate = self.owner.sql(directory)?;
+            candidate.registration = Some(registration);
+            Ok(candidate)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -367,3 +483,84 @@ pub(super) use preflight::legacy_preflight;
 pub(super) fn preflight_after_entry(callback: Box<dyn FnOnce()>) {
     preflight::AFTER_ENTRY.with(|slot| *slot.borrow_mut() = Some(callback));
 }
+
+#[cfg(test)]
+mod domain_tests {
+    use super::*;
+
+    fn owner() -> Arc<Owner> {
+        Arc::new(Owner {
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    #[test]
+    fn independent_legacy_and_sql_admissions_cannot_enter_domain() {
+        let owner = owner();
+        let legacy = owner.legacy().unwrap();
+        assert!(owner.begin_domain().is_err());
+        drop(legacy);
+        let sql = owner.sql(tempfile::tempfile().unwrap()).unwrap();
+        assert!(owner.begin_domain().is_err());
+        drop(sql);
+
+        let domain = owner.begin_domain().unwrap();
+        assert!(owner.legacy().is_err());
+        assert!(owner.begin_domain().is_err());
+        assert!(owner.sql(tempfile::tempfile().unwrap()).is_err());
+        assert!(domain.legacy().is_ok());
+    }
+
+    #[test]
+    fn retirement_refuses_outstanding_operations_without_retiring() {
+        let owner = owner();
+        let domain = owner.begin_domain().unwrap();
+        let captured = domain.clone();
+        let direct = domain.legacy().unwrap();
+        let deferred = captured.legacy().unwrap();
+        assert_eq!(
+            domain.try_retire().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(direct);
+        assert_eq!(
+            domain.try_retire().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(deferred);
+        assert!(captured.legacy().is_ok());
+        assert!(domain.replace().is_err());
+        domain.try_retire().unwrap();
+        assert!(captured.legacy().is_err());
+        assert!(domain.legacy().is_err());
+        assert!(owner.legacy().is_err());
+        assert!(owner.begin_domain().is_err());
+        assert!(owner.sql(tempfile::tempfile().unwrap()).is_err());
+
+        let replacement = domain.replace().unwrap();
+        assert!(replacement.legacy().is_ok());
+        assert!(captured.legacy().is_err());
+        assert!(domain.try_retire().is_err());
+        assert!(domain.replace().is_err());
+        replacement.try_retire().unwrap();
+        assert!(domain.replace().is_err());
+        assert!(replacement.replace().unwrap().legacy().is_ok());
+    }
+
+    #[test]
+    fn established_sql_authority_cannot_be_reopened_as_ordinary_domain() {
+        let owner = owner();
+        let mut sql = owner.sql(tempfile::tempfile().unwrap()).unwrap();
+        sql.admit_file(&FileClaim::new()).unwrap();
+        drop(sql);
+        assert!(owner.begin_domain().is_err());
+        assert!(owner.legacy().is_err());
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod physical_registry_tests;
+
+// Existing-store starting proof; not a runtime admission or adoption path.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod starting;

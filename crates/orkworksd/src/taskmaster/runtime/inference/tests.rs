@@ -757,3 +757,177 @@ fn invoke_authorized_inference_holds_authority_locks_and_rejects_stale_for_both_
         Err(AuthorizedInferenceError::MissingTransport)
     ));
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn registered_codex_binding_fences_dispatch_and_publication() {
+    use crate::providers::native_inference::RegisteredCodexBinding;
+    use crate::providers::{FakeProvider, ProviderManager, ProviderSettingsPayload};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new();
+    let mut settings = fixture.runtime.status(None).settings;
+    settings.selection =
+        Some(serde_json::from_value(json!({"provider":"codex","model":"fixture"})).unwrap());
+    fixture.runtime.replace_settings(settings).unwrap();
+    let mut snapshot = fixture
+        .runtime
+        .evaluation_snapshot(fixture.dir.path())
+        .unwrap();
+    let executable = fixture.dir.path().join("codex.exe");
+    std::fs::write(&executable, b"inert fixture").unwrap();
+    let current = Arc::new(AtomicBool::new(true));
+    let binding = RegisteredCodexBinding::fixture(&executable, current.clone()).unwrap();
+    let revision = crate::taskmaster::provider_catalog::NativeRevision {
+        document_revision: fixture.harnesses.snapshot().unwrap().document_revision,
+        profile: NativeProfile::Codex,
+        registered_executable: None,
+    };
+    // A failed/indeterminate capture must not bind the legacy native route.
+    assert!(!fixture.runtime.bind_evaluation_transport_with_capture(
+        &fixture.harnesses,
+        fixture.dir.path(),
+        &mut snapshot,
+        Transport::Native(revision.clone()),
+        || Err(std::io::ErrorKind::InvalidInput.into()),
+    ));
+    assert!(snapshot.native_revision.is_none());
+    assert!(fixture.runtime.bind_evaluation_transport_with_capture(
+        &fixture.harnesses,
+        fixture.dir.path(),
+        &mut snapshot,
+        Transport::Native(revision),
+        || Ok(Some(binding.clone()))
+    ));
+    assert_eq!(
+        snapshot
+            .native_revision
+            .as_ref()
+            .unwrap()
+            .registered_executable
+            .as_ref(),
+        Some(&binding)
+    );
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let providers = ProviderManager::for_tests(ProviderSettingsPayload::default(), vec![FakeProvider::new("codex").version("codex-cli 0.172.0").stdout("{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"synthetic answer\"}}\n{\"type\":\"turn.completed\"}\n").with_invocations(calls.clone())]);
+    let mut dispatch = |start: &mut dyn FnMut() -> std::io::Result<()>| Some(start());
+    let result = fixture
+        .runtime
+        .invoke_authorized_inference(
+            &providers,
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            AuthorizedInferenceRequest {
+                prompt: "synthetic prompt".into(),
+                codex_response_shape: Some(NativeResponseShape::DiscoveryV1),
+                control: None,
+            },
+            &mut dispatch,
+        )
+        .unwrap();
+    assert_eq!(result, "synthetic answer");
+    let calls_before = calls.lock().unwrap().len();
+    assert_eq!(calls_before, 2);
+    assert_eq!(calls.lock().unwrap()[0].0, vec!["--version"]);
+    assert_eq!(calls.lock().unwrap()[1].1, "synthetic prompt");
+    assert!(fixture
+        .runtime
+        .with_current_evaluation(&fixture.harnesses, fixture.dir.path(), &snapshot, || {})
+        .unwrap());
+    let cancelled = Arc::new(AtomicBool::new(true));
+    let control = InferenceControl::new(Instant::now() + Duration::from_secs(2), cancelled);
+    assert!(fixture
+        .runtime
+        .invoke_authorized_inference(
+            &providers,
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            AuthorizedInferenceRequest {
+                prompt: "cancelled".into(),
+                codex_response_shape: None,
+                control: Some(&control)
+            },
+            &mut dispatch
+        )
+        .is_err());
+    assert_eq!(calls.lock().unwrap().len(), calls_before);
+    current.store(false, Ordering::SeqCst);
+    assert!(!fixture
+        .runtime
+        .with_current_evaluation(
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            || panic!("stale publication")
+        )
+        .unwrap());
+    assert!(fixture
+        .runtime
+        .invoke_authorized_inference(
+            &providers,
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            AuthorizedInferenceRequest {
+                prompt: "stale".into(),
+                codex_response_shape: None,
+                control: None
+            },
+            &mut dispatch
+        )
+        .is_err());
+    assert_eq!(calls.lock().unwrap().len(), calls_before);
+
+    // The selected PATH entry can change after the outer check but before
+    // the persistence/authority guard, even though the pinned file remains.
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    let raced = RegisteredCodexBinding::fixture_with_selection(&executable, move || {
+        checks.fetch_add(1, Ordering::SeqCst) == 0
+    })
+    .unwrap();
+    assert!(raced.verify_pinned_source().is_ok());
+    snapshot
+        .native_revision
+        .as_mut()
+        .unwrap()
+        .registered_executable = Some(raced);
+    assert!(!fixture
+        .runtime
+        .with_current_evaluation(
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            || panic!("selection changed before publication")
+        )
+        .unwrap());
+
+    // Workspace admission may wait again after the authority recheck.
+    current.store(true, Ordering::SeqCst);
+    snapshot
+        .native_revision
+        .as_mut()
+        .unwrap()
+        .registered_executable = Some(binding);
+    let mut before_spawn = |start: &mut dyn FnMut() -> std::io::Result<()>| {
+        current.store(false, Ordering::SeqCst);
+        Some(start())
+    };
+    let mut started = false;
+    let mut start = || {
+        started = true;
+        Ok(())
+    };
+    assert!(fixture
+        .runtime
+        .run_native_dispatch_gate(
+            &fixture.harnesses,
+            fixture.dir.path(),
+            &snapshot,
+            &mut before_spawn,
+            &mut start,
+        )
+        .is_none());
+    assert!(!started);
+}

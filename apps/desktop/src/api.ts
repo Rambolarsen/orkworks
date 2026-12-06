@@ -1,6 +1,6 @@
 export { ApiError } from './requestError.ts';
 import { acceptAdviceRecommendation, dismissAdviceRecommendation } from './adviceApi.ts';
-export { getAdviceRecommendations, getAdviceRecommendation, runAdviceAudit } from './adviceApi.ts';
+export { getAdviceRecommendations, getAdviceRecommendation, getAdviceRecommendationInbox, runAdviceAudit } from './adviceApi.ts';
 import type {
   HarnessConfig,
   HarnessConfigEntry,
@@ -230,7 +230,14 @@ export interface BranchDocuments {
   notice?: string | null;
 }
 
-export class CreateSessionError extends Error {}
+export class CreateSessionError extends Error {
+  readonly reason?: "workspace-conflict";
+
+  constructor(message: string, reason?: "workspace-conflict") {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 export async function createSession(
   baseUrl: string,
@@ -245,7 +252,7 @@ export async function createSession(
   });
   if (!resp.ok) {
     if (resp.status === 409) {
-      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.");
+      throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.", "workspace-conflict");
     }
     if (resp.status === 400 && opts?.reasoningEffort) {
       throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");
@@ -703,8 +710,12 @@ export type TerminalOutputRecord = string | { text: string; delimiter: string };
 export async function getTerminalOutput(
   baseUrl: string,
   id: string,
+  options?: { signal?: AbortSignal },
 ): Promise<{ lines: TerminalOutputRecord[]; cols?: number; rows?: number }> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${id}/terminal-output`);
+  const resp = await backendFetch(
+    `${baseUrl}/sessions/${id}/terminal-output`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
   if (!resp.ok) throw new Error(`get terminal output failed: ${resp.status}`);
   const data = await resp.json();
   return { lines: data.lines ?? [], cols: data.cols, rows: data.rows };
@@ -1024,6 +1035,20 @@ export interface ObservationDiagnostic {
 export interface RecommendationListResponse {
   recommendations: WorkflowRecommendation[];
   diagnostics: ObservationDiagnostic[];
+}
+
+export type RecommendationInboxView = "to-review" | "in-progress" | "needs-attention" | "history";
+export interface RecommendationInboxTotals {
+  toReview: number;
+  inProgress: number;
+  needsAttention: number;
+  history: number;
+}
+export interface RecommendationInboxResponse extends RecommendationListResponse {
+  workspaceId: string;
+  view: RecommendationInboxView;
+  totals: RecommendationInboxTotals;
+  historyWindow: { limit: 50; hasOlder: boolean } | null;
 }
 
 export interface ManualTaskmasterAnalysisResponse {

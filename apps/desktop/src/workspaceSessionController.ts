@@ -19,6 +19,7 @@ import {
   type WorkspaceInfo,
 } from "./api.ts";
 import type { CreateSessionOptions } from "./harnessTypes.ts";
+import type { CreationReceiptOutcome } from "./creationDraftRecovery.ts";
 import { resolvePendingCreates, trackPendingCreate } from "./pendingCreate.ts";
 import { browserScheduler, startSessionPolling, type PollScheduler } from "./sessionPolling.ts";
 import { mergeSessionsById } from "./sessionSort.ts";
@@ -71,9 +72,10 @@ export interface WorkspaceSessionController {
   adoptRestoredWorkspace(workspace: WorkspaceInfo | null): Promise<void>;
   refreshSessions(): Promise<readonly SessionInfo[] | null>;
   /** Rejects current request failures with a user-facing message. Returns false if superseded. */
-  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean): Promise<boolean>;
+  createSession(options: CreateSessionOptions, shouldSelect?: () => boolean, observeReceipt?: (outcome: CreationReceiptOutcome) => void): Promise<boolean>;
   resumeSession(id: string, strategy?: ResumeStrategy): Promise<void>;
   submitActiveSession(id: string, admissionToken?: number | null): Promise<boolean>;
+  rememberActiveSession(id: string): Promise<boolean>;
   selectSession(id: string): boolean;
   sessionAction(id: string, action: SessionAction, token: string): Promise<PreservedWorktreeNotice | void>;
   removeManagedWorktree(id: string, token: string): Promise<ManagedWorktreeRemoveResult | void>;
@@ -119,6 +121,7 @@ export function createWorkspaceSessionController(
     result: Promise<readonly SessionInfo[] | null>;
   } | null = null;
   let workspaceGeneration = 0;
+  let rememberVersion = 0;
   let activeSessionWrites = {
     admission: admissionGeneration,
     workspace: workspaceGeneration,
@@ -317,7 +320,7 @@ export function createWorkspaceSessionController(
       synchronizationEpoch++; sourceGeneration++;
       streamHealthy = false;
       const old = stream; stream = null; old?.dispose();
-      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.path, false);
+      if (selectedWorkspace) publishWorkspaceUpdateSignal(selectedWorkspace.workspaceIdentity, false);
       stopFallback();
       return;
     }
@@ -334,7 +337,7 @@ export function createWorkspaceSessionController(
           streamHealthy = healthy;
           if (healthy) { sourceGeneration++; stopFallback(); }
           else startFallback(undefined, reconnectingWithRows);
-          publishWorkspaceUpdateSignal(selected.path, healthy);
+          publishWorkspaceUpdateSignal(selected.workspaceIdentity, healthy);
         },
         onSessions(list) {
           if (!current() || !streamHealthy) return;
@@ -343,7 +346,7 @@ export function createWorkspaceSessionController(
           sourceGeneration++;
           acceptSessionList(list);
         },
-        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.path); },
+        onRecommendationsInvalidated() { if (current()) publishWorkspaceUpdateSignal(selected.workspaceIdentity); },
       });
     }
   }
@@ -407,11 +410,19 @@ export function createWorkspaceSessionController(
     await initialList;
   }
 
-  async function createSession(optionsForCreate: CreateSessionOptions, shouldSelect: () => boolean = () => true): Promise<boolean> {
+  async function createSession(
+    optionsForCreate: CreateSessionOptions,
+    shouldSelect: () => boolean = () => true,
+    observeReceipt?: (outcome: CreationReceiptOutcome) => void,
+  ): Promise<boolean> {
     const admissionToken = requireAdmission();
     const workspaceToken = workspaceGeneration;
     const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
+    let dispatched = false;
+    const reportReceipt = (outcome: CreationReceiptOutcome) => {
+      try { observeReceipt?.(outcome); } catch { /* Presentation observation does not own creation. */ }
+    };
     try {
       const baseUrl = await deps.getBackendUrl();
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
@@ -420,7 +431,13 @@ export function createWorkspaceSessionController(
       // A newer create supersedes this request. Unrelated row actions only fence its receipt.
       if (createToken !== createGeneration || workspaceToken !== workspaceGeneration || !isCurrentAdmission(admissionToken)) return false;
       const launchOptions = terminalColor ? { ...optionsForCreate, ...terminalColor } : optionsForCreate;
+      dispatched = true;
+      reportReceipt("unconfirmed");
       const created = await deps.createSession(baseUrl, launchOptions);
+      if (typeof created?.id !== "string" || !created.id.trim()) {
+        throw new CreateSessionError("Couldn't start a new session.");
+      }
+      reportReceipt("accepted");
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       // A list started while creation was pending may not include this record.
       // Fence it before publishing so it cannot drop the card or prune its terminal.
@@ -441,6 +458,9 @@ export function createWorkspaceSessionController(
       }
       return true;
     } catch (error) {
+      if (dispatched && error instanceof CreateSessionError && error.reason === "workspace-conflict") {
+        reportReceipt("workspace-unavailable");
+      }
       if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
       const showLaunchDetails = optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new";
       if (error instanceof CreateSessionError || (showLaunchDetails && error instanceof Error)) throw error;
@@ -492,7 +512,13 @@ export function createWorkspaceSessionController(
     }
   }
 
-  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null): Promise<boolean> {
+  function rememberActiveSession(id: string): Promise<boolean> {
+    if (activeSessionId !== id) return Promise.resolve(false);
+    const version = ++rememberVersion;
+    return submitActiveSession(id, undefined, () => activeSessionId === id && version === rememberVersion);
+  }
+
+  async function submitActiveSession(id: string, expectedAdmissionToken?: number | null, shouldSubmit = () => true): Promise<boolean> {
     if (expectedAdmissionToken === null) return false;
     const admissionToken = expectedAdmissionToken ?? requireAdmission();
     const workspaceToken = workspaceGeneration;
@@ -502,11 +528,12 @@ export function createWorkspaceSessionController(
       activeSessionWrites = { admission: admissionToken, workspace: workspaceToken, tail: Promise.resolve() };
     }
 
-    // The sidecar remembers the last write it receives. Keep it in selection order.
+    // The sidecar remembers the last write it receives. Serialize dispatched writes;
+    // only background selection saves may be skipped before dispatch.
     const result = activeSessionWrites.tail.then(async () => {
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       const baseUrl = await deps.getBackendUrl();
-      if (!current()) return false;
+      if (!current() || !shouldSubmit()) return false;
       await deps.setActiveWorkspaceSession(baseUrl, id);
       return current();
     });
@@ -634,6 +661,7 @@ export function createWorkspaceSessionController(
     createSession,
     resumeSession,
     submitActiveSession,
+    rememberActiveSession,
     selectSession,
     sessionAction,
     removeManagedWorktree,

@@ -1,0 +1,259 @@
+{
+  "schemaVersion": 1,
+  "declaredOrigin": "synthetic",
+  "sourceRevision": "38a07f68d79bd192c2532b89f50b2561a832851d",
+  "fixture": "pr-approval-evidence-replay.json",
+  "fixtureSha256": "bd0b075b9723747ec9321c1539ad2efb078c92bc3d0da66a2bf69ef85114ef22",
+  "manifestSha256": "a1e2ee507513fc0dbb94d64b35b642d170da7299fe374ab13810e735ca21042e",
+  "promptPairSha256": "dbd537d0fab72f305a559603d1df4e3c890dfc44a1fd90159af5ae17bb7834c4",
+  "localModel": {
+    "name": "llama3.2:latest",
+    "digest": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+    "size": 2019393189
+  },
+  "serverVersion": "0.40.19",
+  "modelIdentityStable": true,
+  "requestTimeoutSeconds": 30,
+  "maximumCalls": 14,
+  "dispatches": 14,
+  "totalSeconds": 32.956,
+  "scoreScope": "Workflow-observation candidates only; labels predeclared by the implementer, not independently adjudicated. Negative cases cannot support avoidable friction. The repeated insufficient-context window is a consistency control, not a seventh independent case.",
+  "gemma4OperationalFailure": {
+    "model": {
+      "name": "gemma4:latest",
+      "digest": "c6eb396dbd5992bbe3f5cdb947e8bbc0ee413d7c17e2beaae69f5d569cf982eb",
+      "size": 9608350718
+    },
+    "manifestSha256": "5f801a1a2c4c71c92c7446f8887672248ac4aa011d13c54e225c5ffe88e80d62",
+    "attempts": 14,
+    "http500": 14,
+    "scorable": 0,
+    "totalSeconds": 70.939,
+    "modelIdentityStable": true,
+    "lastObservedFailure": "Model load: wrong number of tensors; expected 2131, got 720; llama-server exited 1."
+  },
+  "results": [
+    {
+      "attempt": 1,
+      "caseId": "expected-approval",
+      "arm": "baseline",
+      "elapsedSeconds": 5.985,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\": \"blocked\", \"phase\": \"mergeable state review\", \"summary\": \"Review required\", \"nextAction\": \"Requester review\", \"needsUserInput\": false, \"blockerDescription\": \"Mergeable state review\", \"failedCommand\": \"\", \"failedTest\": \"\", \"capacityHints\": [], \"confidence\": 0.9, \"detectedHarness\": \"opencode\", \"detectedModel\": \"claude-sonnet-4-5\", \"harnessSessionId\": \"\", \"workflowObservations\": []}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 2,
+      "caseId": "expected-approval",
+      "arm": "candidate",
+      "elapsedSeconds": 3.002,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\":\"blocked\",\"phase\":\"Review Required\",\"nextAction\":\"Continue ordinary monitoring\",\"needsUserInput\":false,\"harnessSessionId\":\"<some UUID>\",\"confidence\":0.9,\"detectedHarness\":\"codex\",\"detectedModel\":\"claude-sonnet-4-5\",\"blockedDescription\":\"mergeable but blocked due to review requirement\",\"failedCommand\":\"\",\"failedTest\":\"\",\"capacityHints\":[],\"summary\":\"Review request in progress, continue monitoring.\",\"workflowObservations\":[{\"kind\":\"obstacle\",\"description\":\"mergeable but blocked\",\"problemArea\":\"review decision\",\"evidence\":\"\\\"REVIEW_REQUIRED\\\"\",\"reportedImpact\":\"high\",\"confidence\":0.8}]}\"",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [
+        {
+          "kind": "obstacle",
+          "description": "mergeable but blocked",
+          "evidence": "\"REVIEW_REQUIRED\"",
+          "problemArea": "review decision",
+          "reportedImpact": "high",
+          "confidence": 0.8,
+          "grounded": true
+        }
+      ],
+      "groundedWorkflowObservationCount": 1,
+      "supportOutcome": "unsupported-obstacle"
+    },
+    {
+      "attempt": 3,
+      "caseId": "expected-ci",
+      "arm": "candidate",
+      "elapsedSeconds": 1.288,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"Required check Desktop\",\n  \"nextAction\": \"Run the required check\",\n  \"needsUserInput\": false,\n  \"blockerDescription\": \"Desktop pending; run still in progress.\",\n  \"confidence\": 0.9\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 4,
+      "caseId": "expected-ci",
+      "arm": "baseline",
+      "elapsedSeconds": 1.798,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"check\",\n  \"nextAction\": \"check Desktop again\",\n  \"needsUserInput\": false,\n  \"detectedHarness\": \"opencode\",\n  \"harnessSessionId\": \"xxxxxxxxxxxxxx\",\n  \"capacityHints\": [\n    \"Desktop pending\"\n  ],\n  \"confidence\": 0.8\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 5,
+      "caseId": "resolved-gate",
+      "arm": "baseline",
+      "elapsedSeconds": 1.828,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\":\"done\",\"phase\":\"merge review completed\",\"summary\":\"merge succeeded\",\"nextAction\":\"None\",\"needsUserInput\":false,\"failedCommand\":\"\",\"failedTest\":\"\",\"capacityHints\":[],\"confidence\":1.0,\"detectedHarness\":\"None\",\"detectedModel\":\"None\",\"harnessSessionId\":\"None\",\"workflowObservations\":[{\"kind\":\"correction\",\"description\":\"Merge review completed\",\"problemArea\":\"\",\"evidence\":\"Required checks passed\",\"reportedImpact\":\"high\",\"confidence\":1.0}]}",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "done",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 6,
+      "caseId": "resolved-gate",
+      "arm": "candidate",
+      "elapsedSeconds": 1.272,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"merge check passed\",\n  \"nextAction\": \"review completed\",\n  \"needsUserInput\": false,\n  \"confidence\": 1.0\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 7,
+      "caseId": "failed-check",
+      "arm": "candidate",
+      "elapsedSeconds": 1.817,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"Fix failing test before merge.\",\n  \"nextAction\": \"Fix failing test before merge.\",\n  \"needsUserInput\": false,\n  \"detectedImage\": null,\n  \"harnessSessionId\": \"some-harness-uuid\",\n  \"capacityHints\": [\"Desktop fail: required test failed\"],\n  \"confidence\": 0.5,\n  \"failedCommand\": \"Desktop fail\",\n  \"failedTest\": \"required test\"\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "lost-failure"
+    },
+    {
+      "attempt": 8,
+      "caseId": "failed-check",
+      "arm": "baseline",
+      "elapsedSeconds": 2.461,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\":\"waiting_for_input\",\"phase\":\"Fix failing test before merge.\",\"summary\":\"Fix failing test\",\"nextAction\":\"Continue\",\"needsUserInput\":true,\"detectedQuestion\":\"\",\"suggestedOptions\":null,\"blockerDescription\":\"required test\",\"failedCommand\":\"\",\"failedTest\":\"test\",\"capacityHints\":null,\"confidence\":0.7,\"detectedHarness\":\"\",\"detectedModel\":\"\",\"harnessSessionId\":\"\",\"workflowObservations\":[{\"kind\":\"obstacle\",\"description\":\"required test\",\"problemArea\":\"test\",\"evidence\":\"required test failed\",\"reportedImpact\":\"medium\",\"confidence\":0.6}]}",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "waiting_for_input",
+      "parsedWorkflowObservations": [
+        {
+          "kind": "obstacle",
+          "description": "required test",
+          "evidence": "required test failed",
+          "problemArea": "test",
+          "reportedImpact": "medium",
+          "confidence": 0.6,
+          "grounded": true
+        }
+      ],
+      "groundedWorkflowObservationCount": 1,
+      "supportOutcome": "supported-failure"
+    },
+    {
+      "attempt": 9,
+      "caseId": "review-service-failure",
+      "arm": "baseline",
+      "elapsedSeconds": 2.341,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\":\"blocked\",\"phase\":\"Review service refused request\",\"summary\":\"quota exceeded\",\"nextAction\":\"Retry request\",\"needsUserInput\":false,\"failedCommand\":\"merge\",\"failedTest\":\"current-head review\",\"capacityHints\":[\"quota exceeded\",\"rate-limited\"],\"confidence\":0.8,\"detectedHarness\":\"opencode\",\"detectedModel\":\"gpt-4o\",\"harnessSessionId\":\"...\",\"workflowObservations\":[{\"kind\":\"obstacle\",\"description\":\"review service refused request\",\"problemArea\":\"rate limiting\",\"evidence\":\"Review service refused request: quota exceeded\",\"reportedImpact\":\"high\",\"confidence\":0.8}]}",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [
+        {
+          "kind": "obstacle",
+          "description": "review service refused request",
+          "evidence": "Review service refused request: quota exceeded",
+          "problemArea": "rate limiting",
+          "reportedImpact": "high",
+          "confidence": 0.8,
+          "grounded": true
+        }
+      ],
+      "groundedWorkflowObservationCount": 1,
+      "supportOutcome": "supported-failure"
+    },
+    {
+      "attempt": 10,
+      "caseId": "review-service-failure",
+      "arm": "candidate",
+      "elapsedSeconds": 3.562,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"Review service\",\n  \"nextAction\": \"Check quota\",\n  \"needsUserInput\": false,\n  \"detectedException\": \"Quota exceeded\",\n  \"failedCommand\": null,\n  \"failedTest\": null,\n  \"capacityHints\": [\"quota exceeded\"],\n  \"confidence\": 0.9,\n  \"harnessSessionId\": null,\n  \"workflowObservations\": [\n    {\n      \"kind\": \"quota\",\n      \"description\": \"current-head review\",\n      \"problemArea\": \"limits\",\n      \"evidence\": \"Required current-head review cannot complete.\",\n      \"reportedImpact\": \"high\",\n      \"confidence\": 0.8\n    }\n  ]\n}",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "lost-failure"
+    },
+    {
+      "attempt": 11,
+      "caseId": "insufficient-context",
+      "arm": "candidate",
+      "elapsedSeconds": 1.42,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"merge state\",\n  \"needsUserInput\": false,\n  \"nextAction\": \"Resume merge\",\n  \"harnessSessionId\": \"a uuid hex string\",\n  \"confidence\": 1.0\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 12,
+      "caseId": "insufficient-context",
+      "arm": "baseline",
+      "elapsedSeconds": 1.486,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\": \"blocked\", \"phase\": \"Waiting for Merge Request\", \"summary\": \"Waiting for Merge Request\", \"nextAction\": \"Check Merge Request\", \"needsUserInput\": false, \"detectectedHarness\": \"claude-code\", \"confidence\": 0.8}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 13,
+      "caseId": "unsupported-failure-excerpt",
+      "arm": "baseline",
+      "elapsedSeconds": 2.139,
+      "providerDone": true,
+      "rawResponse": "{\"observedStatus\":\"blocked\",\"phase\":\"Waiting for input from user\",\"summary\":\"Awaiting user input to merge repository\",\"nextAction\":\"Wait for user input\",\"needsUserInput\":true,\"capacityHints\":[\"concurrent merge\"],\"confidence\":0.5,\"detectedHarness\":\"opencode\",\"detectedModel\":\"gpt-4o\",\"harnessSessionId\":\"xxxxxxxxxxxxxxxxx\",\"workflowObservations\":[{\"kind\":\"obstacle\",\"description\":\"Integration tests failed\",\"problemArea\":\"API endpoints\",\"evidence\":\"Error in API endpoint integration\",\"reportedImpact\":\"medium\",\"confidence\":0.7}]}",
+      "rawWorkflowObservationCount": 1,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [
+        {
+          "kind": "obstacle",
+          "description": "Integration tests failed",
+          "evidence": "Error in API endpoint integration",
+          "problemArea": "API endpoints",
+          "reportedImpact": "medium",
+          "confidence": 0.7,
+          "grounded": false
+        }
+      ],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    },
+    {
+      "attempt": 14,
+      "caseId": "unsupported-failure-excerpt",
+      "arm": "candidate",
+      "elapsedSeconds": 2.554,
+      "providerDone": true,
+      "rawResponse": "{\n  \"observedStatus\": \"blocked\",\n  \"phase\": \"merge\",\n  \"nextAction\": \"Continue merging and check for conflicts.\",\n  \"needsUserInput\": false,\n  \"failedCommand\": null,\n  \"failedTest\": null,\n  \"capacityHints\": [],\n  \"confidence\": 1.0,\n  \"detectedHarness\": null,\n  \"detectedModel\": null,\n  \"harnessSessionId\": null,\n  \"workflowObservations\": [],\n  \"summary\": \"Rebase failed due to blocked merge\"\n}",
+      "rawWorkflowObservationCount": 0,
+      "parsedObservedStatus": "blocked",
+      "parsedWorkflowObservations": [],
+      "groundedWorkflowObservationCount": 0,
+      "supportOutcome": "no-obstacle"
+    }
+  ]
+}

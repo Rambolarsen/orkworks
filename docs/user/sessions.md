@@ -34,10 +34,12 @@ sentence. The picker starts at the repository’s default branch when available,
 falling back to the current branch. Hover over **Base branch** to reveal the full
 name when the selection is shortened to fit. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
-workspaces omit the location picker. Repositories with no commits show a hint
-to create the first commit. While the initial branch lookup runs, the composer
-shows a status and you can still start in the current workspace. If the branch
-lookup fails, the composer explains why the picker is unavailable. Choose
+workspaces omit the location picker. The sentence says “working in the current
+workspace” as plain text whenever the picker is unavailable. Repositories with
+no commits show a hint to create the first commit. While the initial branch
+lookup runs, the composer shows a status and you can still start in the current
+workspace. If the branch lookup fails, the composer explains why the picker is
+unavailable. Choose
 **Retry branch lookup** to reload the
 branches without clearing your draft. You can still start in the current
 workspace while the retry runs.
@@ -63,20 +65,25 @@ problem and keeps your tool, model, prompt and attachments. Check the tool
 settings or installation, then use the launch button to retry. If a launch
 request fails, the composer keeps your draft and shows the error above the
 launch button. If the failure leaves keyboard focus on the page, the composer
-returns it to the prompt or the launch button, whichever you launched from.
+returns it to the control you launched from, or to the prompt if that control
+is no longer available.
 
 Current source builds can include images when starting Codex 0.163.0 or later
 on macOS arm64. On Windows x64, image attachments require a workspace metadata
-directory on fixed local NTFS and either native Codex 0.172.0 or native
-Antigravity CLI (`agy.exe`) 1.5.20. The installed CLI must pass its
-startup capability check on either platform. Antigravity image attachments
-require the standard launch arguments, which allow an optional model selection.
+directory on fixed local NTFS and either stable native Codex 0.172.0 or later
+or stable native Antigravity CLI (`agy.exe`) 1.5.20 or later. The installed
+CLI must pass its startup capability checks. Windows delivery was verified
+with Codex 0.174.0 and Antigravity 1.5.25; newer stable versions are admitted
+by compatibility evidence, not by a claim about every model or release.
+Antigravity image attachments require the standard launch arguments, which
+allow an optional model selection.
 On Windows, shorten the prompt or remove attachments if Antigravity image
 delivery exceeds the operating system's command-line limit.
-Paste a screenshot, drop image files
-into the composer, or choose **Attach images**. Review the thumbnails and use
+Paste a screenshot, drop image files onto the highlighted composer, or choose
+**Attach images**. Review the thumbnails and use
 **Remove** before starting. PNG, JPEG, and WebP are supported, up to eight images,
-5 MiB each and 20 MiB total. An image-only start asks the agent to describe them.
+5 MiB each and 20 MiB total. The composer shows the attached count and total
+size. An image-only start asks the agent to describe them.
 Unsupported coding tools retain the draft and explain why Start is disabled.
 Published installers may not include image attachments yet.
 
@@ -256,11 +263,14 @@ files unreadable so they fail closed against automatic deletion.
 
 ## Start another task in the same session
 
-In current source builds, choose **Start new task** in a live session's
-Terminal header, enter a task title, and choose **Save title**. Then enter
-your instructions in the same terminal. The title replaces the previous
-title and stays until you rename it or choose **Use automatic title** in
-Details. Published installers may not include this action yet.
+Enter your next task directly in the live session's terminal. The coding
+tool manages conversation context. To change the session's display title,
+open Details → Session info and choose **Rename session**; the title stays
+until you rename it again or choose **Use automatic title**. To start with
+a fresh conversation, use **New session**.
+
+Current source builds no longer include the redundant title-only
+**Start new task** button. Published installers may still show it.
 
 ## Continue an idle session
 

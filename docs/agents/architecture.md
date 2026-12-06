@@ -221,7 +221,60 @@ Electron-only authority and strict revision-bound requests. Electron's
 `inferenceTrust.ts` re-inspects before native confirmation; its narrow preload
 methods expose inspect, approve, and revoke without exposing credentials or
 arbitrary URLs. Recommendations settings lists these capabilities independently
-of Peon. `providers/custom_inference.rs` implements the isolated command transport:
+of Peon.
+
+The separate [GDPR provider authorization design](../../specs/gdpr-provider-controls.md)
+adds the separate `privacy_authority` store. It binds explicit purpose,
+workspace identity and effective route, with bounded durable publication,
+revision-checked revocation and fail-closed recovery. `ProviderManager` shares
+one store across its clones; desktop-main-only `GET/POST /settings/privacy/authority`
+allow stored-grant inspection, exact revision-bound removal, explicit empty
+recovery, and single-use reviewed Peon grant approval. The API does not enforce
+live inference admission. The source-only `privacy_authority/ollama_route.rs` owner
+qualifies a fixed canonical direct Ollama origin, rejects configured proxies
+under a verified ambient-env-only dependency graph, and pins a client without
+redirects or reqwest request-policy retries. Execution classification remains
+unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
+`WorkspaceState`; `privacy_authority/peon_route.rs`
+joins that retained workspace/instance with the matching saved and applied
+Ollama model/origin and qualified transport, and detects changed scope or route
+on revalidation without holding the workspace lock over filesystem work.
+Desktop-main-only `GET /settings/privacy/peon-disclosure` returns the read-only
+current route and versioned content limits from the same Peon prompt builders
+(including bounded PR-reference metadata beyond the raw excerpts), with neither
+raw prompt material nor an approval token or grant. Desktop-main-only
+`POST /settings/privacy/peon-disclosure/review` prepares the same disclosure
+with a single-use, TTL-bounded, memory-only review token and observed authority
+revision; `POST /settings/privacy/authority` (`action: "approvePeon"`) consumes
+that token once and atomically writes the Peon grant under the
+workspace-adoption fence (`projection_lock`) and provider mutation owners
+(`operation_state` then `settings`) with the authority store as the innermost
+lock. Desktop-main-only `GET /settings/privacy/taskmaster-disclosure` returns
+the read-only independent manual and background Ollama disclosures for the
+current adopted workspace using `PreparedTaskmasterRoute` and the code-owned
+Taskmaster observation, recommendation, rollup, catalog, and repository-context
+bounds (`taskmaster/context.rs`, `taskmaster/assessment_context.rs`,
+`taskmaster/assessment_context/improvement.rs`, and `taskmaster/rollup.rs`),
+with neither raw prompts/files nor fingerprints, approval tokens, or grants.
+`POST /settings/taskmaster` runs Taskmaster preference-revocation ordering
+inside `replace_settings_with_durable_reconcile` (under `PERSISTENCE_LOCK`,
+`.evaluation.lock`, and runtime data lock, with `privacy_authority::Store`
+innermost) before assessment-access redaction or writing `evaluations.json` and
+`settings.json`: unchanged effective settings preserve grants, background-only
+trigger/cadence changes revoke only `TaskmasterBackground` (preserving
+`TaskmasterManual` and `Peon`), effective route/context/exclusion changes or
+missing/unreadable `settings.json` atomically revoke both `TaskmasterManual`
+and `TaskmasterBackground` (`Store::revoke_taskmaster`, preserving `Peon`), and
+failed revocation returns `503` while retaining the local denial fence without
+mutating durable Taskmaster state. Input validation failures (`422`) occur
+before revocation; any post-revocation reconciliation or persistence failure
+returns `503` and leaves authority revoked rather than reauthorized. No live
+dispatch route is activated; Taskmaster consent, desktop Taskmaster disclosure
+UI, remaining preference writers, supported-platform recovery and
+transport-start/retry admission qualification remain gates. This does not
+replace custom adapter trust.
+
+`providers/custom_inference.rs` implements the isolated command transport:
 single-pass literal argv expansion, private stdin/file input ownership, inherited
 CLI login configuration with OrkWorks capabilities stripped, and strict bounded
 UTF-8/JSON response validation. It reuses the existing process runner with opt-in
@@ -379,7 +432,13 @@ Native catalog entries carry a closed code-owned Codex, Claude or Ollama profile
 and the inspected harness-document revision. Production Taskmaster invocation
 uses that bound profile's fixed definition, never a mutable Peon provider lookup;
 existing CLI policy, login handling, version probes and response decoders remain
-unchanged. Native profiles are not deserializable from user JSON. Binding,
+unchanged. Native profiles are not deserializable from user JSON. The accepted
+[installed-Codex design](../superpowers/specs/2026-12-02-taskmaster-installed-codex-design.md)
+under #2769 proposes verified Windows Store package reuse only after a confirmed
+native lookup miss, with exact executable and qualification identity bound to
+native evaluations and readiness comparisons. Its package/file custody and
+functional trial gates remain pending; the existing bare-command and stable
+version behavior is unchanged in source until qualified activation. Binding,
 reservation, diagnostics and final commit reject changed revisions while holding
 the harness lease. This deliberately invalidates native evaluations even for
 unrelated document edits. Immediately before native dispatch, the sidecar also
@@ -581,8 +640,10 @@ bypass the periodic wait; output events never postpone the start clock.
 
 Metadata watches trigger status capture; changed location/plan inputs invalidate
 enrichment. A successful selection write notifies recommendation subscribers.
-Successful attention reports notify status and recommendation subscribers.
-Changed reported directories or session plan references fence in-flight
+Successful attention reports notify status subscribers only. Workflow-observation
+writes notify both status and recommendation subscribers, because observations
+are inputs to the guarded recommendation projection. Changed reported directories
+or session plan references fence in-flight
 projection work and recheck the affected row keys. Other rows retain their
 enrichment revisions. Requests rejected before a known write attempt add no
 invalidation. Unknown or potentially partial effects still invalidate
@@ -597,8 +658,13 @@ changes. Source behavior does not establish published-installer availability.
 `recommendationSource.ts` shares one workspace-scoped recommendation list across
 the shell Actions overview and mounted recommendations panel. Stream invalidation
 and local actions refresh that source; disconnected compatibility mode has one
-five-second fallback timer. The panel refreshes authenticated analysis status
-independently of list failures. Terminal sockets and PTY ownership are unchanged.
+five-second fallback timer. The lifecycle inbox runs its own guarded read once
+per source invalidation rather than again on actionable-list settlement; only
+the unsupported-route fallback waits for the actionable result. During a
+same-view refresh, last-loaded counts are labelled as non-current; protected
+card evidence remains concealed and mutations disabled until the guarded read
+succeeds. Failed reads and workspace/view changes discard the old projection.
+The panel refreshes authenticated analysis status independently of list failures. Terminal sockets and PTY ownership are unchanged.
 
 `apps/desktop/src/api.ts` defines TypeScript types and fetch wrappers for the REST API. `workspaceSessionController.ts` owns the single renderer polling loop, workspace switching, session refresh/merge, pending-create reconciliation, active-session restoration, session lifecycle actions, terminal pruning, and stale/disposed operation rejection. `App.tsx` retains React state and view wiring, passes controller callbacks into the UI, and enables or disables polling with the application lifecycle. `SettingsModal.tsx` owns its own durable snapshot versus draft, subsection-local save/revert behavior, provider verification, and partial-save status directly via component state; the Coding tools subsection saves through the Electron-main orchestration seam above, Hotkeys owns its own Save/Cancel/Restore lifecycle, Providers keep Apply/Save, and Retention plus Debug stay immediate or field-local. `settingsController.ts` itself is now scoped to `mergeIntegrationOperationFailures`, the pre-grouped-to-grouped result merge for coding-tool integration operation failures. Electron remains authoritative for defaults and persistence. Session state flows: Rust structs → JSON API → `SessionInfo`/`WorkspaceInfo` TS types → controller callbacks → React state → components. The payload exposes canonical `harnessId`, `modelProviderId`, and `modelId` fields alongside legacy fields during the migration window. Its session state is the canonical `creating → alive → stopping → dead` lifecycle, with alive-only attention (`working`, `idle`, `needs_you`, `blocked`, `failed`, or `capped`); `connectivity`, `terminalOutcome`, `lastActivityAt`, `lastOutputAt`, and `resumeOptions` provide supporting runtime and history context. `lastActivityAt` tracks meaningful situation changes for task history, while `lastOutputAt` tracks raw PTY output; session-list recency selects the newest valid timestamp. PTY lifetime is session-runtime-owned in the sidecar; the terminal WebSocket is an attach/detach transport rather than the thing that keeps the PTY alive.
 
@@ -633,6 +699,39 @@ A browser `Origin` other than the packaged renderer (`null`, or `file://` on
 WebSocket handshakes) or loopback HTTP
 is rejected with `403`. Renderer code calls the sidecar through
 `apps/desktop/src/backendAccess.ts`, not bare `fetch` or `WebSocket`.
+
+The stored provider authority bridge in `electron/privacyAuthority.ts` uses
+only the fixed desktop-private sidecar routes (`/settings/privacy/authority`,
+`/settings/privacy/peon-disclosure`, and `/settings/privacy/peon-disclosure/review`).
+Narrow preload methods inspect stored grants and Peon disclosure previews,
+prepare single-use Peon reviewed-disclosure challenges, or submit
+revision-bound approval/removal/recovery actions through the ready-runtime and
+settings-write owners. Main validates bounded requests and responses, omits
+unknown response fields, rejects redirects and stale generations, and does not
+expose credentials or a generic privileged fetch. The Recommendations settings
+section consumes this bridge for profile-wide stored grant inspection, exact
+revocation, explicit empty recovery, read-only Peon disclosure preview, and
+explicit two-step Peon disclosure review/approval; it states that live dispatch
+enforcement is not integrated. The internal Peon Save
+transaction also uses the fixed bridge to revoke Peon grants at the observed
+authority revision before persisting a changed selection, under the existing
+ready-generation and settings-write owners. The Rust provider manager orders
+revocation before changing established saved or applied Peon selections.
+The renderer cannot invoke the internal purpose-wide action. The main
+settings owner reads primary, backup or default candidates without publishing;
+non-current-primary input (including migration) leaves recovery pending and
+blocks desktop settings writes and Peon review/approval/mutation. The existing
+provider restore/ready queue obtains a durable Peon-only denial before
+publishing recovered preferences, rechecks the generation and candidate, then
+pushes provider settings and restores the applied Peon route. Catalog-driven
+route/availability changes also revoke before saving. Failure leaves the
+original source in place across restart; the Settings retry action uses the
+same queue. Provider synchronization has a separate generation-scoped pending
+status: a failed push after committed recovery still offers retry and blocks
+Peon mutation/approval, without disabling unrelated desktop preference writes.
+Authority inspection/removal/recovery remains available while pending.
+Remaining preference writers, supported-platform recovery and live admission
+remain separate activation gates.
 
 ### Startup failure responses
 
@@ -1345,7 +1444,7 @@ Single binary. Top-level modules:
   - `retention_handlers.rs` — retention config handler (`POST /settings/retention`)
   - `session_handlers.rs` — session/workspace HTTP handlers (`POST /workspace`, `GET/POST /sessions`, `DELETE /sessions/:id`, `POST /sessions/:id/resume`, `POST /sessions/:id/harness-session`, etc.) and associated request/response types. `GET /sessions` is a thin blocking-task adapter over `session_projection.rs`. `POST /workspace` acquires the workspace's OS advisory lease before migration or reconciliation; a second sidecar receives `409 Conflict` and cannot mark the owner's sessions orphaned. The owning sidecar reconciles sessions orphaned by a previous daemon run via `metadata::reconcile_orphaned_session`: stale "running"/"creating" sessions are completed to `ended`, and sessions persisted mid-`ending` consume their `pendingTerminalStatus` as the final status so they cannot stay stuck in the ending phase.
   - `workflow_observation_handlers.rs` — the thin, capability-authenticated `POST /sessions/:id/workflow-observations` adapter (ADR 0042): bearer-token auth, the route's own 30-attempts/60s pre-persistence rate limit, `Idempotency-Key` validation, and fixed request-vocabulary enforcement, before mapping onto `workflow_observations::record_observation`. Merged into the router as its own sub-`Router` so `DefaultBodyLimit::max(8 KiB)` scopes to this route only.
-- `taskmaster_handlers.rs` — recommendation list/detail/dismiss/accept/complete adapters. `accept` (ADR 0048) sends a generated fix prompt into a caller-specified, already-live session; it starts no session of its own. `complete` accepts only a capability-authenticated optional summary and derives the target session from `ORKWORKS_REPORT_TOKEN`, so agents cannot complete a recommendation on behalf of another session.
+- `taskmaster_handlers.rs` — recommendation list/detail/dismiss/accept/complete adapters. `accept` (ADR 0048) sends a generated fix prompt into a caller-specified, already-live session; it starts no session of its own. `complete` accepts only a capability-authenticated optional summary and derives the target session from `ORKWORKS_REPORT_TOKEN`, so agents cannot complete a recommendation on behalf of another session. The separate privileged advice-v3 lifecycle inbox read projects one currentness/access-guarded snapshot and a bounded recent-history window; the actionable list used by Actions remains unchanged.
 - `harness_integration_application.rs` — typed application seam for integration inspection, mutation, workspace listing, unreferenced cleanup and synchronous launch readiness. It coordinates existing adapters, probe/revalidation locks and prompt-authority snapshots without duplicating state. Inspection can demote stale authority; HTTP handlers own transport mapping. See [ADR 0030](../adr/0030-integration-lock-check-await-helper.md).
 - `session_application.rs` — typed application seam for workspace opening, session lifecycle commands, attention and plan selection, and delete/forget workflows. It coordinates the existing `AppState` and runtime/metadata modules without owning a second session map; workspace opening retains the `WorkspaceLease` in `WorkspaceState` for the lifetime of the owner; `http/session_handlers.rs` remains responsible for request extraction, authorization, compatibility mapping, and serialization.
 - `session_projection.rs` — stateful `GET /sessions` projection. It snapshots live and durable session state, performs capacity/provider write-back and cwd/Git/conflict enrichment, and serializes metadata/organization projection and capacity commit with workspace replacement under `AppState.projection_lock`. Pure capacity computation runs outside that fence; the lock order is projection lock, workspace or sessions lock, then provider-manager internal locks. It releases state locks before filesystem, process-cwd, or Git I/O. Its process-local Git-context cache lives in `AppState`, reuses results per resolved worktree root for five seconds from scan start, and retains at most 512 roots. Workspace adoption clears it; expired entries are pruned and a full cache evicts the oldest scan. The dedicated cache lock serializes misses without holding workspace or session locks. Session recommendations and worktree-conflict warnings are derived afresh on each full listing or negotiated enrichment pass from the newly enriched checkout root (effective CWD remains the non-Git fallback). Participant counts exclude archived/inactive sessions and unavailable Git context. Counting reuses the existing request-local root/context maps without additional repository discovery. Shared dirty-worktree advice takes precedence over linked-worktree isolation advice. `session_view.rs` remains pure and reusable for field derivation.
@@ -2128,6 +2227,18 @@ across clones and independent opens. Failed pre-admission checks leave legacy
 available; failure after admission retains revocation. Legacy constructors refuse
 SQL artifacts and bounded non-following SQL-tag evidence before mkdir/repair/trim.
 The refusal floor does not implement complete startup format resolution.
+On Linux/macOS the shared registry also matches the retained physical metadata
+root and observation-child descriptors independently of the canonical path
+key. Conflicting live owner claims refuse; no registry entry owns a descriptor
+or lease after its last registration/permit drops. Legacy open enrolls before
+preflight and refreshes its claim before repair; checked SQL retains the
+original claims through candidate and settled owner lifetime. Incomplete
+legacy lookup (permission failure, missing final pin or failed anchor
+recheck) remains compatible without claiming physical proof; checked
+authority and a live unresolved registration exclude one another. The [ADR 0130](../adr/0130-ordinary-observation-continuity.md) bound
+generation reservation is source-only; normal legacy caches are not yet
+exclusive generation-owned caches, and no feedback or SQL activation follows
+from these safeguards. Other platforms retain the existing path-owner behavior.
 
 The distinct private SQL workspace opener reads only an existing worker/store,
 validates original opening/root/lease and unchanged application context, and

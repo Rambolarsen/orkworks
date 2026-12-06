@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { revokePeonBeforePreferenceChange } from "../electron/privacyAuthority.ts";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import type { BackendLifecycleWorkspace, WorkspaceHistoryDiagnostic } from "../electron/backendLifecycleEvent.ts";
-import { DEFAULT_SETTINGS, type AppSettings } from "../electron/settingsMemory.ts";
+import { createSettingsRecovery, DEFAULT_SETTINGS, settingsPath, settingsWithPeonSelection, writeSettings, type AppSettings } from "../electron/settingsMemory.ts";
 import type { SidecarProcess } from "../electron/sidecarLifecycle.ts";
 import {
   createWorkspaceRuntime,
@@ -70,9 +74,15 @@ function makeWorkspace(workspacePath: string, activeHarnessRevision = 1): Backen
 }
 
 interface FixtureOptions {
+  initialSettings?: AppSettings;
+  authorityFetch?: typeof fetch;
+  prepareProviderSettings?: WorkspaceRuntimeOptions["prepareProviderSettings"];
+  assertProviderSettingsRestored?: WorkspaceRuntimeOptions["assertProviderSettingsRestored"];
+  onProviderSettingsRestored?: WorkspaceRuntimeOptions["onProviderSettingsRestored"];
   queued?: Promise<void>;
   providerBody?: Promise<unknown>;
   pushResponse?: Promise<Response>;
+  pushResponder?: () => Response;
   workspaceResponse?: (port: number, init?: { signal?: AbortSignal }) => Promise<Response>;
   retentionResponse?: (port: number, init?: { jsonBody?: unknown; signal?: AbortSignal }) => Promise<Response>;
   forgetWorkspacePath?: WorkspaceRuntimeOptions["forgetWorkspacePath"];
@@ -82,8 +92,8 @@ interface FixtureOptions {
 }
 
 function createRuntimeFixture(options: FixtureOptions = {}) {
-  const initialSettings = structuredClone(DEFAULT_SETTINGS);
-  let currentSettings: AppSettings = structuredClone(DEFAULT_SETTINGS);
+  const initialSettings = structuredClone(options.initialSettings ?? DEFAULT_SETTINGS);
+  let currentSettings: AppSettings = structuredClone(initialSettings);
   const writes: AppSettings[] = [];
   const requests: string[] = [];
   const processes: FakeSidecarProcess[] = [];
@@ -120,8 +130,14 @@ function createRuntimeFixture(options: FixtureOptions = {}) {
     return new Response(null, { status: 404 });
   };
 
-  const fetchImpl: typeof fetch = async (_input, init) => {
+  const fetchImpl: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/settings/privacy/authority")) {
+      requests.push(`authority:${init?.method}`);
+      if (options.authorityFetch) return options.authorityFetch(input, init);
+      throw Error("Unexpected authority request");
+    }
     requests.push("push");
+    if (options.pushResponder) return options.pushResponder();
     if (options.pushResponse) {
       return options.pushResponse;
     }
@@ -155,6 +171,9 @@ function createRuntimeFixture(options: FixtureOptions = {}) {
       if (options.queued) await options.queued;
       return operation();
     },
+    prepareProviderSettings: options.prepareProviderSettings,
+    assertProviderSettingsRestored: options.assertProviderSettingsRestored,
+    onProviderSettingsRestored: options.onProviderSettingsRestored,
     clearProviderModelsCache: () => {
       clears += 1;
     },
@@ -488,4 +507,100 @@ test("runReady fences image creation with the ready sidecar's exact workspace id
   } finally {
     fixture.runtime.dispose();
   }
+});
+
+test("provider replay and applied restoration wait for durable settings recovery; explicit ready retry completes it", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "orkworks-provider-recovery-"));
+  try {
+    const primary = settingsPath(directory);
+    writeSettings(directory, settingsWithPeonSelection(DEFAULT_SETTINGS, { provider: "ollama", model: "synthetic-old", ollamaBaseUrl: "http://127.0.0.1:11434" }));
+    writeFileSync(primary + ".backup", readFileSync(primary));
+    writeFileSync(primary, "bad-primary");
+    const owner = createSettingsRecovery(directory);
+    const candidate = owner.read();
+    let fail = true;
+    let failPush = true;
+    let restored = 0;
+    let revocations = 0;
+    const revision = Array.from({length:16}, (_, i) => i === 6 ? 64 : i === 8 ? 128 : i);
+    const fixture = createRuntimeFixture({
+      initialSettings: candidate,
+      providerBody: Promise.resolve({ providers: candidate.providers.providers.map(({id}) => ({ id, label:id })) }),
+      prepareProviderSettings: async context => {
+        await owner.recover(() => revokePeonBeforePreferenceChange(context, async (url, init) => {
+          assert.equal(url, "http://127.0.0.1:4002/settings/privacy/authority");
+          assert.equal(new Headers(init?.headers).get("x-orkworks-open-plan-token"), "token-1");
+          assert.equal(readFileSync(primary, "utf8"), "bad-primary");
+          if (init?.method === "POST") {
+            revocations++;
+            assert.deepEqual(JSON.parse(init.body as string), { action:"revokePeon", expectedRevision:null });
+            if (fail) return new Response("", {status:409});
+          }
+          return new Response(JSON.stringify({state:"stored", dispatchIntegration:"not-integrated", revision: init?.method === "POST" ? revision : null, locallyDenied:false, grants:[]}));
+        }), context.assertCurrent);
+      },
+      assertProviderSettingsRestored: owner.assertWritable,
+      pushResponder: () => failPush ? new Response("", {status:503}) : new Response(JSON.stringify({ok:true})),
+      onProviderSettingsRestored: () => { restored++; },
+    });
+    await fixture.openReady("/ws-recovery", 4002);
+    await settle();
+    assert.equal(revocations, 1);
+    assert.equal(owner.pending(), true);
+    assert.deepEqual(fixture.requests, []);
+    assert.equal(restored, 0);
+    assert.equal(fixture.runtime.getProviderSettingsRestorePending(), true);
+    fail = false;
+    await assert.rejects(fixture.runtime.retryProviderSettings(), /503/);
+    assert.equal(revocations, 2);
+    assert.equal(owner.pending(), false); // Durable denial and publication completed.
+    assert.equal(fixture.runtime.getProviderSettingsRestorePending(), true); // Push did not.
+    assert.equal(restored, 0);
+    failPush = false;
+    await fixture.runtime.retryProviderSettings();
+    assert.equal(revocations, 2); // Ordinary primary retry must not revoke again.
+    assert.equal(owner.pending(), false);
+    assert.equal(fixture.runtime.getProviderSettingsRestorePending(), false);
+    assert.deepEqual(fixture.requests, ["catalog", "push", "catalog", "push"]);
+    assert.equal(restored, 1);
+    assert.equal(owner.read().providers.peonSelection?.model, "synthetic-old");
+    fixture.runtime.dispose();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("catalog normalization cannot remove an established Peon selection before durable denial", async () => {
+  const initial = settingsWithPeonSelection(DEFAULT_SETTINGS, { provider: "ollama", model: "synthetic-old", ollamaBaseUrl: "http://127.0.0.1:11434" });
+  let fail = true;
+  let restored = 0;
+  const revision = Array.from({length:16}, (_, i) => i === 6 ? 64 : i === 8 ? 128 : i);
+  const changedRevision = revision.map((v, i) => i === 0 ? 55 : v);
+  const oldGrant = { grantRevision: revision, workspace:"/synthetic", purpose:"peon", provider:"ollama", model:"synthetic-old", endpoint:"http://127.0.0.1:11434", execution:"unknown", context:"peon_terminal", exclusions:[], disclosureVersion:1 };
+  const unrelated = {...oldGrant, grantRevision:changedRevision, purpose:"taskmaster_manual", context:"workflow"};
+  const fixture = createRuntimeFixture({
+    initialSettings: initial,
+    authorityFetch: async (_url, init) => {
+      assert.equal(new Headers(init?.headers).get("x-orkworks-open-plan-token"), "token-1");
+      if (init?.method === "POST") {
+        assert.deepEqual(JSON.parse(init.body as string), { action:"revokePeon", expectedRevision:revision });
+        assert.equal(fixture.writes.length, 0);
+        if (fail) return new Response("", {status:409});
+      }
+      return new Response(JSON.stringify({state:"stored", dispatchIntegration:"not-integrated", revision: init?.method === "POST" ? changedRevision : revision, locallyDenied:false, grants: init?.method === "POST" ? [unrelated] : [oldGrant, unrelated]}));
+    },
+    onProviderSettingsRestored: () => restored++,
+  });
+  await fixture.openReady("/ws-catalog-changed", 4002);
+  await settle();
+  assert.deepEqual(fixture.requests, ["catalog", "authority:GET", "authority:POST"]);
+  assert.equal(fixture.writes.length, 0);
+  assert.equal(restored, 0);
+  fail = false;
+  await fixture.runtime.retryProviderSettings();
+  assert.deepEqual(fixture.requests, ["catalog", "authority:GET", "authority:POST", "catalog", "authority:GET", "authority:POST", "push"]);
+  assert.equal(fixture.writes.length, 1);
+  assert.equal(fixture.settings().providers.peonSelection, null);
+  assert.equal(restored, 1);
+  fixture.runtime.dispose();
 });

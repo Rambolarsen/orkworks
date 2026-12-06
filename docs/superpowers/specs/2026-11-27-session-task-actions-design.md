@@ -14,6 +14,18 @@ Approval of this design is required before product implementation. The
 session titles. The two proposed live actions extend the approved terminal
 input boundary in [ADR 0034](../../adr/0034-user-approved-session-review-prompt.md).
 
+## Scope update — 2026-12-03
+
+The owner withdrew both the title-only **Start new task** action and the
+unimplemented prompt-bearing Start new task proposal under #2140. The coding
+tool manages conversation context and users enter new tasks in its terminal;
+ordinary Rename session and New session remain available. The historical
+Start new task sections below document prior decisions and qualification work
+only and grant no implementation or submission authority. The remaining
+**Keep going** atomic-admission proposal and existing **Copy continuation
+prompt** and **Resume** behavior are unchanged. Orchestrated task handoffs
+remain separately gated.
+
 ## First release
 
 The owner chose to proceed with a title-only Start new task action after the

@@ -23,6 +23,8 @@ if (process.versions.electron) {
       // A ready selected tool must not wait for an unrelated availability check.
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").selectedOptions[0].textContent'),'Codex');
+      assert.equal(await evaluate('document.querySelector("#nsd-harness").disabled'),false,'a selectable alternative keeps the tool chooser active');
+      assert.equal(await evaluate('!!document.querySelector("#nsd-harness + svg")'),true);
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().harnessId'),'codex','ready tool launches before the unrelated probe resolves');
@@ -46,7 +48,7 @@ if (process.versions.electron) {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           overflow: getComputedStyle(select).textOverflow,
           label: select.title,
-          wholePhrase: phrase.textContent.trimStart().startsWith("with") && phrase.textContent.endsWith(".")
+          wholePhrase: phrase.textContent.trimStart().startsWith("with") && phrase.textContent.endsWith(",")
             && phrase.getBoundingClientRect().height <= bounds.height + 2,
         };
       })()`);
@@ -137,7 +139,7 @@ if (process.versions.electron) {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           overflow: getComputedStyle(select).textOverflow,
           label: select.title,
-          wholePhrase: phrase.textContent.startsWith("using") && phrase.textContent.endsWith(".")
+          wholePhrase: phrase.textContent.startsWith("using") && phrase.textContent.endsWith(",")
             && phrase.getBoundingClientRect().height <= bounds.height + 2,
         };
       })()`);
@@ -202,7 +204,7 @@ if (process.versions.electron) {
         return {
           fits: bounds.left >= sentence.left && bounds.right <= sentence.right + 1,
           wholePhrase: phrase.getBoundingClientRect().right <= sentence.right + 1
-            && phrase.textContent.endsWith(".") && phrase.getBoundingClientRect().height <= bounds.height + 2,
+            && phrase.textContent.endsWith(",") && phrase.getBoundingClientRect().height <= bounds.height + 2,
           overflow: getComputedStyle(input).textOverflow,
           label: input.title,
         };
@@ -211,28 +213,96 @@ if (process.versions.electron) {
       await evaluate('document.querySelector(".new-session-custom-model").focus()');
       assert.equal(await evaluate('document.activeElement.classList.contains("new-session-custom-model")'), true);
       await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
-      await evaluate('void Object.assign(document.documentElement.dataset,{theme:"dark",palette:"high-contrast"})');
-      // Apply the paint states explicitly in the hidden fixture window.
+      const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
+      const outlineSelectors = ['#nsd-model', '.new-session-cancel', '.new-session-confirm'];
+      const borderSelectors = ['.new-session-body', '.new-session-custom-model'];
+      // Apply only the paint states explicitly in the hidden fixture window.
       win.webContents.debugger.attach('1.3');
       try {
         await win.webContents.debugger.sendCommand('DOM.enable');
         await win.webContents.debugger.sendCommand('CSS.enable');
         const {root}=await win.webContents.debugger.sendCommand('DOM.getDocument');
-        for (const [selector, pseudoClass] of [['.new-session-body','focus-within'],['.new-session-custom-model','focus']]) {
+        for (const [selector, pseudoClass] of [
+          ...outlineSelectors.map(selector => [selector, 'focus-visible']),
+          [borderSelectors[0], 'focus-within'],
+          [borderSelectors[1], 'focus'],
+        ]) {
           const {nodeId}=await win.webContents.debugger.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector});
+          assert.ok(nodeId, selector);
           await win.webContents.debugger.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[pseudoClass]});
-          const border=await evaluate(`(() => {
-            const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
-            return [style.borderTopColor,style.borderTopStyle,style.borderTopWidth];
-          })()`);
-          assert.deepEqual(border,['rgb(255, 211, 61)','solid','1px'],selector+' uses the palette focus color');
-          if (selector === '.new-session-custom-model') {
-            assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-custom-model")).textOverflow'), "clip");
+        }
+        const paletteComposer = await evaluate(`(() => {
+          const root = document.documentElement;
+          const probe = document.createElement('span');
+          probe.hidden = true;
+          document.body.append(probe);
+          const token = name => {
+            probe.style.color = 'var(--' + name + ')';
+            return getComputedStyle(probe).color;
+          };
+          const style = selector => getComputedStyle(document.querySelector(selector));
+          try {
+            const samples = [];
+            for (const palette of fixture.appearancePalettes) {
+              for (const mode of ['dark', 'light']) {
+                Object.assign(root.dataset, {theme: mode, palette});
+                const outlines = ${JSON.stringify(outlineSelectors)}.map(selector => {
+                  const s = style(selector);
+                  return [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset];
+                });
+                const borders = ${JSON.stringify(borderSelectors)}.map(selector => {
+                  const s = style(selector);
+                  return [s.borderTopColor, s.borderTopStyle, s.borderTopWidth];
+                });
+                samples.push({
+                  palette, mode, outlines, borders,
+                  focus: token('accent-focus'),
+                  colors: [
+                    style('#nsd-model').backgroundColor, style('#nsd-model').color,
+                    style('.new-session-body').backgroundColor,
+                    style('#nsd-prompt').color,
+                    style('.new-session-custom-model').color,
+                    style('.new-session-confirm').backgroundColor, style('.new-session-confirm').color,
+                  ],
+                  expectedColors: [
+                    token('accent-subtle'), token('text-primary'), token('surface-2'),
+                    token('text-primary'), token('text-primary'),
+                    token('accent-bg'), token('text-on-accent'),
+                  ],
+                  customTextOverflow: style('.new-session-custom-model').textOverflow,
+                });
+              }
+            }
+            return samples;
+          } finally {
+            probe.remove();
           }
+        })()`);
+        assert.equal(paletteComposer.length, 16);
+        for (const sample of paletteComposer) {
+          const context = sample.palette + ' ' + sample.mode;
+          if (sample.palette === 'high-contrast' && sample.mode === 'dark') {
+            assert.equal(sample.focus, 'rgb(255, 211, 61)', context + ' focus token');
+          }
+          for (const [index, selector] of outlineSelectors.entries()) {
+            assert.deepEqual(sample.outlines[index], [sample.focus, 'solid', '2px', '3px'], context + ' ' + selector);
+          }
+          for (const [index, selector] of borderSelectors.entries()) {
+            assert.deepEqual(sample.borders[index], [sample.focus, 'solid', '1px'], context + ' ' + selector);
+          }
+          assert.deepEqual(sample.colors, sample.expectedColors, context + ' composer colors');
+          assert.equal(sample.customTextOverflow, 'clip', context + ' custom model editing');
         }
       } finally {
         win.webContents.debugger.detach();
-        await evaluate('document.documentElement.removeAttribute("data-theme");document.documentElement.removeAttribute("data-palette")');
+        await evaluate(`(() => {
+          const root = document.documentElement;
+          const previous = ${JSON.stringify(appearance)};
+          for (const [index, name] of ['data-theme', 'data-palette'].entries()) {
+            if (previous[index] === null) root.removeAttribute(name);
+            else root.setAttribute(name, previous[index]);
+          }
+        })()`);
       }
       const pressEnter = (selector, options = {}) => evaluate(`(() => {
         const input = document.querySelector(${JSON.stringify(selector)});
@@ -253,11 +323,47 @@ if (process.versions.electron) {
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');
       await evaluate('fixture.submitted.pop();localStorage.removeItem("orkworks-new-session-model-custom");fixture.choose("#nsd-model","codex-fast")');
       // Drop, paste (including mixed text), and picker all use real browser File/Blob decoding.
+      const drag = (type, selector, file = true) => evaluate(`(() => {
+        const data = new DataTransfer();
+        if (${file}) data.items.add(fixture.file("drag.png"));
+        else data.setData("text/plain", "dragged text");
+        document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new DragEvent(${JSON.stringify(type)}, {
+          bubbles: true, cancelable: true, dataTransfer: data,
+        }));
+      })()`);
+      const dropActive = 'document.querySelector(".new-session-composer").hasAttribute("data-image-drop-active")';
+      await drag("dragenter", ".new-session-composer", false);
+      assert.equal(await evaluate(dropActive), false);
+      await drag("dragenter", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), true);
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-body")).outlineStyle'), "solid");
+      await drag("dragenter", "#nsd-prompt");
+      await drag("dragleave", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), true, "moving into a child keeps the drop highlight");
+      await drag("dragleave", "#nsd-prompt");
+      assert.equal(await evaluate(dropActive), false);
+      await drag("dragenter", ".new-session-composer");
+      const attachmentUsage = 'document.querySelector("#nsd-attachment-usage")';
+      assert.equal(await evaluate(attachmentUsage + '?.textContent'), "Up to 8 images · 20 MiB total");
+      assert.equal(await evaluate(attachmentUsage + '.getAttribute("role")'), "status");
+      assert.match(await evaluate(promptHint), /^A prompt is optional\./);
+      const imageBytes = await evaluate('atob(fixture.png).length');
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      assert.equal(await evaluate(dropActive), false, "drop clears the highlight");
+      assert.equal(await evaluate(attachmentUsage + '.textContent'), `1 of 8 images · ${imageBytes} B / 20 MiB`);
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===1 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'');
+      assert.match(await evaluate(promptHint), /Leave the prompt blank to ask the tool to describe the images\./);
+      assert.match(await evaluate(promptHint), /Enter to start/);
+      assert.equal(await evaluate('fixture.submitted.length'),0,"attaching an image never starts a session");
+      assert.equal(await pressEnter('#nsd-prompt'),false,"an image-only start uses the existing explicit launch action");
+      await wait('fixture.submitted.length===1 && !document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('fixture.submitted[0].initialPrompt'),undefined);
+      assert.deepEqual(await evaluate('fixture.submitted.pop().initialImages.map(image=>image.name)'),['drop.png']);
       await evaluate('fixture.picker([fixture.file("focus-one.png"),fixture.file("focus-two.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
+      assert.equal(await evaluate(attachmentUsage + '.textContent'), `3 of 8 images · ${imageBytes * 3} B / 20 MiB`);
       for (const [filename, remaining, nextFocus] of [
         ["focus-one.png", 2, "Remove focus-two.png"],
         ["focus-two.png", 1, "Remove drop.png"],
@@ -270,17 +376,29 @@ if (process.versions.electron) {
           button.click();
         })()`);
         await wait(`document.querySelectorAll(".new-session-image-list li").length===${remaining}`);
+        assert.equal(await evaluate(attachmentUsage + '.textContent'), remaining
+          ? `${remaining} of 8 images · ${imageBytes * remaining} B / 20 MiB`
+          : "Up to 8 images · 20 MiB total");
         if (nextFocus) {
           assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), nextFocus);
         } else {
           assert.equal(await evaluate('document.activeElement.matches(".new-session-attach")'), true);
+          assert.match(await evaluate(promptHint), /^A prompt is optional\./);
         }
       }
       await evaluate('fixture.drop([fixture.file("drop.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
-      await evaluate('fixture.paste(fixture.file("paste.png"),"inspect this")');
+      await evaluate('fixture.setPrompt("Please [replace] carefully")');
+      await evaluate('document.querySelector("#nsd-prompt").setSelectionRange(7,16);fixture.paste(fixture.file("paste.png"),"inspect this")');
       await wait('document.querySelectorAll(".new-session-image-list li").length===2');
-      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'inspect this');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'),'Please inspect this carefully');
+      assert.deepEqual(await evaluate('(()=>{const prompt=document.querySelector("#nsd-prompt");return [prompt.selectionStart,prompt.selectionEnd,document.activeElement===prompt]})()'),[19,19,true],"mixed paste leaves the caret after the inserted text");
+      // A subsequent input restoring the pre-paste text must update the controlled prompt.
+      await evaluate('fixture.setPrompt("Please [replace] carefully");document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length===1');
+      assert.equal(await evaluate('fixture.submitted.pop().initialPrompt'),'Please [replace] carefully',"editing back to the original text reaches the launch request");
+      await wait('!document.querySelector(".new-session-confirm").disabled');
+      await evaluate('fixture.setPrompt("Please inspect this carefully")');
       await evaluate('fixture.picker([fixture.file("picker.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       await wait('Array.from(document.querySelectorAll(".new-session-image-list img")).length===3 && Array.from(document.querySelectorAll(".new-session-image-list img")).every(image=>image.complete && image.naturalWidth>0)');
@@ -289,6 +407,25 @@ if (process.versions.electron) {
       await wait("fixture.pickerClicks===1");
       assert.equal(await evaluate('fixture.pickerClicks'),1);
       assert.equal(await evaluate('document.querySelector("input[type=file]").value'),'');
+      // Keep attachment controls focused but unavailable while a batch is preparing.
+      const attach = 'document.querySelector(".new-session-attach")';
+      const remove = 'document.querySelector(\'[aria-label="Remove picker.png"]\')';
+      await evaluate(attach + '.focus();fixture.delayedDrop()');
+      await wait('typeof fixture.finishRead==="function" && document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      assert.equal(await evaluate(attach + '===document.activeElement'), true, "busy preparation retains attachment focus");
+      assert.equal(await evaluate(attach + '.getAttribute("aria-disabled")'), "true");
+      assert.equal(await evaluate(remove + '.getAttribute("aria-disabled")'), "true");
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true);
+      await evaluate(attach + '.click();' + remove + '.focus();' + remove + '.click()');
+      assert.equal(await evaluate('fixture.pickerClicks'),1,"busy activation cannot reopen the picker");
+      assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3,"busy activation cannot remove attachments");
+      assert.equal(await evaluate(remove + '===document.activeElement'),true);
+      await evaluate('fixture.finishRead()');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===4 && !' + attach + '.hasAttribute("aria-disabled")');
+      assert.equal(await evaluate(remove + '===document.activeElement'),true,"completion does not move focus");
+      assert.equal(await evaluate(remove + '.hasAttribute("aria-disabled")'),false);
+      await evaluate('document.querySelector(\'[aria-label="Remove late.png"]\').click()');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===3');
       // Invalid batches must not partially append a valid item.
       await evaluate('fixture.drop([fixture.file("valid.png"),new File(["broken"],"bad.png",{type:"image/png"})])');
       await wait('!!document.querySelector("[role=alert]")');
@@ -302,8 +439,19 @@ if (process.versions.electron) {
       await evaluate('fixture.fail=true;document.querySelector(".new-session-confirm").click()');
       await wait(launchAlert + '?.textContent.includes("fixture creation failed")');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
-      await evaluate('fixture.drop([new File(["broken"],"bad.png",{type:"image/png"})])');
+      const longInvalidFilename = "unbroken".repeat(18) + ".png";
+      await evaluate(`document.querySelector(".new-session-composer-card").style.maxWidth = "260px";
+        fixture.drop([new File(["broken"],${JSON.stringify(longInvalidFilename)},{type:"image/png"})])`);
       await wait(attachmentAlert + '?.textContent.includes("PNG, JPEG, or WebP")');
+      assert.ok((await evaluate(attachmentAlert + '.textContent')).includes(longInvalidFilename));
+      assert.equal(await evaluate(`(() => {
+        const alert = ${attachmentAlert};
+        const bounds = alert.getBoundingClientRect();
+        const composer = alert.closest(".new-session-body").getBoundingClientRect();
+        return bounds.left >= composer.left && bounds.right <= composer.right + 1
+          && alert.scrollWidth <= alert.clientWidth + 1;
+      })()`), true, "long filename errors wrap inside the composer");
+      await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       assert.equal(await evaluate(launchAlert + '.textContent'), 'fixture creation failed', 'attachment errors leave the launch message visible');
       await evaluate('fixture.picker([fixture.file("extra.png")])');
       await wait('document.querySelectorAll(".new-session-image-list li").length===4 && !' + attachmentAlert);
@@ -313,6 +461,7 @@ if (process.versions.electron) {
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('!!' + launchAlert), false, 'retry clears the launch error');
       assert.deepEqual(await evaluate('fixture.submitted[0].initialImages.map(image=>image.name)'),['drop.png','paste.png','picker.png']);
+      assert.equal(await evaluate('fixture.submitted[0].initialPrompt'),'Please inspect this carefully');
       assert.equal(await evaluate('fixture.submitted[0].imageWorkspacePath'),'/tmp/image-workspace');
       assert.equal(await evaluate('fixture.submitted[0].initialImages.every(image=>image.dataBase64===fixture.png)'),true);
       // Unsupported tool retains the draft and blocks Start.
@@ -321,6 +470,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),3);
       assert.equal(await pressEnter('#nsd-prompt'), true, 'Unsupported attachments leave native Enter enabled');
       assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);
+      assert.doesNotMatch(await evaluate(promptHint), /describe the images/);
       assert.equal(await evaluate('fixture.submitted.length'),1);
       const {writeFileSync} = await import('node:fs');
       writeFileSync((await import('node:path')).join((await import('node:os')).tmpdir(),'orkworks-image-composer.png'),(await win.webContents.capturePage()).toPNG());
@@ -332,6 +482,9 @@ if (process.versions.electron) {
       await wait('!!document.querySelector(".new-session-composer")');
       await evaluate('fixture.delayedDrop()');
       await wait('document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      await drag("dragenter", ".new-session-composer");
+      assert.equal(await evaluate(dropActive), false, "busy ingestion does not advertise a drop target");
+      await drag("dragleave", ".new-session-composer");
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
       assert.equal(await pressEnter('#nsd-prompt'),true,'Preparing images leaves native Enter enabled');
       assert.doesNotMatch(await evaluate(promptHint), /Enter to start/);
@@ -356,9 +509,11 @@ if (process.versions.electron) {
     try {
       const bundle=await build({stdin:{resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'tsx',contents:`
         import React,{useState} from 'react';import{createRoot}from'react-dom/client';
+        import {APPEARANCE_PALETTE_OPTIONS} from './src/theme';
         import Composer from './src/components/NewSessionDialog';import './src/styles/tokens.css';import './src/App.css';
         window.fixture={png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',submitted:[],revoked:0,pickerClicks:0,errors:[]};
         const fixture=window.fixture;
+        fixture.appearancePalettes=APPEARANCE_PALETTE_OPTIONS.map(option=>option.id);
         const root=document.getElementById('root');
         new MutationObserver(records=>{
           if(records.some(record=>record.target.id==='nsd-model-status' || record.target.parentElement?.id==='nsd-model-status')){
@@ -366,7 +521,8 @@ if (process.versions.electron) {
           }
         }).observe(root,{childList:true,characterData:true,subtree:true});
         localStorage.setItem('orkworks-new-session-harnessId','codex');localStorage.setItem('orkworks-new-session-model','removed-model');
-        fixture.clearPrompt=()=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'');prompt.dispatchEvent(new Event('input',{bubbles:true}))};
+        fixture.setPrompt=value=>{const prompt=document.querySelector('#nsd-prompt');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,value);prompt.dispatchEvent(new Event('input',{bubbles:true}))};
+        fixture.clearPrompt=()=>fixture.setPrompt('');
         fixture.choose=(selector,value)=>{const select=document.querySelector(selector);select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))};
         window.addEventListener('error',event=>fixture.errors.push(event.message));
         const originalRevoke=URL.revokeObjectURL.bind(URL);URL.revokeObjectURL=url=>{fixture.revoked++;originalRevoke(url)};

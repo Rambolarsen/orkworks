@@ -1,19 +1,21 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as settingsMemory from "../electron/settingsMemory.ts";
 
 import {
   DEFAULT_HOTKEYS,
   DEFAULT_SETTINGS,
+  createSettingsRecovery,
+  readSettingsWithMigration,
   normalizeProviderSettings,
   peonSelectionMatchesAppliedState,
   readSettings,
-  savePeonSelection,
   settingsWithPeonSelection,
   settingsPath,
   settingsWithHotkeys,
@@ -21,6 +23,10 @@ import {
   writeSettings,
 } from "../electron/settingsMemory.ts";
 import type { PeonAppliedState, PeonSelection, ProviderSettings } from "../electron/providerTypes.ts";
+
+async function recoverSettingsForTest(dir: string, persist = writeSettings) {
+  return createSettingsRecovery(dir, persist).recover(async () => {}, () => {});
+}
 
 test("settings memory returns defaults when settings.json is missing", () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
@@ -58,10 +64,9 @@ test("Peon selection save retains the previous file when persistence fails", () 
     writeSettings(dir, before);
     const previousFile = readFileSync(settingsPath(dir), "utf8");
 
+    const owner = createSettingsRecovery(dir, () => { throw Error("disk full"); });
     assert.throws(
-      () => savePeonSelection(dir, { provider: "copilot", model: "gpt-5" }, () => {
-        throw new Error("disk full");
-      }),
+      () => owner.write(settingsWithPeonSelection(owner.read(), { provider: "copilot", model: "gpt-5" })),
       /disk full/,
     );
     assert.equal(readFileSync(settingsPath(dir), "utf8"), previousFile);
@@ -88,9 +93,23 @@ test("concurrent settings writers use independent atomic files and leave valid J
 const dir = process.argv[1];
 const worker = Number(process.argv[2]);
 for (let i = 0; i < 20; i += 1) {
-  const settings = readSettings(dir);
-  settings.debug.rendererHealthLogMs = worker * 20 + i;
-  writeSettings(dir, settings);
+  for (let attempt = 1; ; attempt += 1) {
+    const settings = readSettings(dir);
+    if (!settings.debug.showSessionIds || settings.providers.peonSelection?.model !== "gpt-5" || settings.providers.peonSelection?.provider !== "copilot") {
+      throw new Error("untouched synthetic settings were lost during contention");
+    }
+    settings.debug.rendererHealthLogMs = worker * 20 + i;
+    try {
+      writeSettings(dir, settings);
+      break;
+    } catch (error) {
+      // The synchronous save budget can expire under heavy Windows contention.
+      // Allow a fresh attempt with a fresh read, but never retry a failed copy,
+      // a non-contention error, or any read that loses untouched settings.
+      if (process.platform !== "win32" || attempt >= 5 || error.syscall !== "rename"
+        || !["EEXIST", "EPERM", "EBUSY"].includes(error.code)) throw error;
+    }
+  }
 }`;
   try {
     const children = Array.from({ length: 8 }, (_, worker) => spawn(process.execPath, [
@@ -102,10 +121,13 @@ for (let i = 0; i < 20; i += 1) {
       String(worker),
     ]));
     const results = await Promise.all(children.map(async (child) => {
+      let stderr = "";
+      child.stderr?.setEncoding("utf8").on("data", message => { stderr += message; });
       const [code] = await once(child, "close");
-      return code;
+      return { code, stderr };
     }));
-    assert.deepEqual(results, Array.from({ length: 8 }, () => 0));
+    assert.deepEqual(results.map(result => result.code), Array.from({ length: 8 }, () => 0),
+      results.map(result => result.stderr).filter(Boolean).join("\n"));
     const persisted = JSON.parse(readFileSync(settingsPath(dir), "utf8")) as {
       debug?: { showSessionIds?: boolean; rendererHealthLogMs?: number };
       providers?: { peonSelection?: PeonSelection | null };
@@ -119,6 +141,60 @@ for (let i = 0; i < 20; i += 1) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function failSettingsRename(t: TestContext, target: string, failures: number, code: string) {
+  const rename = fs.renameSync;
+  let attempts = 0;
+  const stub = t.mock.method(fs, "renameSync", (source, destination) => {
+    if (destination === target && ++attempts <= failures) {
+      throw Object.assign(new Error("injected settings rename failure"), { code });
+    }
+    rename(source, destination);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { stub.mock.restore(); syncBuiltinESMExports(); });
+  return () => attempts;
+}
+
+test("transient Windows settings rename contention retries only atomic publication", t => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-rename-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const initial = readSettings(dir);
+  writeSettings(dir, initial);
+  const target = settingsPath(dir);
+  const before = readFileSync(target, "utf8");
+  const attempts = failSettingsRename(t, target, 2, "EBUSY");
+  initial.debug.showSessionIds = true;
+  if (process.platform === "win32") {
+    writeSettings(dir, initial);
+    assert.equal(attempts(), 3);
+    assert.equal(readSettings(dir).debug.showSessionIds, true);
+  } else {
+    assert.throws(() => writeSettings(dir, initial), { code: "EBUSY" });
+    assert.equal(attempts(), 1);
+    assert.equal(readFileSync(target, "utf8"), before);
+  }
+  assert.deepEqual(fs.readdirSync(dir), ["settings.json"]);
+});
+
+for (const code of ["EBUSY", "EIO"]) {
+  test(`settings rename ${code} exhaustion preserves prior bytes without a copy fallback`, t => {
+    const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-rename-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const settings = readSettings(dir);
+    writeSettings(dir, settings);
+    const target = settingsPath(dir);
+    const before = readFileSync(target, "utf8");
+    const attempts = failSettingsRename(t, target, Infinity, code);
+    settings.debug.showSessionIds = true;
+    assert.throws(() => writeSettings(dir, settings), { code });
+    if (process.platform === "win32" && code === "EBUSY") {
+      assert.ok(attempts() >= 1 && attempts() <= 50, "bounded retry count (deadline may stop retries earlier)");
+    } else assert.equal(attempts(), 1);
+    assert.equal(readFileSync(target, "utf8"), before);
+    assert.deepEqual(fs.readdirSync(dir), ["settings.json"]);
+  });
+}
 
 test("Peon applied identity matching includes the Ollama URL", () => {
   const selection: PeonSelection = {
@@ -488,7 +564,7 @@ test("settings memory seeds default provider settings", () => {
   }
 });
 
-test("startup migration canonicalizes legacy Copilot and removes retired Gemini", () => {
+test("startup migration canonicalizes legacy Copilot and removes retired Gemini", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(
@@ -508,11 +584,7 @@ test("startup migration canonicalizes legacy Copilot and removes retired Gemini"
       }),
     );
 
-    const loadSettingsForStartup = (settingsMemory as typeof settingsMemory & {
-      loadSettingsForStartup?: (userDataPath: string) => typeof DEFAULT_SETTINGS;
-    }).loadSettingsForStartup;
-    assert.equal(typeof loadSettingsForStartup, "function");
-    const settings = loadSettingsForStartup!(dir);
+    const settings = await recoverSettingsForTest(dir);
 
     assert.equal(settings.providers.revision, 7);
     assert.equal(settings.providers.providers.some((provider) => provider.id === "gemini"), false);
@@ -523,14 +595,14 @@ test("startup migration canonicalizes legacy Copilot and removes retired Gemini"
     assert.equal(persisted.providers.providers.some((provider: { id: string }) => provider.id === "gemini"), false);
     assert.equal(persisted.providers.providers.find((provider: { id: string }) => provider.id === "copilot")?.enabled, true);
     const firstPersistedValue = readFileSync(settingsPath(dir), "utf8");
-    loadSettingsForStartup!(dir);
+    await recoverSettingsForTest(dir);
     assert.equal(readFileSync(settingsPath(dir), "utf8"), firstPersistedValue);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("startup migration preserves canonical Copilot when legacy duplicate exists", () => {
+test("startup migration preserves canonical Copilot when legacy duplicate exists", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(
@@ -550,10 +622,7 @@ test("startup migration preserves canonical Copilot when legacy duplicate exists
       }),
     );
 
-    const loadSettingsForStartup = (settingsMemory as typeof settingsMemory & {
-      loadSettingsForStartup?: (userDataPath: string) => typeof DEFAULT_SETTINGS;
-    }).loadSettingsForStartup;
-    const settings = loadSettingsForStartup!(dir);
+    const settings = await recoverSettingsForTest(dir);
 
     assert.deepEqual(
       settings.providers.providers.filter((provider) => provider.id === "copilot"),
@@ -567,7 +636,7 @@ test("startup migration preserves canonical Copilot when legacy duplicate exists
   }
 });
 
-test("startup migration removes a user-modified Gemini entry", () => {
+test("startup migration removes a user-modified Gemini entry", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     const raw = JSON.stringify({
@@ -582,11 +651,7 @@ test("startup migration removes a user-modified Gemini entry", () => {
     });
     writeFileSync(settingsPath(dir), raw);
 
-    const loadSettingsForStartup = (settingsMemory as typeof settingsMemory & {
-      loadSettingsForStartup?: (userDataPath: string) => typeof DEFAULT_SETTINGS;
-    }).loadSettingsForStartup;
-    assert.equal(typeof loadSettingsForStartup, "function");
-    const settings = loadSettingsForStartup!(dir);
+    const settings = await recoverSettingsForTest(dir);
 
     assert.equal(settings.providers.providers.some((provider) => provider.id === "gemini"), false);
     assert.notEqual(readFileSync(settingsPath(dir), "utf8"), raw);
@@ -597,7 +662,7 @@ test("startup migration removes a user-modified Gemini entry", () => {
   }
 });
 
-test("startup migration continues with repaired settings when persistence fails", () => {
+test("startup migration continues with repaired settings when persistence fails", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(
@@ -614,16 +679,13 @@ test("startup migration continues with repaired settings when persistence fails"
       }),
     );
     let writes = 0;
-    const loadSettingsForStartup = settingsMemory.loadSettingsForStartup as unknown as (
-      userDataPath: string,
-      persist: (path: string, settings: typeof DEFAULT_SETTINGS) => void,
-    ) => typeof DEFAULT_SETTINGS;
-
-    const settings = loadSettingsForStartup(dir, () => {
+    const owner = createSettingsRecovery(dir, () => {
       writes += 1;
       throw new Error("disk full");
     });
-
+    const settings = owner.read();
+    await assert.rejects(owner.recover(async () => {}, () => {}), /disk full/);
+    assert.equal(owner.pending(), true);
     assert.equal(writes, 1);
     assert.equal(settings.providers.providers.some((provider) => provider.id === "gemini"), false);
   } finally {
@@ -762,7 +824,7 @@ test("settings memory keeps legacy top-level peonModel migration separate from p
   }
 });
 
-test("provider settings migrate one unambiguous provider model to peonSelection", () => {
+test("provider settings migrate one unambiguous provider model to peonSelection", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(
@@ -782,7 +844,7 @@ test("provider settings migrate one unambiguous provider model to peonSelection"
       }),
     );
 
-    const settings = settingsMemory.loadSettingsForStartup!(dir);
+    const settings = await recoverSettingsForTest(dir);
 
     assert.deepEqual(settings.providers.peonSelection, {
       provider: "copilot",
@@ -796,7 +858,7 @@ test("provider settings migrate one unambiguous provider model to peonSelection"
   }
 });
 
-test("provider settings migration is idempotent and does not increment revision", () => {
+test("provider settings migration is idempotent and does not increment revision", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(
@@ -811,9 +873,9 @@ test("provider settings migration is idempotent and does not increment revision"
       }),
     );
 
-    settingsMemory.loadSettingsForStartup!(dir);
+    await recoverSettingsForTest(dir);
     const first = readFileSync(settingsPath(dir), "utf8");
-    settingsMemory.loadSettingsForStartup!(dir);
+    await recoverSettingsForTest(dir);
 
     assert.equal(readFileSync(settingsPath(dir), "utf8"), first);
     assert.equal(JSON.parse(first).providers.revision, 4);
@@ -822,7 +884,7 @@ test("provider settings migration is idempotent and does not increment revision"
   }
 });
 
-test("startup migration writes normalized v2 selections only once and preserves provider fields", () => {
+test("startup migration writes normalized v2 selections only once and preserves provider fields", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
   try {
     writeFileSync(settingsPath(dir), JSON.stringify({
@@ -846,7 +908,7 @@ test("startup migration writes normalized v2 selections only once and preserves 
       writes += 1;
       writeSettings(path, settings);
     };
-    const first = settingsMemory.loadSettingsForStartup!(dir, persist);
+    const first = await recoverSettingsForTest(dir, persist);
     assert.equal(writes, 1);
     assert.deepEqual(first.providers.peonSelection, { provider: "copilot", model: "gpt-5" });
     assert.deepEqual(first.providers.providers.find(({ id }) => id === "copilot"), {
@@ -862,7 +924,7 @@ test("startup migration writes normalized v2 selections only once and preserves 
       id: "ollama", model: null, enabled: true, fallbackOrder: 5,
       defaultState: "healthy", overrideState: "capped",
     });
-    settingsMemory.loadSettingsForStartup!(dir, persist);
+    await recoverSettingsForTest(dir, persist);
     assert.equal(writes, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1087,6 +1149,116 @@ test("duplicate repair restores Jump default after resetting the other action", 
     const settings = readSettings(dir);
     assert.equal(settings.hotkeys.toggleRecommendationsPanel, DEFAULT_HOTKEYS.toggleRecommendationsPanel);
     assert.equal(settings.hotkeys.jumpToSession, DEFAULT_HOTKEYS.jumpToSession);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("read-only backup recovery does not erase original primary provenance", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-recovery-"));
+  try {
+    const primary = settingsPath(dir);
+    writeSettings(dir, settingsWithPeonSelection(DEFAULT_SETTINGS, { provider: "ollama", model: "synthetic-old", ollamaBaseUrl: "http://127.0.0.1:11434" }));
+    const backup = readFileSync(primary, "utf8");
+    writeFileSync(primary + ".backup", backup);
+    writeFileSync(primary, "malformed-primary");
+    assert.equal(readSettings(dir).providers.peonSelection?.model, "synthetic-old");
+    assert.equal(readFileSync(primary, "utf8"), "malformed-primary");
+    assert.equal(readFileSync(primary + ".backup", "utf8"), backup);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deferred settings recovery remains pending across failed revocation, failure to publish and restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-recovery-"));
+  try {
+    const primary = settingsPath(dir);
+    const saved = settingsWithPeonSelection(DEFAULT_SETTINGS, { provider: "ollama", model: "synthetic-old", ollamaBaseUrl: "http://127.0.0.1:11434" });
+    writeSettings(dir, saved);
+    const backup = readFileSync(primary, "utf8");
+    writeFileSync(primary + ".backup", backup);
+    writeFileSync(primary, "bad-primary");
+    const owner = createSettingsRecovery(dir);
+    assert.equal(readSettingsWithMigration(dir).source, "backup");
+    assert.equal(owner.read().providers.peonSelection?.model, "synthetic-old");
+    assert.equal(owner.pending(), true);
+    assert.throws(() => owner.write(saved), /durable Peon revocation/);
+    await assert.rejects(owner.recover(async () => { throw Error("revocation denied"); }, () => {}), /revocation denied/);
+    assert.equal(readFileSync(primary, "utf8"), "bad-primary");
+    assert.equal(createSettingsRecovery(dir).pending(), true);
+
+    let revoked = 0;
+    const failure = createSettingsRecovery(dir, () => { throw Error("disk full"); });
+    await assert.rejects(failure.recover(async () => { revoked++; }, () => {}), /disk full/);
+    assert.equal(revoked, 1);
+    assert.equal(failure.pending(), true);
+    assert.equal(readFileSync(primary, "utf8"), "bad-primary");
+    assert.equal(createSettingsRecovery(dir).pending(), true);
+
+    const restart = createSettingsRecovery(dir);
+    await restart.recover(async () => {
+      revoked++;
+      assert.equal(readFileSync(primary, "utf8"), "bad-primary");
+    }, () => {});
+    assert.equal(revoked, 2);
+    assert.equal(restart.pending(), false);
+    assert.equal(readSettingsWithMigration(dir).source, "primary");
+    assert.equal(readFileSync(primary + ".backup", "utf8"), backup);
+    const ordinary = createSettingsRecovery(dir);
+    await ordinary.recover(async () => { assert.fail("ordinary primary must not revoke"); }, () => {});
+    assert.equal(ordinary.pending(), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("missing or ambiguous settings, stale generation and a changed recovery candidate cannot publish", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-recovery-"));
+  try {
+    const primary = settingsPath(dir);
+    const owner = createSettingsRecovery(dir);
+    assert.equal(readSettingsWithMigration(dir).source, "defaults");
+    assert.equal(owner.pending(), true);
+    let stale = false;
+    await assert.rejects(owner.recover(async () => { stale = true; }, () => {
+      if (stale) throw Error("Sidecar changed");
+    }), /Sidecar changed/);
+    assert.throws(() => readFileSync(primary), { code: "ENOENT" });
+    assert.equal(createSettingsRecovery(dir).pending(), true);
+    stale = false;
+    await assert.rejects(owner.recover(async () => {
+      writeSettings(dir, settingsWithPeonSelection(DEFAULT_SETTINGS, { provider: "ollama", model: "different", ollamaBaseUrl: "http://127.0.0.1:11434" }));
+    }, () => {}), /Settings changed during recovery/);
+    assert.equal(owner.pending(), true);
+    assert.equal(readSettings(dir).providers.peonSelection?.model, "different");
+    assert.throws(() => owner.write(DEFAULT_SETTINGS), /durable Peon revocation/);
+    await owner.recover(async () => {}, () => {});
+    assert.equal(owner.pending(), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a primary with canonical provider settings but missing required desktop fields is still pending", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-recovery-"));
+  try {
+    const primary = settingsPath(dir);
+    writeSettings(dir, DEFAULT_SETTINGS);
+    const raw = JSON.parse(readFileSync(primary, "utf8"));
+    delete raw.hotkeys;
+    const incomplete = JSON.stringify(raw);
+    writeFileSync(primary, incomplete);
+    const owner = createSettingsRecovery(dir);
+    assert.equal(readSettingsWithMigration(dir).source, "primary");
+    assert.equal(owner.pending(), true);
+    assert.equal(readFileSync(primary, "utf8"), incomplete);
+    let revocations = 0;
+    await owner.recover(async () => { revocations++; }, () => {});
+    assert.equal(revocations, 1);
+    assert.equal(owner.pending(), false);
+    assert.deepEqual(owner.read().hotkeys, DEFAULT_HOTKEYS);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
