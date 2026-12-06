@@ -7,7 +7,7 @@ tags: ["orkworks", "design"]
 
 # Agent hierarchy interaction and visual presentation
 
-- Status: proposed interaction/projection contract; written review and upstream agreement pending
+- Status: specification and evidence handoff complete; fixture-only preview, current-summary viewing, and terminal-correction authority contracts accepted; remaining projection, qualification, shell, and runtime gates tracked in [#1089](https://github.com/Rambolarsen/orkworks/issues/1089), [#1176](https://github.com/Rambolarsen/orkworks/issues/1176), [#755](https://github.com/Rambolarsen/orkworks/issues/755), [#836](https://github.com/Rambolarsen/orkworks/issues/836), and [#610](https://github.com/Rambolarsen/orkworks/issues/610)
 - Draft started: 2026-10-04; artifact review: 2026-10-05
 - Shell prerequisite: [#755](https://github.com/Rambolarsen/orkworks/issues/755); approved shell contract in [ADR 0078](../../adr/0078-fixed-desktop-shell-and-central-navigation.md)
 - Tracking: [#746](https://github.com/Rambolarsen/orkworks/issues/746), initiative [#738](https://github.com/Rambolarsen/orkworks/issues/738)
@@ -844,3 +844,41 @@ summary viewed. Existing explicit complete-current-material viewing rules stay
 unchanged. The authority/closure protocol, lifecycle integration, producer/writer
 invalidation and native qualification remain open; no production UI/runtime plan
 is authorized. Keep #746/#1089 open.
+
+## Specification scope closeout — 2026-12-06
+
+Owner-approved scope closeout (matching the [#742](https://github.com/Rambolarsen/orkworks/issues/742) /
+PR #2858 specification handoff pattern): [#746](https://github.com/Rambolarsen/orkworks/issues/746)
+is complete as the accepted written interaction/visual specification and
+evidence handoff, not as a production Workflow destination, runtime projection
+API, or adapter qualification.
+
+The accepted written contracts above remain unchanged: the desktop shell
+handoff (`2026-10-08`, [ADR 0078](../../adr/0078-fixed-desktop-shell-and-central-navigation.md),
+with Review `#780` and Actions `#805` closed), the four
+[read/recovery choices](2026-10-20-hierarchy-read-recovery-design.md#owner-acceptance--2026-10-23)
+(`2026-10-23`), the fixture-only hierarchy preview boundary, the
+[#1089 current-summary viewing contract](2026-10-26-hierarchy-summary-detail-design.md#scoped-owner-acceptance-and-review-handoff--2026-10-28)
+(`2026-10-28`), and the
+[terminal-correction authority tradeoff](2026-11-10-terminal-correction-authority-design.md#scoped-owner-acceptance-and-handoff--2026-11-10)
+(`2026-11-10`). Sibling and prerequisite specification tracks `#740`–`#745`,
+`#1183`, `#1184`, and `#1981` are closed.
+
+All remaining projection, custody, shell, and runtime gates stay open and are
+transferred unchanged (none marked verified):
+
+- [#1089](https://github.com/Rambolarsen/orkworks/issues/1089) and
+  [#1689](https://github.com/Rambolarsen/orkworks/issues/1689) own current
+  hierarchy summary detail projection and research source/control qualification.
+- [#1176](https://github.com/Rambolarsen/orkworks/issues/1176) owns
+  evaluation-artifact custody and publication qualification.
+- [#755](https://github.com/Rambolarsen/orkworks/issues/755) and
+  [#836](https://github.com/Rambolarsen/orkworks/issues/836) own the remaining
+  gated Workflow shell destination and native chrome/accessibility validation.
+- [#610](https://github.com/Rambolarsen/orkworks/issues/610) owns runtime
+  delivery, implementation-plan approval, and activation gates under parent
+  initiative [#738](https://github.com/Rambolarsen/orkworks/issues/738).
+
+No historical contract section, codec, or fixture-only preview boundary is
+altered by this closeout; automatic collapse, live receipt animations, and
+production Workflow UI remain separately gated.

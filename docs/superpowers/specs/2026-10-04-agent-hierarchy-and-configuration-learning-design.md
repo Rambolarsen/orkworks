@@ -7,7 +7,7 @@ tags: ["orkworks", "design"]
 
 # Agent hierarchy and configuration learning
 
-- Status: proposed; work specification authorized, detailed contracts awaiting review
+- Status: written component specifications #740–#746 closed as specification/evidence handoffs; downstream qualification, shell validation, and runtime delivery remain gated in [#610](https://github.com/Rambolarsen/orkworks/issues/610), [#1089](https://github.com/Rambolarsen/orkworks/issues/1089), [#1176](https://github.com/Rambolarsen/orkworks/issues/1176), [#1689](https://github.com/Rambolarsen/orkworks/issues/1689), [#755](https://github.com/Rambolarsen/orkworks/issues/755), and [#836](https://github.com/Rambolarsen/orkworks/issues/836)
 - Date: 2026-10-04
 - Tracking issue: [#738](https://github.com/Rambolarsen/orkworks/issues/738)
 - Launch baseline: [Taskmaster orchestrated child sessions](2026-09-26-taskmaster-orchestrated-child-sessions-design.md)
@@ -441,9 +441,17 @@ and finding required user attention quickly in restrained visual mockups.
 
 ## Component specification progress
 
-- [Role configuration and coding-tool permissions](2026-10-04-agent-role-configuration-design.md) — proposed immutable contract; support and written review remain gates.
-- [Clarification and preparation lifecycle](2026-10-04-orchestrator-preparation-design.md) — same live parent, automatic proposal preparation and separate exact-plan execution grants; logical lifecycle/defaults accepted 2026-11-08, capability/executable handoff remains gated.
-- [Coding-tool capability register](../../validation/agent-role-capabilities.md) — version-specific delivery/permission evidence; no verified launch slice is claimed.
+All seven `#740–#746` written specification/research tracks are closed as
+specification and evidence handoffs (not runtime implementation or production
+eligibility):
+
+- [Coding-tool capability register](../../validation/agent-role-capabilities.md) (`#740`, closed) — practical version-specific delivery/permission evidence; no verified production launch slice is claimed.
+- [Role configuration and coding-tool permissions](2026-10-04-agent-role-configuration-design.md) (`#741`, closed) — logical-core contract accepted; downstream adapter/runtime qualification stays gated.
+- [Clarification and preparation lifecycle](2026-10-04-orchestrator-preparation-design.md) (`#742`, closed via PR `#2858`) — logical lifecycle and defaults accepted; runtime delivery stays in `#610`.
+- [Skill delivery and usage evidence](2026-10-04-skill-usage-evidence-design.md) (`#743`, closed) — written evidence protocol and partial research handoff complete.
+- [Assignment quality and completeness evaluation](2026-10-04-assignment-evaluation-design.md) (`#744`, specification scope closed `2026-12-06`) — evaluation defaults, technical amendments, artifact-producer, and child-source contracts accepted; custody/qualification gates remain in `#1176`, `#1089`, `#1689`, and `#610`.
+- [Repository-scoped configuration learning](2026-10-04-configuration-learning-design.md) (`#745`, closed) — written learning contract and repository-identity prerequisite complete; runtime admission stays gated.
+- [Agent hierarchy interaction and visual presentation](2026-10-04-agent-hierarchy-ui-design.md) (`#746`, specification scope closed `2026-12-06`) — shell handoff, read/recovery, fixture-only preview, current-summary viewing, and terminal-correction authority contracts accepted; projection, qualification, shell, and runtime gates remain in `#1089`, `#1176`, `#1689`, `#755`, `#836`, and `#610`.
 
 ## Evidence and unresolved implementation work
 

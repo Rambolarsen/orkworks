@@ -2291,3 +2291,35 @@ transaction fixture, old-store import, database, migration, adapter, launch or
 runtime work is authorized by the source decision. #1183 and #1176 remain open;
 #740 research stays closed, with practical native guardrails governing later
 configuration qualification.
+
+## Specification scope closeout — 2026-12-06
+
+Owner-approved scope closeout (matching the [#742](https://github.com/Rambolarsen/orkworks/issues/742) /
+PR #2858 specification handoff pattern): [#744](https://github.com/Rambolarsen/orkworks/issues/744)
+is complete as the accepted written evaluation specification and evidence
+handoff, not as a runtime implementation, native adapter qualification, or
+production billing/cost source.
+
+The accepted written contracts above remain unchanged: evaluation behavior and
+defaults (`2026-10-23`), `#741`/`#742`/`#744` technical amendments
+(`2026-10-24`), artifact-producer choices (`2026-10-30`), and `#1183`
+child-source choices (`2026-11-02`). Upstream and prerequisite specification
+tracks `#740`, `#741`, `#742`, `#743`, `#745`, `#1183`, and `#1184` are closed.
+
+All remaining qualification, custody, projection, and executable-handoff gates
+stay open and are transferred unchanged (none marked verified):
+
+- [#1176](https://github.com/Rambolarsen/orkworks/issues/1176) owns the
+  evaluation-artifact custody, source-owner participation, physical
+  membership/profile qualification, and Gate 2–4 closure tracked in
+  [evaluation-artifact-source-closure.md](../../validation/evaluation-artifact-source-closure.md).
+- [#1089](https://github.com/Rambolarsen/orkworks/issues/1089) and
+  [#1689](https://github.com/Rambolarsen/orkworks/issues/1689) own current
+  hierarchy summary detail projection and research source/control qualification.
+- [#610](https://github.com/Rambolarsen/orkworks/issues/610) owns runtime
+  delivery, implementation-plan approval, and exact launch/activation gates
+  under parent initiative [#738](https://github.com/Rambolarsen/orkworks/issues/738).
+
+No historical contract section, codec, bound, quota, or catalog is altered by
+this closeout, and no runtime code, migration, provider billing source, or
+native invocation is authorized.
