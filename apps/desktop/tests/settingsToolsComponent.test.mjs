@@ -683,3 +683,23 @@ test("a delayed Peon Save response preserves a newer retention commit", async (t
   await view.settle();
   assert.equal(view.savedSettings.at(-1).retention.autoArchiveAfterDays, 75);
 });
+
+test("SettingsModal mounts PrivacyAuthoritySettings under Model providers and keeps it outside disabled Peon fieldset during recovery", async (t) => {
+  const providersView = await fixture(t, {
+    section: "providers",
+    settings: { settingsRecoveryRequired: true },
+  });
+  const providersTree = providersView.render();
+  const providerNodes = nodes(providersTree);
+  const privacyEl = providerNodes.find((node) => typeof node.type === "function" && node.type.name === "PrivacyAuthoritySettings");
+  assert.ok(privacyEl, "expected PrivacyAuthoritySettings inside Model providers");
+  assert.equal(privacyEl.props.settingsRecoveryRequired, true);
+  const disabledFieldset = providerNodes.find((node) => node.type === "fieldset" && node.props.className?.includes("settings-content") && node.props.disabled === true);
+  assert.ok(disabledFieldset, "expected Model providers preference fieldset to be disabled during recovery");
+  assert.equal(nodes(disabledFieldset).some((node) => typeof node.type === "function" && node.type.name === "PrivacyAuthoritySettings"), false);
+
+  const recView = await fixture(t, { section: "recommendations" });
+  const recNodes = nodes(recView.render());
+  assert.ok(recNodes.some((node) => typeof node.type === "function" && node.type.name === "TaskmasterSettings"));
+  assert.equal(recNodes.some((node) => typeof node.type === "function" && node.type.name === "PrivacyAuthoritySettings"), false);
+});

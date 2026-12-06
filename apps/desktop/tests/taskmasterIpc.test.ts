@@ -237,3 +237,88 @@ test('lifecycle inbox applies the existing bounded response ceiling and preserve
   await assert.rejects(huge.invoke('get-advice-recommendation-inbox','/repo','http://127.0.0.1:1234','history'),/too large|limit|bound/i);
   assert.equal(huge.calls.length,1);
 });
+
+test('settings IPC preserves backgroundBrainAnalysis on read and save', async () => {
+  let savedPayload: Record<string, unknown> | undefined;
+  const handlers = new Map<string, (...args: any[]) => Promise<unknown>>();
+  installTaskmasterIpc({
+    handle: (name, handler) => handlers.set(name, handler),
+    withReady: async operation => operation(1234, 'test-authority', new AbortController().signal),
+    workspaceIdentity: () => '/repo',
+    getGeneration: () => 1,
+    getReadiness: async () => 1234,
+    getToken: () => 'test-authority',
+    setKnowledgeUpdatesEnabled: () => {},
+    getKnowledgeUpdateStatus: () => ({ version: '1.0', lastSuccessfulUpdate: null, lastError: null }),
+    refreshKnowledge: () => {},
+    enqueueSettingsWrite: async (operation) => operation(),
+    confirmInferenceApproval: async () => true,
+    fetcher: async (_url, init) => {
+      if (init?.method === 'POST') {
+        savedPayload = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ settings: savedPayload, effectiveSettings: savedPayload }));
+      }
+      return new Response(JSON.stringify({
+        settings: { enabled: true, backgroundBrainAnalysis: false, automaticKnowledgeUpdates: true },
+        effectiveSettings: { enabled: true, backgroundBrainAnalysis: false, automaticKnowledgeUpdates: true },
+      }));
+    },
+  });
+  const invoke = async (name: string, ...args: unknown[]) => handlers.get(name)!(undefined, ...args);
+  const loaded = await invoke('get-taskmaster-settings') as { settings: { backgroundBrainAnalysis?: boolean } };
+  assert.equal(loaded.settings.backgroundBrainAnalysis, false);
+
+  const saved = await invoke('save-taskmaster-settings', { enabled: true, backgroundBrainAnalysis: true }) as { settings: { backgroundBrainAnalysis?: boolean } };
+  assert.equal(savedPayload?.backgroundBrainAnalysis, true);
+  assert.equal(saved.settings.backgroundBrainAnalysis, true);
+});
+
+test('Brain analysis IPC registers GET status, POST run, and POST cancel with workspace fencing and no legacy advice negotiation', async () => {
+  const f = fixture({
+    workspacePath: '/repo',
+    configured: true,
+    backgroundEnabled: false,
+    snapshots: [],
+  });
+  assert.equal(f.handlers.has('get-brain-analysis'), true);
+  assert.equal(f.handlers.has('run-brain-analysis'), true);
+  assert.equal(f.handlers.has('cancel-brain-analysis'), true);
+
+  await f.invoke('get-brain-analysis', '/repo');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:1234/taskmaster/brain-analysis');
+  assert.equal(f.calls[0].init?.method, 'GET');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('X-OrkWorks-Advice-Protocol'), null);
+  assert.equal(f.calls[0].init?.body, undefined);
+
+  await f.invoke('run-brain-analysis', '/repo');
+  assert.equal(f.calls.length, 2, 'must not issue legacy /taskmaster/improvement preflight');
+  assert.equal(f.calls[1].url, 'http://127.0.0.1:1234/taskmaster/brain-analysis');
+  assert.equal(f.calls[1].init?.method, 'POST');
+  assert.equal(new Headers(f.calls[1].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  assert.equal(new Headers(f.calls[1].init?.headers).get('X-OrkWorks-Advice-Protocol'), null);
+  assert.equal(f.calls[1].init?.body, undefined);
+
+  await f.invoke('cancel-brain-analysis', '/repo');
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[2].url, 'http://127.0.0.1:1234/taskmaster/brain-analysis/cancel');
+  assert.equal(f.calls[2].init?.method, 'POST');
+  assert.equal(new Headers(f.calls[2].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  assert.equal(new Headers(f.calls[2].init?.headers).get('X-OrkWorks-Advice-Protocol'), null);
+  assert.equal(f.calls[2].init?.body, undefined);
+
+  await assert.rejects(f.invoke('get-brain-analysis', '/other'), /Workspace changed/);
+  await assert.rejects(f.invoke('run-brain-analysis', ''), /Workspace changed/);
+  await assert.rejects(f.invoke('cancel-brain-analysis', '/other'), /Workspace changed/);
+  assert.equal(f.calls.length, 3);
+
+  const huge = fixture({
+    workspacePath: '/repo',
+    configured: true,
+    backgroundEnabled: false,
+    snapshots: [],
+    oversized: 'x'.repeat(8 * 1024 * 1024 + 128 * 1024),
+  });
+  await assert.rejects(huge.invoke('get-brain-analysis', '/repo'), /too large/i);
+});

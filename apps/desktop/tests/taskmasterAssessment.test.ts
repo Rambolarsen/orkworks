@@ -126,18 +126,18 @@ test("proposed assessment identifies its historical recommendation without claim
   })), /Assessing this workspace/);
 });
 
-test("assessment action is enabled while workspace readiness is known, even before a report loads", () => {
+test("Analyze repo action is enabled while workspace readiness is known, even before status loads", () => {
   const buttonMarkup = (props: { hasWorkspace: boolean; taskmasterReady: boolean }) => {
     const markup = renderToStaticMarkup(createElement(RecommendationsPanel, {
       ...props,
       workspacePath: props.hasWorkspace ? "/workspace/a" : null,
       canFixWithAi: false,
     }));
-    return markup.match(/<button type="button"[^>]*>Review workflow<\/button>/)?.[0] ?? null;
+    return markup.match(/<button type="button"[^>]*>Analyze repo<\/button>/)?.[0] ?? null;
   };
 
   const readyButton = buttonMarkup({ hasWorkspace: true, taskmasterReady: true });
-  assert.ok(readyButton, "expected the assessment action in a ready workspace");
+  assert.ok(readyButton, "expected the Analyze repo action in a ready workspace");
   assert.doesNotMatch(readyButton, /\sdisabled(?:=|\s|>)/);
 
   const noWorkspaceButton = buttonMarkup({ hasWorkspace: false, taskmasterReady: true });

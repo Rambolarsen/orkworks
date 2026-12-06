@@ -347,15 +347,16 @@ test("Empty state names the active origin filter, not just 'no recommendations y
   );
 });
 
-test("Panel dispatches cleanup cards to the audit block inside the cleanup chip", () => {
+test("Panel uses simplified Brain analysis readiness card and tabs without legacy multi-engine widgets", () => {
   const source = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(source, /isCleanup\s*\?\s*<CleanupAuditBlock/);
-  assert.match(source, /\["all", "analysis", "observations", "cleanup"\] as const/);
-  assert.match(source, /"Run cleanup"/);
-  assert.match(source, /onRunCleanup=\{runCleanup\}/);
+  assert.match(source, /BrainReadinessCard/);
+  assert.match(source, /runBrainAnalysis/);
+  assert.match(source, /cancelBrainAnalysis/);
+  assert.match(source, /role="tablist"/);
+  assert.doesNotMatch(source, /ReadinessPanel|TaskmasterAnalysisStatus|TaskmasterAssessmentSummary|RecommendationMenu|CleanupAuditBlock|bestNextImprovement/);
 });
 
 test("Recommendations header wraps its actions in narrow panels", () => {
@@ -656,20 +657,17 @@ test("Fix with AI is gated on the active session actually being alive, not merel
 });
 
 
-test("Analyze now asks the backend to revalidate a cached active recommendation", () => {
+test("Analyze repo triggers runBrainAnalysis directly without blocking on existing cards", () => {
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  const start = panel.indexOf("async function analyzeNow()");
-  const end = panel.indexOf("\n  const visibleRecommendations", start);
+  const start = panel.indexOf("async function handleAnalyze()");
+  const end = panel.indexOf("async function handleCancel()", start);
   assert.ok(start >= 0 && end > start);
   const handler = panel.slice(start, end);
-  const backendRequest = handler.indexOf('await requestAdviceAnalysis(workspacePath ?? "")');
-  assert.ok(backendRequest >= 0);
-  assert.doesNotMatch(handler, /blockedRecommendation\s*\?\?[\s\S]*?return;/);
-  assert.doesNotMatch(handler, /recommendations\.find\(isActiveBrainRecommendation\)[\s\S]*?return;/);
-  assert.match(handler.slice(backendRequest), /setBlockedRecommendation\(undefined\)/);
+  assert.match(handler, /await runBrainAnalysis\(workspacePath\)/);
+  assert.doesNotMatch(handler, /blockedRecommendation/);
 });
 
 test("Fix with AI rechecks the renderer admission generation around the async handoff", () => {
@@ -760,7 +758,7 @@ test("a resurfaced recommendation is visibly marked instead of reading as a firs
   assert.match(lineage, /if \(!supersedesRecommendationId\)/);
   assert.match(lineage, /return null;/);
   // The card actually renders the note.
-  assert.match(panel, /<ResurfacedLineage recommendation=\{recommendation\} refreshing=\{refreshing\} evidenceRevision=\{evidenceRevision\} \/>/);
+  assert.match(panel, /<ResurfacedLineage[\s\S]*?recommendation=\{recommendation\}[\s\S]*?refreshing=\{refreshing\}[\s\S]*?evidenceRevision=\{evidenceRevision\}/);
 });
 
 test("the lineage note distinguishes a resurfaced dismissal from a rollup replacement", () => {
@@ -795,76 +793,12 @@ test("Recommendations dismissal uses the main generation-bound bridge", () => {
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  const start = panel.indexOf("async function dismiss");
-  const end = panel.indexOf("\n  const visibleRecommendations", start);
+  const start = panel.indexOf("async function handleDismiss");
+  const end = panel.indexOf("const analysisItems", start);
   assert.ok(start >= 0 && end > start);
   const handler = panel.slice(start, end);
-  assert.match(handler, /await dismissTaskmasterRecommendation\(id, undefined, workspacePath \?\? ""\)/);
+  assert.match(handler, /await dismissTaskmasterRecommendation\(id, undefined, workspacePath\)/);
   assert.doesNotMatch(handler, /getBackendUrl\(\)/);
-});
-
-test("backlog checking is reachable from header maintenance and posts to the sidecar audit route", () => {
-  // #811: the audit was reachable only by curling the sidecar; the panel's
-  // own empty copy told the user to "Run an audit" with no way to do it.
-  const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
-    "utf8",
-  );
-  const actions = panel.slice(
-    panel.indexOf("recommendations-panel-actions"),
-    panel.indexOf("</div>\n      </div>", panel.indexOf("recommendations-panel-actions")),
-  );
-  assert.match(actions, /Recommendation maintenance/);
-  assert.match(actions, /Check recommendation backlog/);
-  assert.match(actions, /Checking backlog…/);
-  assert.match(actions, /disabled=\{!hasWorkspace \|\| !taskmasterReady \|\| auditBusy\}/);
-
-  const start = panel.indexOf("async function runAudit()");
-  const end = panel.indexOf("\n  const visibleRecommendations", start);
-  assert.ok(start >= 0 && end > start);
-  const handler = panel.slice(start, end);
-  assert.match(handler, /runTaskmasterAudit\(baseUrl, workspacePath \?\? ""\)/);
-  assert.match(handler, /getBackendUrl\(\)/);
-});
-
-test("a successful audit lands the user on Cleanup and reports the outcome", () => {
-  const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
-    "utf8",
-  );
-  const start = panel.indexOf("async function runAudit()");
-  const end = panel.indexOf("\n  const visibleRecommendations", start);
-  const handler = panel.slice(start, end);
-
-  // The proposed card (or a healthy audit's null) becomes visible: switch
-  // the filter to Cleanup and refresh so the result is on screen.
-  assert.match(handler, /setOriginFilter\("cleanup"\)/);
-  assert.match(handler, /await refresh\(\)/);
-  assert.match(handler, /setAuditNotice/);
-  assert.match(handler, /all proposed recommendations are healthy/);
-
-  // Failures surface in the panel without wiping its state.
-  assert.match(handler, /setAuditError/);
-  // Re-entry is guarded by the busy flag and the workspace generation.
-  assert.match(handler, /auditBusy\) return/);
-  assert.match(handler, /const isCurrent = captureWorkspaceGuard\(\)/);
-  assert.match(handler, /!isCurrent\(\)\) return/);
-  assert.match(panel, /workspaceScopeRef.current === scope/);
-});
-
-test("the Cleanup filter's empty state can check the backlog directly", () => {
-  // The empty tab previously ended at a status sentence; it must now
-  // trigger the audit directly.
-  const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
-    "utf8",
-  );
-  const start = panel.indexOf("visibleRecommendations.length === 0");
-  const emptyState = panel.slice(start, panel.indexOf("visibleRecommendations.length > 0", start));
-  // The audit prompt sentence keeps rendering through the shared helper.
-  assert.match(emptyState, /panelEmptyMessage\("cleanup"\)/);
-  assert.match(emptyState, /onClick=\{\(\) => void runAudit\(\)\}/);
-  assert.match(emptyState, /Checking backlog…/);
 });
 
 test("debug attention injection uses the main generation-bound bridge", () => {
@@ -913,7 +847,8 @@ test("Recommendations panel exposes evidence, dismissal, and an explicit fix-wit
 
   assert.match(source, /<RecommendationEvidence\b/);
   assert.match(source, /Dismiss/);
-  assert.match(source, /Fix with AI/);
+  assert.match(source, /onFixWithAi\?\.\(recommendation\)/);
+  assert.match(source, /improvementHandoffLabel/);
   assert.doesNotMatch(source, />Accept</);
   assert.doesNotMatch(source, />Execute</);
   assert.doesNotMatch(source, /Start session/);
@@ -947,7 +882,7 @@ test("Recommendations panel presents rollup family metadata with combined eviden
   assert.match(evidence, /problemArea/);
 });
 
-test("Recommendations panel keeps active executing rollup parents visible without member actions", () => {
+test("Recommendations panel keeps active accepted and executing items visible without member actions", () => {
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
@@ -957,7 +892,8 @@ test("Recommendations panel keeps active executing rollup parents visible withou
     "utf8",
   );
 
-  assert.match(panel, /filterPanelRecommendations\(/);
+  assert.match(panel, /"in-progress"/);
+  assert.match(panel, /ACTIVE_STATUSES = new Set\(\["proposed", "accepted", "executing"\]\)/);
   assert.match(
     taskmaster,
     /recommendation\.status === "executing" && recommendation\.rollupMemberIds\.length > 0/,
@@ -973,7 +909,7 @@ test("Recommendations panel fetches a focused hidden detail record", () => {
 
   assert.match(source, /getTaskmasterRecommendation/);
   assert.match(source, /focusedRecommendationId/);
-  assert.match(source, /nextRecommendations\.some\(\(item\) => item\.id === focusedRecommendationId\)/);
+  assert.match(source, /mergedActive\.find\(\(item\) => item\.id === focusedRecommendationId\)/);
 });
 
 test("Recommendations panel ignores out-of-order focused detail refresh responses", () => {
@@ -982,32 +918,15 @@ test("Recommendations panel ignores out-of-order focused detail refresh response
     "utf8",
   );
 
-  assert.match(source, /const refreshGeneration = useRef\(0\)/);
-  assert.match(source, /const generation = \+\+refreshGeneration\.current/);
-  const detailFetchIndex = source.indexOf("await getTaskmasterRecommendation");
-  assert.match(source, /generation === refreshGeneration.current && currentViewKey.current === key/);
+  assert.match(source, /const refreshGenerationRef = useRef\(0\)/);
+  assert.match(source, /const generation = \+\+refreshGenerationRef\.current/);
+  const detailFetchIndex = source.indexOf("await getTaskmasterRecommendation(baseUrl, focusedRecommendationId");
+  assert.match(source, /wsGuard\(\) && generation === refreshGenerationRef\.current/);
   const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", detailFetchIndex);
-  const recommendationsUpdateIndex = source.indexOf("setRecommendations", detailFetchIndex);
+  const recommendationsUpdateIndex = source.indexOf("setActiveRecommendations", detailFetchIndex);
   assert.ok(detailFetchIndex >= 0, "expected focused detail fetch");
   assert.ok(staleGuardIndex > detailFetchIndex, "expected a stale-response guard after detail fetch");
   assert.ok(recommendationsUpdateIndex > staleGuardIndex, "expected stale responses to be ignored before state update");
-});
-
-test("Recommendations panel ignores a stale 404 while refreshing the blocked recommendation", () => {
-  const source = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
-    "utf8",
-  );
-
-  const blockedFetchIndex = source.indexOf('await getTaskmasterRecommendation(baseUrl, blockedRecommendationId, workspacePath ?? "")');
-  const catchIndex = source.indexOf("catch (cause)", blockedFetchIndex);
-  const notFoundIndex = source.indexOf("cause.status === 404", catchIndex);
-  const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", catchIndex);
-  const clearStateIndex = source.indexOf("setBlockedRecommendation(undefined)", catchIndex);
-  assert.ok(blockedFetchIndex >= 0, "expected blocked recommendation detail fetch");
-  assert.ok(notFoundIndex > catchIndex && catchIndex > blockedFetchIndex, "expected a 404 recovery branch");
-  assert.ok(staleGuardIndex > catchIndex && staleGuardIndex < clearStateIndex,
-    "expected stale failures to be ignored before clearing the current workspace blocker");
 });
 
 test("Recommendations panel treats readiness as explicit Taskmaster admission", () => {
@@ -1016,11 +935,11 @@ test("Recommendations panel treats readiness as explicit Taskmaster admission", 
     "utf8",
   );
   assert.match(source, /taskmasterReady: boolean/);
-  assert.match(source, /if \(!hasWorkspace \|\| !taskmasterReady\)/);
-  assert.match(source, /disabled=\{!hasWorkspace \|\| !taskmasterReady\}/);
-  assert.match(source, /refreshGeneration\.current/);
+  assert.match(source, /if \(!hasWorkspace \|\| !taskmasterReady \|\| !workspacePath\)/);
+  assert.match(source, /disabled=\{!hasWorkspace \|\| !taskmasterReady/);
+  assert.match(source, /refreshGenerationRef\.current/);
   assert.match(source, /dismissTaskmasterRecommendation/);
-  assert.match(source, /cause instanceof ApiError && cause\.status === 404/);
+  assert.match(source, /cause instanceof ApiError && \(cause\.status === 404 \|\| cause\.status === 426\)/);
 });
 
 test("Recommendation cards show an origin badge from the shared helper", () => {
@@ -1030,67 +949,44 @@ test("Recommendation cards show an origin badge from the shared helper", () => {
   );
   assert.match(panel, /recommendationOrigin\(/);
   assert.match(panel, /recommendation-origin recommendation-origin--/);
-  assert.doesNotMatch(panel, /isActiveBrainRecommendation[\s\S]*startsWith\("proactive:v1:"\)/,
-    "panel should derive origin through the shared helper, not inline prefix checks");
 });
 
-test("Recommendations panel exposes an All/Analysis/Observations origin filter", () => {
+test("Recommendations panel exposes Analysis, Observations, and History tabs", () => {
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(panel, /PanelOriginFilter/);
-  assert.match(panel, /filterPanelRecommendations\(/);
-  assert.match(panel, /originFilter/);
-  assert.match(panel, /"observations"/);
-  assert.match(panel, /"analysis"/);
+  assert.match(panel, /role="tablist"/);
+  assert.match(panel, /activeTab === "analysis"/);
+  assert.match(panel, /activeTab === "observations"/);
+  assert.match(panel, /activeTab === "history"/);
 });
 
-test("Filtered empty state renders even when observation diagnostics exist", () => {
-  // A diagnostic must not mask the "hidden by filter" message: with a
-  // non-matching origin filter and zero visible recommendations, the panel
-  // must indicate that recommendations exist but are filtered out,
-  // independently of the aggregate diagnostics list.
+test("Empty tab state renders independently of observation diagnostics", () => {
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  // #811: the Cleanup filter's empty state is now an actionable form (a
-  // sentence plus a Run audit button) selected by a ternary; the Analysis/
-  // Observations filters keep the bare filtered-out message.
-  assert.match(panel, /const viewReady = hasWorkspace && taskmasterReady && loadedWorkspacePath === workspacePath && loadedViewKey === viewKey && !error/);
-  const start = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter !== "all"/);
-  const end = panel.search(/visibleRecommendations\.length === 0 && viewCurrent\s*&& originFilter === "all"/);
-  assert.ok(start >= 0 && end > start, "filtered messages require a settled current view");
-  const filteredEmpty = panel.slice(start, end);
-  assert.match(filteredEmpty, /panelEmptyMessage\("cleanup"\)/);
-  assert.match(filteredEmpty, /panelEmptyMessage\(originFilter\)/);
-  assert.doesNotMatch(filteredEmpty, /diagnostics\.length/);
-  assert.match(panel.slice(end), /<EmptyState message=/);
+  const emptyIdx = panel.indexOf("tabLoaded && !listError && visibleItems.length === 0");
+  assert.ok(emptyIdx >= 0, "expected empty tab state check");
+  const emptyBlock = panel.slice(emptyIdx, panel.indexOf("visibleItems.length > 0", emptyIdx));
+  assert.match(emptyBlock, /<EmptyState/);
+  assert.doesNotMatch(emptyBlock, /diagnostics\.length/);
 });
 
-test("A scheduled analysis lands the user on the Analysis filter view", () => {
+test("Starting Brain analysis lands the user on the Analysis tab", () => {
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
-  const analyzeNow = panel.slice(panel.indexOf("async function analyzeNow"));
-  const scheduledCheck = analyzeNow.indexOf('result.status === "scheduled"');
-  assert.ok(scheduledCheck >= 0, "expected the scheduled-result branch in analyzeNow");
-  const scheduledBlock = analyzeNow.slice(
-    scheduledCheck,
-    analyzeNow.indexOf("void refresh()", scheduledCheck),
+  const handleAnalyze = panel.slice(
+    panel.indexOf("async function handleAnalyze"),
+    panel.indexOf("async function handleCancel"),
   );
-  assert.match(
-    scheduledBlock,
-    /setOriginFilter\("analysis"\)/,
-    "scheduled analysis must switch the panel to the Analysis origin so the arriving recommendation is visible",
-  );
-  assert.match(
-    panel,
-    /result\.status === "scheduled"\) \{\s*\n\s*\/\/ A scheduled analysis[\s\S]*?setOriginFilter\("analysis"\);/,
-    "the filter switch must trigger on scheduled only — already_running can belong to another workspace's analysis",
-  );
+  const unavailableBranch = handleAnalyze.indexOf('admission.outcome === "unavailable"');
+  const tabSwitch = handleAnalyze.indexOf('setActiveTab("analysis")');
+  assert.ok(unavailableBranch >= 0 && tabSwitch > unavailableBranch,
+    "started Brain analysis should land on Analysis only after passing the unavailable check");
 });
 
 test("Recommendations panel links affected sessions through the shared selection callback", () => {
@@ -1103,7 +999,8 @@ test("Recommendations panel links affected sessions through the shared selection
     "utf8",
   );
 
-  assert.match(panel, /<EvidenceSessionLink[^>]*label="Affected session" knownSessionIds=\{knownSessionIds\} onSelectSession=\{onSelectSession\}/);
+  assert.match(panel, /improvement\.affectedSessionIds/);
+  assert.match(panel, /<EvidenceSessionLink[\s\S]*?knownSessionIds=\{knownSessionIds\}[\s\S]*?onSelectSession=\{onSelectSession\}/);
   assert.match(shell, /onSelectSession=\{sessions\.onSelect\}/);
 });
 
@@ -1133,10 +1030,6 @@ test("SessionDetailPanel gates Peon diagnostics behind debug metadata", () => {
 });
 
 test("Recommendations panel does not poll the sidecar before a workspace is loaded", () => {
-  // Regression: the panel mounts as part of the default layout and used to
-  // fetch immediately, racing the sidecar's async /workspace bootstrap and
-  // surfacing a spurious 409 in the console and error banner on every
-  // startup. It must gate polling on workspace readiness instead.
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
@@ -1147,18 +1040,11 @@ test("Recommendations panel does not poll the sidecar before a workspace is load
   );
 
   assert.match(panel, /hasWorkspace: boolean/);
-  assert.match(panel, /if \(!hasWorkspace\) \{/);
+  assert.match(panel, /if \(!hasWorkspace \|\| !taskmasterReady \|\| !workspacePath\) return;/);
   assert.match(shell, /hasWorkspace=\{!!workspace\.info && !isSwitchingWorkspace\}/);
 });
 
 test("Recommendations polling also pauses across a workspace switch, not just initial startup", () => {
-  // Regression: ctx.workspace alone isn't enough. handleOpenWorkspace keeps
-  // the OLD WorkspaceInfo set (non-null) for the entire duration Electron
-  // kills the old sidecar and boots a new one on a new port; only once the
-  // new sidecar's POST /workspace has already succeeded does it flip to the
-  // NEW WorkspaceInfo. A poll tick landing in that window hits the same 409
-  // this PR set out to fix, just via the sidecar-restart path instead of
-  // app startup. isSwitchingWorkspace must be true for that whole window.
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const shell = readFileSync(
     new URL("../src/components/ApplicationShell.tsx", import.meta.url),
@@ -1176,9 +1062,14 @@ test("Recommendations panel drops the previous workspace's data instead of leavi
     "utf8",
   );
 
-  const guardBlock = panel.slice(panel.indexOf("if (!hasWorkspace) {"));
-  assert.match(guardBlock, /setRecommendations\(\[\]\)/);
-  assert.match(guardBlock, /setDiagnostics\(\[\]\)/);
+  const resetStart = panel.indexOf("// Reset all workspace-scoped state");
+  const resetEnd = panel.indexOf("// Initial load", resetStart);
+  assert.ok(resetStart >= 0 && resetEnd > resetStart);
+  const resetBlock = panel.slice(resetStart, resetEnd);
+  assert.match(resetBlock, /setBrainStatus\(null\)/);
+  assert.match(resetBlock, /setActiveRecommendations\(\[\]\)/);
+  assert.match(resetBlock, /setHistoryRecommendations\(\[\]\)/);
+  assert.match(resetBlock, /setDiagnostics\(\[\]\)/);
 });
 
 const proposedChangeFixture = JSON.parse(
@@ -1477,4 +1368,23 @@ test("completion comparison counts only later-dated evidence retained in an exac
     withEvidence(successor, [successor.evidence[4], { ...old, sequence: 8 }]),
     withEvidence(successor, [{ ...successor.evidence[4], observationId: "" }]),
   ]) assert.ok(!retainedCompletionEvidence(item, predecessor));
+});
+
+test("recommendationOrigin classifies brain:v2: keys as analysis", () => {
+  assert.equal(recommendationOrigin("brain:v2:verification:add-verify-script"), "analysis");
+  assert.equal(recommendationOrigin("proactive:v1:legacy"), "analysis");
+  assert.equal(recommendationOrigin("rollup:v1:cluster"), "analysis");
+  assert.equal(recommendationOrigin("improve_workflow:v1:test:retry"), "observations");
+  assert.equal(recommendationOrigin("cleanup:v1:stale"), "cleanup");
+
+  const brainRec = recommendationWithDedupeKey("brain:v2:verification:add-verify-script", { id: "rec-brain-v2" });
+  const obsRec = recommendationWithDedupeKey("improve_workflow:v1:test:retry", { id: "rec-obs" });
+  assert.deepEqual(
+    filterPanelRecommendations([brainRec, obsRec], "analysis").map(item => item.id),
+    ["rec-brain-v2"],
+  );
+  assert.deepEqual(
+    filterPanelRecommendations([brainRec, obsRec], "observations").map(item => item.id),
+    ["rec-obs"],
+  );
 });

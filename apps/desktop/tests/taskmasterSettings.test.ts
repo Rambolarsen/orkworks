@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { editTaskmasterScope, formatTaskmasterRunStatus, supportsTaskmasterAnalysis, type TaskmasterSettings } from "../src/taskmasterSettings.ts";
+import { editTaskmasterScope, formatTaskmasterRunStatus, isBackgroundBrainAnalysisEnabled, supportsTaskmasterAnalysis, type TaskmasterSettings } from "../src/taskmasterSettings.ts";
 import { parseTaskmasterModels, taskmasterRequest } from "../electron/taskmasterSettings.ts";
 
 const settings: TaskmasterSettings = { enabled: true, selection: { provider: "ollama", model: "first" }, contextLevel: "workflow_context", excludedPaths: [], dailyEvaluationLimit: 8, minIntervalMinutes: 60, automaticKnowledgeUpdates: true, workspaceOverrides: {} };
@@ -150,4 +150,28 @@ test("Taskmaster model transport preserves names separately from exact IDs", () 
   for (const value of [{}, { models: [3] }, { models: ["fallback"], modelOptions: [{ id: 3, displayName: "Bad" }] }, { modelOptions: [{ id: "valid", displayName: null }] }, { modelOptions: null }]) {
     assert.throws(() => parseTaskmasterModels(value), /Invalid Taskmaster model response/);
   }
+});
+
+test("backgroundBrainAnalysis defaults to false when omitted and survives global and workspace edits", () => {
+  assert.equal(isBackgroundBrainAnalysisEnabled(settings), false);
+  assert.equal(isBackgroundBrainAnalysisEnabled(undefined), false);
+
+  const enabled = editTaskmasterScope(settings, null, { backgroundBrainAnalysis: true });
+  assert.equal(enabled.backgroundBrainAnalysis, true);
+  assert.equal(isBackgroundBrainAnalysisEnabled(enabled), true);
+
+  const withWorkspaceOverride = editTaskmasterScope(enabled, "/workspace", { enabled: false, backgroundBrainAnalysis: false });
+  assert.equal(withWorkspaceOverride.backgroundBrainAnalysis, true);
+  assert.equal("backgroundBrainAnalysis" in withWorkspaceOverride.workspaceOverrides["/workspace"], false);
+});
+
+test("settings transport preserves backgroundBrainAnalysis on read and save", async () => {
+  let sentBody: unknown;
+  const payload: TaskmasterSettings = { ...settings, backgroundBrainAnalysis: true };
+  const result = await taskmasterRequest(4321, "test-authority", "settings", payload, async (_url, init) => {
+    sentBody = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ settings: payload, effectiveSettings: payload }));
+  });
+  assert.equal((sentBody as TaskmasterSettings).backgroundBrainAnalysis, true);
+  assert.equal((result.settings as TaskmasterSettings).backgroundBrainAnalysis, true);
 });

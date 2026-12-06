@@ -889,6 +889,44 @@ mod tests {
         );
         assert_eq!(runtime.status(None).remaining_evaluations, 8);
     }
+
+    #[tokio::test]
+    async fn settings_http_endpoints_preserve_background_brain_analysis() {
+        let _token = crate::test_support::open_plan_token::set("taskmaster-test-token").await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(directory.path());
+
+        let initial = get_taskmaster_settings(State(state.clone()), authorized_headers()).await;
+        assert_eq!(initial.status(), StatusCode::OK);
+        let initial_bytes = axum::body::to_bytes(initial.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let initial_json: serde_json::Value = serde_json::from_slice(&initial_bytes).unwrap();
+        assert_eq!(
+            initial_json["settings"]["backgroundBrainAnalysis"],
+            serde_json::json!(false)
+        );
+
+        let mut updated = TaskmasterSettings::default();
+        updated.background_brain_analysis = true;
+        let saved =
+            set_taskmaster_settings(State(state.clone()), authorized_headers(), Json(updated))
+                .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved_bytes = axum::body::to_bytes(saved.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let saved_json: serde_json::Value = serde_json::from_slice(&saved_bytes).unwrap();
+        assert_eq!(
+            saved_json["settings"]["backgroundBrainAnalysis"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            saved_json["effectiveSettings"]["backgroundBrainAnalysis"],
+            serde_json::json!(true)
+        );
+        assert!(runtime_for(&state).is_background_brain_analysis_enabled());
+    }
 }
 
 #[cfg(test)]

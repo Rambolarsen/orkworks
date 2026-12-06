@@ -3881,10 +3881,26 @@ impl SessionApplication {
         identity: WorkspaceIdentity,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
+        struct RetiredWorkspace<'a> {
+            brain_analysis: &'a crate::taskmaster::brain_analysis::BrainAnalysisManager,
+            workspace: Option<WorkspaceState>,
+        }
+        impl Drop for RetiredWorkspace<'_> {
+            fn drop(&mut self) {
+                if let Some(ws) = self.workspace.take() {
+                    self.brain_analysis
+                        .cancel_and_drain(&ws.path, ws.workflow_observations.instance_id());
+                    drop(ws);
+                }
+            }
+        }
         // Retired resources outlive projection admission on success and errors.
         let before;
         let revocation;
-        let retired;
+        let mut retired = RetiredWorkspace {
+            brain_analysis: &self.state.brain_analysis,
+            workspace: None,
+        };
         // Harness snapshot publication and all preparation share the same fence
         // as catalog mutations. The HTTP boundary delegates this single owner.
         let projection = self.state.projection_lock.lock().map_err(|error| {
@@ -3933,7 +3949,7 @@ impl SessionApplication {
                     tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
                     SessionError::Internal("failed to open workflow observation store")
                 })?;
-        retired = workspace.replace(WorkspaceState {
+        retired.workspace = workspace.replace(WorkspaceState {
             adopted_identity: Some(Arc::new(identity)),
             evaluation_revocation: None,
             path: path.clone(),
@@ -18677,6 +18693,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         };
         state
             .workspace

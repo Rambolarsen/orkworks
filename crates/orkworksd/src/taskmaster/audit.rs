@@ -278,6 +278,7 @@ pub(crate) fn build_cleanup_card(
         rollup_generation: None,
         rolled_up_by: None,
         proposed_change: None,
+        brain_analysis: None,
     })
 }
 
@@ -377,6 +378,7 @@ mod tests {
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         }
     }
 

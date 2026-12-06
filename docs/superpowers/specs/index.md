@@ -437,3 +437,5 @@ Dated design records; these do not establish current product behavior.
 - [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
 
 - [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Accepted source-only preparation after #2952 reviewed terminal evidence; no live budget or runtime activation.
+
+- [Simplified Brain analysis, Recommendations, and Settings](2026-12-06-simplified-brain-analysis-design.md) — Accepted staged clean-slate design replacing four legacy Brain analysis flows with one read-only CLI scoring and improvement engine, minimal Settings, relocated privacy controls, and expanded Brain knowledge (#3045).

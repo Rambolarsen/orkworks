@@ -947,7 +947,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         {peonSettingsBlocked && (
           <div className="settings-section" role="status">
             <p>{recoveryRequired
-              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Recommendations → Privacy & Authority if recovery fails."
+              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Model providers → Privacy & Authority if recovery fails."
               : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}</p>
             <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={() => void retrySettingsRecovery()}>
               {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
@@ -976,7 +976,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             ))}
           </nav>
 
-          <fieldset className="settings-content settings-content-fieldset" disabled={preferenceControlsBlocked}>
+          <div className="settings-content">
+            <fieldset className="settings-content-fieldset" disabled={preferenceControlsBlocked}>
             {activeSection === "tools" && (
               <div className="settings-section">
                 {harnessEditor ? (
@@ -1133,10 +1134,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             )}
 
 
-            {activeSection === "recommendations" && <>
+            {activeSection === "recommendations" && (
               <TaskmasterSettings currentWorkspacePath={currentWorkspacePath} />
-              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
-            </>}
+            )}
 
             {activeSection === "appearance" && (
               <AppearanceSettingsSection
@@ -1424,7 +1424,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                 )}
               </div>
             )}
-          </fieldset>
+            </fieldset>
+            {activeSection === "providers" && (
+              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
+            )}
+          </div>
         </div>
       </section>
     </ModalBackdrop>

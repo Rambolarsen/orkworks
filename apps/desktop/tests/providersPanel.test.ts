@@ -11,6 +11,15 @@ test("SettingsModal renders a Model providers section", () => {
   assert.match(source, /testAndApplyPeonProvider/);
 });
 
+test("SettingsModal mounts PrivacyAuthoritySettings inside Model providers instead of Recommendations", () => {
+  const source = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
+  const recSection = source.match(/activeSection === "recommendations"[\s\S]*?activeSection === "appearance"/)?.[0] ?? "";
+  assert.doesNotMatch(recSection, /<PrivacyAuthoritySettings/);
+  const providersBlocks = source.match(/activeSection === "providers"[\s\S]{0,12000}/g) ?? [];
+  assert.ok(providersBlocks.some((block) => /<PrivacyAuthoritySettings/.test(block)), "expected PrivacyAuthoritySettings inside providers section");
+  assert.match(source, /Model providers → Privacy & Authority/);
+});
+
 test("SettingsModal mounts a per-harness command path control for command-template tools", () => {
   const source = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
   assert.match(source, /import HarnessCommandPathControl, \{ looksAbsolute \} from "\.\/HarnessCommandPathControl"/);

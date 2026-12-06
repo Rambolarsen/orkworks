@@ -9,41 +9,82 @@ const require = createRequire(import.meta.url);
 const compile = (component) => build({
   entryPoints: [fileURLToPath(new URL(`../src/components/${component}.tsx`, import.meta.url))],
   bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
-  external: ["./InferenceTrustSettings"],
 });
 const compiled = await compile("TaskmasterSettings");
-const compiledTrust = await compile("InferenceTrustSettings");
 
 // Drive this component's state/effect boundary without replacing its render,
 // selection, save, or discovery logic. IPC is the external dependency.
-async function fixture(t, { state = "execution_inactive", missing = false, effort, trust = false, provider = "custom", workspacePath = null, knowledgeError = null, runStatus = { workspacePath: "/workspace", activeAttempt: null, latestOutcome: null }, pendingModels = null, model = " vendor/opaque model " } = {}) {
-  const settings = { enabled: true, selection: { provider, model, reasoningEffort: effort }, contextLevel: "workflow_context", excludedPaths: [], dailyEvaluationLimit: 8, minIntervalMinutes: 60, automaticKnowledgeUpdates: true, workspaceOverrides: {} };
-  const providers = ["custom", "codex", "ollama", "claude-code"].map((id) => ({ id, label: id, state: id === "custom" ? state : "ready", models: ["codex", "ollama"].includes(id) ? [] : ["static-model"], supportsReasoningEffort: false }));
-  let status = { settings, effectiveSettings: settings, providers: missing ? [] : providers, remainingEvaluations: 8, analysisStatus: state, knowledgeVersion: null, lastEvaluatedAt: null, workspacePath, knowledgeUpdate: { version: null, lastSuccessfulUpdate: null, lastError: knowledgeError } };
-  let discovery = 0, modelRefresh = 0;
-  let currentRunStatus = runStatus;
-  let activeWorkspacePath = workspacePath;
-  const intervalCallbacks = [];
+async function fixture(t, {
+  state = "ready",
+  missing = false,
+  effort,
+  supportsEffort = false,
+  provider = "codex",
+  backgroundBrainAnalysis,
+  workspacePath = "/workspace",
+  pendingModels = null,
+  model = " vendor/opaque model ",
+  workspaceOverrides = { "/other": { enabled: false, contextLevel: "session_observations" } },
+} = {}) {
+  const settings = {
+    enabled: true,
+    ...(backgroundBrainAnalysis !== undefined ? { backgroundBrainAnalysis } : {}),
+    selection: provider ? { provider, model, reasoningEffort: effort } : null,
+    contextLevel: "workflow_context",
+    excludedPaths: ["dist/**"],
+    dailyEvaluationLimit: 8,
+    minIntervalMinutes: 60,
+    automaticKnowledgeUpdates: true,
+    workspaceOverrides,
+  };
+  const providers = ["custom", "codex", "ollama", "claude-code"].map((id) => ({
+    id,
+    label: id === "codex" ? "Codex" : id === "claude-code" ? "Claude Code" : id,
+    state: id === provider ? state : "ready",
+    models: ["codex", "ollama"].includes(id) ? [] : ["static-model"],
+    supportsReasoningEffort: id === "codex" ? supportsEffort : false,
+  }));
+  const status = {
+    settings,
+    effectiveSettings: settings,
+    providers: missing ? [] : providers,
+    remainingEvaluations: 8,
+    analysisStatus: state,
+    knowledgeVersion: null,
+    lastEvaluatedAt: null,
+    workspacePath,
+    knowledgeUpdate: { version: null, lastSuccessfulUpdate: null, lastError: null },
+  };
+  let discovery = 0, modelRefresh = 0, runStatusCalls = 0, inferenceTrustCalls = 0;
+  const refreshProviders = [];
   const saves = [];
-  let approved = false;
+  const dispatchedEvents = [];
   const previousWindow = globalThis.window;
-  globalThis.window = { setInterval: (callback) => { intervalCallbacks.push(callback); return intervalCallbacks.length; }, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {}, orkworks: {
-    getTaskmasterSettings: async () => structuredClone(status),
-    getAdviceRunStatus: async (workspace) => {
-      assert.equal(typeof workspace, "string");
-      assert.ok(workspace.length > 0);
-      return { protocolVersion: 3, ...structuredClone(currentRunStatus) };
+  globalThis.window = {
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: (event) => { dispatchedEvents.push(event.type); return true; },
+    orkworks: {
+      getTaskmasterSettings: async () => structuredClone(status),
+      getAdviceRunStatus: async () => { runStatusCalls++; return { protocolVersion: 3, workspacePath, activeAttempt: null, latestOutcome: null }; },
+      refreshTaskmasterModels: async (...args) => {
+        modelRefresh++;
+        refreshProviders.push(args[0]);
+        const models = typeof pendingModels === "function" ? await pendingModels(...args) : pendingModels ? await pendingModels : ["live-model"];
+        return models.map((item) => typeof item === "string" ? { id: item, displayName: item } : item);
+      },
+      getProviderModels: async () => { discovery++; return { models: ["discovered"] }; },
+      saveTaskmasterSettings: async (value) => { saves.push(structuredClone(value)); return { ...structuredClone(status), settings: value, effectiveSettings: value }; },
+      getInferenceTrust: async () => { inferenceTrustCalls++; return []; },
     },
-    refreshTaskmasterModels: async (...args) => { modelRefresh++; const models = typeof pendingModels === "function" ? await pendingModels(...args) : pendingModels ? await pendingModels : ["live-model"]; return models.map((model) => typeof model === "string" ? { id: model, displayName: model } : model); },
-    getProviderModels: async () => { discovery++; return { models: ["discovered"] }; },
-    saveTaskmasterSettings: async (value) => { saves.push(structuredClone(value)); return { ...structuredClone(status), settings: value, effectiveSettings: value }; },
-    getInferenceTrust: async () => [{ id: "custom", name: "Custom", state: approved ? "approved" : "approval_required", resolvedPath: "/tools/custom", revision: { documentRevision: "a".repeat(64), generation: "0", digest: "b".repeat(64) }, definition: { command: "custom", args: [], input: "stdin", timeoutSecs: 60 } }],
-    approveInferenceAdapter: async (request) => { saves.push(request); approved = true; return true; },
-  } };
+  };
   t.after(() => { globalThis.window = previousWindow; });
   const values = [], dependencies = [], effects = [];
   let stateIndex = 0, effectIndex = 0;
-  const hooks = { ...React,
+  const hooks = {
+    ...React,
     useRef(initial) { return hooks.useState({ current: initial })[0]; },
     useState(initial) {
       const index = stateIndex++;
@@ -57,13 +98,25 @@ async function fixture(t, { state = "execution_inactive", missing = false, effor
     },
   };
   const module = { exports: {} };
-  new Function("require", "module", "exports", (trust ? compiledTrust : compiled).outputFiles[0].text)(
-    (id) => id === "react" ? hooks : id === "./InferenceTrustSettings" ? { default: () => null } : require(id), module, module.exports,
+  new Function("require", "module", "exports", compiled.outputFiles[0].text)(
+    (id) => id === "react" ? hooks : require(id),
+    module,
+    module.exports,
   );
-  const render = () => { stateIndex = 0; effectIndex = 0; return module.exports.default({ currentWorkspacePath: activeWorkspacePath }); };
+  const render = () => { stateIndex = 0; effectIndex = 0; return module.exports.default({ currentWorkspacePath: workspacePath }); };
   const settle = async () => { while (effects.length) effects.shift()(); await new Promise(setImmediate); };
   render(); await settle();
-  return { render, settle, saves, discovery: () => discovery, modelRefresh: () => modelRefresh, setRunStatus: (value) => { currentRunStatus = value; }, setWorkspace: (path) => { status = { ...status, workspacePath: path }; activeWorkspacePath = path; }, tick: () => intervalCallbacks.at(-1)?.() };
+  return {
+    render,
+    settle,
+    saves,
+    dispatchedEvents,
+    discovery: () => discovery,
+    modelRefresh: () => modelRefresh,
+    refreshProviders: () => refreshProviders,
+    runStatusCalls: () => runStatusCalls,
+    inferenceTrustCalls: () => inferenceTrustCalls,
+  };
 }
 
 function nodes(tree) {
@@ -77,39 +130,114 @@ function text(tree) {
   return tree == null || typeof tree === "boolean" ? "" : String(tree);
 }
 
-test("Taskmaster renders inactive custom state without requesting model discovery", async (t) => {
-  const view = await fixture(t);
-  const tree = view.render(); await view.settle();
-  assert.match(text(tree), /Custom background execution is not active/);
-  assert.equal(view.discovery(), 0);
-  assert.equal(nodes(tree).find((node) => node.type === "input" && node.props.list)?.props.value, " vendor/opaque model ");
+test("minimal Recommendations form shows only toggle+disclosure, CLI providers, model, reasoning effort, and Save", async (t) => {
+  const view = await fixture(t, { provider: "codex", supportsEffort: true });
+  const tree = view.render();
+  const rendered = text(tree);
+
+  assert.match(rendered, /Recommendations/);
+  assert.match(rendered, /Run Brain analysis automatically in the background/);
+  assert.match(rendered, /Uses the selected coding CLI to inspect the workspace read-only\./);
+
+  for (const removed of [
+    /Settings scope/,
+    /All workspaces/,
+    /This workspace/,
+    /Analysis context/,
+    /Excluded paths/,
+    /Minimum interval/,
+    /Daily background AI evaluations/,
+    /Update shared knowledge automatically/,
+    /Background evaluations left today/,
+    /Knowledge version/,
+    /Analysis run/,
+    /Custom inference executables/,
+    /Ollama URL/,
+  ]) {
+    assert.doesNotMatch(rendered, removed);
+  }
+  assert.equal(nodes(tree).some((node) => node.type === "textarea"), false);
+  assert.equal(nodes(tree).some((node) => node.props?.className?.includes("recommendation-facts")), false);
+  assert.equal(view.runStatusCalls(), 0);
+  assert.equal(view.inferenceTrustCalls(), 0);
+
+  const checkbox = nodes(tree).find((node) => node.type === "input" && node.props.type === "checkbox");
+  assert.ok(checkbox);
+  assert.equal(checkbox.props.checked, false);
+  checkbox.props.onChange({ target: { checked: true } });
+  view.render(); await view.settle();
+
+  nodes(view.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+
+  assert.equal(view.saves.length, 1);
+  assert.equal(view.saves[0].backgroundBrainAnalysis, true);
+  assert.equal(view.saves[0].contextLevel, "workflow_context");
+  assert.deepEqual(view.saves[0].excludedPaths, ["dist/**"]);
+  assert.equal(view.saves[0].dailyEvaluationLimit, 8);
+  assert.equal(view.saves[0].minIntervalMinutes, 60);
+  assert.equal(view.saves[0].automaticKnowledgeUpdates, true);
+  assert.deepEqual(view.saves[0].workspaceOverrides, { "/other": { enabled: false, contextLevel: "session_observations" } });
 });
 
-test("Codex and Ollama load suggestions automatically and allow explicit refresh", async (t) => {
-  for (const provider of ["codex", "ollama"]) {
-    const view = await fixture(t, { provider });
-    view.render(); await view.settle();
-    assert.equal(view.modelRefresh(), 1, "opening Settings loads models for the selected provider");
-    view.render(); await view.settle();
-    const button = nodes(view.render()).find((node) => node.type === "button" && text(node).includes("Refresh model suggestions"));
-    assert.ok(button, `${provider} refresh action`);
-    button.props.onClick();
-    await view.settle();
+test("Provider select includes only Not configured, Codex, and Claude Code (excluding Ollama and custom adapters)", async (t) => {
+  const view = await fixture(t, { provider: "" });
+  const tree = view.render();
+  const providerSelect = nodes(tree).find((node) => node.type === "select" && node.props["aria-label"] === "Provider");
+  assert.ok(providerSelect);
+  const options = nodes(providerSelect).filter((node) => node.type === "option");
+  assert.deepEqual(options.map((o) => o.props.value), ["", "codex", "claude-code"]);
+  assert.equal(text(options[0]), "Not configured");
+  assert.equal(options.some((o) => o.props.value === "ollama" || o.props.value === "custom"), false);
+});
+
+test("unsupported saved providers (Ollama or custom) show an informational disabled option without model controls and let the user switch cleanly", async (t) => {
+  for (const unsupported of ["ollama", "custom"]) {
+    const view = await fixture(t, { provider: unsupported });
     const tree = view.render();
-    assert.equal(view.modelRefresh(), 2);
-    assert.match(text(tree), /Showing 1 live model suggestions/);
-    assert.ok(nodes(tree).some((node) => node.type === "option" && node.props.value === "live-model"));
-    assert.ok(nodes(tree).some((node) => node.type === "input" && node.props.list && node.props.value === " vendor/opaque model "));
+    assert.equal(view.modelRefresh(), 0);
+    assert.equal(view.discovery(), 0);
+    assert.doesNotMatch(text(tree), /Ollama URL/);
+    assert.equal(nodes(tree).some((node) => node.type === "select" && node.props["aria-label"] === "Model"), false);
+    assert.equal(nodes(tree).some((node) => node.type === "input" && node.props.list), false);
+
+    const providerSelect = nodes(tree).find((node) => node.type === "select" && node.props["aria-label"] === "Provider");
+    assert.equal(providerSelect.props.value, unsupported);
+    const savedOption = nodes(providerSelect).find((node) => node.type === "option" && node.props.value === unsupported);
+    assert.ok(savedOption);
+    assert.equal(savedOption.props.disabled, true);
+    assert.match(text(savedOption), new RegExp(`${unsupported} — unsupported for Brain analysis \\(choose Codex or Claude Code\\)`));
+
+    providerSelect.props.onChange({ target: { value: "codex" } });
+    view.render(); await view.settle();
+    const afterTree = view.render();
+    assert.ok(nodes(afterTree).some((node) => node.type === "select" && node.props["aria-label"] === "Model"));
+    assert.deepEqual(view.refreshProviders(), ["codex"]);
   }
 });
 
-test("Claude Code and custom providers keep static suggestions without live refresh", async (t) => {
-  for (const provider of ["claude-code", "custom"]) {
-    const view = await fixture(t, { provider });
-    assert.equal(view.modelRefresh(), 0);
-    assert.doesNotMatch(text(view.render()), /Refresh model suggestions/);
-    assert.ok(nodes(view.render()).some((node) => node.type === "option" && node.props.value === "static-model"));
-  }
+test("Codex loads suggestions automatically and allows explicit refresh", async (t) => {
+  const view = await fixture(t, { provider: "codex" });
+  view.render(); await view.settle();
+  assert.equal(view.modelRefresh(), 1, "opening Settings loads models for Codex");
+  assert.deepEqual(view.refreshProviders(), ["codex"]);
+  view.render(); await view.settle();
+  const button = nodes(view.render()).find((node) => node.type === "button" && text(node).includes("Refresh model suggestions"));
+  assert.ok(button, "codex refresh action");
+  button.props.onClick();
+  await view.settle();
+  const tree = view.render();
+  assert.equal(view.modelRefresh(), 2);
+  assert.match(text(tree), /Showing 1 live model suggestions/);
+  assert.ok(nodes(tree).some((node) => node.type === "option" && node.props.value === "live-model"));
+  assert.ok(nodes(tree).some((node) => node.type === "input" && node.props.list && node.props.value === " vendor/opaque model "));
+});
+
+test("Claude Code keeps static suggestions without live refresh", async (t) => {
+  const view = await fixture(t, { provider: "claude-code" });
+  assert.equal(view.modelRefresh(), 0);
+  assert.doesNotMatch(text(view.render()), /Refresh model suggestions/);
+  assert.ok(nodes(view.render()).some((node) => node.type === "option" && node.props.value === "static-model"));
 });
 
 test("a model refresh result is discarded after the selected provider changes", async (t) => {
@@ -117,7 +245,7 @@ test("a model refresh result is discarded after the selected provider changes", 
   const pendingModels = new Promise((resolve) => { resolveModels = resolve; });
   const view = await fixture(t, { provider: "codex", pendingModels: (provider) => provider === "codex" ? pendingModels : [] });
   view.render(); await view.settle();
-  nodes(view.render()).find((node) => node.type === "select" && node.props.value === "codex").props.onChange({ target: { value: "ollama" } });
+  nodes(view.render()).find((node) => node.type === "select" && node.props.value === "codex").props.onChange({ target: { value: "claude-code" } });
   view.render(); await view.settle();
   resolveModels(["stale-codex-model"]);
   await new Promise(setImmediate);
@@ -126,80 +254,44 @@ test("a model refresh result is discarded after the selected provider changes", 
   assert.doesNotMatch(text(tree), /Showing 1 live model suggestions/);
 });
 
-test("analysis failure detail is shown separately from provider readiness and knowledge errors", async (t) => {
-  const view = await fixture(t, {
-    workspacePath: "/workspace",
-    knowledgeError: "knowledge signature check failed",
-    runStatus: { workspacePath: "/workspace", activeAttempt: null, latestOutcome: { state: "failed", startedAt: "start", completedAt: "finish", trigger: "background", provider: "codex", model: "gpt-x", errorSummary: "context collection failed" } },
-  });
-  view.render(); await view.settle();
-  const rendered = text(view.render());
-  assert.match(rendered, /Failed background analysis · codex \/ gpt-x: context collection failed/);
-  assert.match(rendered, /Knowledge update: knowledge signature check failed/);
-  assert.match(rendered, /Check the failure details first\. If they report a model or request validation failure/);
-  assert.match(rendered, /A failure alone does not identify which setting caused it/);
-  assert.doesNotMatch(rendered, /legacy global error/);
-});
-
-test("analysis status polling follows the selected workspace while Settings remains open", async (t) => {
-  const view = await fixture(t, {
-    workspacePath: "/workspace-one",
-    runStatus: { workspacePath: "/workspace-one", activeAttempt: null, latestOutcome: null },
-  });
-  view.render(); await view.settle();
-  view.setRunStatus({ workspacePath: "/workspace-one", activeAttempt: null, latestOutcome: { state: "failed", startedAt: "start", completedAt: "finish", trigger: "manual", provider: "codex", model: "old-model", errorSummary: "old workspace failure" } });
-  view.tick(); await view.settle();
-  assert.match(text(view.render()), /old workspace failure/);
-  view.setWorkspace("/workspace-two");
-  assert.doesNotMatch(text(view.render()), /old workspace failure/);
-  view.setRunStatus({ workspacePath: "/workspace-two", activeAttempt: null, latestOutcome: { state: "failed", startedAt: "start", completedAt: "finish", trigger: "manual", provider: "ollama", model: "llama3", errorSummary: "provider failed" } });
-  view.tick(); await view.settle();
-  assert.match(text(view.render()), /Failed manual analysis · ollama \/ llama3: provider failed/);
-});
-
-test("an unavailable saved selection survives display and save unchanged", async (t) => {
-  const view = await fixture(t, { missing: true });
+test("an unavailable saved CLI selection survives display and save unchanged", async (t) => {
+  const view = await fixture(t, { missing: true, provider: "codex" });
   const tree = view.render();
-  assert.match(text(tree), /custom — unavailable \(saved selection\)/);
-  assert.equal(nodes(tree).find((node) => node.type === "select" && node.props.value === "custom")?.props.value, "custom");
+  assert.match(text(tree), /codex — unavailable \(saved selection\)/);
+  assert.equal(nodes(tree).find((node) => node.type === "select" && node.props.value === "codex")?.props.value, "codex");
   nodes(tree).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
   await view.settle();
   assert.equal(view.saves.length, 1);
-  assert.deepEqual(view.saves[0].selection, { provider: "custom", model: " vendor/opaque model ", reasoningEffort: undefined });
+  assert.deepEqual(view.saves[0].selection, { provider: "codex", model: " vendor/opaque model ", reasoningEffort: undefined });
   assert.equal(view.discovery(), 0);
 });
 
+test("reasoning effort is disabled when provider does not support it and enabled when supported", async (t) => {
+  const claudeView = await fixture(t, { provider: "claude-code" });
+  const claudeEffort = nodes(claudeView.render()).find((node) => node.type === "select" && node.props["aria-label"] === "Reasoning effort");
+  assert.ok(claudeEffort);
+  assert.equal(claudeEffort.props.disabled, true);
+
+  const codexView = await fixture(t, { provider: "codex", supportsEffort: true });
+  const codexEffort = nodes(codexView.render()).find((node) => node.type === "select" && node.props["aria-label"] === "Reasoning effort");
+  assert.ok(codexEffort);
+  assert.equal(codexEffort.props.disabled, false);
+  assert.deepEqual(nodes(codexEffort).filter((n) => n.type === "option").map((o) => text(o)), ["Provider default", "Low", "Medium", "High"]);
+  codexEffort.props.onChange({ target: { value: "high" } });
+  codexView.render(); await codexView.settle();
+  nodes(codexView.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await codexView.settle();
+  assert.equal(codexView.saves[0].selection.reasoningEffort, "high");
+});
+
 test("unsupported stored effort is rejected instead of silently dropped or saved", async (t) => {
-  const view = await fixture(t, { effort: "high" });
+  const view = await fixture(t, { provider: "claude-code", effort: "high" });
   const tree = view.render();
   nodes(tree).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
   await view.settle();
   assert.equal(view.saves.length, 0);
   assert.match(text(view.render()), /does not support reasoning effort/);
 });
-
-test("executable approval displays conditional execution eligibility, not inactive execution", async (t) => {
-  const view = await fixture(t, { trust: true });
-  assert.doesNotMatch(text(view.render()), /does not enable execution|execution inactive|remains inactive/i);
-  nodes(view.render()).find((node) => node.type === "button" && text(node) === "Review and approve executable").props.onClick();
-  await view.settle();
-  assert.equal(view.saves.length, 1);
-  assert.equal(view.saves[0].harnessId, "custom");
-  const rendered = text(view.render());
-  assert.match(rendered, /Approved/);
-  assert.match(rendered, /selected.*background analysis/i);
-  assert.doesNotMatch(rendered, /does not enable execution|execution inactive|remains inactive/i);
-});
-
-
-test("Taskmaster explains the verified knowledge prerequisite while preserving provider configuration", async (t) => {
-  const view = await fixture(t, { state: "knowledge_unavailable", provider: "codex" });
-  const tree = view.render(); await view.settle();
-  assert.match(text(tree), /Verified reference knowledge required/);
-  assert.ok(nodes(tree).some((node) => node.type === "input" && node.props.list));
-  assert.equal(view.modelRefresh(), 1);
-});
-
 
 test("static models appear in a visible picker and a blank model gets a draft default", async (t) => {
   const view = await fixture(t, { provider: "claude-code", model: "" });
@@ -237,7 +329,6 @@ test("switching providers uses that provider's default and picking a model updat
   assert.equal(nodes(view.render()).find((node) => node.type === "input" && node.props.list).props.value, "");
 });
 
-
 test("failed automatic discovery keeps the saved model usable and refresh can retry", async (t) => {
   let fail = true;
   const view = await fixture(t, { provider: "codex", pendingModels: async () => {
@@ -253,25 +344,6 @@ test("failed automatic discovery keeps the saved model usable and refresh can re
   assert.doesNotMatch(text(view.render()), /offline/);
   assert.ok(nodes(view.render()).some((node) => node.type === "option" && node.props.value === "recovered-model"));
 });
-
-
-test("Ollama discovery follows the draft URL and ignores a previous URL's result", async (t) => {
-  let resolveOld;
-  const urls = [];
-  const old = new Promise((resolve) => { resolveOld = resolve; });
-  const view = await fixture(t, { provider: "ollama", model: "", pendingModels: async (provider, url) => {
-    assert.equal(provider, "ollama"); urls.push(url);
-    return url === "http://127.0.0.1:11434" ? old : ["draft-url-model"];
-  } });
-  view.render(); await view.settle();
-  nodes(view.render()).find((node) => node.type === "input" && node.props.value === "http://127.0.0.1:11434").props.onChange({ target: { value: "http://127.0.0.1:22434" } });
-  view.render(); await view.settle(); view.render(); await view.settle();
-  resolveOld(["stale-url-model"]); await view.settle();
-  assert.deepEqual(urls, ["http://127.0.0.1:11434", "http://127.0.0.1:22434"]);
-  assert.equal(nodes(view.render()).find((node) => node.type === "input" && node.props.list).props.value, "draft-url-model");
-  assert.doesNotMatch(text(view.render()), /stale-url-model/);
-});
-
 
 test("discovered display names show the canonical ID and save only the selected ID", async (t) => {
   const view = await fixture(t, { provider: "codex", pendingModels: Promise.resolve([{ id: "gpt-6.1-sol", displayName: "GPT-6.1-Sol" }]) });
@@ -298,7 +370,19 @@ test("a manually entered display name stays literal and is identified as unverif
   const tree = view.render();
   assert.match(text(tree), /Custom model ID.*unverified/);
   assert.equal(nodes(tree).find((node) => node.type === "input" && node.props.list).props.value, "GPT-6.1-Sol");
-  nodes(tree).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  nodes(view.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
   await view.settle();
   assert.equal(view.saves[0].selection.model, "GPT-6.1-Sol");
+});
+
+test("saving recommendation settings dispatches orkworks:taskmaster-settings-saved on window", async (t) => {
+  const view = await fixture(t, { provider: "codex", model: "gpt-5.4" });
+  view.render(); await view.settle();
+  assert.deepEqual(view.dispatchedEvents, []);
+
+  nodes(view.render()).find((node) => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+
+  assert.equal(view.saves.length, 1);
+  assert.deepEqual(view.dispatchedEvents, ["orkworks:taskmaster-settings-saved"]);
 });

@@ -15,12 +15,14 @@ const publicKey = readFileSync(path.join(resources, 'public-key.pem'), 'utf8');
 test('packaged starter has eligible publisher-signed privacy and manifest proof', () => {
   const proof = verifyKnowledgeActivation(readFileSync(starterPath), publicKey);
   assert.equal(proof.bundle.privacyPolicyVersion, 1);
-  assert.equal(proof.identity.version, 'brain-4');
-  assert.equal(proof.identity.sequence, 4);
-  assert.equal(proof.identity.bundleSha256, 'f117033cb8496507f481ae2c88adc3a60c2779d5ede21a8bd2fedc485793c1b3');
+  assert.equal(proof.identity.version, 'brain-5');
+  assert.equal(proof.identity.sequence, 5);
+  assert.equal(proof.identity.bundleSha256, 'a48a1f2db312e1e27648eeaa528651687f365a2d90682b16df62c0631721dc77');
   const manifestBytes = Buffer.from(proof.activation.manifestEnvelopeBase64, 'base64');
   assert.equal(createHash('sha256').update(manifestBytes).digest('hex'),
-    'd53160cb8a71a2aa8c2469f7f0989c6d8ba88c36e4da5d36561692e0677b053d');
+    'b8d8faf7f9b5d7b2845c3af0226d085ae4fc540b3f43f53afa64f76b0a63d673');
+  assert.equal(proof.bundle.pages.length, 36);
+  assert.equal(proof.bundle.pages.filter(page => page.type === 'concept').length, 14);
   assert.ok(proof.bundle.capabilities.includes('taskmaster-assessment-v1'));
   assert.ok(proof.bundle.capabilities.includes('taskmaster-improvement-v1'));
   const entry = proof.bundle.pages.find(page => page.id === 'playbooks/taskmaster-improvement.md');

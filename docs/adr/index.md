@@ -190,3 +190,5 @@ Decision records and their original rationale and consequences.
 - [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Accepted one-shot local diagnostic design; live dispatch integration and activation remain gated.
 
 - [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
+
+- [Simplify Brain analysis to read-only CLI inspection](0133-simplified-read-only-brain-analysis.md) — Accepted staged clean-slate replacement unifying Brain repo scoring and improvements into one read-only CLI flow with minimal Settings and relocated privacy controls (#3045).

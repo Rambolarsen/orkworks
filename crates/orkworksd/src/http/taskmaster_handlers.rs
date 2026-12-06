@@ -1115,6 +1115,7 @@ mod tests {
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         }
     }
 

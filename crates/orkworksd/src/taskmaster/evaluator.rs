@@ -85,7 +85,8 @@ pub(crate) async fn periodic_evaluation(state: Arc<AppState>) {
         let tick_state = state.clone();
         let _ = tokio::task::spawn_blocking(move || {
             refresh_now(&tick_state);
-            schedule_model_evaluation(tick_state);
+            schedule_model_evaluation(tick_state.clone());
+            crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(tick_state);
         })
         .await;
     }
@@ -274,26 +275,9 @@ struct ModelProposal {
     knowledge_page_ids: Vec<String>,
 }
 
-fn schedule_model_evaluation(state: Arc<AppState>) {
-    let Some(root) = taskmaster_global_dir() else {
-        return;
-    };
-    let Some(workspace_path) = state
-        .workspace
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|workspace| workspace.path.clone())
-    else {
-        return;
-    };
-    let _ = schedule_model_evaluation_with_workspace(
-        state,
-        workspace_path,
-        root,
-        TaskmasterRunTrigger::Background,
-        false,
-    );
+fn schedule_model_evaluation(_state: Arc<AppState>) {
+    // #3045 Phase 1: automatic legacy background proactive discovery is disabled
+    // until Phase 2 deletes it. Peon deterministic `refresh_now` remains active.
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +327,11 @@ fn schedule_model_evaluation_with_workspace(
             Err(_) => return ScheduleResult::Unavailable,
         };
         let _ = runtime.recover_workspace_run(&workspace_path, &lease);
+        // #3045 Phase 1: disable legacy automatic background proactive discovery
+        // after stale-run recovery while keeping manual `/taskmaster/analyze` intact.
+        if !manual {
+            return ScheduleResult::Unavailable;
+        }
         // Preserve deferred status recovery when verified knowledge is unavailable.
         // The shared lease proves no other instance owns this stale attempt.
         if runtime.brain_knowledge_availability().is_err() {
@@ -1502,6 +1491,7 @@ fn apply_model_output_parsed(
             audit: None,
             rollup_member_ids: Vec::new(), rollup_member_dedupe_keys: Vec::new(), rollup_generation: None, rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         };
         updates.push(recommendation);
         proposal_counts.created = proposal_counts.created.saturating_add(1);
@@ -2588,5 +2578,63 @@ mod interval_tests {
             second_immediate.is_err(),
             "periodic_evaluation must not burst missed ticks after long idle"
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_background_proactive_evaluator_does_not_schedule_automatic_runs_in_phase_1() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("README.md"), "Document verification.").unwrap();
+
+        let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Arc::get_mut(&mut state).unwrap().providers = crate::providers::ProviderManager::for_tests(
+            crate::providers::ProviderSettingsPayload::default(),
+            vec![crate::providers::FakeProvider::new("codex")
+                .version("codex-cli 0.160.0")
+                .with_counter(calls.clone())],
+        );
+
+        let root = directory.path().join("runtime");
+        let runtime = TaskmasterRuntime::open(root.clone());
+        runtime
+            .activate_knowledge(include_bytes!(
+                "../../../../apps/desktop/resources/knowledge/starter.json"
+            ))
+            .unwrap();
+        let mut settings = crate::taskmaster::runtime::TaskmasterSettings::default();
+        settings.enabled = true;
+        settings.background_brain_analysis = true;
+        settings.selection = Some(
+            serde_json::from_value(serde_json::json!({
+                "provider": "codex",
+                "model": "gpt-6-luna"
+            }))
+            .unwrap(),
+        );
+        runtime.replace_settings(settings).unwrap();
+
+        let result = schedule_model_evaluation_with_workspace(
+            state.clone(),
+            workspace.clone(),
+            root.clone(),
+            TaskmasterRunTrigger::Background,
+            false,
+        );
+        assert_eq!(result, ScheduleResult::Unavailable);
+        let run_status = runtime.run_status(Some(&workspace)).unwrap();
+        assert!(run_status.active_attempt.is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Manual legacy evaluation route remains functional until Phase 2.
+        let manual = schedule_model_evaluation_with_workspace(
+            state,
+            workspace,
+            root,
+            TaskmasterRunTrigger::Manual,
+            true,
+        );
+        assert_eq!(manual, ScheduleResult::Scheduled);
     }
 }

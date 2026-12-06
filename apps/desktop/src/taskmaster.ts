@@ -31,7 +31,11 @@ export function recommendationOrigin(dedupeKey: string): RecommendationOrigin | 
   if (dedupeKey === "cleanup:v1" || dedupeKey.startsWith("cleanup:v1:")) {
     return "cleanup";
   }
-  if (dedupeKey.startsWith("proactive:v1:") || dedupeKey.startsWith("rollup:v1:")) {
+  if (
+    dedupeKey.startsWith("brain:v2:")
+    || dedupeKey.startsWith("proactive:v1:")
+    || dedupeKey.startsWith("rollup:v1:")
+  ) {
     return "analysis";
   }
   if (dedupeKey.startsWith("improve_workflow:v1:")) {

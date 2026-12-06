@@ -245,6 +245,7 @@ struct AppState {
     harness_store: Arc<HarnessStore>,
     integration_probe_cache: VersionProbeCache,
     retention_config: tokio::sync::RwLock<RetentionConfig>,
+    brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager,
     bound_port: AtomicU16,
 }
 
@@ -329,6 +330,7 @@ async fn run_sidecar() {
         harness_store,
         integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
         retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+        brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
         bound_port: AtomicU16::new(0),
     });
 
@@ -374,6 +376,13 @@ async fn run_sidecar() {
     tokio::select! {
         result = async { axum::serve(listener, app).await } => { result.unwrap(); }
         _ = sidecar_shutdown_signal() => {}
+    }
+    let retiring_workspace = state.workspace.lock().ok().and_then(|mut ws| ws.take());
+    if let Some(ws) = retiring_workspace {
+        state
+            .brain_analysis
+            .cancel_and_drain(&ws.path, ws.workflow_observations.instance_id());
+        drop(ws);
     }
     probe_process::shutdown().await;
 }
@@ -594,6 +603,15 @@ pub(crate) fn build_router_with_access(
             post(crate::http::branch_documents_handlers::review),
         )
         .route("/settings/retention", post(set_retention))
+        .route(
+            "/taskmaster/brain-analysis",
+            get(http::brain_analysis_handlers::get_status)
+                .post(http::brain_analysis_handlers::trigger),
+        )
+        .route(
+            "/taskmaster/brain-analysis/cancel",
+            post(http::brain_analysis_handlers::cancel),
+        )
         .route("/taskmaster/analyze", post(analyze_taskmaster))
         .route("/taskmaster/assess-workflow", post(assess_workflow))
         .route(
@@ -772,6 +790,7 @@ pub(crate) mod test_support {
             rollup_generation: None,
             rolled_up_by: None,
             proposed_change: None,
+            brain_analysis: None,
         }
     }
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -930,6 +949,7 @@ pub(crate) mod test_support {
             harness_store,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+            brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new_with_catalog(harness_catalog),
         })
@@ -1469,6 +1489,7 @@ mod tests {
             harness_store: test_harness_components().1,
             integration_probe_cache: crate::harness::probe_cache::VersionProbeCache::new(),
             retention_config: tokio::sync::RwLock::new(RetentionConfig::default()),
+            brain_analysis: taskmaster::brain_analysis::BrainAnalysisManager::new(),
             bound_port: AtomicU16::new(0),
             providers: providers::ProviderManager::new(),
         });

@@ -109,6 +109,23 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     if (typeof expectedBackend !== 'string') throw Error('Workspace changed; reload Recommendations');
     return adviceRequest(workspace, resource, undefined, recordId, expectedBackend);
   };
+  const brainAnalysisRequest = async (
+    expectedWorkspace: unknown,
+    resource: 'brain-analysis' | 'run-brain-analysis' | 'cancel-brain-analysis',
+  ) => {
+    const current = () => {
+      if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspaceIdentity()) {
+        throw Error('Workspace changed; reload Recommendations');
+      }
+    };
+    current();
+    return deps.withReady(async (port, token, signal) => {
+      current();
+      const value = await taskmasterRequest(port, token, resource, undefined, deps.fetcher, current, signal);
+      current();
+      return value;
+    });
+  };
 
   async function readTaskmasterSettings(payload?: unknown): Promise<Record<string, unknown>> {
     const generation = deps.getGeneration();
@@ -148,6 +165,14 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
       confirm: deps.confirmInferenceApproval,
       ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
     };
+  }
+
+  for (const [channel, resource] of [
+    ['get-brain-analysis', 'brain-analysis'],
+    ['run-brain-analysis', 'run-brain-analysis'],
+    ['cancel-brain-analysis', 'cancel-brain-analysis'],
+  ] as const) {
+    deps.handle(channel, (_event, workspace) => brainAnalysisRequest(workspace, resource));
   }
 
   for (const [channel, resource] of [

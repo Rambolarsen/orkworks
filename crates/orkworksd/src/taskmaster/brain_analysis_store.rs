@@ -1,0 +1,1152 @@
+//! Persistence, validation, deterministic scoring, and background usage budget
+//! for single-flow Brain Analysis (#3045 / ADR 0133).
+
+use super::proposed_change::is_forbidden_invisible;
+use super::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
+use super::TargetSurface;
+use crate::workflow_observations::Impact;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub(crate) const MAX_BRAIN_ANALYSIS_SNAPSHOTS: usize = 50;
+pub(crate) const DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY: u32 = 4;
+
+const BRAIN_ANALYSIS_FORMAT_VERSION: u8 = 1;
+const BRAIN_ANALYSIS_FILENAME: &str = "brain-analysis.json";
+const BACKGROUND_USAGE_FILENAME: &str = "brain-analysis-usage.json";
+const BACKGROUND_USAGE_LOCK_FILENAME: &str = "brain-analysis-usage.lock";
+
+const MAX_RAW_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_STORE_FILE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_USAGE_FILE_BYTES: usize = 16 * 1024;
+
+const MAX_SUMMARY_CHARS: usize = 1_000;
+const MAX_RATIONALE_CHARS: usize = 500;
+const MAX_NEXT_STEP_CHARS: usize = 500;
+const MAX_TITLE_CHARS: usize = 160;
+const MAX_REC_SUMMARY_CHARS: usize = 600;
+const MAX_PROPOSED_IMPROVEMENT_CHARS: usize = 1_500;
+const MAX_EXPECTED_BENEFIT_CHARS: usize = 400;
+const MAX_VERIFICATION_HINT_CHARS: usize = 400;
+const MAX_RECOMMENDATIONS: usize = 5;
+const MAX_REC_CONCEPTS: usize = 3;
+const MAX_EVIDENCE_PATHS: usize = 8;
+const MAX_EVIDENCE_PATH_BYTES: usize = 512;
+
+static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static USAGE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BrainAnalysisOutput {
+    pub summary: String,
+    pub concepts: Vec<ConceptRating>,
+    pub recommendations: Vec<ProposedBrainRecommendation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConceptRating {
+    pub concept_id: String,
+    pub maturity: Option<u8>,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    #[serde(default)]
+    pub evidence_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProposedBrainRecommendation {
+    pub title: String,
+    pub summary: String,
+    pub proposed_improvement: String,
+    pub expected_benefit: String,
+    pub target_surface: TargetSurface,
+    pub priority: Impact,
+    pub concept_ids: Vec<String>,
+    #[serde(default)]
+    pub evidence_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisSnapshot {
+    pub id: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    pub bundle_version: String,
+    pub summary: String,
+    pub concepts: Vec<ConceptRating>,
+    pub coverage: u8,
+    pub overall_score: Option<u8>,
+    #[serde(default)]
+    pub recommendation_ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BrainAnalysisRunState {
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisRunRecord {
+    pub id: String,
+    pub state: BrainAnalysisRunState,
+    pub is_manual: bool,
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainAnalysisFile {
+    pub format_version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_run: Option<BrainAnalysisRunRecord>,
+    #[serde(default)]
+    pub snapshots: Vec<BrainAnalysisSnapshot>,
+}
+
+impl Default for BrainAnalysisFile {
+    fn default() -> Self {
+        Self {
+            format_version: BRAIN_ANALYSIS_FORMAT_VERSION,
+            current_run: None,
+            snapshots: Vec::new(),
+        }
+    }
+}
+
+impl BrainAnalysisFile {
+    pub(crate) fn latest_snapshot(&self) -> Option<&BrainAnalysisSnapshot> {
+        self.snapshots.last()
+    }
+
+    pub(crate) fn previous_snapshot(&self) -> Option<&BrainAnalysisSnapshot> {
+        if self.snapshots.len() >= 2 {
+            self.snapshots.get(self.snapshots.len() - 2)
+        } else {
+            None
+        }
+    }
+}
+
+fn validate_single_line_text(field: &str, value: &str, max_chars: usize) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if value.chars().count() > max_chars {
+        return Err(format!("{field} exceeds maximum length of {max_chars}"));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || is_forbidden_invisible(c))
+    {
+        return Err(format!("{field} contains disallowed control characters"));
+    }
+    Ok(())
+}
+
+fn has_disallowed_prose_char(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t') || is_forbidden_invisible(c)
+}
+
+fn validate_prose_text(field: &str, value: &str, max_chars: usize) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if value.chars().count() > max_chars {
+        return Err(format!("{field} exceeds maximum length of {max_chars}"));
+    }
+    if value.chars().any(has_disallowed_prose_char) {
+        return Err(format!("{field} contains disallowed control characters"));
+    }
+    Ok(())
+}
+
+fn validate_optional_prose_text(
+    field: &str,
+    value: Option<String>,
+    max_chars: usize,
+) -> Result<Option<String>, String> {
+    let Some(text) = value else {
+        return Ok(None);
+    };
+    if text.chars().any(has_disallowed_prose_char) {
+        return Err(format!("{field} contains disallowed control characters"));
+    }
+    if text.chars().count() > max_chars {
+        return Err(format!("{field} exceeds maximum length of {max_chars}"));
+    }
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+fn validate_evidence_path(field: &str, path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > MAX_EVIDENCE_PATH_BYTES {
+        return Err(format!("{field} contains an empty or oversized path"));
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains(':') {
+        return Err(format!("{field} contains an unsafe path: {path}"));
+    }
+    if path
+        .chars()
+        .any(|c| c.is_control() || is_forbidden_invisible(c))
+    {
+        return Err(format!("{field} path contains disallowed characters"));
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(format!(
+                "{field} contains an invalid path segment in: {path}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_evidence_paths(field: &str, paths: Vec<String>) -> Result<Vec<String>, String> {
+    if paths.len() > MAX_EVIDENCE_PATHS {
+        return Err(format!(
+            "{field} exceeds maximum of {MAX_EVIDENCE_PATHS} entries"
+        ));
+    }
+    let mut seen = HashSet::with_capacity(paths.len());
+    let mut deduped = Vec::with_capacity(paths.len());
+    for path in paths {
+        validate_evidence_path(field, &path)?;
+        if seen.insert(path.clone()) {
+            deduped.push(path);
+        }
+    }
+    Ok(deduped)
+}
+
+pub(crate) fn validate_and_score(
+    raw_json: &str,
+    rubric: &ReadinessRubric,
+) -> Result<(BrainAnalysisOutput, u8, Option<u8>), String> {
+    if raw_json.len() > MAX_RAW_OUTPUT_BYTES {
+        return Err("brain analysis output exceeds maximum size".into());
+    }
+    let expected_ids: Vec<&str> = rubric
+        .concepts
+        .iter()
+        .map(|concept| concept.concept_id.as_str())
+        .collect();
+    let expected_set: HashSet<&str> = expected_ids.iter().copied().collect();
+    let canonical_set: HashSet<&str> = CONCEPT_IDS.iter().copied().collect();
+    if expected_ids.len() != CONCEPT_IDS.len() || expected_set != canonical_set {
+        return Err("readiness rubric must contain all 14 canonical concepts".into());
+    }
+
+    let mut output: BrainAnalysisOutput = serde_json::from_str(raw_json)
+        .map_err(|error| format!("invalid brain analysis JSON: {error}"))?;
+
+    validate_prose_text("summary", &output.summary, MAX_SUMMARY_CHARS)?;
+
+    if output.concepts.len() != expected_ids.len() {
+        return Err(format!(
+            "expected {} concept ratings, found {}",
+            expected_ids.len(),
+            output.concepts.len()
+        ));
+    }
+
+    let mut by_concept: HashMap<String, ConceptRating> = HashMap::with_capacity(expected_ids.len());
+    for mut rating in output.concepts {
+        if !expected_set.contains(rating.concept_id.as_str()) {
+            return Err(format!("unknown concept ID: {}", rating.concept_id));
+        }
+        if let Some(maturity) = rating.maturity {
+            if maturity > 4 {
+                return Err(format!(
+                    "concept {} maturity {} exceeds maximum of 4",
+                    rating.concept_id, maturity
+                ));
+            }
+        }
+        validate_prose_text("concept.rationale", &rating.rationale, MAX_RATIONALE_CHARS)?;
+        rating.next_step = validate_optional_prose_text(
+            "concept.nextStep",
+            rating.next_step,
+            MAX_NEXT_STEP_CHARS,
+        )?;
+        rating.evidence_paths =
+            validate_evidence_paths("concept.evidencePaths", rating.evidence_paths)?;
+        if by_concept
+            .insert(rating.concept_id.clone(), rating)
+            .is_some()
+        {
+            return Err("duplicate concept rating in brain analysis output".into());
+        }
+    }
+
+    let mut ordered_concepts = Vec::with_capacity(expected_ids.len());
+    for id in &expected_ids {
+        let rating = by_concept
+            .remove(*id)
+            .ok_or_else(|| format!("missing concept rating: {id}"))?;
+        ordered_concepts.push(rating);
+    }
+    output.concepts = ordered_concepts;
+
+    if output.recommendations.len() > MAX_RECOMMENDATIONS {
+        return Err(format!(
+            "recommendations count {} exceeds maximum of {MAX_RECOMMENDATIONS}",
+            output.recommendations.len()
+        ));
+    }
+
+    for rec in &mut output.recommendations {
+        validate_single_line_text("recommendation.title", &rec.title, MAX_TITLE_CHARS)?;
+        validate_prose_text(
+            "recommendation.summary",
+            &rec.summary,
+            MAX_REC_SUMMARY_CHARS,
+        )?;
+        validate_prose_text(
+            "recommendation.proposedImprovement",
+            &rec.proposed_improvement,
+            MAX_PROPOSED_IMPROVEMENT_CHARS,
+        )?;
+        validate_prose_text(
+            "recommendation.expectedBenefit",
+            &rec.expected_benefit,
+            MAX_EXPECTED_BENEFIT_CHARS,
+        )?;
+        rec.verification_hint = validate_optional_prose_text(
+            "recommendation.verificationHint",
+            rec.verification_hint.take(),
+            MAX_VERIFICATION_HINT_CHARS,
+        )?;
+        if rec.concept_ids.is_empty() || rec.concept_ids.len() > MAX_REC_CONCEPTS {
+            return Err(format!(
+                "recommendation.conceptIds must contain between 1 and {MAX_REC_CONCEPTS} concepts"
+            ));
+        }
+        let mut seen_concepts = HashSet::with_capacity(rec.concept_ids.len());
+        for concept_id in &rec.concept_ids {
+            if !expected_set.contains(concept_id.as_str()) {
+                return Err(format!("unknown recommendation concept ID: {concept_id}"));
+            }
+            if !seen_concepts.insert(concept_id.as_str()) {
+                return Err(format!("duplicate recommendation concept ID: {concept_id}"));
+            }
+        }
+        let paths = std::mem::take(&mut rec.evidence_paths);
+        rec.evidence_paths = validate_evidence_paths("recommendation.evidencePaths", paths)?;
+    }
+
+    let mut coverage: u8 = 0;
+    let mut sum: u32 = 0;
+    for concept in &output.concepts {
+        if let Some(maturity) = concept.maturity {
+            coverage += 1;
+            sum += u32::from(maturity);
+        }
+    }
+    let overall_score = if coverage > 0 {
+        let c = u32::from(coverage);
+        Some(((sum * 100 + c * 2) / (c * 4)) as u8)
+    } else {
+        None
+    };
+
+    Ok((output, coverage, overall_score))
+}
+
+fn read_json_optional<T: DeserializeOwned>(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<T>, String> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("failed to open {}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("{} exceeds size limit", path.display()));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| format!("failed to parse {}: {error}", path.display()))
+}
+
+fn write_json_atomic(
+    dir: &Path,
+    target: &Path,
+    value: &impl Serialize,
+    max_bytes: usize,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("failed to serialize JSON: {error}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("{} exceeds size limit", target.display()));
+    }
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("failed to create directory {}: {error}", dir.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|error| format!("failed to stage temp file in {}: {error}", dir.display()))?;
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|error| format!("failed to write staged file {}: {error}", target.display()))?;
+    let tmp_path = tmp.into_temp_path();
+    crate::harness::integration::atomic_replace(&tmp_path, target, target.exists())
+        .map_err(|error| format!("failed to atomically replace {}: {error}", target.display()))?;
+    #[cfg(not(windows))]
+    if let Ok(directory) = fs::File::open(dir) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+pub(crate) struct BrainAnalysisStore {
+    root: PathBuf,
+}
+
+impl BrainAnalysisStore {
+    pub(crate) fn open(workspace_metadata_root: &Path) -> Self {
+        Self {
+            root: workspace_metadata_root.to_path_buf(),
+        }
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.root.join(BRAIN_ANALYSIS_FILENAME)
+    }
+
+    pub(crate) fn load(&self) -> Result<BrainAnalysisFile, String> {
+        let state = read_json_optional::<BrainAnalysisFile>(&self.path(), MAX_STORE_FILE_BYTES)?
+            .unwrap_or_default();
+        if state.format_version != BRAIN_ANALYSIS_FORMAT_VERSION {
+            return Err(format!(
+                "unsupported brain analysis store format version {}",
+                state.format_version
+            ));
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn save_run(&self, run: BrainAnalysisRunRecord) -> Result<(), String> {
+        let _guard = STORE_WRITE_LOCK
+            .lock()
+            .map_err(|_| "brain analysis store lock unavailable")?;
+        let mut state = self.load()?;
+        state.current_run = Some(run);
+        write_json_atomic(&self.root, &self.path(), &state, MAX_STORE_FILE_BYTES)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn append_snapshot(&self, snapshot: BrainAnalysisSnapshot) -> Result<(), String> {
+        let _guard = STORE_WRITE_LOCK
+            .lock()
+            .map_err(|_| "brain analysis store lock unavailable")?;
+        let mut state = self.load()?;
+        push_bounded_snapshot(&mut state.snapshots, snapshot)?;
+        write_json_atomic(&self.root, &self.path(), &state, MAX_STORE_FILE_BYTES)
+    }
+
+    pub(crate) fn record_completed_run(
+        &self,
+        run: BrainAnalysisRunRecord,
+        snapshot: BrainAnalysisSnapshot,
+    ) -> Result<(), String> {
+        let _guard = STORE_WRITE_LOCK
+            .lock()
+            .map_err(|_| "brain analysis store lock unavailable")?;
+        let mut state = self.load()?;
+        push_bounded_snapshot(&mut state.snapshots, snapshot)?;
+        state.current_run = Some(run);
+        write_json_atomic(&self.root, &self.path(), &state, MAX_STORE_FILE_BYTES)
+    }
+}
+
+fn push_bounded_snapshot(
+    snapshots: &mut Vec<BrainAnalysisSnapshot>,
+    snapshot: BrainAnalysisSnapshot,
+) -> Result<(), String> {
+    if let Some(existing) = snapshots.iter().find(|item| item.id == snapshot.id) {
+        return if existing == &snapshot {
+            Ok(())
+        } else {
+            Err(format!(
+                "conflicting brain analysis snapshot id: {}",
+                snapshot.id
+            ))
+        };
+    }
+    snapshots.push(snapshot);
+    if snapshots.len() > MAX_BRAIN_ANALYSIS_SNAPSHOTS {
+        let excess = snapshots.len() - MAX_BRAIN_ANALYSIS_SNAPSHOTS;
+        snapshots.drain(0..excess);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct BackgroundUsageFile {
+    day_utc: String,
+    count: u32,
+}
+
+struct UsageLockGuard {
+    file: fs::File,
+    _mem: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for UsageLockGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+pub(crate) struct BackgroundUsageStore {
+    root: PathBuf,
+}
+
+impl BackgroundUsageStore {
+    pub(crate) fn open(runtime_root: &Path) -> Self {
+        Self {
+            root: runtime_root.to_path_buf(),
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.root.join(BACKGROUND_USAGE_FILENAME)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.root.join(BACKGROUND_USAGE_LOCK_FILENAME)
+    }
+
+    fn acquire_lock(&self) -> Result<UsageLockGuard, String> {
+        let mem = USAGE_WRITE_LOCK
+            .lock()
+            .map_err(|_| "background usage store lock unavailable")?;
+        fs::create_dir_all(&self.root)
+            .map_err(|error| format!("failed to create usage directory: {error}"))?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(self.lock_path())
+            .map_err(|error| format!("failed to open background usage lock: {error}"))?;
+        fs2::FileExt::lock_exclusive(&file)
+            .map_err(|error| format!("failed to lock background usage file: {error}"))?;
+        Ok(UsageLockGuard { file, _mem: mem })
+    }
+
+    fn count_for_day_unlocked(&self, today_utc: &str) -> Result<u32, String> {
+        let state = read_json_optional::<BackgroundUsageFile>(&self.path(), MAX_USAGE_FILE_BYTES)?
+            .unwrap_or_default();
+        if state.day_utc == today_utc {
+            Ok(state.count)
+        } else {
+            Ok(0)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count_for_day(&self, today_utc: &str) -> Result<u32, String> {
+        let _guard = self.acquire_lock()?;
+        self.count_for_day_unlocked(today_utc)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_run_background(
+        &self,
+        today_utc: &str,
+        max_per_day: u32,
+    ) -> Result<bool, String> {
+        Ok(self.count_for_day(today_utc)? < max_per_day)
+    }
+
+    /// Atomically checks the daily cap and reserves one background run slot across
+    /// both threads and concurrent OrkWorks sidecar processes.
+    pub(crate) fn try_reserve_background_run(
+        &self,
+        today_utc: &str,
+        max_per_day: u32,
+    ) -> Result<bool, String> {
+        let _guard = self.acquire_lock()?;
+        let current = self.count_for_day_unlocked(today_utc)?;
+        if current >= max_per_day {
+            return Ok(false);
+        }
+        let updated = BackgroundUsageFile {
+            day_utc: today_utc.to_string(),
+            count: current.saturating_add(1),
+        };
+        write_json_atomic(&self.root, &self.path(), &updated, MAX_USAGE_FILE_BYTES)?;
+        Ok(true)
+    }
+
+    /// Releases a previously reserved background run slot if run admission fails
+    /// before launching the CLI task.
+    pub(crate) fn release_background_run(&self, today_utc: &str) -> Result<(), String> {
+        let _guard = self.acquire_lock()?;
+        let current = self.count_for_day_unlocked(today_utc)?;
+        if current == 0 {
+            return Ok(());
+        }
+        let updated = BackgroundUsageFile {
+            day_utc: today_utc.to_string(),
+            count: current - 1,
+        };
+        write_json_atomic(&self.root, &self.path(), &updated, MAX_USAGE_FILE_BYTES)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_background_run(&self, today_utc: &str) -> Result<u32, String> {
+        let _guard = self.acquire_lock()?;
+        let next = self.count_for_day_unlocked(today_utc)?.saturating_add(1);
+        let updated = BackgroundUsageFile {
+            day_utc: today_utc.to_string(),
+            count: next,
+        };
+        write_json_atomic(&self.root, &self.path(), &updated, MAX_USAGE_FILE_BYTES)?;
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taskmaster::readiness_rubric::{RubricConcept, CONCEPT_IDS};
+
+    fn test_rubric() -> ReadinessRubric {
+        ReadinessRubric {
+            id: "brain-agent-readiness".into(),
+            revision: 1,
+            concepts: CONCEPT_IDS
+                .iter()
+                .map(|id| RubricConcept {
+                    concept_id: (*id).into(),
+                    page_id: format!("concepts/{id}.md"),
+                    page_sha256: "a".repeat(64),
+                    levels: vec![
+                        "Implicit".into(),
+                        "Discoverable".into(),
+                        "Usable".into(),
+                        "Integrated".into(),
+                        "Adaptive".into(),
+                    ],
+                })
+                .collect(),
+        }
+    }
+
+    fn make_concepts(maturities: &[Option<u8>]) -> Vec<serde_json::Value> {
+        CONCEPT_IDS
+            .iter()
+            .zip(maturities.iter())
+            .map(|(id, maturity)| {
+                serde_json::json!({
+                    "conceptId": id,
+                    "maturity": maturity,
+                    "rationale": format!("Observed evidence for {id}."),
+                    "nextStep": format!("Improve {id} with concrete scripts."),
+                    "evidencePaths": ["AGENTS.md", "scripts/verify-repo.sh"]
+                })
+            })
+            .collect()
+    }
+
+    fn valid_payload(maturities: &[Option<u8>]) -> serde_json::Value {
+        serde_json::json!({
+            "summary": "Repository has solid agent instructions and room to improve verification.",
+            "concepts": make_concepts(maturities),
+            "recommendations": [
+                {
+                    "title": "Add deterministic verification script",
+                    "summary": "Provide a single command to verify Rust and desktop checks.",
+                    "proposedImprovement": "Run cargo test and edit scripts/verify-repo.sh to approve and execute every check before PR merge.\nInclude clear failure diagnostics.",
+                    "expectedBenefit": "Agents verify changes reliably without guessing commands.",
+                    "targetSurface": "tooling",
+                    "priority": "high",
+                    "conceptIds": ["verification", "feedback-loops"],
+                    "evidencePaths": ["scripts/verify-repo.sh", "AGENTS.md"],
+                    "verificationHint": "Run bash scripts/verify-repo.sh and confirm exit code 0."
+                }
+            ]
+        })
+    }
+
+    fn make_snapshot(index: usize) -> BrainAnalysisSnapshot {
+        BrainAnalysisSnapshot {
+            id: format!("snap-{index:03}"),
+            started_at: format!("2026-12-06T00:{:02}:00Z", index % 60),
+            completed_at: format!("2026-12-06T00:{:02}:30Z", index % 60),
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: Some("medium".into()),
+            git_head: Some(format!("deadbeef{index:04}")),
+            bundle_version: "brain-5".into(),
+            summary: format!("Snapshot summary {index}"),
+            concepts: CONCEPT_IDS
+                .iter()
+                .map(|id| ConceptRating {
+                    concept_id: (*id).into(),
+                    maturity: Some(3),
+                    rationale: "Good coverage.".into(),
+                    next_step: Some("Automate more checks.".into()),
+                    evidence_paths: vec!["AGENTS.md".into()],
+                })
+                .collect(),
+            coverage: 14,
+            overall_score: Some(75),
+            recommendation_ids: vec![format!("recommendation-{index:03}")],
+        }
+    }
+
+    #[test]
+    fn validate_and_score_computes_exact_score_for_14_of_14_concepts() {
+        let rubric = test_rubric();
+
+        // All 4s -> 100
+        let raw_100 = serde_json::to_string(&valid_payload(&[Some(4); 14])).unwrap();
+        let (out, coverage, score) = validate_and_score(&raw_100, &rubric).unwrap();
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(100));
+        assert_eq!(out.concepts.len(), 14);
+
+        // All 0s -> 0
+        let raw_0 = serde_json::to_string(&valid_payload(&[Some(0); 14])).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw_0, &rubric).unwrap();
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(0));
+
+        // Sum = 41 -> 100 * 41 / 56 = 73.214... -> 73
+        let mut m41 = [Some(3); 14];
+        m41[0] = Some(2);
+        let raw_41 = serde_json::to_string(&valid_payload(&m41)).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw_41, &rubric).unwrap();
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(73));
+
+        // Sum = 42 -> 100 * 42 / 56 = 75.0 -> 75
+        let raw_42 = serde_json::to_string(&valid_payload(&[Some(3); 14])).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw_42, &rubric).unwrap();
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(75));
+    }
+
+    #[test]
+    fn validate_and_score_computes_non_null_score_for_12_of_14_concepts() {
+        let rubric = test_rubric();
+
+        // 12 rated (11*3 + 2 = 35), 2 null -> 100 * 35 / 48 = 72.9166... -> 73
+        let mut maturities = [Some(3); 14];
+        maturities[0] = Some(2);
+        maturities[12] = None;
+        maturities[13] = None;
+        let raw = serde_json::to_string(&valid_payload(&maturities)).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw, &rubric).unwrap();
+        assert_eq!(coverage, 12);
+        assert_eq!(score, Some(73));
+
+        // 12 rated (9*3 + 3*2 = 33), 2 null -> 100 * 33 / 48 = 68.75 -> 69
+        let mut maturities_69 = [Some(3); 14];
+        maturities_69[0] = Some(2);
+        maturities_69[1] = Some(2);
+        maturities_69[2] = Some(2);
+        maturities_69[12] = None;
+        maturities_69[13] = None;
+        let raw_69 = serde_json::to_string(&valid_payload(&maturities_69)).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw_69, &rubric).unwrap();
+        assert_eq!(coverage, 12);
+        assert_eq!(score, Some(69));
+    }
+
+    #[test]
+    fn validate_and_score_returns_none_for_zero_of_14_concepts() {
+        let rubric = test_rubric();
+        let raw = serde_json::to_string(&valid_payload(&[None; 14])).unwrap();
+        let (_, coverage, score) = validate_and_score(&raw, &rubric).unwrap();
+        assert_eq!(coverage, 0);
+        assert_eq!(score, None);
+    }
+
+    #[test]
+    fn validate_and_score_canonicalizes_rubric_concept_order_and_allows_ordinary_english_prose() {
+        let rubric = test_rubric();
+        let mut payload = valid_payload(&[Some(3); 14]);
+        payload["concepts"].as_array_mut().unwrap().reverse();
+        let raw = serde_json::to_string(&payload).unwrap();
+
+        let (output, coverage, score) = validate_and_score(&raw, &rubric).unwrap();
+        assert_eq!(coverage, 14);
+        assert_eq!(score, Some(75));
+        let ordered_ids: Vec<&str> = output
+            .concepts
+            .iter()
+            .map(|c| c.concept_id.as_str())
+            .collect();
+        assert_eq!(ordered_ids, CONCEPT_IDS);
+        // Ordinary English prose with imperative verbs ("Run", "edit", "approve", "execute") is accepted.
+        assert!(output.recommendations[0]
+            .proposed_improvement
+            .contains("Run cargo test"));
+    }
+
+    #[test]
+    fn validate_and_score_rejects_structural_and_concept_violations() {
+        let rubric = test_rubric();
+
+        // Baseline valid payload succeeds
+        let baseline = valid_payload(&[Some(2); 14]);
+        assert!(validate_and_score(&serde_json::to_string(&baseline).unwrap(), &rubric).is_ok());
+
+        // Malformed JSON
+        assert!(validate_and_score("{not json", &rubric).is_err());
+
+        // Missing concept (13 instead of 14)
+        let mut missing = valid_payload(&[Some(2); 14]);
+        missing["concepts"].as_array_mut().unwrap().pop();
+        assert!(validate_and_score(&serde_json::to_string(&missing).unwrap(), &rubric).is_err());
+
+        // Duplicate concept (14 entries, one duplicated, one missing)
+        let mut dup = valid_payload(&[Some(2); 14]);
+        dup["concepts"][13]["conceptId"] = serde_json::json!(CONCEPT_IDS[0]);
+        assert!(validate_and_score(&serde_json::to_string(&dup).unwrap(), &rubric).is_err());
+
+        // Unknown concept ID
+        let mut unknown = valid_payload(&[Some(2); 14]);
+        unknown["concepts"][0]["conceptId"] = serde_json::json!("invented-concept");
+        assert!(validate_and_score(&serde_json::to_string(&unknown).unwrap(), &rubric).is_err());
+
+        // Maturity > 4
+        let mut bad_maturity = valid_payload(&[Some(2); 14]);
+        bad_maturity["concepts"][0]["maturity"] = serde_json::json!(5);
+        assert!(
+            validate_and_score(&serde_json::to_string(&bad_maturity).unwrap(), &rubric).is_err()
+        );
+
+        // > 5 recommendations
+        let mut too_many_recs = valid_payload(&[Some(2); 14]);
+        let template = too_many_recs["recommendations"][0].clone();
+        too_many_recs["recommendations"] = serde_json::Value::Array(vec![template; 6]);
+        assert!(
+            validate_and_score(&serde_json::to_string(&too_many_recs).unwrap(), &rubric).is_err()
+        );
+
+        // Empty required summary
+        let mut empty_summary = valid_payload(&[Some(2); 14]);
+        empty_summary["summary"] = serde_json::json!("   ");
+        assert!(
+            validate_and_score(&serde_json::to_string(&empty_summary).unwrap(), &rubric).is_err()
+        );
+
+        // Length cap violations
+        let mut long_summary = valid_payload(&[Some(2); 14]);
+        long_summary["summary"] = serde_json::json!("x".repeat(1001));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_summary).unwrap(), &rubric).is_err()
+        );
+
+        let mut long_rationale = valid_payload(&[Some(2); 14]);
+        long_rationale["concepts"][0]["rationale"] = serde_json::json!("x".repeat(501));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_rationale).unwrap(), &rubric).is_err()
+        );
+
+        let mut long_next_step = valid_payload(&[Some(2); 14]);
+        long_next_step["concepts"][0]["nextStep"] = serde_json::json!("x".repeat(501));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_next_step).unwrap(), &rubric).is_err()
+        );
+
+        let mut long_title = valid_payload(&[Some(2); 14]);
+        long_title["recommendations"][0]["title"] = serde_json::json!("x".repeat(161));
+        assert!(validate_and_score(&serde_json::to_string(&long_title).unwrap(), &rubric).is_err());
+
+        let mut long_rec_summary = valid_payload(&[Some(2); 14]);
+        long_rec_summary["recommendations"][0]["summary"] = serde_json::json!("x".repeat(601));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_rec_summary).unwrap(), &rubric)
+                .is_err()
+        );
+
+        let mut long_improvement = valid_payload(&[Some(2); 14]);
+        long_improvement["recommendations"][0]["proposedImprovement"] =
+            serde_json::json!("x".repeat(1501));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_improvement).unwrap(), &rubric)
+                .is_err()
+        );
+
+        let mut long_benefit = valid_payload(&[Some(2); 14]);
+        long_benefit["recommendations"][0]["expectedBenefit"] = serde_json::json!("x".repeat(401));
+        assert!(
+            validate_and_score(&serde_json::to_string(&long_benefit).unwrap(), &rubric).is_err()
+        );
+
+        let mut long_hint = valid_payload(&[Some(2); 14]);
+        long_hint["recommendations"][0]["verificationHint"] = serde_json::json!("x".repeat(401));
+        assert!(validate_and_score(&serde_json::to_string(&long_hint).unwrap(), &rubric).is_err());
+
+        let mut bad_rec_concepts = valid_payload(&[Some(2); 14]);
+        bad_rec_concepts["recommendations"][0]["conceptIds"] = serde_json::json!([]);
+        assert!(
+            validate_and_score(&serde_json::to_string(&bad_rec_concepts).unwrap(), &rubric)
+                .is_err()
+        );
+
+        let mut too_many_rec_concepts = valid_payload(&[Some(2); 14]);
+        too_many_rec_concepts["recommendations"][0]["conceptIds"] = serde_json::json!([
+            "verification",
+            "observability",
+            "change-safety",
+            "feedback-loops"
+        ]);
+        assert!(validate_and_score(
+            &serde_json::to_string(&too_many_rec_concepts).unwrap(),
+            &rubric
+        )
+        .is_err());
+
+        let mut dup_rec_concepts = valid_payload(&[Some(2); 14]);
+        dup_rec_concepts["recommendations"][0]["conceptIds"] =
+            serde_json::json!(["verification", "verification"]);
+        assert!(
+            validate_and_score(&serde_json::to_string(&dup_rec_concepts).unwrap(), &rubric)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_and_score_rejects_path_traversal_and_control_characters() {
+        let rubric = test_rubric();
+
+        // Baseline valid payload succeeds
+        let baseline = valid_payload(&[Some(2); 14]);
+        assert!(validate_and_score(&serde_json::to_string(&baseline).unwrap(), &rubric).is_ok());
+
+        for bad_path in [
+            "../secrets",
+            "src/../secrets",
+            "/etc/passwd",
+            "dir\\file.txt",
+            "C:/Windows/System32",
+            "src//main.rs",
+            "src/",
+            "./AGENTS.md",
+            "",
+        ] {
+            let mut on_concept = valid_payload(&[Some(2); 14]);
+            on_concept["concepts"][0]["evidencePaths"] = serde_json::json!([bad_path]);
+            assert!(
+                validate_and_score(&serde_json::to_string(&on_concept).unwrap(), &rubric).is_err(),
+                "expected concept evidencePath {bad_path:?} to be rejected"
+            );
+
+            let mut on_rec = valid_payload(&[Some(2); 14]);
+            on_rec["recommendations"][0]["evidencePaths"] = serde_json::json!([bad_path]);
+            assert!(
+                validate_and_score(&serde_json::to_string(&on_rec).unwrap(), &rubric).is_err(),
+                "expected rec evidencePath {bad_path:?} to be rejected"
+            );
+        }
+
+        // Control chars and bidi override
+        let mut nul_summary = valid_payload(&[Some(2); 14]);
+        nul_summary["summary"] = serde_json::json!("hello\u{0000}world");
+        assert!(
+            validate_and_score(&serde_json::to_string(&nul_summary).unwrap(), &rubric).is_err()
+        );
+
+        let mut newline_title = valid_payload(&[Some(2); 14]);
+        newline_title["recommendations"][0]["title"] = serde_json::json!("Line 1\nLine 2");
+        assert!(
+            validate_and_score(&serde_json::to_string(&newline_title).unwrap(), &rubric).is_err()
+        );
+
+        let mut bidi_rationale = valid_payload(&[Some(2); 14]);
+        bidi_rationale["concepts"][0]["rationale"] = serde_json::json!("safe\u{202E}spoof");
+        assert!(
+            validate_and_score(&serde_json::to_string(&bidi_rationale).unwrap(), &rubric).is_err()
+        );
+
+        // > 8 evidencePaths
+        let mut nine_paths = valid_payload(&[Some(2); 14]);
+        nine_paths["concepts"][0]["evidencePaths"] = serde_json::json!([
+            "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md", "i.md"
+        ]);
+        assert!(validate_and_score(&serde_json::to_string(&nine_paths).unwrap(), &rubric).is_err());
+    }
+
+    #[test]
+    fn brain_analysis_store_retains_newest_50_snapshots_atomically_and_preserves_on_run_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BrainAnalysisStore::open(dir.path());
+
+        let initial = store.load().unwrap();
+        assert!(initial.snapshots.is_empty());
+        assert!(initial.current_run.is_none());
+
+        for i in 1..=55 {
+            store.append_snapshot(make_snapshot(i)).unwrap();
+        }
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.snapshots.len(), MAX_BRAIN_ANALYSIS_SNAPSHOTS);
+        assert_eq!(loaded.snapshots.first().unwrap().id, "snap-006");
+        assert_eq!(loaded.snapshots.last().unwrap().id, "snap-055");
+        assert_eq!(loaded.latest_snapshot().unwrap().id, "snap-055");
+        assert_eq!(loaded.previous_snapshot().unwrap().id, "snap-054");
+
+        // Saving a failed run preserves existing snapshots
+        let failed_run = BrainAnalysisRunRecord {
+            id: "run-56".into(),
+            state: BrainAnalysisRunState::Failed,
+            is_manual: true,
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: Some("medium".into()),
+            started_at: "2026-12-06T01:00:00Z".into(),
+            completed_at: Some("2026-12-06T01:00:10Z".into()),
+            error: Some("Invalid JSON output".into()),
+            snapshot_id: None,
+        };
+        store.save_run(failed_run.clone()).unwrap();
+
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.current_run.as_ref(), Some(&failed_run));
+        assert_eq!(reloaded.snapshots.len(), 50);
+        assert_eq!(reloaded.latest_snapshot().unwrap().id, "snap-055");
+
+        // Ensure atomic write left only brain-analysis.json and no stray temp files
+        let entries: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["brain-analysis.json".to_string()]);
+    }
+
+    #[test]
+    fn background_usage_store_enforces_daily_cap_and_resets_next_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = BackgroundUsageStore::open(dir.path());
+
+        assert!(usage.can_run_background("2026-12-06", 4).unwrap());
+        for expected in 1..=4 {
+            assert_eq!(usage.record_background_run("2026-12-06").unwrap(), expected);
+        }
+        assert!(!usage.can_run_background("2026-12-06", 4).unwrap());
+
+        // Next UTC day resets counter cleanly
+        assert!(usage.can_run_background("2026-12-07", 4).unwrap());
+        assert_eq!(usage.record_background_run("2026-12-07").unwrap(), 1);
+        assert!(usage.can_run_background("2026-12-07", 4).unwrap());
+    }
+
+    #[test]
+    fn background_usage_store_atomic_reserve_enforces_cap_under_contention_and_file_lock() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // 1. High concurrency across 12 threads racing for 4 slots must admit strictly 4.
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::with_capacity(12);
+        for _ in 0..12 {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                BackgroundUsageStore::open(&root)
+                    .try_reserve_background_run("2026-12-06", 4)
+                    .unwrap()
+            }));
+        }
+        let admitted: usize = handles
+            .into_iter()
+            .map(|h| usize::from(h.join().unwrap()))
+            .sum();
+        assert_eq!(
+            admitted, 4,
+            "atomic reservation must never exceed daily cap under contention"
+        );
+        let usage = BackgroundUsageStore::open(&root);
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 4);
+        assert!(!usage.try_reserve_background_run("2026-12-06", 4).unwrap());
+
+        // 2. Release rolls back one slot cleanly so a subsequent reservation succeeds.
+        usage.release_background_run("2026-12-06").unwrap();
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 3);
+        assert!(usage.try_reserve_background_run("2026-12-06", 4).unwrap());
+        assert_eq!(usage.count_for_day("2026-12-06").unwrap(), 4);
+
+        // 3. Cross-process file lock on brain-analysis-usage.lock serializes access.
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(root.join(BACKGROUND_USAGE_LOCK_FILENAME))
+            .unwrap();
+        fs2::FileExt::lock_exclusive(&lock_file).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root_for_waiter = root.clone();
+        let waiter = std::thread::spawn(move || {
+            let reserved = BackgroundUsageStore::open(&root_for_waiter)
+                .try_reserve_background_run("2026-12-07", 4)
+                .unwrap();
+            let _ = tx.send(reserved);
+        });
+
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(80))
+                .is_err(),
+            "try_reserve_background_run must wait for the cross-process file lock"
+        );
+        fs2::FileExt::unlock(&lock_file).unwrap();
+        drop(lock_file);
+
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            true
+        );
+        waiter.join().unwrap();
+        assert_eq!(usage.count_for_day("2026-12-07").unwrap(), 1);
+    }
+}

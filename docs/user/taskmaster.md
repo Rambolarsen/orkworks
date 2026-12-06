@@ -17,11 +17,12 @@ view; Escape within Recommendations does the same. Selecting a session opens
 its terminal. Sessions keeps its normal responsive placement. Published installers
 may still show Recommendations in the inspector.
 
-Current source builds use a focused inbox. **Find next improvement** is the
-primary action: assess readiness, then seek one grounded suggestion. Open its
-adjacent **Other assessment options** arrow for **Review workflow** (suggest
-without scoring), **Check agent readiness** (score only), or **Run discovery**
-(the same analysis as background discovery).
+Current source builds use a single Brain analysis flow on the **Recommendations**
+page: choose **Analyze repo** to inspect the workspace read-only with Codex or
+Claude Code, score the repository across the 14 Brain readiness concepts, and
+generate concrete improvement cards in the **Analysis** tab alongside Peon's
+session-driven **Observations** tab and **History**. Published installers may
+still show the earlier multi-option assessment menus.
 
 In current source builds, recommendation cards start collapsed. Scan the title,
 impact, confidence, status and any reported benefit; warnings stay visible.
@@ -163,7 +164,7 @@ behavior.
 ## Stored provider authorizations
 
 Current source builds include **Stored provider authorizations** under
-**Settings → Recommendations** for Peon and Taskmaster across workspaces.
+**Settings → Model providers** for Peon and Taskmaster across workspaces.
 Inspect the recorded destination, model, execution classification and content
 scope, remove an individual grant or all stored grants, or explicitly recover
 an interrupted or corrupt authority document as empty. The same section also
@@ -177,12 +178,11 @@ preferences. Older installers may not have this section.
 
 ## Model choices and analysis status
 
-In current source builds, **Settings → Recommendations** shows a model dropdown
-for the selected provider. Built-in Codex and Ollama load their current lists
-automatically; **Refresh model suggestions** retries or updates the list. Claude
-Code and custom providers use configured suggestions. An empty model gets the
-first suggestion as a draft default; saved models and edits made while loading
-are preserved. You can enter a custom model ID, and changes wait for **Save
+In current source builds, **Settings → Recommendations** keeps configuration
+minimal: an opt-in **Run Brain analysis automatically in the background** toggle
+(default off), provider selection (**Codex** or **Claude Code**), model dropdown
+with editable model ID (Codex loads live suggestions with **Refresh model
+suggestions**), and optional reasoning effort. Changes wait for **Save
 recommendation settings**. Older installers may require manual refresh.
 
 Current source builds show a discovered model's display name alongside its ID

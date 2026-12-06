@@ -974,10 +974,19 @@ export interface AssessmentProvenance {
   readinessReference?: ReadinessReference;
   improvementReference?: { version: 1 | 2 | 3; intent: "implementation" | "investigation" };
 }
+export interface BrainAnalysisRecommendationMeta {
+  snapshotId: string;
+  gitHead?: string | null;
+  conceptIds?: string[];
+  evidencePaths?: string[];
+  verificationHint?: string | null;
+}
+
 export interface WorkflowRecommendation {
   protocolVersion?: 3;
   verificationStatus?: "unverified";
   assessment?: AssessmentProvenance;
+  brainAnalysis?: BrainAnalysisRecommendationMeta | null;
   repositoryEvidence?: RepositoryEvidence[];
   knowledgeEvidence?: KnowledgeEvidence[];
   id: string;
