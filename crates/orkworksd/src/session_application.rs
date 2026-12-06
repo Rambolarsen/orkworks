@@ -557,6 +557,242 @@ fn refresh_rollup_parent_projection(
     parent.workflow_improvement.impact = priority;
 }
 
+fn resolve_rollup_parent_status(
+    existing_parent: Option<&Recommendation>,
+    member_ids: &BTreeSet<String>,
+) -> Option<RecommendationStatus> {
+    match existing_parent.map(|parent| (parent.status, &parent.rollup_member_ids)) {
+        None => Some(RecommendationStatus::Proposed),
+        Some((RecommendationStatus::Proposed, ids)) if !ids.is_empty() => {
+            Some(RecommendationStatus::Proposed)
+        }
+        Some((RecommendationStatus::Executing, ids))
+            if ids.iter().cloned().collect::<BTreeSet<_>>() == *member_ids =>
+        {
+            Some(RecommendationStatus::Executing)
+        }
+        _ => None,
+    }
+}
+
+fn find_single_overlapping_proposed_parent<'a>(
+    current: &'a BTreeMap<String, Recommendation>,
+    parent_id: &str,
+    member_ids: &BTreeSet<String>,
+) -> Option<Option<&'a Recommendation>> {
+    let mut overlapping_parents = current.values().filter(|parent| {
+        parent.status == RecommendationStatus::Proposed
+            && parent.id != parent_id
+            && parent
+                .rollup_member_ids
+                .iter()
+                .any(|member_id| member_ids.contains(member_id))
+    });
+    let superseded_parent = overlapping_parents.next();
+    overlapping_parents
+        .next()
+        .is_none()
+        .then_some(superseded_parent)
+}
+
+struct RollupClusterStaging<'a> {
+    current: &'a BTreeMap<String, Recommendation>,
+    current_hashes: &'a BTreeMap<String, String>,
+    workspace_id: String,
+    now: String,
+    generation: u64,
+    supplied_members: BTreeSet<(&'a str, Option<&'a str>)>,
+    replacements: BTreeMap<String, Recommendation>,
+    expected: BTreeMap<String, Option<String>>,
+    retained_parent_ids: BTreeSet<String>,
+}
+
+impl<'a> RollupClusterStaging<'a> {
+    fn add_expected(&mut self, id: &str) {
+        self.expected
+            .entry(id.to_owned())
+            .or_insert_with(|| self.current_hashes.get(id).cloned());
+    }
+
+    fn build_parent(
+        &self,
+        cluster: &RollupCluster,
+        parent_id: &str,
+        parent_status: RecommendationStatus,
+        superseded_parent: Option<&Recommendation>,
+        member_ids: &BTreeSet<String>,
+        members: &[Recommendation],
+    ) -> Recommendation {
+        // The nonempty, complete set is in deterministic member-ID order.
+        let existing_parent = self.current.get(parent_id);
+        let first_member = &members[0];
+        let mut parent = existing_parent.cloned().unwrap_or_else(|| {
+            let mut parent = first_member.clone();
+            parent.created_at = self.now.clone();
+            parent
+        });
+        let supersedes_recommendation_id = existing_parent
+            .and_then(|parent| {
+                parent
+                    .workflow_improvement
+                    .supersedes_recommendation_id
+                    .clone()
+            })
+            .or_else(|| superseded_parent.map(|parent| parent.id.clone()));
+        parent.id = parent_id.to_owned();
+        parent.status = parent_status;
+        parent.workspace_id = self.workspace_id.clone();
+        parent.chain_id = parent_id.to_owned();
+        parent.chain_depth = members
+            .iter()
+            .map(|member| member.chain_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        parent.title = cluster.title.clone();
+        parent.summary = cluster.summary.clone();
+        parent.reason = vec![format!(
+            "Bounded semantic rollup of {} exact recommendation families; derived evidence and counts remain sidecar-owned.",
+            members.len()
+        )];
+        parent.repository_evidence.clear();
+        parent.knowledge_evidence.clear();
+        parent.suggested_harness_id = None;
+        parent.suggested_model = None;
+        parent.suggested_working_directory = None;
+        parent.suggested_prompt = None;
+        parent.requires_approval = false;
+        parent.dedupe_key = format!("rollup:v1:{parent_id}");
+        parent.expires_at = None;
+        parent.rollup_member_ids = member_ids.iter().cloned().collect();
+        parent.rollup_member_dedupe_keys = members
+            .iter()
+            .map(|member| member.dedupe_key.clone())
+            .collect();
+        parent.rollup_member_dedupe_keys.sort();
+        parent.rollup_generation = Some(self.generation);
+        parent.rolled_up_by = None;
+        refresh_rollup_parent_projection(&mut parent, members, &self.now);
+        parent.workflow_improvement.proposed_improvement = cluster.summary.clone();
+        parent.workflow_improvement.target_surface = cluster.target_surface;
+        parent.workflow_improvement.expected_benefit =
+            first_member.workflow_improvement.expected_benefit.clone();
+        parent.workflow_improvement.supersedes_recommendation_id = supersedes_recommendation_id;
+        parent.workflow_improvement.dismissal_watermark = None;
+        // The model's change proposal is presentation: refresh it while the
+        // parent is still proposed (including backfilling a v1 parent);
+        // executing parents keep what they had.
+        if parent_status == RecommendationStatus::Proposed {
+            parent.target_session_id = None;
+            parent.proposed_change = Some(cluster.proposed_change.clone());
+        }
+        parent
+    }
+
+    fn stage_cluster(&mut self, cluster: &RollupCluster) -> bool {
+        let member_ids = cluster
+            .member_recommendation_ids
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let Some(members) = member_ids
+            .iter()
+            .map(|id| self.current.get(id).cloned())
+            .collect::<Option<Vec<_>>>()
+            .filter(|members| !members.is_empty())
+        else {
+            return false;
+        };
+        let parent_id = stable_rollup_id(&cluster.member_recommendation_ids);
+        if members.iter().any(|member| {
+            member.status == RecommendationStatus::RolledUp
+                && !self
+                    .supplied_members
+                    .contains(&(member.id.as_str(), member.rolled_up_by.as_deref()))
+        }) {
+            return false;
+        }
+        let existing_parent = self.current.get(&parent_id);
+        let Some(parent_status) = resolve_rollup_parent_status(existing_parent, &member_ids) else {
+            return false;
+        };
+        let Some(superseded_parent) =
+            find_single_overlapping_proposed_parent(self.current, &parent_id, &member_ids)
+        else {
+            return false;
+        };
+        let parent = self.build_parent(
+            cluster,
+            &parent_id,
+            parent_status,
+            superseded_parent,
+            &member_ids,
+            &members,
+        );
+        for id in parent
+            .rollup_member_ids
+            .iter()
+            .chain(
+                parent
+                    .workflow_improvement
+                    .supersedes_recommendation_id
+                    .iter(),
+            )
+            .chain(std::iter::once(&parent.id))
+        {
+            self.add_expected(id);
+        }
+        self.replacements.insert(parent_id.clone(), parent);
+        for mut member in members {
+            member.status = RecommendationStatus::RolledUp;
+            member.rolled_up_by = Some(parent_id.clone());
+            self.add_expected(&member.id);
+            self.replacements.insert(member.id.clone(), member);
+        }
+        self.retained_parent_ids.insert(parent_id);
+        true
+    }
+
+    fn supersede_unretained_parent(
+        &mut self,
+        old_parent: &Recommendation,
+        supplied_member_ids: &BTreeSet<&str>,
+        assigned_member_ids: &BTreeSet<&str>,
+    ) -> bool {
+        if old_parent.status != RecommendationStatus::Proposed
+            || !old_parent
+                .rollup_member_ids
+                .iter()
+                .all(|id| supplied_member_ids.contains(id.as_str()))
+        {
+            return false;
+        }
+        let mut superseded = old_parent.clone();
+        superseded.status = RecommendationStatus::Superseded;
+        superseded.updated_at = self.now.clone();
+        self.add_expected(&superseded.id);
+        self.replacements.insert(superseded.id.clone(), superseded);
+        for old_member_id in old_parent
+            .rollup_member_ids
+            .iter()
+            .filter(|id| !assigned_member_ids.contains(id.as_str()))
+        {
+            let Some(old_member) = self.current.get(old_member_id) else {
+                return false;
+            };
+            if old_member.rolled_up_by.as_deref() != Some(old_parent.id.as_str()) {
+                continue;
+            }
+            let mut released = old_member.clone();
+            released.status = RecommendationStatus::Proposed;
+            released.rolled_up_by = None;
+            self.add_expected(&released.id);
+            self.replacements.insert(released.id.clone(), released);
+        }
+        true
+    }
+}
+
 // Serializes authoritative terminal-transition writes and best-effort live
 // resize writes together. The operation re-reads the current runtime size
 // under the sessions lock and checks the lifecycle while holding the shared
@@ -1016,17 +1252,10 @@ impl SessionApplication {
         for update in legacy_updates {
             current.insert(update.id.clone(), update.clone());
         }
-        let now = chrono::Utc::now().to_rfc3339();
-        let mut replacements = BTreeMap::new();
         let assigned_member_ids = clusters
             .iter()
             .flat_map(|cluster| cluster.member_recommendation_ids.iter().map(String::as_str))
             .collect::<BTreeSet<_>>();
-        let add_expected = |id: &String, expected: &mut BTreeMap<String, Option<String>>| {
-            expected
-                .entry(id.clone())
-                .or_insert_with(|| current_hashes.get(id).cloned());
-        };
         let supplied_member_ids = supplied_snapshots
             .iter()
             .map(|snapshot| snapshot.recommendation_id.as_str())
@@ -1035,183 +1264,58 @@ impl SessionApplication {
             .iter()
             .filter_map(|snapshot| snapshot.active_parent_id.as_deref())
             .collect::<BTreeSet<_>>();
-        let mut retained_parent_ids = BTreeSet::new();
-        let mut expected = BTreeMap::new();
-        for update in legacy_updates {
-            add_expected(&update.id, &mut expected);
-        }
-        for cluster in clusters {
-            let member_ids = cluster
-                .member_recommendation_ids
-                .iter()
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            let Some(members) = member_ids
-                .iter()
-                .map(|id| current.get(id).cloned())
-                .collect::<Option<Vec<_>>>()
-                .filter(|members| !members.is_empty())
-            else {
-                return false;
-            };
-            // The nonempty, complete set is in deterministic member-ID order.
-            let first_member = &members[0];
-            let parent_id = stable_rollup_id(&cluster.member_recommendation_ids);
-            if members.iter().any(|member| {
-                member.status == RecommendationStatus::RolledUp
-                    && !supplied_snapshots.iter().any(|snapshot| {
-                        snapshot.recommendation_id == member.id
-                            && snapshot.active_parent_id.as_deref()
-                                == member.rolled_up_by.as_deref()
-                    })
-            }) {
-                return false;
-            }
-            let existing_parent = current.get(&parent_id);
-            let parent_status =
-                match existing_parent.map(|parent| (parent.status, &parent.rollup_member_ids)) {
-                    None => RecommendationStatus::Proposed,
-                    Some((RecommendationStatus::Proposed, ids)) if !ids.is_empty() => {
-                        RecommendationStatus::Proposed
-                    }
-                    Some((RecommendationStatus::Executing, ids))
-                        if ids.iter().cloned().collect::<BTreeSet<_>>() == member_ids =>
-                    {
-                        RecommendationStatus::Executing
-                    }
-                    _ => return false,
-                };
-            let mut overlapping_parents = current.values().filter(|parent| {
-                parent.status == RecommendationStatus::Proposed
-                    && parent.id != parent_id
-                    && parent
-                        .rollup_member_ids
-                        .iter()
-                        .any(|member_id| member_ids.contains(member_id))
-            });
-            let superseded_parent = overlapping_parents.next();
-            if overlapping_parents.next().is_some() {
-                return false;
-            }
-            let mut parent = existing_parent.cloned().unwrap_or_else(|| {
-                let mut parent = first_member.clone();
-                parent.created_at = now.clone();
-                parent
-            });
-            let supersedes_recommendation_id = existing_parent
-                .and_then(|parent| {
-                    parent
-                        .workflow_improvement
-                        .supersedes_recommendation_id
-                        .clone()
-                })
-                .or_else(|| superseded_parent.map(|parent| parent.id.clone()));
-            parent.id = parent_id.clone();
-            parent.status = parent_status;
-            parent.workspace_id = workspace.path.display().to_string();
-            parent.chain_id = parent_id.clone();
-            parent.chain_depth = members
-                .iter()
-                .map(|member| member.chain_depth)
-                .max()
-                .unwrap_or(0)
-                .saturating_add(1);
-            parent.title = cluster.title.clone();
-            parent.summary = cluster.summary.clone();
-            parent.reason = vec![format!(
-                "Bounded semantic rollup of {} exact recommendation families; derived evidence and counts remain sidecar-owned.",
-                members.len()
-            )];
-            parent.repository_evidence.clear();
-            parent.knowledge_evidence.clear();
-            parent.suggested_harness_id = None;
-            parent.suggested_model = None;
-            parent.suggested_working_directory = None;
-            parent.suggested_prompt = None;
-            parent.requires_approval = false;
-            parent.dedupe_key = format!("rollup:v1:{parent_id}");
-            parent.expires_at = None;
-            parent.rollup_member_ids = member_ids.iter().cloned().collect();
-            parent.rollup_member_dedupe_keys = members
-                .iter()
-                .map(|member| member.dedupe_key.clone())
-                .collect();
-            parent.rollup_member_dedupe_keys.sort();
-            parent.rollup_generation = Some(generation);
-            parent.rolled_up_by = None;
-            refresh_rollup_parent_projection(&mut parent, &members, &now);
-            parent.workflow_improvement.proposed_improvement = cluster.summary.clone();
-            parent.workflow_improvement.target_surface = cluster.target_surface;
-            parent.workflow_improvement.expected_benefit =
-                first_member.workflow_improvement.expected_benefit.clone();
-            parent.workflow_improvement.supersedes_recommendation_id = supersedes_recommendation_id;
-            parent.workflow_improvement.dismissal_watermark = None;
-            // The model's change proposal is presentation: refresh it while the
-            // parent is still proposed (including backfilling a v1 parent);
-            // executing parents keep what they had.
-            if parent_status == RecommendationStatus::Proposed {
-                parent.target_session_id = None;
-                parent.proposed_change = Some(cluster.proposed_change.clone());
-            }
-
-            for id in parent
-                .rollup_member_ids
-                .iter()
-                .chain(
-                    parent
-                        .workflow_improvement
-                        .supersedes_recommendation_id
-                        .iter(),
+        let supplied_members = supplied_snapshots
+            .iter()
+            .map(|snapshot| {
+                (
+                    snapshot.recommendation_id.as_str(),
+                    snapshot.active_parent_id.as_deref(),
                 )
-                .chain(std::iter::once(&parent.id))
-            {
-                add_expected(id, &mut expected);
-            }
-            replacements.insert(parent_id.clone(), parent);
-            for mut member in members {
-                member.status = RecommendationStatus::RolledUp;
-                member.rolled_up_by = Some(parent_id.clone());
-                add_expected(&member.id, &mut expected);
-                replacements.insert(member.id.clone(), member);
-            }
-            retained_parent_ids.insert(parent_id);
+            })
+            .collect::<BTreeSet<_>>();
+        let mut staging = RollupClusterStaging {
+            current: &current,
+            current_hashes: &current_hashes,
+            workspace_id: workspace.path.display().to_string(),
+            now: chrono::Utc::now().to_rfc3339(),
+            generation,
+            supplied_members,
+            replacements: BTreeMap::new(),
+            expected: BTreeMap::new(),
+            retained_parent_ids: BTreeSet::new(),
+        };
+        for update in legacy_updates {
+            staging.add_expected(&update.id);
+        }
+        if !clusters
+            .iter()
+            .all(|cluster| staging.stage_cluster(cluster))
+        {
+            return false;
         }
         // A valid clustering result is authoritative for the complete active
         // groups supplied to it, including groups omitted from an empty result.
-        for old_parent in current.values().filter(|parent| {
-            supplied_parent_ids.contains(parent.id.as_str())
-                && !retained_parent_ids.contains(&parent.id)
+        let unretained_parents = current
+            .values()
+            .filter(|parent| {
+                supplied_parent_ids.contains(parent.id.as_str())
+                    && !staging.retained_parent_ids.contains(&parent.id)
+            })
+            .collect::<Vec<_>>();
+        if !unretained_parents.into_iter().all(|old_parent| {
+            staging.supersede_unretained_parent(
+                old_parent,
+                &supplied_member_ids,
+                &assigned_member_ids,
+            )
         }) {
-            if old_parent.status != RecommendationStatus::Proposed
-                || !old_parent
-                    .rollup_member_ids
-                    .iter()
-                    .all(|id| supplied_member_ids.contains(id.as_str()))
-            {
-                return false;
-            }
-            let mut superseded = old_parent.clone();
-            superseded.status = RecommendationStatus::Superseded;
-            superseded.updated_at = now.clone();
-            add_expected(&superseded.id, &mut expected);
-            replacements.insert(superseded.id.clone(), superseded);
-            for old_member_id in old_parent
-                .rollup_member_ids
-                .iter()
-                .filter(|id| !assigned_member_ids.contains(id.as_str()))
-            {
-                let Some(old_member) = current.get(old_member_id) else {
-                    return false;
-                };
-                if old_member.rolled_up_by.as_deref() == Some(old_parent.id.as_str()) {
-                    let mut released = old_member.clone();
-                    released.status = RecommendationStatus::Proposed;
-                    released.rolled_up_by = None;
-                    add_expected(&released.id, &mut expected);
-                    replacements.insert(released.id.clone(), released);
-                }
-            }
+            return false;
         }
+        let RollupClusterStaging {
+            replacements,
+            expected,
+            ..
+        } = staging;
         if expected.is_empty() {
             return true;
         }
