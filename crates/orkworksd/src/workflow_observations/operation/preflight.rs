@@ -77,6 +77,29 @@ fn sql_tag(bytes: &[u8]) -> bool {
     }
     false
 }
+/// The ordinary SQL-origin refusal floor and aggregate line budget. Reuse
+/// it over exact descriptor-derived bytes before anchored tolerant repair.
+#[derive(Default)]
+pub(in crate::workflow_observations) struct RecordPreflight {
+    total: usize,
+    lines: usize,
+}
+
+impl RecordPreflight {
+    pub(in crate::workflow_observations) fn inspect(&mut self, line: &[u8]) -> io::Result<()> {
+        self.total = self.total.checked_add(line.len()).ok_or_else(refused)?;
+        self.lines = self.lines.checked_add(1).ok_or_else(refused)?;
+        if self.total > 64 * 1024 * 1024
+            || self.lines > 65536
+            || line.len() > 64 * 1024 + usize::from(line.last() == Some(&b'\n'))
+            || sql_tag(line)
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+}
+
 fn linked(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
@@ -127,8 +150,7 @@ pub(in crate::workflow_observations) fn legacy_preflight(root: &Path) -> io::Res
     let entries = fs::read_dir(&dir);
     check(deadline)?;
     let mut inspected = 0usize;
-    let mut total = 0usize;
-    let mut lines = 0usize;
+    let mut records = RecordPreflight::default();
     for entry in entries? {
         check(deadline)?;
         inspected += 1;
@@ -190,17 +212,7 @@ pub(in crate::workflow_observations) fn legacy_preflight(root: &Path) -> io::Res
             if count == 0 {
                 break;
             }
-            total += count;
-            lines += 1;
-            if total > 64 * 1024 * 1024
-                || lines > 65536
-                || count > 64 * 1024 + usize::from(line.last() == Some(&b'\n'))
-            {
-                return Err(refused());
-            }
-            if sql_tag(&line) {
-                return Err(refused());
-            }
+            records.inspect(&line)?;
         }
     }
     check(deadline)

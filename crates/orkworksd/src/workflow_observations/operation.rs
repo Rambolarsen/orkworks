@@ -477,7 +477,7 @@ impl WorkflowObservationStore {
     }
 }
 mod preflight;
-pub(super) use preflight::legacy_preflight;
+pub(super) use preflight::{legacy_preflight, RecordPreflight};
 
 #[cfg(test)]
 pub(super) fn preflight_after_entry(callback: Box<dyn FnOnce()>) {

@@ -158,19 +158,7 @@ impl OrdinaryIo {
     pub(super) fn truncate(&self, entry: Entry<'_>, length: u64) -> io::Result<()> {
         let name = entry.segment_name()?;
         let dir = self.directory()?;
-        let file = open_at(&dir, &name, libc::O_WRONLY)?;
-        let before = stamp(&file)?;
-        verify(&dir, &name, Some(before))?;
-        if length > before.len {
-            return Err(invalid("observation recovery cannot extend a file"));
-        }
-        file.set_len(length)?;
-        file.sync_all()?;
-        let after = stamp(&file)?;
-        if after.len != length {
-            return Err(invalid("observation changed during truncation"));
-        }
-        verify(&dir, &name, Some(after))?;
+        truncate_at(&dir, &name, length, None, || Ok(()))?;
         self.validate()
     }
 
@@ -189,6 +177,46 @@ impl OrdinaryIo {
         verify(&dir, &name, None)?;
         self.validate()
     }
+}
+
+fn truncate_at(
+    dir: &File,
+    name: &CStr,
+    length: u64,
+    expected: Option<Stamp>,
+    before_effect: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Stamp> {
+    let file = open_at(dir, name, libc::O_WRONLY)?;
+    let before = stamp(&file)?;
+    if expected.is_some_and(|expected| expected != before) {
+        return Err(invalid("observation changed since planned recovery"));
+    }
+    verify(dir, name, Some(before))?;
+    if length > before.len {
+        return Err(invalid("observation recovery cannot extend a file"));
+    }
+    before_effect()?;
+    verify(dir, name, Some(before))?;
+    file.set_len(length)?;
+    #[cfg(test)]
+    if expected.is_some() {
+        RECOVERY_TRUNCATE_SYNC_HOOK.with(|hook| {
+            let callback = hook.borrow_mut().take();
+            callback.map_or(Ok(()), |callback| callback())
+        })?;
+    }
+    file.sync_all()?;
+    let after = stamp(&file)?;
+    if after.len != length {
+        return Err(invalid("observation changed during truncation"));
+    }
+    verify(dir, name, Some(after))?;
+    Ok(after)
+}
+#[cfg(test)]
+thread_local! {
+    pub(in crate::workflow_observations) static RECOVERY_TRUNCATE_SYNC_HOOK:
+        std::cell::RefCell<Option<Box<dyn FnOnce() -> io::Result<()>>>> = std::cell::RefCell::new(None);
 }
 
 fn reject_markers(root: &File, deadline: Instant) -> io::Result<()> {
@@ -716,3 +744,8 @@ pub(super) use new_store::{
 
 #[cfg(test)]
 pub(super) use segment::DELETION_SYNC_HOOK;
+
+#[cfg(test)]
+pub(super) use inventory::{
+    AFTER_RECOVERY_PLAN, AFTER_RECOVERY_TRUNCATE, BEFORE_RECOVERY_TRUNCATE,
+};

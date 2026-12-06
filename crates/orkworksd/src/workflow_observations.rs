@@ -454,11 +454,7 @@ impl WorkflowObservationStore {
             registration.verify_legacy_anchor(observed)?
         };
 
-        let mut session_cache: HashMap<String, SessionCache> = HashMap::new();
-        let mut diagnostics: HashMap<String, Vec<ObservationDiagnostic>> = HashMap::new();
-        let mut idempotency: HashMap<(String, String), IdempotencyEntry> = HashMap::new();
-        let mut max_seen_sequence: u64 = 0;
-        let now = Utc::now();
+        let mut recovery = RecoveryBuilder::new(Utc::now());
 
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.filter_map(Result::ok) {
@@ -474,82 +470,16 @@ impl WorkflowObservationStore {
                 let Ok(parsed) = tolerant_parse(&path, &session_id) else {
                     continue;
                 };
-                let mut observations = parsed.observations;
-                let mut tombstones = parsed.tombstones;
-
                 if let Some(valid_len) = parsed.crash_tail_valid_len {
                     // Best-effort: the in-memory view already excludes the
                     // bad tail regardless of whether the physical truncate
                     // below succeeds.
                     let _ = truncate_to(&path, valid_len);
                 }
-                if !parsed.diagnostics.is_empty() {
-                    diagnostics.insert(session_id.clone(), parsed.diagnostics);
-                }
-
-                for stored in &observations {
-                    max_seen_sequence = max_seen_sequence.max(stored.observation.sequence);
-                    if within_window(now, &stored.observation.observed_at) {
-                        idempotency.insert(
-                            (session_id.clone(), stored.idempotency_key_hash.clone()),
-                            IdempotencyEntry {
-                                observation_id: stored.observation.id.clone(),
-                                sequence: stored.observation.sequence,
-                                accepted_at: stored.observation.observed_at.clone(),
-                                payload_hash: stored.payload_hash.clone(),
-                            },
-                        );
-                    }
-                }
-                for tomb in &tombstones {
-                    max_seen_sequence = max_seen_sequence.max(tomb.sequence);
-                    if within_window(now, &tomb.accepted_at) {
-                        idempotency.insert(
-                            (session_id.clone(), tomb.idempotency_key_hash.clone()),
-                            IdempotencyEntry {
-                                observation_id: tomb.observation_id.clone(),
-                                sequence: tomb.sequence,
-                                accepted_at: tomb.accepted_at.clone(),
-                                payload_hash: tomb.payload_hash.clone(),
-                            },
-                        );
-                    }
-                }
-
-                observations.sort_by_key(|o| o.observation.sequence);
-                tombstones.sort_by_key(|t| t.sequence);
-                session_cache.insert(
-                    session_id,
-                    SessionCache {
-                        observations,
-                        tombstones,
-                    },
-                );
+                recovery.ingest(session_id, parsed);
             }
         }
-
-        let counter_path = dir.join("sequence");
-        let mut degraded = false;
-        let last_issued_sequence = match fs::read_to_string(&counter_path) {
-            Ok(text) => match text.trim().parse::<u64>() {
-                Ok(value) => value.max(max_seen_sequence),
-                Err(_) => {
-                    degraded = true;
-                    diagnostics.insert(
-                        WORKSPACE_DIAGNOSTIC_KEY.to_string(),
-                        vec![ObservationDiagnostic {
-                            code: "sequence_counter_corrupt".to_string(),
-                            message: "The workflow-observation sequence counter is malformed; \
-                                      new observations are rejected until it is repaired."
-                                .to_string(),
-                            session_id: None,
-                        }],
-                    );
-                    0
-                }
-            },
-            Err(_) => max_seen_sequence,
-        };
+        let counter = fs::read_to_string(dir.join("sequence"));
 
         Ok(Self {
             instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -559,18 +489,7 @@ impl WorkflowObservationStore {
             dir: Arc::new(dir),
             #[cfg(unix)]
             cleanup_anchor,
-            inner: Arc::new(Mutex::new(StoreInner {
-                permits: HashMap::new(),
-                #[cfg(test)]
-                capture_gate: None,
-                last_issued_sequence,
-                degraded,
-                idempotency,
-                diagnostics,
-                session_cache,
-                #[cfg(test)]
-                clock_override: None,
-            })),
+            inner: Arc::new(Mutex::new(recovery.finish(counter))),
             evaluation_generation: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             registration_attempt: Arc::new(Mutex::new(None)),
@@ -1459,6 +1378,114 @@ struct ParsedSegment {
     crash_tail_valid_len: Option<u64>,
 }
 
+/// Shared tolerant cache policy. A result of this builder is always ordinary
+/// recovery state, never a continuity proof or authority grant.
+struct RecoveryBuilder {
+    session_cache: HashMap<String, SessionCache>,
+    diagnostics: HashMap<String, Vec<ObservationDiagnostic>>,
+    idempotency: HashMap<(String, String), IdempotencyEntry>,
+    max_seen_sequence: u64,
+    now: DateTime<Utc>,
+}
+
+impl RecoveryBuilder {
+    fn new(now: DateTime<Utc>) -> Self {
+        Self {
+            session_cache: HashMap::new(),
+            diagnostics: HashMap::new(),
+            idempotency: HashMap::new(),
+            max_seen_sequence: 0,
+            now,
+        }
+    }
+
+    fn ingest(&mut self, session_id: String, parsed: ParsedSegment) {
+        let mut observations = parsed.observations;
+        let mut tombstones = parsed.tombstones;
+
+        if !parsed.diagnostics.is_empty() {
+            self.diagnostics
+                .insert(session_id.clone(), parsed.diagnostics);
+        }
+
+        for stored in &observations {
+            self.max_seen_sequence = self.max_seen_sequence.max(stored.observation.sequence);
+            if within_window(self.now, &stored.observation.observed_at) {
+                self.idempotency.insert(
+                    (session_id.clone(), stored.idempotency_key_hash.clone()),
+                    IdempotencyEntry {
+                        observation_id: stored.observation.id.clone(),
+                        sequence: stored.observation.sequence,
+                        accepted_at: stored.observation.observed_at.clone(),
+                        payload_hash: stored.payload_hash.clone(),
+                    },
+                );
+            }
+        }
+        for tomb in &tombstones {
+            self.max_seen_sequence = self.max_seen_sequence.max(tomb.sequence);
+            if within_window(self.now, &tomb.accepted_at) {
+                self.idempotency.insert(
+                    (session_id.clone(), tomb.idempotency_key_hash.clone()),
+                    IdempotencyEntry {
+                        observation_id: tomb.observation_id.clone(),
+                        sequence: tomb.sequence,
+                        accepted_at: tomb.accepted_at.clone(),
+                        payload_hash: tomb.payload_hash.clone(),
+                    },
+                );
+            }
+        }
+
+        observations.sort_by_key(|o| o.observation.sequence);
+        tombstones.sort_by_key(|t| t.sequence);
+        self.session_cache.insert(
+            session_id,
+            SessionCache {
+                observations,
+                tombstones,
+            },
+        );
+    }
+
+    fn finish(mut self, counter: std::io::Result<String>) -> StoreInner {
+        let mut degraded = false;
+        let last_issued_sequence = match counter {
+            Ok(text) => match text.trim().parse::<u64>() {
+                Ok(value) => value.max(self.max_seen_sequence),
+                Err(_) => {
+                    degraded = true;
+                    self.diagnostics.insert(
+                        WORKSPACE_DIAGNOSTIC_KEY.to_string(),
+                        vec![ObservationDiagnostic {
+                            code: "sequence_counter_corrupt".to_string(),
+                            message: "The workflow-observation sequence counter is malformed; \
+                                      new observations are rejected until it is repaired."
+                                .to_string(),
+                            session_id: None,
+                        }],
+                    );
+                    0
+                }
+            },
+            Err(_) => self.max_seen_sequence,
+        };
+
+        StoreInner {
+            permits: HashMap::new(),
+            #[cfg(test)]
+            capture_gate: None,
+            last_issued_sequence,
+            degraded,
+            idempotency: self.idempotency,
+            diagnostics: self.diagnostics,
+            session_cache: self.session_cache,
+            #[cfg(test)]
+            clock_override: None,
+        }
+    }
+}
+
 /// Reads a per-session segment file, tolerating corruption: an unreadable
 /// final line is reported as a crash tail (with the byte length to truncate
 /// to); an unreadable interior line is skipped and reported as interior
@@ -1477,6 +1504,14 @@ fn tolerant_parse(path: &Path, session_id: &str) -> std::io::Result<ParsedSegmen
         Err(e) => return Err(e),
     };
 
+    tolerant_parse_bytes(&bytes, session_id, || Ok(()))
+}
+
+fn tolerant_parse_bytes(
+    bytes: &[u8],
+    session_id: &str,
+    check: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<ParsedSegment> {
     let mut observations = Vec::new();
     let mut tombstones = Vec::new();
     let mut diagnostics = Vec::new();
@@ -1486,6 +1521,7 @@ fn tolerant_parse(path: &Path, session_id: &str) -> std::io::Result<ParsedSegmen
     let mut offset = 0usize;
     let mut consumed: u64 = 0;
     while offset < len {
+        check()?;
         let newline_rel = bytes[offset..].iter().position(|&b| b == b'\n');
         let (line_bytes, chunk_len) = match newline_rel {
             Some(rel) => (&bytes[offset..offset + rel], rel + 1),
@@ -1535,6 +1571,7 @@ fn tolerant_parse(path: &Path, session_id: &str) -> std::io::Result<ParsedSegmen
         offset += chunk_len;
     }
 
+    check()?;
     Ok(ParsedSegment {
         observations,
         tombstones,

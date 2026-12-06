@@ -512,6 +512,13 @@ impl BoundDomain {
         self.domain.try_retire()
     }
 
+    /// Inert marker/physical preflight before selecting a fresh unqualified
+    /// replacement of the original retired token.
+    pub(super) fn replace_for_recovery(&self, deadline: std::time::Instant) -> io::Result<Self> {
+        self.io.reject_sql_markers(deadline)?;
+        self.replace()
+    }
+
     pub(super) fn replace(&self) -> io::Result<Self> {
         self.io.validate()?;
         let domain = self.domain.replace()?;
@@ -563,6 +570,14 @@ impl BoundAdmission {
             super::starting::after_reconstruction();
             Ok(candidate)
         })
+    }
+
+    pub(super) fn recover_ordinary(
+        &self,
+        now: DateTime<Utc>,
+        deadline: std::time::Instant,
+    ) -> io::Result<StoreInner> {
+        self.io.recover_tolerant(now, deadline)
     }
 
     pub(super) fn verify_counter(
