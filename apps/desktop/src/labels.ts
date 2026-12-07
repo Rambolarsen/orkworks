@@ -360,6 +360,109 @@ export function peonTimeoutNotice(session: SessionInfo): PeonTimeoutNotice | nul
   };
 }
 
+export interface PeonPrivacyBlockedNotice {
+  reason: string;
+  providerLabel: string;
+  model: string | null;
+  title: string;
+  message: string;
+  actionLabel: string;
+}
+
+/** A non-error user-facing notice when Peon model dispatch is paused by privacy authority. */
+export function peonPrivacyBlockedNotice(session: SessionInfo): PeonPrivacyBlockedNotice | null {
+  if (isHistoricalSession(session)) {
+    return null;
+  }
+  const diagnostics = session.peonDiagnostics;
+  if (diagnostics?.schedulerState !== "blocked") {
+    return null;
+  }
+
+  const rawProviderId = diagnostics.providerId?.trim();
+  const label = rawProviderId
+    ? providerLabel(rawProviderId)
+    : "the configured model provider";
+  const model = diagnostics.providerModel?.trim() || null;
+  const target = model ? `${label} / ${model}` : label;
+  const reason = diagnostics.reason?.trim() || "blocked";
+
+  switch (reason) {
+    case "privacy_awaiting_acknowledgement":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon model analysis paused",
+        message: `Peon didn't send terminal output to ${target} because provider authorization hasn't been reviewed and approved for this workspace. Deterministic session tracking continues.`,
+        actionLabel: "Review authorization",
+      };
+    case "privacy_changed_route_or_scope":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon authorization needs review",
+        message: `Peon paused sending terminal output to ${target} because the model, endpoint, or workspace scope changed since approval. Deterministic session tracking continues.`,
+        actionLabel: "Review authorization",
+      };
+    case "privacy_revoked":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon model analysis paused",
+        message: `Peon isn't sending terminal output to ${target} because provider authorization was revoked. Deterministic session tracking continues.`,
+        actionLabel: "Review authorization",
+      };
+    case "privacy_recovery_unavailable":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Provider authorization needs recovery",
+        message: `Peon paused sending terminal output to ${target} because the local provider authorization store needs recovery before sending data. Deterministic session tracking continues.`,
+        actionLabel: "Open provider settings",
+      };
+    case "privacy_proxy_unqualified":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon blocked by proxy configuration",
+        message: `Peon paused sending terminal output to ${target} because a proxy environment variable prevents direct endpoint verification. Deterministic session tracking continues.`,
+        actionLabel: "Open provider settings",
+      };
+    case "privacy_authority_unavailable":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Provider authorization unavailable",
+        message: `Peon paused sending terminal output to ${target} because local provider authorization couldn't be verified. Deterministic session tracking continues.`,
+        actionLabel: "Open provider settings",
+      };
+    case "privacy_discarded_after_send":
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon result discarded",
+        message: `Peon discarded a reply from ${target} because provider authorization or route changed after the request was sent. Deterministic session tracking continues.`,
+        actionLabel: "Review authorization",
+      };
+    default:
+      return {
+        reason,
+        providerLabel: label,
+        model,
+        title: "Peon model analysis paused",
+        message: `Peon paused sending terminal output to ${target} until provider authorization is confirmed. Deterministic session tracking continues.`,
+        actionLabel: "Open provider settings",
+      };
+  }
+}
+
 export interface ResumeChoice {
   strategy: ResumeStrategy;
   label: string;

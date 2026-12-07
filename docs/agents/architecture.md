@@ -305,8 +305,11 @@ ending scan) route through `privacy_authority::peon_dispatch`
 `PeonAdmissionReceipt::revalidate_for_publication`), never fall back silently
 on denial, discard results if authority or route changes before persistence,
 and report typed non-failure `PeonSchedulerState::Blocked` (`"blocked"`)
-diagnostics instead of `"provider_exhausted"`. CLI Peon providers, Taskmaster
-live dispatch, blocked-status UI, and packaged native recovery qualification
+diagnostics instead of `"provider_exhausted"`. The Desktop session inspector
+(`SessionDetailPanel.tsx` + `labels.ts::peonPrivacyBlockedNotice`) surfaces
+those blocked reasons outside debug metadata as a non-error `role="status"`
+notice with direct navigation to Settings -> Model providers. CLI Peon
+providers, Taskmaster live dispatch, and packaged native recovery qualification
 remain separate gates (`dispatchIntegration` remains `"not-integrated"`).
 This does not replace custom adapter trust.
 
