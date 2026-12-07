@@ -507,6 +507,47 @@ fn ensure_workspace_worktrees_parent(
     Ok(canonical_parent)
 }
 
+fn ensure_same_managed_parent(matches_expected: bool) -> Result<(), ManagedWorktreeError> {
+    if matches_expected {
+        Ok(())
+    } else {
+        Err(ManagedWorktreeError::BadRequest(
+            "Worktree path is outside ~/.orkworks/worktrees/ for this workspace.".into(),
+        ))
+    }
+}
+
+fn verify_managed_parent_containment(
+    worktrees_base_root: &Path,
+    workspace_hash_dir: &str,
+    candidate_parent: &Path,
+) -> Result<(), ManagedWorktreeError> {
+    let expected_parent = worktrees_base_root.join(workspace_hash_dir);
+    if !worktrees_base_root.exists() {
+        return ensure_same_managed_parent(candidate_parent == expected_parent);
+    }
+    ensure_not_symlink_dir(worktrees_base_root)?;
+    let canonical_base = fs::canonicalize(worktrees_base_root)
+        .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
+    if !expected_parent.exists() {
+        let expected_under_canonical = canonical_base.join(workspace_hash_dir);
+        return ensure_same_managed_parent(
+            candidate_parent == expected_parent || candidate_parent == expected_under_canonical,
+        );
+    }
+    ensure_not_symlink_dir(&expected_parent)?;
+    let canonical_expected = fs::canonicalize(&expected_parent)
+        .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
+    if canonical_expected.parent() != Some(canonical_base.as_path()) {
+        return Err(ManagedWorktreeError::BadRequest(
+            "Managed worktree parent escaped ~/.orkworks/worktrees/.".into(),
+        ));
+    }
+    let canonical_candidate_parent = fs::canonicalize(candidate_parent)
+        .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
+    ensure_same_managed_parent(canonical_candidate_parent == canonical_expected)
+}
+
 /// Checks strict lexical containment under
 /// `<worktrees_base_root>/<workspace-hash>/<worktree-id>`, safe even when the
 /// managed worktree directory has been deleted externally.
@@ -538,41 +579,8 @@ fn verify_managed_containment_lexical(
     let candidate_parent = candidate_root.parent().ok_or_else(|| {
         ManagedWorktreeError::BadRequest("Managed worktree path has no parent directory.".into())
     })?;
-    let expected_parent = worktrees_base_root.join(workspace_hash(workspace_path));
-    if worktrees_base_root.exists() {
-        ensure_not_symlink_dir(worktrees_base_root)?;
-        let canonical_base = fs::canonicalize(worktrees_base_root)
-            .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
-        if expected_parent.exists() {
-            ensure_not_symlink_dir(&expected_parent)?;
-            let canonical_expected = fs::canonicalize(&expected_parent)
-                .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
-            if canonical_expected.parent() != Some(canonical_base.as_path()) {
-                return Err(ManagedWorktreeError::BadRequest(
-                    "Managed worktree parent escaped ~/.orkworks/worktrees/.".into(),
-                ));
-            }
-            let canonical_candidate_parent = fs::canonicalize(candidate_parent)
-                .map_err(|err| ManagedWorktreeError::Io(err.to_string()))?;
-            if canonical_candidate_parent != canonical_expected {
-                return Err(ManagedWorktreeError::BadRequest(
-                    "Worktree path is outside ~/.orkworks/worktrees/ for this workspace.".into(),
-                ));
-            }
-        } else {
-            let expected_under_canonical = canonical_base.join(workspace_hash(workspace_path));
-            if candidate_parent != expected_parent && candidate_parent != expected_under_canonical {
-                return Err(ManagedWorktreeError::BadRequest(
-                    "Worktree path is outside ~/.orkworks/worktrees/ for this workspace.".into(),
-                ));
-            }
-        }
-    } else if candidate_parent != expected_parent {
-        return Err(ManagedWorktreeError::BadRequest(
-            "Worktree path is outside ~/.orkworks/worktrees/ for this workspace.".into(),
-        ));
-    }
-    Ok(())
+    let hash_dir = workspace_hash(workspace_path);
+    verify_managed_parent_containment(worktrees_base_root, &hash_dir, candidate_parent)
 }
 
 /// Checks strict canonical containment of an existing directory under
@@ -845,6 +853,46 @@ pub(crate) async fn provision_managed_worktree_in(
     })
 }
 
+fn remove_aborted_worktree_dir_and_lock(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    common_dir: &Path,
+    target_path: &Path,
+) {
+    if verify_managed_containment_lexical(worktrees_base_root, workspace_path, target_path).is_err()
+    {
+        return;
+    }
+    if fs::symlink_metadata(target_path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+    {
+        let _ = fs::remove_dir_all(target_path);
+    }
+    // Git locks initializing worktrees with `<common_dir>/worktrees/<id>/locked`
+    // containing `"initializing"`. Clear ONLY an exact `"initializing"` lock so
+    // `git worktree prune` can remove the aborted registration.
+    let Some(worktree_id) = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|id| is_valid_worktree_id(id))
+    else {
+        return;
+    };
+    let lock_path = common_dir
+        .join("worktrees")
+        .join(worktree_id)
+        .join("locked");
+    let Ok(meta) = fs::symlink_metadata(&lock_path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return;
+    }
+    if fs::read_to_string(&lock_path).is_ok_and(|contents| contents.trim() == "initializing") {
+        let _ = fs::remove_file(&lock_path);
+    }
+}
+
 /// Cleans up a freshly allocated target directory, Git `initializing` worktree
 /// lock/registration, and unused branch ref when `git worktree add` fails or
 /// times out before any session ever enters the directory.
@@ -862,34 +910,7 @@ async fn cleanup_aborted_worktree_add(
     let common_owned = common_dir.to_path_buf();
     let target_owned = target_path.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || {
-        if verify_managed_containment_lexical(&base_owned, &ws_owned, &target_owned).is_err() {
-            return;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&target_owned) {
-            if !meta.file_type().is_symlink() && meta.is_dir() {
-                let _ = fs::remove_dir_all(&target_owned);
-            }
-        }
-        // Git locks initializing worktrees with `<common_dir>/worktrees/<id>/locked`
-        // containing `"initializing"`. Clear ONLY an exact `"initializing"` lock so
-        // `git worktree prune` can remove the aborted registration.
-        if let Some(worktree_id) = target_owned.file_name().and_then(|n| n.to_str()) {
-            if is_valid_worktree_id(worktree_id) {
-                let lock_path = common_owned
-                    .join("worktrees")
-                    .join(worktree_id)
-                    .join("locked");
-                if let Ok(meta) = fs::symlink_metadata(&lock_path) {
-                    if !meta.file_type().is_symlink() && meta.is_file() {
-                        if let Ok(contents) = fs::read_to_string(&lock_path) {
-                            if contents.trim() == "initializing" {
-                                let _ = fs::remove_file(&lock_path);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        remove_aborted_worktree_dir_and_lock(&base_owned, &ws_owned, &common_owned, &target_owned);
     })
     .await;
 
@@ -1158,18 +1179,15 @@ pub(crate) fn allowlisted_cache_dir_prefix(rel_path: &str) -> Option<String> {
         return None;
     }
     let segments: Vec<&str> = trimmed.split('/').collect();
-    if segments
-        .iter()
-        .any(|s| s.is_empty() || *s == "." || *s == "..")
-    {
+    if segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
         return None;
     }
-    if !is_dir_entry {
-        if let Some(file_name) = segments.last() {
-            if is_protected_secret_filename(file_name) {
-                return None;
-            }
-        }
+    if !is_dir_entry
+        && segments
+            .last()
+            .is_some_and(|file_name| is_protected_secret_filename(file_name))
+    {
+        return None;
     }
 
     // For a file entry, only proper ancestor directories (`len - 1`) may match
@@ -1179,18 +1197,13 @@ pub(crate) fn allowlisted_cache_dir_prefix(rel_path: &str) -> Option<String> {
     } else {
         segments.len().saturating_sub(1)
     };
-    if dir_segment_count == 0 {
-        return None;
-    }
 
     for i in 0..dir_segment_count {
         if DISPOSABLE_CACHE_SINGLE_DIRS.contains(&segments[i]) {
             return Some(segments[..=i].join("/"));
         }
         if i + 1 < dir_segment_count
-            && DISPOSABLE_CACHE_PAIR_DIRS
-                .iter()
-                .any(|(a, b)| segments[i] == *a && segments[i + 1] == *b)
+            && DISPOSABLE_CACHE_PAIR_DIRS.contains(&(segments[i], segments[i + 1]))
         {
             return Some(segments[..=i + 1].join("/"));
         }
@@ -1299,6 +1312,121 @@ fn is_verified_ignored_cache_dir(
     true
 }
 
+#[derive(Clone, Copy)]
+struct IgnoredCacheContext<'a> {
+    repo: &'a git2::Repository,
+    index: &'a git2::Index,
+}
+
+enum SubdirDisposition {
+    SkipVerifiedCache,
+    Descend,
+    Reject,
+}
+
+struct VerifiedDirWalker<'a> {
+    canonical_root: &'a Path,
+    verified_hooks: &'a HashSet<String>,
+    ignored_cache: Option<IgnoredCacheContext<'a>>,
+}
+
+impl<'a> VerifiedDirWalker<'a> {
+    fn has_verified_hook_prefix(&self, dir_rel: &str) -> bool {
+        let prefix = format!("{dir_rel}/");
+        self.verified_hooks
+            .iter()
+            .any(|hook| hook.starts_with(&prefix))
+    }
+
+    fn classify_subdir(&self, child_rel: &str) -> SubdirDisposition {
+        if let Some(cache) = self.ignored_cache {
+            let dir_entry = format!("{child_rel}/");
+            if allowlisted_cache_dir_prefix(&dir_entry).is_some_and(|cache_dir_rel| {
+                is_verified_ignored_cache_dir(
+                    self.canonical_root,
+                    cache.repo,
+                    cache.index,
+                    &cache_dir_rel,
+                )
+            }) {
+                return SubdirDisposition::SkipVerifiedCache;
+            }
+            if is_pair_cache_parent(child_rel) {
+                return SubdirDisposition::Descend;
+            }
+        }
+        if self.has_verified_hook_prefix(child_rel) {
+            SubdirDisposition::Descend
+        } else {
+            SubdirDisposition::Reject
+        }
+    }
+
+    fn verify_entry(
+        &self,
+        current_rel: &str,
+        entry: std::io::Result<fs::DirEntry>,
+        stack: &mut Vec<String>,
+    ) -> bool {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return false;
+        };
+        let child_rel = format!("{current_rel}/{name_str}");
+        let Ok(child_meta) = fs::symlink_metadata(entry.path()) else {
+            return false;
+        };
+        if child_meta.file_type().is_symlink() {
+            return false;
+        }
+        if child_meta.is_file() {
+            return self.verified_hooks.contains(&child_rel);
+        }
+        if !child_meta.is_dir() {
+            return false;
+        }
+        match self.classify_subdir(&child_rel) {
+            SubdirDisposition::SkipVerifiedCache => true,
+            SubdirDisposition::Descend => {
+                stack.push(child_rel);
+                true
+            }
+            SubdirDisposition::Reject => false,
+        }
+    }
+
+    fn verify_dir(&self, dir_rel: &str) -> bool {
+        let dir_rel_trimmed = dir_rel.trim_end_matches('/');
+        let can_descend_root = self.has_verified_hook_prefix(dir_rel_trimmed)
+            || (self.ignored_cache.is_some() && is_pair_cache_parent(dir_rel_trimmed));
+        if !can_descend_root {
+            return false;
+        }
+        let mut stack = vec![dir_rel_trimmed.to_owned()];
+        while let Some(current_rel) = stack.pop() {
+            let current_abs = self.canonical_root.join(&current_rel);
+            let Ok(meta) = fs::symlink_metadata(&current_abs) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return false;
+            }
+            let Ok(entries) = fs::read_dir(&current_abs) else {
+                return false;
+            };
+            for entry in entries {
+                if !self.verify_entry(&current_rel, entry, &mut stack) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 /// Walks an untracked directory reported as `?? <dir>/` by
 /// `--untracked-files=normal` to verify that every entry inside it is
 /// exclusively a verified exact-matching managed hook file (never allowing
@@ -1308,59 +1436,12 @@ fn untracked_dir_only_contains_verified_hooks(
     dir_rel: &str,
     verified_hooks: &HashSet<String>,
 ) -> bool {
-    let dir_rel_trimmed = dir_rel.trim_end_matches('/');
-    if !verified_hooks
-        .iter()
-        .any(|hook| hook.starts_with(&format!("{dir_rel_trimmed}/")))
-    {
-        return false;
+    VerifiedDirWalker {
+        canonical_root,
+        verified_hooks,
+        ignored_cache: None,
     }
-    let mut stack = vec![dir_rel_trimmed.to_owned()];
-    while let Some(current_rel) = stack.pop() {
-        let current_abs = canonical_root.join(&current_rel);
-        let Ok(meta) = fs::symlink_metadata(&current_abs) else {
-            return false;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return false;
-        }
-        let Ok(entries) = fs::read_dir(&current_abs) else {
-            return false;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                return false;
-            };
-            let child_rel = format!("{current_rel}/{name_str}");
-            let Ok(child_meta) = fs::symlink_metadata(entry.path()) else {
-                return false;
-            };
-            if child_meta.file_type().is_symlink() {
-                return false;
-            }
-            if child_meta.is_dir() {
-                if verified_hooks
-                    .iter()
-                    .any(|hook| hook.starts_with(&format!("{child_rel}/")))
-                {
-                    stack.push(child_rel);
-                } else {
-                    return false;
-                }
-            } else if child_meta.is_file() {
-                if !verified_hooks.contains(&child_rel) {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-    }
-    true
+    .verify_dir(dir_rel)
 }
 
 /// Walks an ignored directory reported as `!! <dir>/` by `--ignored=traditional`
@@ -1374,66 +1455,12 @@ fn ignored_dir_only_contains_managed_hooks_or_cache(
     dir_rel: &str,
     verified_hooks: &HashSet<String>,
 ) -> bool {
-    let dir_rel_trimmed = dir_rel.trim_end_matches('/');
-    let has_hook_prefix = verified_hooks
-        .iter()
-        .any(|hook| hook.starts_with(&format!("{dir_rel_trimmed}/")));
-    if !has_hook_prefix && !is_pair_cache_parent(dir_rel_trimmed) {
-        return false;
+    VerifiedDirWalker {
+        canonical_root,
+        verified_hooks,
+        ignored_cache: Some(IgnoredCacheContext { repo, index }),
     }
-    let mut stack = vec![dir_rel_trimmed.to_owned()];
-    while let Some(current_rel) = stack.pop() {
-        let current_abs = canonical_root.join(&current_rel);
-        let Ok(meta) = fs::symlink_metadata(&current_abs) else {
-            return false;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return false;
-        }
-        let Ok(entries) = fs::read_dir(&current_abs) else {
-            return false;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                return false;
-            };
-            let child_rel = format!("{current_rel}/{name_str}");
-            let Ok(child_meta) = fs::symlink_metadata(entry.path()) else {
-                return false;
-            };
-            if child_meta.file_type().is_symlink() {
-                return false;
-            }
-            if child_meta.is_dir() {
-                if let Some(cache_dir_rel) = allowlisted_cache_dir_prefix(&format!("{child_rel}/"))
-                {
-                    if is_verified_ignored_cache_dir(canonical_root, repo, index, &cache_dir_rel) {
-                        continue;
-                    }
-                }
-                if verified_hooks
-                    .iter()
-                    .any(|hook| hook.starts_with(&format!("{child_rel}/")))
-                    || is_pair_cache_parent(&child_rel)
-                {
-                    stack.push(child_rel);
-                } else {
-                    return false;
-                }
-            } else if child_meta.is_file() {
-                if !verified_hooks.contains(&child_rel) {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-    }
-    true
+    .verify_dir(dir_rel)
 }
 
 /// Returns `true` when `target_oid` is reachable from at least one durable ref
