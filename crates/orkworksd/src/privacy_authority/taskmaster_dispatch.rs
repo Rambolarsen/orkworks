@@ -109,11 +109,12 @@ impl TaskmasterAdmissionReceipt {
             .map_err(|_| TaskmasterPrivacyBlockReason::ChangedRouteOrScope)
     }
 
-    /// Revalidate live workspace ownership, harness catalog revision,
-    /// Taskmaster durable settings/generation, and innermost exact stored
-    /// grant revision around `spawn()`. Returns `Err(block_reason)` if privacy
-    /// or route admission rejects before spawn, or `Ok(spawn_result)` if
-    /// admission permitted `spawn()` to execute.
+    /// Revalidate live workspace adoption (`projection_lock`), workspace
+    /// ownership, harness catalog revision, Taskmaster durable
+    /// settings/generation, and innermost exact stored grant revision around
+    /// `spawn()`. Returns `Err(block_reason)` if privacy or route admission
+    /// rejects before spawn, or `Ok(spawn_result)` if admission permitted
+    /// `spawn()` to execute.
     pub(crate) fn admit_process_spawn<T, E>(
         &self,
         state: &AppState,
@@ -123,6 +124,14 @@ impl TaskmasterAdmissionReceipt {
         if self.store.locally_denied() {
             return Err(TaskmasterPrivacyBlockReason::Revoked);
         }
+        // Hold the workspace-adoption fence across workspace ownership,
+        // Taskmaster owner revalidation, authority admission, and `spawn()`
+        // using the established lock order (`projection_lock -> HarnessStore
+        // -> PersistenceGuard -> TaskmasterRuntime.data -> Store`).
+        let _projection = state
+            .projection_lock
+            .lock()
+            .map_err(|_| TaskmasterPrivacyBlockReason::AuthorityUnavailable)?;
         self.route
             .check_workspace_owner(state)
             .map_err(|_| TaskmasterPrivacyBlockReason::ChangedRouteOrScope)?;
@@ -177,18 +186,29 @@ impl TaskmasterAdmissionReceipt {
         }
     }
 
-    /// Revalidate after CLI completion and before persisting any snapshot or
-    /// recommendations. Any authority revocation, route/executable drift, or
-    /// workspace change discards the output.
-    pub(crate) fn revalidate_for_publication(
+    /// Revalidate after CLI completion and execute `publish` while holding the
+    /// workspace-adoption fence (`projection_lock`), Taskmaster runtime/harness
+    /// locks, and innermost privacy authority admission (`Store::with_admission`)
+    /// so revocation, settings changes, or workspace switches have a defined
+    /// serialization order with recommendation and snapshot publication.
+    pub(crate) fn admit_publication<T>(
         &self,
         state: &AppState,
         runtime: &TaskmasterRuntime,
-    ) -> Result<(), TaskmasterPrivacyBlockReason> {
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, TaskmasterPrivacyBlockReason> {
         if self.store.locally_denied() || self.route.revalidate(state, runtime).is_err() {
             return Err(TaskmasterPrivacyBlockReason::DiscardedAfterSend);
         }
+        let _projection = state
+            .projection_lock
+            .lock()
+            .map_err(|_| TaskmasterPrivacyBlockReason::DiscardedAfterSend)?;
+        if self.route.check_workspace_owner(state).is_err() {
+            return Err(TaskmasterPrivacyBlockReason::DiscardedAfterSend);
+        }
         let expected = self.route.native_expectation();
+        let mut publish_result: Option<T> = None;
         let locked =
             runtime.with_current_native_privacy_route(&state.harness_store, &expected, || {
                 if self.route.check_workspace_owner(state).is_err()
@@ -198,15 +218,18 @@ impl TaskmasterAdmissionReceipt {
                 }
                 match self
                     .store
-                    .with_admission(&self.binding, self.expected_grant, || ())
-                {
+                    .with_admission(&self.binding, self.expected_grant, || {
+                        publish_result = Some(publish());
+                    }) {
                     Ok(Some(())) => Ok(()),
                     Ok(None) => Err(Error::Conflict),
                     Err(error) => Err(error),
                 }
             });
         match locked {
-            Ok(Some(Ok(()))) => Ok(()),
+            Ok(Some(Ok(()))) => {
+                publish_result.ok_or(TaskmasterPrivacyBlockReason::DiscardedAfterSend)
+            }
             _ => Err(TaskmasterPrivacyBlockReason::DiscardedAfterSend),
         }
     }

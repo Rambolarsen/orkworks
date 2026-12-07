@@ -1171,21 +1171,26 @@ async fn run_brain_analysis_task(
         }
     };
 
-    finalize_completed_brain_analysis(
-        &state,
-        &active,
-        &workspace,
-        &config,
-        &executable,
-        privacy_admission
-            .as_deref()
-            .map(|receipt| (receipt, runtime_root.as_path())),
-        &bundle,
-        &rubric,
-        git_head,
-        is_manual,
-        &raw_stdout,
-    );
+    let finalize_state = state.clone();
+    let finalize_active = active.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        finalize_completed_brain_analysis(
+            &finalize_state,
+            &finalize_active,
+            &workspace,
+            &config,
+            &executable,
+            privacy_admission
+                .as_deref()
+                .map(|receipt| (receipt, runtime_root.as_path())),
+            &bundle,
+            &rubric,
+            git_head,
+            is_manual,
+            &raw_stdout,
+        );
+    })
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1227,33 +1232,18 @@ fn finalize_completed_brain_analysis(
         }
     };
 
-    if let Some((receipt, runtime_root)) = privacy_revalidation {
-        let runtime = state.brain_analysis.open_runtime(runtime_root);
-        if let Err(reason) = receipt.revalidate_for_publication(state, &runtime) {
-            persist_blocked_run(state, active, reason.code());
-            return;
-        }
-    } else if !executable.is_current() {
-        persist_failed_run(
-            state,
-            active,
-            "Registered Codex CLI selection changed during Brain analysis".into(),
-        );
-        return;
-    }
-
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
-    let published = {
+    let publish_snapshot_and_recommendations = move || -> bool {
         let mut control = active
             .control
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if control.cancelled || control.finalized {
-            return;
+            return false;
         }
         let Ok(workspace_guard) = state.workspace.lock() else {
             control.finalized = true;
-            return;
+            return false;
         };
         if !workspace_matches(
             workspace_guard.as_ref(),
@@ -1261,7 +1251,7 @@ fn finalize_completed_brain_analysis(
             workspace.workspace_instance_id,
         ) {
             control.finalized = true;
-            return;
+            return false;
         }
         let completion_error = match super::publish_brain_analysis_recommendations(
             &workspace.recommendation_store,
@@ -1314,6 +1304,27 @@ fn finalize_completed_brain_analysis(
         } else {
             true
         }
+    };
+
+    let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
+        let runtime = state.brain_analysis.open_runtime(runtime_root);
+        match receipt.admit_publication(state, &runtime, publish_snapshot_and_recommendations) {
+            Ok(published) => published,
+            Err(reason) => {
+                persist_blocked_run(state, active, reason.code());
+                return;
+            }
+        }
+    } else {
+        if !executable.is_current() {
+            persist_failed_run(
+                state,
+                active,
+                "Registered Codex CLI selection changed during Brain analysis".into(),
+            );
+            return;
+        }
+        publish_snapshot_and_recommendations()
     };
 
     if published {

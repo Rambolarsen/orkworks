@@ -329,10 +329,6 @@ impl PreparedTaskmasterCliRoute {
         })
     }
 
-    fn launch_executable(&self) -> PathBuf {
-        self.resolved.launch_executable()
-    }
-
     fn transport_fingerprint(&self) -> &str {
         &self.transport_fingerprint
     }

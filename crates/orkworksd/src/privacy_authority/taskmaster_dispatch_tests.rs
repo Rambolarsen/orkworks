@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 use super::{
+    taskmaster_dispatch::{prepare_brain_admission, TaskmasterPrivacyBlockReason},
     taskmaster_route::{
         approve_taskmaster_review, prepare_taskmaster_review, TaskmasterReviewToken,
     },
@@ -686,4 +687,191 @@ async fn brain_analysis_status_reports_missing_cli_as_unavailable_not_privacy_ch
     let admission = fixture.trigger_manual();
     assert_eq!(admission.outcome, "unavailable");
     assert_eq!(admission.blocked_reason, None);
+}
+
+#[test]
+fn admit_process_spawn_fences_workspace_adoption_across_spawn() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), false);
+    let script = fixture.bin_dir.join("codex-stub");
+    crate::test_support::write_test_executable(&script, "#!/bin/sh\nexit 0\n");
+    fixture
+        .state
+        .brain_analysis
+        .set_test_executable("codex", script);
+    fixture.approve(Purpose::TaskmasterManual);
+
+    let runtime = TaskmasterRuntime::open_fixture(fixture.runtime_root.clone());
+    let receipt = prepare_brain_admission(&fixture.state, &runtime, Purpose::TaskmasterManual)
+        .expect("approved receipt")
+        .expect("privacy authority attached");
+
+    // 1. Positive path: `projection_lock` must be held during `spawn()`.
+    let fence_held_in_spawn = Arc::new(AtomicBool::new(false));
+    let fence_probe = fence_held_in_spawn.clone();
+    let state_probe = fixture.state.clone();
+    let ok_result: Result<Result<(), ()>, TaskmasterPrivacyBlockReason> = receipt
+        .admit_process_spawn(&fixture.state, &runtime, move || {
+            fence_probe.store(
+                state_probe.projection_lock.try_lock().is_err(),
+                Ordering::SeqCst,
+            );
+            Ok(())
+        });
+    assert!(matches!(ok_result, Ok(Ok(()))));
+    assert!(
+        fence_held_in_spawn.load(Ordering::SeqCst),
+        "projection_lock workspace-adoption fence must be held across process spawn"
+    );
+
+    // 2. Concurrent workspace replacement under `projection_lock` must block
+    //    `admit_process_spawn` and prevent `spawn()` from ever executing in
+    //    the retired workspace.
+    let workspace_b_raw = fixture._temp.path().join("workspace-b-fence");
+    fs::create_dir_all(&workspace_b_raw).unwrap();
+    init_git_repo(&workspace_b_raw);
+    let replacement = crate::test_support::test_app_state_with_workspace(&workspace_b_raw);
+    let identity_b = Arc::new(WorkspaceIdentity::resolve(&workspace_b_raw).unwrap());
+    let canonical_b = identity_b.canonical_path().to_path_buf();
+    {
+        let mut guard = replacement.workspace.lock().unwrap();
+        let ws = guard.as_mut().unwrap();
+        ws.path = canonical_b.clone();
+        ws.adopted_identity = Some(identity_b);
+        crate::workspace_runtime::write_origin_file_if_absent(
+            &ws.metadata.root_path(),
+            &canonical_b,
+        );
+    }
+
+    let fence = fixture.state.projection_lock.lock().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let spawned = Arc::new(AtomicBool::new(false));
+    let spawned_worker = spawned.clone();
+    let worker_state = fixture.state.clone();
+    let worker_root = fixture.runtime_root.clone();
+    let worker = std::thread::spawn(move || {
+        let worker_runtime = TaskmasterRuntime::open_fixture(worker_root);
+        let _ = started_tx.send(());
+        let outcome: Result<Result<(), ()>, TaskmasterPrivacyBlockReason> = receipt
+            .admit_process_spawn(&worker_state, &worker_runtime, move || {
+                spawned_worker.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+        let _ = done_tx.send(outcome);
+    });
+
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    // While `projection_lock` is held, `admit_process_spawn` must remain fenced.
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(80)).is_err(),
+        "admit_process_spawn must block on projection_lock during workspace adoption"
+    );
+    assert!(!spawned.load(Ordering::SeqCst));
+
+    // Swap active workspace under `projection_lock`, then release the fence.
+    *fixture.state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
+    drop(fence);
+
+    let outcome = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        outcome,
+        Err(TaskmasterPrivacyBlockReason::ChangedRouteOrScope)
+    );
+    assert!(
+        !spawned.load(Ordering::SeqCst),
+        "retired workspace CLI must never spawn after workspace adoption completes"
+    );
+}
+
+#[test]
+fn admit_publication_serializes_result_publication_with_revocation() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), false);
+    let script = fixture.bin_dir.join("codex-stub");
+    crate::test_support::write_test_executable(&script, "#!/bin/sh\nexit 0\n");
+    fixture
+        .state
+        .brain_analysis
+        .set_test_executable("codex", script);
+    fixture.approve(Purpose::TaskmasterManual);
+
+    let runtime = TaskmasterRuntime::open_fixture(fixture.runtime_root.clone());
+    let receipt = prepare_brain_admission(&fixture.state, &runtime, Purpose::TaskmasterManual)
+        .expect("approved receipt")
+        .expect("privacy authority attached");
+
+    let (in_publish_tx, in_publish_rx) = mpsc::channel();
+    let (revoke_started_tx, revoke_started_rx) = mpsc::channel();
+    let (revoke_done_tx, revoke_done_rx) = mpsc::channel();
+    let fence_held = Arc::new(AtomicBool::new(false));
+    let fence_probe = fence_held.clone();
+    let state_probe = fixture.state.clone();
+    let store_for_revoke = fixture.store.clone();
+    let revoke_revision = fixture.store.inspect().unwrap().revision;
+
+    let revoke_thread = std::thread::spawn(move || {
+        in_publish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _ = revoke_started_tx.send(());
+        let revoked = store_for_revoke.revoke_all(revoke_revision);
+        let _ = revoke_done_tx.send(revoked.is_ok());
+    });
+
+    let published = receipt.admit_publication(&fixture.state, &runtime, || {
+        fence_probe.store(
+            state_probe.projection_lock.try_lock().is_err(),
+            Ordering::SeqCst,
+        );
+        let _ = in_publish_tx.send(());
+        let started = revoke_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .is_ok();
+        // Wait briefly (under `RetainedRegistryLock`'s 100ms timeout) so
+        // `revoke_all` enters the lock path and must block until publication
+        // releases `Store::with_admission`.
+        let completed_during_publish = revoke_done_rx
+            .recv_timeout(Duration::from_millis(35))
+            .is_ok();
+        ("published", started, completed_during_publish)
+    });
+    let revoke_outcome = revoke_done_rx.recv_timeout(Duration::from_secs(2));
+    revoke_thread.join().unwrap();
+
+    assert_eq!(published, Ok(("published", true, false)));
+    assert!(
+        fence_held.load(Ordering::SeqCst),
+        "projection_lock must remain held through result publication"
+    );
+    assert_eq!(
+        revoke_outcome,
+        Ok(true),
+        "concurrent revocation should succeed once publication releases admission"
+    );
+
+    // Once revocation completes, any subsequent publication attempt with the
+    // invalidated receipt must be discarded without invoking `publish`.
+    let invoked = Arc::new(AtomicBool::new(false));
+    let invoked_probe = invoked.clone();
+    let after_revoke = receipt.admit_publication(&fixture.state, &runtime, move || {
+        invoked_probe.store(true, Ordering::SeqCst);
+        "stale"
+    });
+    assert_eq!(
+        after_revoke,
+        Err(TaskmasterPrivacyBlockReason::DiscardedAfterSend)
+    );
+    assert!(
+        !invoked.load(Ordering::SeqCst),
+        "invalidated receipt must never execute publication callback after revocation"
+    );
 }
