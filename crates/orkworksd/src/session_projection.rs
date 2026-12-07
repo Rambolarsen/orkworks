@@ -1541,6 +1541,124 @@ impl SessionProjection {
         )
     }
 
+    fn inspect_and_publish_document_projection(
+        &self,
+        store: &Arc<crate::branch_documents_store::Store>,
+        info_id: &str,
+        root: &Path,
+        captured: Option<&HashMap<String, Option<LocationInputs>>>,
+    ) -> Option<crate::branch_documents::Projection> {
+        let scan = store.scan(root, false);
+        let prepared = crate::branch_documents::prepare_projection(store, root, scan);
+        let failure = prepared
+            .as_ref()
+            .err()
+            .map(|error| crate::branch_documents::recovery_projection(store, root, error.clone()));
+        let mut fresh = DocumentLocations::default();
+        let context_matches = captured.is_none_or(|captured| {
+            captured[info_id]
+                .as_ref()
+                .and_then(|inputs| fresh.location_root(inputs))
+                .as_deref()
+                == Some(root)
+        }) && prepared.as_ref().map_or(true, |prepared| {
+            fresh.branch(root).as_ref() == Some(&prepared.identity)
+        });
+        let _fence = self.state.projection_lock.lock().unwrap();
+        if !context_matches
+            || captured.is_some_and(|captured| {
+                LocationInputs::capture_cached(&self.state, info_id) != captured[info_id]
+            })
+        {
+            return None;
+        }
+        let workspace = self.state.workspace.lock().unwrap();
+        if !workspace
+            .as_ref()
+            .is_some_and(|ws| Arc::ptr_eq(store, &ws.metadata.branch_documents))
+        {
+            return None;
+        }
+        let projection = match prepared {
+            Ok(prepared) => match store.try_publish(&prepared.reconciliation) {
+                Ok(()) => prepared.projection,
+                Err(error) => crate::branch_documents::unavailable_projection(error),
+            },
+            Err(error) => {
+                failure.unwrap_or_else(|| crate::branch_documents::unavailable_projection(error))
+            }
+        };
+        Some(projection)
+    }
+
+    fn apply_session_document_projection(
+        &self,
+        info: &mut SessionInfo,
+        projection: Option<crate::branch_documents::Projection>,
+    ) {
+        if let Some(mut projection) = projection {
+            if let Some(snapshot) = projection.recovery_id.take() {
+                let _fence = self.state.projection_lock.lock().unwrap();
+                projection.recovery_id = LocationInputs::capture_cached(&self.state, &info.id)
+                    .map(|inputs| inputs.bind_recovery(&snapshot));
+            }
+            if projection.steps.iter().any(|step| step.available) {
+                info.has_openable_plan = Some(true);
+            }
+            info.plan_documents = Some(projection);
+        } else if info.worktree_binding.is_some() {
+            info.has_openable_plan = Some(false);
+            info.plan_documents = Some(unavailable_worktree_documents_projection());
+        }
+    }
+
+    fn apply_workspace_documents(
+        &self,
+        infos: &mut [SessionInfo],
+        store: Arc<crate::branch_documents_store::Store>,
+        effective_cwds: &HashMap<String, String>,
+        captured: Option<&HashMap<String, Option<LocationInputs>>>,
+        document_locations: &mut DocumentLocations,
+    ) {
+        // A scan may fail (and therefore never enter the store's TTL cache).
+        // Reuse the complete projection for this request, including errors,
+        // rather than multiplying discovery and selection reads by history.
+        let mut projections = HashMap::<PathBuf, crate::branch_documents::Projection>::new();
+        let mut memberships = HashMap::<(String, PathBuf), bool>::new();
+        let mut resolved_roots = HashMap::<String, PathBuf>::new();
+        for info in infos.iter_mut() {
+            let root = resolve_session_document_root(info, effective_cwds, document_locations);
+            if let Some(resolved_root) = &root {
+                resolved_roots.insert(info.id.clone(), resolved_root.clone());
+            }
+            let eligible_root = root.as_deref().filter(|root| {
+                info.worktree_binding.is_some()
+                    || *memberships
+                        .entry((info.cwd.clone(), root.to_path_buf()))
+                        .or_insert_with(|| document_locations.same_repository(&info.cwd, root))
+            });
+            let projection = eligible_root.and_then(|root| {
+                if let Some(cached) = projections.get(root) {
+                    // No store mutation happens on a request-local hit;
+                    // `prepare_projection` validates all sessions in one
+                    // fenced batch via `LocationInputs::matches_captured`.
+                    return Some(cached.clone());
+                }
+                let published =
+                    self.inspect_and_publish_document_projection(&store, &info.id, root, captured)?;
+                projections.insert(root.to_path_buf(), published.clone());
+                Some(published)
+            });
+            self.apply_session_document_projection(info, projection);
+        }
+        update_shared_document_session_counts(
+            infos,
+            &resolved_roots,
+            effective_cwds,
+            document_locations,
+        );
+    }
+
     fn enrich_workspace_with_documents(
         &self,
         mut infos: Vec<SessionInfo>,
@@ -1594,158 +1712,13 @@ impl SessionProjection {
         // Release workspace locking before Git/document inspection. The shared
         // store cache coalesces session listings against the same worktree.
         if let Some(store) = documents {
-            // A scan may fail (and therefore never enter the store's TTL cache).
-            // Reuse the complete projection for this request, including errors,
-            // rather than multiplying discovery and selection reads by history.
-            let mut projections = HashMap::<PathBuf, crate::branch_documents::Projection>::new();
-            let mut memberships = HashMap::<(String, PathBuf), bool>::new();
-            let mut resolved_roots = HashMap::<String, PathBuf>::new();
-            for info in &mut infos {
-                let root = if let Some(binding) = &info.worktree_binding {
-                    document_locations.binding_root(binding)
-                } else {
-                    effective_cwds
-                        .get(&info.id)
-                        .and_then(|cwd| document_locations.root(Path::new(cwd)))
-                };
-                if let Some(resolved_root) = &root {
-                    resolved_roots.insert(info.id.clone(), resolved_root.clone());
-                }
-                let projection = root
-                    .as_deref()
-                    .filter(|root| {
-                        info.worktree_binding.is_some()
-                            || *memberships
-                                .entry((info.cwd.clone(), root.to_path_buf()))
-                                .or_insert_with(|| {
-                                    document_locations.same_repository(&info.cwd, root)
-                                })
-                    })
-                    .and_then(|root| {
-                        if let Some(projection) = projections.get(root) {
-                            // No store mutation happens on a request-local hit;
-                            // `prepare_projection` validates all sessions in one
-                            // fenced batch via `LocationInputs::matches_captured`.
-                            return Some(projection.clone());
-                        }
-                        let scan = store.scan(root, false);
-                        let prepared =
-                            crate::branch_documents::prepare_projection(&store, root, scan);
-                        let failure = prepared.as_ref().err().map(|error| {
-                            crate::branch_documents::recovery_projection(
-                                &store,
-                                root,
-                                error.clone(),
-                            )
-                        });
-                        let mut fresh = DocumentLocations::default();
-                        let context_matches = captured.is_none_or(|captured| {
-                            captured[&info.id]
-                                .as_ref()
-                                .and_then(|inputs| fresh.location_root(inputs))
-                                .as_deref()
-                                == Some(root)
-                        }) && prepared.as_ref().map_or(true, |prepared| {
-                            fresh.branch(root).as_ref() == Some(&prepared.identity)
-                        });
-                        let _fence = self.state.projection_lock.lock().unwrap();
-                        if !context_matches
-                            || captured.is_some_and(|captured| {
-                                LocationInputs::capture_cached(&self.state, &info.id)
-                                    != captured[&info.id]
-                            })
-                        {
-                            return None;
-                        }
-                        let workspace = self.state.workspace.lock().unwrap();
-                        if !workspace
-                            .as_ref()
-                            .is_some_and(|ws| Arc::ptr_eq(&store, &ws.metadata.branch_documents))
-                        {
-                            return None;
-                        }
-                        let projection = match prepared {
-                            Ok(prepared) => match store.try_publish(&prepared.reconciliation) {
-                                Ok(()) => prepared.projection,
-                                Err(error) => {
-                                    crate::branch_documents::unavailable_projection(error)
-                                }
-                            },
-                            Err(error) => failure.unwrap_or_else(|| {
-                                crate::branch_documents::unavailable_projection(error)
-                            }),
-                        };
-                        projections.insert(root.to_path_buf(), projection.clone());
-                        Some(projection)
-                    });
-                if let Some(mut projection) = projection {
-                    if let Some(snapshot) = projection.recovery_id.take() {
-                        let _fence = self.state.projection_lock.lock().unwrap();
-                        projection.recovery_id =
-                            LocationInputs::capture_cached(&self.state, &info.id)
-                                .map(|inputs| inputs.bind_recovery(&snapshot));
-                    }
-                    if projection.steps.iter().any(|step| step.available) {
-                        info.has_openable_plan = Some(true);
-                    }
-                    info.plan_documents = Some(projection);
-                } else if info.worktree_binding.is_some() {
-                    info.has_openable_plan = Some(false);
-                    info.plan_documents = Some(crate::branch_documents::Projection {
-                        branch: None,
-                        shared_sessions: 1,
-                        steps: crate::branch_documents::DocumentKind::ALL
-                            .into_iter()
-                            .map(|kind| crate::branch_documents::Step {
-                                kind,
-                                available: false,
-                                title: None,
-                                file_name: None,
-                                source: None,
-                                pinned: false,
-                                selection_id: None,
-                            })
-                            .collect(),
-                        notice: Some("Reported task worktree unavailable.".into()),
-                        recovery_id: None,
-                    });
-                }
-            }
-            let keys: HashMap<_, _> = infos
-                .iter()
-                .filter_map(|info| {
-                    info.plan_documents.as_ref()?.branch.as_ref()?;
-                    let root = resolved_roots
-                        .get(&info.id)
-                        .map(PathBuf::as_path)
-                        .or_else(|| effective_cwds.get(&info.id).map(Path::new))?;
-                    let key = document_locations.branch(root)?;
-                    Some((info.id.clone(), key))
-                })
-                .collect();
-            let mut shared_counts: HashMap<&crate::branch_documents::Identity, usize> =
-                HashMap::new();
-            for info in &infos {
-                if matches!(
-                    info.organization.session_state,
-                    Some(
-                        crate::session_archive::SessionState::Active
-                            | crate::session_archive::SessionState::Closed
-                    )
-                ) {
-                    if let Some(key) = keys.get(&info.id) {
-                        *shared_counts.entry(key).or_default() += 1;
-                    }
-                }
-            }
-            for info in &mut infos {
-                if let (Some(projection), Some(key)) =
-                    (&mut info.plan_documents, keys.get(&info.id))
-                {
-                    projection.shared_sessions =
-                        shared_counts.get(key).copied().unwrap_or_default();
-                }
-            }
+            self.apply_workspace_documents(
+                &mut infos,
+                store,
+                &effective_cwds,
+                captured,
+                document_locations,
+            );
         }
         for info in &mut infos {
             info.conflict_warning = conflict_warnings
@@ -1770,41 +1743,15 @@ impl SessionProjection {
         // Only immutable references were retained for compute. No text is
         // normalized or copied here, and the input gate is never awaited.
         let mut sessions = self.state.sessions.lock().unwrap();
-        let mut input_guards = HashMap::new();
-        for (id, handle) in sessions.iter() {
-            let Some(candidate) = prepared.get(id) else {
-                continue;
-            };
-            let harness_id = projected_infos
-                .iter()
-                .find(|info| &info.id == id)
-                .and_then(|info| info.harness_id.as_deref())
-                .or(handle.info.harness_id.as_deref());
-            let fingerprint =
-                capacity_fingerprint(resolve_harness_or_generic_shell(&registry, harness_id));
-            if handle.runtime.matches_identity(&candidate.input.identity)
-                && handle
-                    .runtime
-                    .control_tx
-                    .same_channel(&candidate.input.sender)
-                && handle.capacity.control_revision().is_some()
-                && handle.capacity.control_revision() == candidate.input.state.control_revision()
-                && fingerprint == candidate.input.fingerprint
-            {
-                if let Ok(guard) = handle.runtime.input_gate.clone().try_lock_owned() {
-                    input_guards.insert(id.clone(), guard);
-                }
-            }
-        }
-        let live_sessions: Vec<_> = sessions
+        let input_guards =
+            acquire_capacity_input_guards(&sessions, &projected_infos, prepared, &registry);
+        let live_sessions: Vec<LiveCapacityInput> = sessions
             .values()
-            .map(|handle| {
-                (
-                    handle.info.clone(),
-                    handle.capacity.clone(),
-                    handle.runtime.usage_limit_latched_at,
-                    handle.runtime.usage_limit_evidence.clone(),
-                )
+            .map(|handle| LiveCapacityInput {
+                info: handle.info.clone(),
+                capacity: handle.capacity.clone(),
+                latched_at: handle.runtime.usage_limit_latched_at,
+                retained_evidence: handle.runtime.usage_limit_evidence.clone(),
             })
             .collect();
         let durable_harnesses: HashMap<String, String> = projected_infos
@@ -1817,109 +1764,22 @@ impl SessionProjection {
             .collect();
 
         // Keep own-session evidence separate from the harness-wide projection.
-        let mut session_only_caps = HashSet::new();
-        let mut observations: HashMap<String, crate::capacity_state::CapacityObservation> =
-            HashMap::new();
-        let mut pending_transitions: Vec<(String, bool)> = Vec::new();
-        let capacity_infos: Vec<SessionInfo> = live_sessions
-            .into_iter()
-            .map(|(info, capacity, latched_at, retained_evidence)| {
-                let id = info.id.clone();
-                let live_harness_id = info.harness_id.clone();
-                let mut merged = projected_infos
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .cloned()
-                    .unwrap_or(info);
-                let harness_id = durable_harnesses
-                    .get(&id)
-                    .map(String::as_str)
-                    .or(live_harness_id.as_deref());
-                let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
-
-                let observation = if input_guards.contains_key(&id) {
-                    prepared
-                        .get(&id)
-                        .and_then(|candidate| candidate.observation.clone())
-                } else {
-                    resolved_harness.map(|_| crate::capacity_state::CapacityObservation {
-                        at_usage_limit: capacity.at_usage_limit_latched,
-                        session_only_latch: capacity.session_only_latch,
-                        reset_hint: merged.usage_limit_reset_hint.clone(),
-                        latch_match: None,
-                        origin_update: None,
-                        clear_latch: false,
-                    })
-                };
-                merged.at_usage_limit = observation.as_ref().map(|o| o.at_usage_limit);
-                if merged.lifecycle == "alive" && merged.at_usage_limit == Some(true) {
-                    merged.attention = Some("capped".into());
-                    merged.attention_reason = None;
-                }
-                let preserve_debug_hint = merged.attention_source() == Some("debug")
-                    && merged.lifecycle == "alive"
-                    && merged.attention.as_deref() == Some("capped");
-                let detected_reset_hint = observation.as_ref().and_then(|o| o.reset_hint.clone());
-                let session_only = observation.as_ref().is_some_and(|o| o.session_only_latch);
-                if session_only {
-                    session_only_caps.insert(id.clone());
-                }
-                let retain_own_hint = capacity.session_only_latch
-                    && session_only
-                    && observation
-                        .as_ref()
-                        .is_some_and(|o| o.origin_update.is_none());
-                if detected_reset_hint.is_some() || !(preserve_debug_hint || retain_own_hint) {
-                    merged.usage_limit_reset_hint = detected_reset_hint;
-                }
-                merged.capacity_check_pending = capacity.rendered_check_pending();
-                // Projected only for this session's own latch (issue #1082,
-                // issue #465: inherited peer displays deliberately have no
-                // own latch timestamp or trigger evidence).
-                merged.usage_limit_latched_at = if merged.at_usage_limit == Some(true) {
-                    latched_at.map(|timestamp| timestamp.to_rfc3339())
-                } else {
-                    None
-                };
-                merged.usage_limit_evidence = if merged.at_usage_limit == Some(true) {
-                    retained_evidence
-                } else {
-                    None
-                };
-
-                let scanned = prepared
-                    .get(&id)
-                    .map(|candidate| &candidate.input.state)
-                    .unwrap_or(&capacity);
-                let has_fresh_resume_output = scanned.capacity_check_pending
-                    && !scanned.pending_capacity_visible_once
-                    && scanned.fresh_output_since_origin();
-                pending_transitions.push((id.clone(), has_fresh_resume_output));
-                if let Some(observation) = observation {
-                    observations.insert(id, observation);
-                }
-                merged
-            })
-            .collect();
+        let live_ctx = LiveCapacityContext {
+            projected_infos: &projected_infos,
+            durable_harnesses: &durable_harnesses,
+            registry: &registry,
+            input_guards: &input_guards,
+            prepared,
+        };
+        let ProjectedLiveCapacity {
+            capacity_infos,
+            session_only_caps,
+            observations,
+            pending_transitions,
+        } = project_live_session_capacity(&live_ctx, live_sessions);
 
         let mut infos = projected_infos;
-        for info in &mut infos {
-            let Some(capacity_info) = capacity_infos
-                .iter()
-                .find(|candidate| candidate.id == info.id)
-            else {
-                continue;
-            };
-            info.at_usage_limit = capacity_info.at_usage_limit;
-            info.capacity_check_pending = capacity_info.capacity_check_pending;
-            info.usage_limit_reset_hint = capacity_info.usage_limit_reset_hint.clone();
-            info.usage_limit_latched_at = capacity_info.usage_limit_latched_at.clone();
-            info.usage_limit_evidence = capacity_info.usage_limit_evidence.clone();
-            if capacity_info.at_usage_limit == Some(true) && info.lifecycle == "alive" {
-                info.attention = capacity_info.attention.clone();
-                info.attention_reason = None;
-            }
-        }
+        merge_live_capacity_into_infos(&mut infos, &capacity_infos);
         // This session's own capacity evidence, captured before the
         // harness-wide aggregation below overrides it for display. The
         // in-memory latch write-back must use only this own evidence: a peer
@@ -1934,183 +1794,528 @@ impl SessionProjection {
             .map(|info| (info.id.clone(), info.usage_limit_reset_hint.clone()))
             .collect();
 
-        let mut harness_capped: HashMap<String, bool> = HashMap::new();
-        let mut harness_reset_hint: HashMap<String, String> = HashMap::new();
-        let mut provider_checking: HashSet<String> = HashSet::new();
-        for info in &infos {
-            if session_only_caps.contains(&info.id) {
-                continue;
-            }
-            if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
-                *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
-            }
-            if let (Some(hid), Some(hint)) = (&info.harness_id, &info.usage_limit_reset_hint) {
-                harness_reset_hint
-                    .entry(hid.clone())
-                    .or_insert_with(|| hint.clone());
-            }
-            if info.capacity_check_pending == Some(true) {
-                if let Some(hid) = &info.harness_id {
-                    provider_checking.insert(hid.clone());
-                }
-            }
-        }
-        for info in &mut infos {
-            if info.memory_state != crate::session_types::MemoryState::Live
-                || session_only_caps.contains(&info.id)
-            {
-                continue;
-            }
-            if let Some(hid) = &info.harness_id {
-                if let Some(&capped) = harness_capped.get(hid) {
-                    let inherited = capped && info.at_usage_limit != Some(true);
-                    info.at_usage_limit = Some(capped);
-                    if inherited {
-                        // Display-only inheritance: the sibling's detection is
-                        // projected onto this session's row for the cycles it
-                        // holds, but it is badged as inherited so it cannot be
-                        // mistaken for this session's own evidence. The latch
-                        // write-back below keeps using this session's own
-                        // evidence, so the displayed state clears as soon as
-                        // the detecting session does.
-                        info.usage_limit_inherited = Some(true);
-                    }
-                    if capped && info.lifecycle == "alive" {
-                        info.attention = Some("capped".into());
-                        info.attention_reason = None;
-                    }
-                }
-                if info.usage_limit_reset_hint.is_none() {
-                    if let Some(hint) = harness_reset_hint.get(hid) {
-                        info.usage_limit_reset_hint = Some(hint.clone());
-                    }
-                }
-            }
-        }
-        let mut write_back_snapshot_ids = HashSet::new();
-        let mut refreshed_stamps: HashMap<String, String> = HashMap::new();
-        let mut refreshed_evidence: HashMap<String, crate::session_types::UsageLimitEvidence> =
-            HashMap::new();
-        for info in &infos {
-            if let Some(handle) = sessions.get_mut(&info.id) {
-                if !input_guards.contains_key(&info.id) {
-                    continue;
-                }
-                write_back_snapshot_ids.insert(info.id.clone());
-                let scoped_observation = observations.get(&info.id);
-                let final_observation = crate::capacity_state::CapacityObservation {
-                    at_usage_limit: observations
-                        .get(&info.id)
-                        .map(|observation| observation.at_usage_limit)
-                        .or_else(|| own_capped.get(&info.id).copied().flatten())
-                        .unwrap_or(false),
-                    session_only_latch: session_only_caps.contains(&info.id),
-                    reset_hint: None,
-                    latch_match: None,
-                    origin_update: scoped_observation.and_then(|o| o.origin_update),
-                    clear_latch: scoped_observation.is_some_and(|o| o.clear_latch),
-                };
-                let newly_latched = handle.capacity.apply_observation(&final_observation);
-                // Only this session's own hint (from its own scan or its
-                // retained state) is durable; a hint borrowed from a harness
-                // sibling for display is never written back (issue #1083).
-                handle.info.usage_limit_reset_hint =
-                    own_reset_hints.get(&info.id).cloned().flatten();
-                // A scoped fresh-output recheck that confirms the limit while
-                // the latch was already set (numbered issue #1082) is the most
-                // recent detection too: refresh the stamp and provenance so
-                // the display never frames fresh rejections with older data. A
-                // baseline first detection already stamps via `newly_latched`;
-                // a clean recheck (`clear_latch`) clears both stamp and
-                // provenance (issue #465).
-                let reconfirmed_by_recheck = !newly_latched
-                    && final_observation.origin_update.is_some()
-                    && final_observation.at_usage_limit
-                    && !final_observation.clear_latch;
-                if newly_latched || reconfirmed_by_recheck {
-                    let refreshed = prepared
-                        .get(&info.id)
-                        .and_then(|candidate| candidate.input.output_at.as_ref())
-                        .as_deref()
-                        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-                        .map(|timestamp| timestamp.with_timezone(&chrono::Utc));
-                    handle.runtime.usage_limit_latched_at = refreshed;
-                    if let Some(refreshed) = refreshed {
-                        refreshed_stamps.insert(info.id.clone(), refreshed.to_rfc3339());
-                    }
-                    let evidence = scoped_observation
-                        .and_then(|observation| observation.latch_match.as_ref())
-                        .map(|matched| crate::session_types::UsageLimitEvidence {
-                            pattern: matched.pattern.clone(),
-                            matched_row: matched.matched_row.clone(),
-                            source: matched.source,
-                            observed_at: refreshed.map(|timestamp| timestamp.to_rfc3339()),
-                        });
-                    handle.runtime.usage_limit_evidence = evidence.clone();
-                    if let Some(evidence) = evidence {
-                        refreshed_evidence.insert(info.id.clone(), evidence);
-                    }
-                } else if final_observation.clear_latch {
-                    handle.runtime.usage_limit_latched_at = None;
-                    handle.runtime.usage_limit_evidence = None;
-                }
-            }
-        }
-        // Same-cycle consistency: the projection values above were built
-        // from the pre-write-back runtime state; a fresh detection (or the
-        // re-check confirmation above) is the detection time and evidence
-        // this very listing already displays.
-        for (id, value) in refreshed_stamps {
-            if let Some(entry) = infos.iter_mut().find(|info| info.id == id) {
-                entry.usage_limit_latched_at = Some(value);
-            }
-        }
-        for (id, value) in refreshed_evidence {
-            if let Some(entry) = infos.iter_mut().find(|info| info.id == id) {
-                entry.usage_limit_evidence = Some(value);
-            }
-        }
-        harness_capped.clear();
-        harness_reset_hint.clear();
-        provider_checking.clear();
-        for info in &infos {
-            if session_only_caps.contains(&info.id) {
-                continue;
-            }
-            if let (Some(hid), Some(capped)) = (&info.harness_id, info.at_usage_limit) {
-                *harness_capped.entry(hid.clone()).or_insert(false) |= capped;
-            }
-            if let (Some(hid), Some(hint)) = (&info.harness_id, &info.usage_limit_reset_hint) {
-                harness_reset_hint
-                    .entry(hid.clone())
-                    .or_insert_with(|| hint.clone());
-            }
-            if info.capacity_check_pending == Some(true) {
-                if let Some(hid) = &info.harness_id {
-                    provider_checking.insert(hid.clone());
-                }
-            }
-        }
-        self.state.providers.update_session_capping(
-            harness_capped,
-            harness_reset_hint,
-            provider_checking,
+        let initial_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
+        apply_inherited_harness_capacity(&mut infos, &session_only_caps, &initial_summary);
+
+        let write_back_ctx = CapacityWriteBackContext {
+            observations: &observations,
+            own_capped: &own_capped,
+            own_reset_hints: &own_reset_hints,
+            session_only_caps: &session_only_caps,
+            prepared,
+        };
+        let write_back =
+            write_back_capacity_observations(&mut sessions, &infos, &input_guards, &write_back_ctx);
+        apply_refreshed_capacity_evidence(
+            &mut infos,
+            write_back.refreshed_stamps,
+            write_back.refreshed_evidence,
         );
-        for (id, has_fresh_resume_output) in &pending_transitions {
-            if !write_back_snapshot_ids.contains(id) {
+
+        let final_summary = HarnessCapacitySummary::from_infos(&infos, &session_only_caps);
+        self.state.providers.update_session_capping(
+            final_summary.capped,
+            final_summary.reset_hint,
+            final_summary.provider_checking,
+        );
+        advance_pending_capacity_visibility(
+            &mut sessions,
+            &pending_transitions,
+            &write_back.snapshot_ids,
+        );
+        Ok(infos)
+    }
+}
+
+fn unavailable_worktree_documents_projection() -> crate::branch_documents::Projection {
+    crate::branch_documents::Projection {
+        branch: None,
+        shared_sessions: 1,
+        steps: crate::branch_documents::DocumentKind::ALL
+            .into_iter()
+            .map(|kind| crate::branch_documents::Step {
+                kind,
+                available: false,
+                title: None,
+                file_name: None,
+                source: None,
+                pinned: false,
+                selection_id: None,
+            })
+            .collect(),
+        notice: Some("Reported task worktree unavailable.".into()),
+        recovery_id: None,
+    }
+}
+
+fn resolve_session_document_root(
+    info: &SessionInfo,
+    effective_cwds: &HashMap<String, String>,
+    document_locations: &mut DocumentLocations,
+) -> Option<PathBuf> {
+    if let Some(binding) = &info.worktree_binding {
+        return document_locations.binding_root(binding);
+    }
+    effective_cwds
+        .get(&info.id)
+        .and_then(|cwd| document_locations.root(Path::new(cwd)))
+}
+
+fn update_shared_document_session_counts(
+    infos: &mut [SessionInfo],
+    resolved_roots: &HashMap<String, PathBuf>,
+    effective_cwds: &HashMap<String, String>,
+    document_locations: &mut DocumentLocations,
+) {
+    let keys: HashMap<_, _> = infos
+        .iter()
+        .filter_map(|info| {
+            info.plan_documents.as_ref()?.branch.as_ref()?;
+            let root = resolved_roots
+                .get(&info.id)
+                .map(PathBuf::as_path)
+                .or_else(|| effective_cwds.get(&info.id).map(Path::new))?;
+            let key = document_locations.branch(root)?;
+            Some((info.id.clone(), key))
+        })
+        .collect();
+    let mut shared_counts: HashMap<&crate::branch_documents::Identity, usize> = HashMap::new();
+    for info in infos.iter() {
+        let is_countable = matches!(
+            info.organization.session_state,
+            Some(
+                crate::session_archive::SessionState::Active
+                    | crate::session_archive::SessionState::Closed
+            )
+        );
+        if is_countable {
+            if let Some(key) = keys.get(&info.id) {
+                *shared_counts.entry(key).or_default() += 1;
+            }
+        }
+    }
+    for info in infos.iter_mut() {
+        if let (Some(projection), Some(key)) = (&mut info.plan_documents, keys.get(&info.id)) {
+            projection.shared_sessions = shared_counts.get(key).copied().unwrap_or_default();
+        }
+    }
+}
+
+fn acquire_capacity_input_guards(
+    sessions: &HashMap<String, crate::SessionHandle>,
+    projected_infos: &[SessionInfo],
+    prepared: &HashMap<String, PreparedCapacity>,
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
+) -> HashMap<String, tokio::sync::OwnedMutexGuard<()>> {
+    let mut input_guards = HashMap::new();
+    for (id, handle) in sessions {
+        let Some(candidate) = prepared.get(id) else {
+            continue;
+        };
+        let harness_id = projected_infos
+            .iter()
+            .find(|info| &info.id == id)
+            .and_then(|info| info.harness_id.as_deref())
+            .or(handle.info.harness_id.as_deref());
+        let fingerprint =
+            capacity_fingerprint(resolve_harness_or_generic_shell(registry, harness_id));
+        let matches_candidate = handle.runtime.matches_identity(&candidate.input.identity)
+            && handle
+                .runtime
+                .control_tx
+                .same_channel(&candidate.input.sender)
+            && handle.capacity.control_revision().is_some()
+            && handle.capacity.control_revision() == candidate.input.state.control_revision()
+            && fingerprint == candidate.input.fingerprint;
+        if matches_candidate {
+            if let Ok(guard) = handle.runtime.input_gate.clone().try_lock_owned() {
+                input_guards.insert(id.clone(), guard);
+            }
+        }
+    }
+    input_guards
+}
+
+struct LiveCapacityInput {
+    info: SessionInfo,
+    capacity: crate::capacity_state::CapacityState,
+    latched_at: Option<chrono::DateTime<chrono::Utc>>,
+    retained_evidence: Option<crate::session_types::UsageLimitEvidence>,
+}
+
+struct LiveCapacityContext<'a> {
+    projected_infos: &'a [SessionInfo],
+    durable_harnesses: &'a HashMap<String, String>,
+    registry: &'a crate::harness::registry::ResolvedHarnessRegistry,
+    input_guards: &'a HashMap<String, tokio::sync::OwnedMutexGuard<()>>,
+    prepared: &'a HashMap<String, PreparedCapacity>,
+}
+
+struct ProjectedLiveCapacity {
+    capacity_infos: Vec<SessionInfo>,
+    session_only_caps: HashSet<String>,
+    observations: HashMap<String, crate::capacity_state::CapacityObservation>,
+    pending_transitions: Vec<(String, bool)>,
+}
+
+fn project_single_live_capacity(
+    ctx: &LiveCapacityContext<'_>,
+    input: LiveCapacityInput,
+    session_only_caps: &mut HashSet<String>,
+    observations: &mut HashMap<String, crate::capacity_state::CapacityObservation>,
+    pending_transitions: &mut Vec<(String, bool)>,
+) -> SessionInfo {
+    let LiveCapacityInput {
+        info,
+        capacity,
+        latched_at,
+        retained_evidence,
+    } = input;
+    let id = info.id.clone();
+    let live_harness_id = info.harness_id.clone();
+    let mut merged = ctx
+        .projected_infos
+        .iter()
+        .find(|candidate| candidate.id == id)
+        .cloned()
+        .unwrap_or(info);
+    let harness_id = ctx
+        .durable_harnesses
+        .get(&id)
+        .map(String::as_str)
+        .or(live_harness_id.as_deref());
+    let resolved_harness = resolve_harness_or_generic_shell(ctx.registry, harness_id);
+
+    let observation = if ctx.input_guards.contains_key(&id) {
+        ctx.prepared
+            .get(&id)
+            .and_then(|candidate| candidate.observation.clone())
+    } else {
+        resolved_harness.map(|_| crate::capacity_state::CapacityObservation {
+            at_usage_limit: capacity.at_usage_limit_latched,
+            session_only_latch: capacity.session_only_latch,
+            reset_hint: merged.usage_limit_reset_hint.clone(),
+            latch_match: None,
+            origin_update: None,
+            clear_latch: false,
+        })
+    };
+    merged.at_usage_limit = observation.as_ref().map(|o| o.at_usage_limit);
+    if merged.lifecycle == "alive" && merged.at_usage_limit == Some(true) {
+        merged.attention = Some("capped".into());
+        merged.attention_reason = None;
+    }
+    let preserve_debug_hint = merged.attention_source() == Some("debug")
+        && merged.lifecycle == "alive"
+        && merged.attention.as_deref() == Some("capped");
+    let detected_reset_hint = observation.as_ref().and_then(|o| o.reset_hint.clone());
+    let session_only = observation.as_ref().is_some_and(|o| o.session_only_latch);
+    if session_only {
+        session_only_caps.insert(id.clone());
+    }
+    let retain_own_hint = capacity.session_only_latch
+        && session_only
+        && observation
+            .as_ref()
+            .is_some_and(|o| o.origin_update.is_none());
+    if detected_reset_hint.is_some() || !(preserve_debug_hint || retain_own_hint) {
+        merged.usage_limit_reset_hint = detected_reset_hint;
+    }
+    merged.capacity_check_pending = capacity.rendered_check_pending();
+    // Projected only for this session's own latch (issue #1082,
+    // issue #465: inherited peer displays deliberately have no
+    // own latch timestamp or trigger evidence).
+    let own_capped = merged.at_usage_limit == Some(true);
+    merged.usage_limit_latched_at = own_capped
+        .then(|| latched_at.map(|timestamp| timestamp.to_rfc3339()))
+        .flatten();
+    merged.usage_limit_evidence = own_capped.then_some(retained_evidence).flatten();
+
+    let scanned = ctx
+        .prepared
+        .get(&id)
+        .map(|candidate| &candidate.input.state)
+        .unwrap_or(&capacity);
+    let has_fresh_resume_output = scanned.capacity_check_pending
+        && !scanned.pending_capacity_visible_once
+        && scanned.fresh_output_since_origin();
+    pending_transitions.push((id.clone(), has_fresh_resume_output));
+    if let Some(observation) = observation {
+        observations.insert(id, observation);
+    }
+    merged
+}
+
+fn project_live_session_capacity(
+    ctx: &LiveCapacityContext<'_>,
+    live_sessions: Vec<LiveCapacityInput>,
+) -> ProjectedLiveCapacity {
+    let mut session_only_caps = HashSet::new();
+    let mut observations = HashMap::new();
+    let mut pending_transitions = Vec::new();
+    let capacity_infos = live_sessions
+        .into_iter()
+        .map(|input| {
+            project_single_live_capacity(
+                ctx,
+                input,
+                &mut session_only_caps,
+                &mut observations,
+                &mut pending_transitions,
+            )
+        })
+        .collect();
+    ProjectedLiveCapacity {
+        capacity_infos,
+        session_only_caps,
+        observations,
+        pending_transitions,
+    }
+}
+
+fn merge_live_capacity_into_infos(infos: &mut [SessionInfo], capacity_infos: &[SessionInfo]) {
+    for info in infos {
+        let Some(capacity_info) = capacity_infos
+            .iter()
+            .find(|candidate| candidate.id == info.id)
+        else {
+            continue;
+        };
+        info.at_usage_limit = capacity_info.at_usage_limit;
+        info.capacity_check_pending = capacity_info.capacity_check_pending;
+        info.usage_limit_reset_hint = capacity_info.usage_limit_reset_hint.clone();
+        info.usage_limit_latched_at = capacity_info.usage_limit_latched_at.clone();
+        info.usage_limit_evidence = capacity_info.usage_limit_evidence.clone();
+        if capacity_info.at_usage_limit == Some(true) && info.lifecycle == "alive" {
+            info.attention = capacity_info.attention.clone();
+            info.attention_reason = None;
+        }
+    }
+}
+
+struct HarnessCapacitySummary {
+    capped: HashMap<String, bool>,
+    reset_hint: HashMap<String, String>,
+    provider_checking: HashSet<String>,
+}
+
+impl HarnessCapacitySummary {
+    fn from_infos(infos: &[SessionInfo], session_only_caps: &HashSet<String>) -> Self {
+        let mut capped: HashMap<String, bool> = HashMap::new();
+        let mut reset_hint: HashMap<String, String> = HashMap::new();
+        let mut provider_checking: HashSet<String> = HashSet::new();
+        for info in infos {
+            if session_only_caps.contains(&info.id) {
                 continue;
             }
-            let Some(handle) = sessions.get_mut(id) else {
+            let Some(hid) = &info.harness_id else {
                 continue;
             };
-            if let Some(new_value) = handle
-                .capacity
-                .advance_pending_visibility(*has_fresh_resume_output)
-            {
-                handle.info.capacity_check_pending = new_value;
+            if let Some(is_capped) = info.at_usage_limit {
+                *capped.entry(hid.clone()).or_insert(false) |= is_capped;
+            }
+            if let Some(hint) = &info.usage_limit_reset_hint {
+                reset_hint
+                    .entry(hid.clone())
+                    .or_insert_with(|| hint.clone());
+            }
+            if info.capacity_check_pending == Some(true) {
+                provider_checking.insert(hid.clone());
             }
         }
-        Ok(infos)
+        Self {
+            capped,
+            reset_hint,
+            provider_checking,
+        }
+    }
+}
+
+fn apply_inherited_harness_capacity_to_row(
+    info: &mut SessionInfo,
+    hid: &str,
+    summary: &HarnessCapacitySummary,
+) {
+    if let Some(&capped) = summary.capped.get(hid) {
+        let inherited = capped && info.at_usage_limit != Some(true);
+        info.at_usage_limit = Some(capped);
+        if inherited {
+            // Display-only inheritance: the sibling's detection is
+            // projected onto this session's row for the cycles it
+            // holds, but it is badged as inherited so it cannot be
+            // mistaken for this session's own evidence. The latch
+            // write-back below keeps using this session's own
+            // evidence, so the displayed state clears as soon as
+            // the detecting session does.
+            info.usage_limit_inherited = Some(true);
+        }
+        if capped && info.lifecycle == "alive" {
+            info.attention = Some("capped".into());
+            info.attention_reason = None;
+        }
+    }
+    if info.usage_limit_reset_hint.is_none() {
+        info.usage_limit_reset_hint = summary.reset_hint.get(hid).cloned();
+    }
+}
+
+fn apply_inherited_harness_capacity(
+    infos: &mut [SessionInfo],
+    session_only_caps: &HashSet<String>,
+    summary: &HarnessCapacitySummary,
+) {
+    for info in infos {
+        if info.memory_state != crate::session_types::MemoryState::Live
+            || session_only_caps.contains(&info.id)
+        {
+            continue;
+        }
+        if let Some(hid) = info.harness_id.clone() {
+            apply_inherited_harness_capacity_to_row(info, &hid, summary);
+        }
+    }
+}
+
+struct CapacityWriteBackContext<'a> {
+    observations: &'a HashMap<String, crate::capacity_state::CapacityObservation>,
+    own_capped: &'a HashMap<String, Option<bool>>,
+    own_reset_hints: &'a HashMap<String, Option<String>>,
+    session_only_caps: &'a HashSet<String>,
+    prepared: &'a HashMap<String, PreparedCapacity>,
+}
+
+#[derive(Default)]
+struct CapacityWriteBackResult {
+    snapshot_ids: HashSet<String>,
+    refreshed_stamps: HashMap<String, String>,
+    refreshed_evidence: HashMap<String, crate::session_types::UsageLimitEvidence>,
+}
+
+fn write_back_session_capacity_handle(
+    handle: &mut crate::SessionHandle,
+    info_id: &str,
+    ctx: &CapacityWriteBackContext<'_>,
+    result: &mut CapacityWriteBackResult,
+) {
+    result.snapshot_ids.insert(info_id.to_owned());
+    let scoped_observation = ctx.observations.get(info_id);
+    let final_observation = crate::capacity_state::CapacityObservation {
+        at_usage_limit: scoped_observation
+            .map(|observation| observation.at_usage_limit)
+            .or_else(|| ctx.own_capped.get(info_id).copied().flatten())
+            .unwrap_or(false),
+        session_only_latch: ctx.session_only_caps.contains(info_id),
+        reset_hint: None,
+        latch_match: None,
+        origin_update: scoped_observation.and_then(|o| o.origin_update),
+        clear_latch: scoped_observation.is_some_and(|o| o.clear_latch),
+    };
+    let newly_latched = handle.capacity.apply_observation(&final_observation);
+    // Only this session's own hint (from its own scan or its
+    // retained state) is durable; a hint borrowed from a harness
+    // sibling for display is never written back (issue #1083).
+    handle.info.usage_limit_reset_hint = ctx.own_reset_hints.get(info_id).cloned().flatten();
+    // A scoped fresh-output recheck that confirms the limit while
+    // the latch was already set (numbered issue #1082) is the most
+    // recent detection too: refresh the stamp and provenance so
+    // the display never frames fresh rejections with older data. A
+    // baseline first detection already stamps via `newly_latched`;
+    // a clean recheck (`clear_latch`) clears both stamp and
+    // provenance (issue #465).
+    let reconfirmed_by_recheck = !newly_latched
+        && final_observation.origin_update.is_some()
+        && final_observation.at_usage_limit
+        && !final_observation.clear_latch;
+    if newly_latched || reconfirmed_by_recheck {
+        let refreshed = ctx
+            .prepared
+            .get(info_id)
+            .and_then(|candidate| candidate.input.output_at.as_deref())
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|timestamp| timestamp.with_timezone(&chrono::Utc));
+        handle.runtime.usage_limit_latched_at = refreshed;
+        if let Some(refreshed) = refreshed {
+            result
+                .refreshed_stamps
+                .insert(info_id.to_owned(), refreshed.to_rfc3339());
+        }
+        let evidence = scoped_observation
+            .and_then(|observation| observation.latch_match.as_ref())
+            .map(|matched| crate::session_types::UsageLimitEvidence {
+                pattern: matched.pattern.clone(),
+                matched_row: matched.matched_row.clone(),
+                source: matched.source,
+                observed_at: refreshed.map(|timestamp| timestamp.to_rfc3339()),
+            });
+        handle.runtime.usage_limit_evidence = evidence.clone();
+        if let Some(evidence) = evidence {
+            result
+                .refreshed_evidence
+                .insert(info_id.to_owned(), evidence);
+        }
+    } else if final_observation.clear_latch {
+        handle.runtime.usage_limit_latched_at = None;
+        handle.runtime.usage_limit_evidence = None;
+    }
+}
+
+fn write_back_capacity_observations(
+    sessions: &mut HashMap<String, crate::SessionHandle>,
+    infos: &[SessionInfo],
+    input_guards: &HashMap<String, tokio::sync::OwnedMutexGuard<()>>,
+    ctx: &CapacityWriteBackContext<'_>,
+) -> CapacityWriteBackResult {
+    let mut result = CapacityWriteBackResult::default();
+    for info in infos {
+        if !input_guards.contains_key(&info.id) {
+            continue;
+        }
+        if let Some(handle) = sessions.get_mut(&info.id) {
+            write_back_session_capacity_handle(handle, &info.id, ctx, &mut result);
+        }
+    }
+    result
+}
+
+fn apply_refreshed_capacity_evidence(
+    infos: &mut [SessionInfo],
+    refreshed_stamps: HashMap<String, String>,
+    refreshed_evidence: HashMap<String, crate::session_types::UsageLimitEvidence>,
+) {
+    // Same-cycle consistency: the projection values above were built
+    // from the pre-write-back runtime state; a fresh detection (or the
+    // re-check confirmation above) is the detection time and evidence
+    // this very listing already displays.
+    for (id, value) in refreshed_stamps {
+        if let Some(entry) = infos.iter_mut().find(|info| info.id == id) {
+            entry.usage_limit_latched_at = Some(value);
+        }
+    }
+    for (id, value) in refreshed_evidence {
+        if let Some(entry) = infos.iter_mut().find(|info| info.id == id) {
+            entry.usage_limit_evidence = Some(value);
+        }
+    }
+}
+
+fn advance_pending_capacity_visibility(
+    sessions: &mut HashMap<String, crate::SessionHandle>,
+    pending_transitions: &[(String, bool)],
+    write_back_snapshot_ids: &HashSet<String>,
+) {
+    for (id, has_fresh_resume_output) in pending_transitions {
+        if !write_back_snapshot_ids.contains(id) {
+            continue;
+        }
+        let Some(handle) = sessions.get_mut(id) else {
+            continue;
+        };
+        if let Some(new_value) = handle
+            .capacity
+            .advance_pending_visibility(*has_fresh_resume_output)
+        {
+            handle.info.capacity_check_pending = new_value;
+        }
     }
 }
 
@@ -2665,11 +2870,151 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn cold_organization_uses_authoritative_bytes_cache_and_owner() {
+    fn apply_cold_organization_mutation(
+        case: &str,
+        path: &std::path::Path,
+        stamp: std::time::SystemTime,
+        state: &Arc<crate::AppState>,
+    ) {
+        use crate::session_archive::SessionState;
+
+        match case {
+            "revision" | "creation" => {
+                let before = std::fs::read_to_string(path).unwrap();
+                let after = if case == "revision" {
+                    before.replacen("\"revision\":1", "\"revision\":2", 1)
+                } else {
+                    before.replacen("2026-11-30T10:00:00Z", "2026-11-29T10:00:00Z", 1)
+                };
+                assert_ne!(before, after);
+                assert_eq!(before.len(), after.len());
+                std::fs::write(path, after).unwrap();
+                std::fs::File::open(path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(stamp))
+                    .unwrap();
+            }
+            "deleted" => std::fs::remove_file(path).unwrap(),
+            "malformed" => std::fs::write(path, b"{").unwrap(),
+            "owner" => {
+                let mut workspace = state.workspace.lock().unwrap();
+                let ws = workspace.as_mut().unwrap();
+                ws.metadata.organization = Arc::new(
+                    crate::session_archive::OrganizationStore::new(&ws.metadata.root_path()),
+                );
+            }
+            "reader" => {
+                let mut workspace = state.workspace.lock().unwrap();
+                let ws = workspace.as_mut().unwrap();
+                ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+            }
+            "cached" => {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata.organization;
+                assert_eq!(
+                    store
+                        .project(
+                            "cold-record",
+                            "2026-11-30T10:00:00Z",
+                            true,
+                            false,
+                            "remembered"
+                        )
+                        .session_state,
+                    Some(SessionState::Archived)
+                );
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_cold_organization_case(case: &str) {
         use crate::session_archive::{
             take_organization_file_opens, take_prepared_organization_reuses, SessionState,
         };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_organization_record(&state, dir.path());
+        let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+        if case == "young" {
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+                .unwrap();
+        }
+        if case == "unleased" {
+            state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+        }
+        take_organization_file_opens();
+        let projection = SessionProjection::new(state.clone());
+        let result = projection
+            .prepare_projection_with_cold_hook(
+                |_, _| Default::default(),
+                false,
+                |_| {
+                    let (reads, bytes, retained) =
+                        super::cold_decode::testing::take_organization_reads();
+                    assert_eq!(
+                        reads,
+                        usize::from(!["young", "unleased"].contains(&case)),
+                        "{case} preparation"
+                    );
+                    assert_eq!(bytes, retained, "only valid candidates in this fixture");
+                    apply_cold_organization_mutation(case, &path, stamp, &state);
+                },
+            )
+            .unwrap();
+        let opens = take_organization_file_opens();
+        assert_eq!(take_prepared_organization_reuses(), 0, "{case} reuse");
+        let projected = &result.infos[0].organization;
+        let store = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .clone();
+        let expected = store.project(
+            "cold-record",
+            "2026-11-30T10:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert!(
+            projected == &expected,
+            "{case} current action precondition and state"
+        );
+        if case == "malformed" {
+            assert!(
+                projected.session_state_error.is_some() && projected.session_action_token.is_none()
+            );
+        } else if ["deleted", "creation"].contains(&case) {
+            assert_eq!(projected.session_state, Some(SessionState::Closed));
+        } else {
+            assert_eq!(projected.session_state, Some(SessionState::Archived));
+        }
+        if case == "revision" {
+            assert_eq!(
+                store
+                    .read_details("cold-record", "2026-11-30T10:00:00Z", true, false)
+                    .unwrap()
+                    .revision,
+                2
+            );
+        }
+        if case == "cached" {
+            assert_eq!(opens, 1, "one open by observe, none by projection");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_organization_uses_authoritative_bytes_cache_and_owner() {
         for case in [
             "revision",
             "deleted",
@@ -2681,135 +3026,7 @@ mod tests {
             "young",
             "unleased",
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let state = crate::test_support::test_app_state_with_workspace(dir.path());
-            let path = cold_organization_record(&state, dir.path());
-            let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-            if case == "young" {
-                std::fs::File::open(&path)
-                    .unwrap()
-                    .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
-                    .unwrap();
-            }
-            if case == "unleased" {
-                state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
-            }
-            take_organization_file_opens();
-            let projection = SessionProjection::new(state.clone());
-            let result = projection
-                .prepare_projection_with_cold_hook(
-                    |_, _| Default::default(),
-                    false,
-                    |_| {
-                        let (reads, bytes, retained) =
-                            super::cold_decode::testing::take_organization_reads();
-                        assert_eq!(
-                            reads,
-                            usize::from(!["young", "unleased"].contains(&case)),
-                            "{case} preparation"
-                        );
-                        assert_eq!(bytes, retained, "only valid candidates in this fixture");
-                        match case {
-                            "revision" | "creation" => {
-                                let before = std::fs::read_to_string(&path).unwrap();
-                                let after = if case == "revision" {
-                                    before.replacen("\"revision\":1", "\"revision\":2", 1)
-                                } else {
-                                    before.replacen(
-                                        "2026-11-30T10:00:00Z",
-                                        "2026-11-29T10:00:00Z",
-                                        1,
-                                    )
-                                };
-                                assert_ne!(before, after);
-                                assert_eq!(before.len(), after.len());
-                                std::fs::write(&path, after).unwrap();
-                                std::fs::File::open(&path)
-                                    .unwrap()
-                                    .set_times(std::fs::FileTimes::new().set_modified(stamp))
-                                    .unwrap();
-                            }
-                            "deleted" => std::fs::remove_file(&path).unwrap(),
-                            "malformed" => std::fs::write(&path, b"{").unwrap(),
-                            "owner" => {
-                                let mut workspace = state.workspace.lock().unwrap();
-                                let ws = workspace.as_mut().unwrap();
-                                ws.metadata.organization =
-                                    Arc::new(crate::session_archive::OrganizationStore::new(
-                                        &ws.metadata.root_path(),
-                                    ));
-                            }
-                            "reader" => {
-                                let mut workspace = state.workspace.lock().unwrap();
-                                let ws = workspace.as_mut().unwrap();
-                                ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
-                            }
-                            "cached" => {
-                                let workspace = state.workspace.lock().unwrap();
-                                let store = &workspace.as_ref().unwrap().metadata.organization;
-                                assert_eq!(
-                                    store
-                                        .project(
-                                            "cold-record",
-                                            "2026-11-30T10:00:00Z",
-                                            true,
-                                            false,
-                                            "remembered"
-                                        )
-                                        .session_state,
-                                    Some(SessionState::Archived)
-                                );
-                            }
-                            _ => {}
-                        }
-                    },
-                )
-                .unwrap();
-            let opens = take_organization_file_opens();
-            assert_eq!(take_prepared_organization_reuses(), 0, "{case} reuse");
-            let projected = &result.infos[0].organization;
-            let store = state
-                .workspace
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .metadata
-                .organization
-                .clone();
-            let expected = store.project(
-                "cold-record",
-                "2026-11-30T10:00:00Z",
-                true,
-                false,
-                "remembered",
-            );
-            assert!(
-                projected == &expected,
-                "{case} current action precondition and state"
-            );
-            if case == "malformed" {
-                assert!(
-                    projected.session_state_error.is_some()
-                        && projected.session_action_token.is_none()
-                );
-            } else if ["deleted", "creation"].contains(&case) {
-                assert_eq!(projected.session_state, Some(SessionState::Closed));
-            } else {
-                assert_eq!(projected.session_state, Some(SessionState::Archived));
-            }
-            if case == "revision" {
-                assert_eq!(
-                    store
-                        .read_details("cold-record", "2026-11-30T10:00:00Z", true, false)
-                        .unwrap()
-                        .revision,
-                    2
-                );
-            }
-            if case == "cached" {
-                assert_eq!(opens, 1, "one open by observe, none by projection");
-            }
+            assert_cold_organization_case(case);
         }
     }
 
@@ -5617,66 +5834,80 @@ mod tests {
         );
     }
 
+    fn seed_plan_projection_benchmark_workspace(dir: &std::path::Path) -> Arc<crate::AppState> {
+        git2::Repository::init(dir).unwrap();
+        std::fs::create_dir(dir.join("specs")).unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir);
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        for i in 0..710 {
+            let mut meta = test_session_metadata(
+                format!("history-{i}"),
+                "History",
+                dir.display().to_string(),
+                "ended",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+            );
+            if i < 32 {
+                let relative = format!("specs/plan-{i}.md");
+                std::fs::write(dir.join(&relative), "# Plan").unwrap();
+                meta.plan_path = Some(crate::metadata::PlanReference {
+                    worktree_root: Some(dir.display().to_string()),
+                    relative_path: relative,
+                    source: crate::metadata::PlanSource::AgentReported,
+                });
+            }
+            store.write_session(&meta);
+        }
+        drop(workspace);
+        state
+    }
+
+    fn measure_plan_projection_sample(
+        state: &crate::AppState,
+        projection: &SessionProjection,
+        cached: bool,
+    ) -> f64 {
+        let _gate = state.projection_lock.lock().unwrap();
+        let start = std::time::Instant::now();
+        let snapshot = if cached {
+            projection.snapshot().unwrap()
+        } else {
+            projection
+                .snapshot_with_plan_resolver(&mut super::resolve_openable_plan_reference)
+                .unwrap()
+        };
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(snapshot.infos.len(), 710);
+        assert_eq!(
+            snapshot
+                .infos
+                .iter()
+                .filter(|row| row.has_openable_plan == Some(true))
+                .count(),
+            32
+        );
+        elapsed
+    }
+
     #[test]
     #[ignore = "manual shared-state plan projection benchmark"]
     fn benchmark_plan_projection_repository_reuse() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
-        std::fs::create_dir(dir.path().join("specs")).unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(dir.path());
-        {
-            let workspace = state.workspace.lock().unwrap();
-            let store = &workspace.as_ref().unwrap().metadata;
-            for i in 0..710 {
-                let mut meta = test_session_metadata(
-                    format!("history-{i}"),
-                    "History",
-                    dir.path().display().to_string(),
-                    "ended",
-                    "2026-01-01T00:00:00Z",
-                    "2026-01-01T00:00:00Z",
-                );
-                if i < 32 {
-                    let relative = format!("specs/plan-{i}.md");
-                    std::fs::write(dir.path().join(&relative), "# Plan").unwrap();
-                    meta.plan_path = Some(crate::metadata::PlanReference {
-                        worktree_root: Some(dir.path().display().to_string()),
-                        relative_path: relative,
-                        source: crate::metadata::PlanSource::AgentReported,
-                    });
-                }
-                store.write_session(&meta);
-            }
-        }
+        let state = seed_plan_projection_benchmark_workspace(dir.path());
         let projection = SessionProjection::new(state.clone());
         let mut uncached = Vec::new();
         let mut request_local = Vec::new();
         for i in 0..7 {
             // Alternate order to reduce a systematic warm-filesystem advantage.
-            for cached in if i % 2 == 0 {
+            let order = if i % 2 == 0 {
                 [false, true]
             } else {
                 [true, false]
-            } {
-                let _gate = state.projection_lock.lock().unwrap();
-                let start = std::time::Instant::now();
-                let snapshot = if cached {
-                    projection.snapshot().unwrap()
-                } else {
-                    projection
-                        .snapshot_with_plan_resolver(&mut super::resolve_openable_plan_reference)
-                        .unwrap()
-                };
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(snapshot.infos.len(), 710);
-                assert_eq!(
-                    snapshot
-                        .infos
-                        .iter()
-                        .filter(|row| row.has_openable_plan == Some(true))
-                        .count(),
-                    32
-                );
+            };
+            for cached in order {
+                let elapsed = measure_plan_projection_sample(&state, &projection, cached);
                 if cached {
                     request_local.push(elapsed);
                 } else {
@@ -5686,8 +5917,10 @@ mod tests {
         }
         uncached.sort_by(f64::total_cmp);
         request_local.sort_by(f64::total_cmp);
-        eprintln!("710-record shared-state snapshot, 32 anchored plans: uncached median {:.3} ms; request-local median {:.3} ms",
-            uncached[3], request_local[3]);
+        eprintln!(
+            "710-record shared-state snapshot, 32 anchored plans: uncached median {:.3} ms; request-local median {:.3} ms",
+            uncached[3], request_local[3]
+        );
     }
 
     // A plan validator stalled on filesystem/Git work must not stall the
