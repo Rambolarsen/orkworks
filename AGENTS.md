@@ -107,8 +107,12 @@ Reuse successful availability checks within the same agent execution environment
 follow [session availability checks](docs/agents/development-workflow.md#session-availability-checks).
 Before GitHub work, use
 [troubleshooting-github-connectivity](skills/troubleshooting-github-connectivity/SKILL.md)
-to confirm an authorized path to the exact target. A sandbox block is not an
-authentication failure; read access does not establish write permission.
+to confirm an authorized path to the exact target. A sandbox block or failed
+connection is not an authentication failure and leaves remote state unknown — it
+never establishes that a remote issue, branch, or pull request is absent. Read
+access does not establish write permission, and historical use of another
+application capability does not establish current availability or authorization;
+preserve existing network and access restrictions.
 
 A Git warning that the user-level ignore file is unreadable does not by itself
 establish command failure. Check the command's exit status and actual output;
