@@ -721,6 +721,7 @@ pub struct ProvidersResponse {
 struct InvocationResult {
     launch_failure: bool,
     success: bool,
+    #[cfg_attr(not(any(test, all(windows, target_arch = "x86_64"))), allow(dead_code))]
     exit_code: Option<i32>,
     stdout: String,
     stderr: String,
@@ -761,6 +762,7 @@ fn block_on_http<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
+#[cfg(test)]
 pub(crate) mod custom_inference;
 mod inference;
 pub(crate) use inference::valid_native_model;
@@ -803,6 +805,7 @@ trait ProviderRunner: Send + Sync {
             stderr: "runner does not support isolated inference".into(),
         }
     }
+    #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
         id: &str,
@@ -828,6 +831,7 @@ trait ProviderRunner: Send + Sync {
         }
         self.run_prepared(id, command, prompt, timeout_secs, model)
     }
+    #[cfg(test)]
     fn run_prepared_controlled(
         &self,
         _id: &str,
@@ -843,6 +847,7 @@ trait ProviderRunner: Send + Sync {
             ..control_failure()
         }
     }
+    #[cfg(test)]
     fn run_connection_controlled(
         &self,
         _id: &str,
@@ -881,6 +886,7 @@ trait ProviderRunner: Send + Sync {
         self.run(id, command, args, prompt, timeout_secs, model)
     }
 
+    #[cfg(test)]
     fn run_with_connection_and_dispatch_gate(
         &self,
         id: &str,
@@ -927,6 +933,7 @@ impl ProviderRunner for CompositeRunner {
         self.process
             .run_prepared(id, command, prompt, timeout_secs, model)
     }
+    #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
         id: &str,
@@ -946,6 +953,7 @@ impl ProviderRunner for CompositeRunner {
             gate,
         )
     }
+    #[cfg(test)]
     fn run_prepared_controlled(
         &self,
         id: &str,
@@ -966,6 +974,7 @@ impl ProviderRunner for CompositeRunner {
             control,
         )
     }
+    #[cfg(test)]
     fn run_connection_controlled(
         &self,
         id: &str,
@@ -1031,6 +1040,7 @@ impl ProviderRunner for CompositeRunner {
         }
     }
 
+    #[cfg(test)]
     fn run_with_connection_and_dispatch_gate(
         &self,
         id: &str,
@@ -1370,6 +1380,7 @@ fn process_runner_preserves_nonzero_exit_code_when_output_capture_fails() {
 }
 
 impl ProviderRunner for ProcessRunner {
+    #[cfg(test)]
     fn run_prepared_controlled(
         &self,
         id: &str,
@@ -1427,6 +1438,7 @@ impl ProviderRunner for ProcessRunner {
         }
     }
 
+    #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
         id: &str,
@@ -1472,6 +1484,7 @@ impl ProcessRunner {
         )
     }
 
+    #[cfg(test)]
     fn run_prepared_with_dispatch_gate(
         &self,
         id: &str,
@@ -1493,6 +1506,7 @@ impl ProcessRunner {
         )
     }
 
+    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
     fn run_prepared_with_control_and_gate(
         &self,
         id: &str,
@@ -3125,7 +3139,6 @@ impl ProviderManager {
             reasoning_effort,
             prompt,
             response_shape,
-            #[cfg(test)]
             self.runner.uses_fake_provider("codex"),
         )?;
         invocation.bind_registered_program(binding.program());
@@ -3278,7 +3291,6 @@ impl ProviderManager {
                 reasoning_effort,
                 prompt,
                 response_shape,
-                #[cfg(test)]
                 self.runner.uses_fake_provider(provider),
             )?;
             invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
@@ -3501,12 +3513,8 @@ impl ProviderManager {
         let definition = native_inference::NativeProfile::Codex.definition();
         // No selected model or workspace prompt is sent by model discovery.
         // Reuse the native private directory, frozen environment and version gate.
-        let mut invocation = inference::prepare_with_response_shape(
+        let mut invocation = inference::prepare_for_discovery(
             &definition,
-            "default",
-            None,
-            String::new(),
-            None,
             #[cfg(test)]
             self.runner.uses_fake_provider("codex"),
         )?;
