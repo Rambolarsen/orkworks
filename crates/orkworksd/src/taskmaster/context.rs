@@ -137,21 +137,6 @@ pub(super) fn recent_observations(
         .take(limit)
 }
 
-pub(super) fn observation_signals<'a>(
-    observations: impl Iterator<Item = &'a crate::workflow_observations::WorkflowObservation>,
-) -> String {
-    observations
-        .map(|item| {
-            format!(
-                "{} {}",
-                item.description.chars().take(500).collect::<String>(),
-                item.evidence.chars().take(1000).collect::<String>()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn relevance_terms(signals: &str) -> Vec<String> {
     let mut terms = std::collections::BTreeSet::new();
     for term in signals
