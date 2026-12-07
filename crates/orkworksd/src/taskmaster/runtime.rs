@@ -9,7 +9,6 @@ use std::sync::Mutex;
 
 mod inference;
 pub(crate) use inference::NativePrivacyRouteExpectation;
-pub(crate) use inference::{AuthorizedInferenceError, AuthorizedInferenceRequest};
 #[cfg(test)]
 mod knowledge_tests;
 

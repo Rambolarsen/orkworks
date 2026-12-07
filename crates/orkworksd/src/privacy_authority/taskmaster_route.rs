@@ -14,7 +14,6 @@ use crate::{
             MAX_PROPOSED_RECOMMENDATIONS, MAX_RECENT_WORKFLOW_OBSERVATIONS, MAX_TOTAL_BYTES,
         },
         provider_catalog::NativeRevision,
-        rollup::MAX_ROLLUP_INPUT_BYTES,
         runtime::{
             effective_settings, ContextLevel, TaskmasterRuntime, TaskmasterSelection,
             TaskmasterSettings,
@@ -29,6 +28,7 @@ const IMPROVEMENT_MAX_FILES: usize = 32;
 const IMPROVEMENT_MAX_RANGES: usize = 32;
 const IMPROVEMENT_MAX_BYTES: usize = 64 * 1024;
 const IMPROVEMENT_MAX_RANGE_BYTES: usize = 8 * 1024;
+const MAX_ROLLUP_INPUT_BYTES: usize = 128 * 1024;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
