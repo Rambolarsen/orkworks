@@ -5,7 +5,8 @@
 use crate::harness::definition::IntegrationBinding;
 use crate::harness::integration::{
     handler as integration_handler, GitTargetState, IntegrationContext, IntegrationError,
-    IntegrationOwnership, IntegrationRegistration, ReporterAssetResolver, ValidatedWorkspaceTarget,
+    IntegrationHandler, IntegrationOwnership, IntegrationRegistration, IntegrationStatus,
+    ReporterAssetResolver, ValidatedWorkspaceTarget,
 };
 use crate::probe_process::{self, ProbeError, ProbePolicy};
 use crate::session_archive::{
@@ -81,6 +82,18 @@ pub(crate) struct WorkspaceGitBranchesResponse {
     pub(crate) refs: Vec<WorkspaceGitRef>,
 }
 
+impl WorkspaceGitBranchesResponse {
+    fn ineligible(reason: WorkspaceGitBranchIneligibleReason) -> Self {
+        Self {
+            eligible: false,
+            reason: Some(reason),
+            default_ref: None,
+            default_full_ref: None,
+            refs: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ManagedWorktreeError {
     BadRequest(String),
@@ -108,6 +121,22 @@ pub(crate) struct WorktreeHookReconciliation {
     pub(crate) hook_note: Option<String>,
 }
 
+impl WorktreeHookReconciliation {
+    fn empty() -> Self {
+        Self {
+            managed_hook_files: Vec::new(),
+            hook_note: None,
+        }
+    }
+
+    fn with_note(note: String) -> Self {
+        Self {
+            managed_hook_files: Vec::new(),
+            hook_note: Some(note),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CleanupOutcome {
     Removed,
@@ -132,101 +161,69 @@ impl CleanupOutcome {
     }
 }
 
-/// Strictly local branch discovery for the New Agent Session composer.
-/// Never invokes `git fetch` or touches the network.
-pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBranchesResponse {
-    let repo = match git2::Repository::discover(workspace_path) {
-        Ok(repo) => repo,
-        Err(_) => {
-            return WorkspaceGitBranchesResponse {
-                eligible: false,
-                reason: Some(WorkspaceGitBranchIneligibleReason::NonGit),
-                default_ref: None,
-                default_full_ref: None,
-                refs: Vec::new(),
-            };
-        }
-    };
+fn resolve_repo_head<'a>(
+    repo: &'a git2::Repository,
+) -> Result<git2::Reference<'a>, WorkspaceGitBranchIneligibleReason> {
     if repo.is_bare() {
-        return WorkspaceGitBranchesResponse {
-            eligible: false,
-            reason: Some(WorkspaceGitBranchIneligibleReason::Bare),
-            default_ref: None,
-            default_full_ref: None,
-            refs: Vec::new(),
-        };
+        return Err(WorkspaceGitBranchIneligibleReason::Bare);
     }
-    let head = match repo.head() {
-        Ok(head) if head.peel_to_commit().is_ok() => head,
-        Ok(_) => {
-            return WorkspaceGitBranchesResponse {
-                eligible: false,
-                reason: Some(WorkspaceGitBranchIneligibleReason::Unborn),
-                default_ref: None,
-                default_full_ref: None,
-                refs: Vec::new(),
-            };
-        }
+    match repo.head() {
+        Ok(head) if head.peel_to_commit().is_ok() => Ok(head),
+        Ok(_) => Err(WorkspaceGitBranchIneligibleReason::Unborn),
         Err(err) if err.code() == git2::ErrorCode::UnbornBranch => {
-            return WorkspaceGitBranchesResponse {
-                eligible: false,
-                reason: Some(WorkspaceGitBranchIneligibleReason::Unborn),
-                default_ref: None,
-                default_full_ref: None,
-                refs: Vec::new(),
-            };
+            Err(WorkspaceGitBranchIneligibleReason::Unborn)
         }
-        Err(_) => {
-            let reason = if repo.is_empty().unwrap_or(false) {
-                WorkspaceGitBranchIneligibleReason::Unborn
-            } else {
-                WorkspaceGitBranchIneligibleReason::NonGit
-            };
-            return WorkspaceGitBranchesResponse {
-                eligible: false,
-                reason: Some(reason),
-                default_ref: None,
-                default_full_ref: None,
-                refs: Vec::new(),
-            };
+        Err(_) if repo.is_empty().unwrap_or(false) => {
+            Err(WorkspaceGitBranchIneligibleReason::Unborn)
         }
-    };
+        Err(_) => Err(WorkspaceGitBranchIneligibleReason::NonGit),
+    }
+}
 
+fn collect_local_branch_names(repo: &git2::Repository) -> BTreeSet<String> {
     let mut local_names = BTreeSet::new();
-    if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
-        for entry in branches.flatten() {
-            let (branch, _) = entry;
-            if branch.get().peel_to_commit().is_err() {
-                continue;
-            }
-            if let Ok(Some(name)) = branch.name() {
-                local_names.insert(name.to_owned());
-            }
+    let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) else {
+        return local_names;
+    };
+    for (branch, _) in branches.flatten() {
+        if branch.get().peel_to_commit().is_err() {
+            continue;
+        }
+        if let Ok(Some(name)) = branch.name() {
+            local_names.insert(name.to_owned());
         }
     }
+    local_names
+}
 
+fn collect_remote_branch_names(repo: &git2::Repository) -> BTreeSet<String> {
     let mut remote_names = BTreeSet::new();
-    if let Ok(branches) = repo.branches(Some(git2::BranchType::Remote)) {
-        for entry in branches.flatten() {
-            let (branch, _) = entry;
-            let reference = branch.get();
-            if reference.kind() == Some(git2::ReferenceType::Symbolic) {
-                continue;
-            }
-            let Ok(Some(name)) = branch.name() else {
-                continue;
-            };
-            if name.ends_with("/HEAD") {
-                continue;
-            }
-            if reference.peel_to_commit().is_err() {
-                continue;
-            }
-            remote_names.insert(name.to_owned());
+    let Ok(branches) = repo.branches(Some(git2::BranchType::Remote)) else {
+        return remote_names;
+    };
+    for (branch, _) in branches.flatten() {
+        let reference = branch.get();
+        if reference.kind() == Some(git2::ReferenceType::Symbolic) {
+            continue;
         }
+        let Ok(Some(name)) = branch.name() else {
+            continue;
+        };
+        if name.ends_with("/HEAD") || reference.peel_to_commit().is_err() {
+            continue;
+        }
+        remote_names.insert(name.to_owned());
     }
+    remote_names
+}
 
-    let head_detached = repo.head_detached().unwrap_or(false);
+fn select_default_workspace_ref(
+    repo: &git2::Repository,
+    head: &git2::Reference<'_>,
+    local_names: &BTreeSet<String>,
+    remote_names: &BTreeSet<String>,
+    head_detached: bool,
+) -> Option<(String, String)> {
     let current_local = (!head_detached)
         .then(|| head.shorthand().map(str::to_owned))
         .flatten()
@@ -239,7 +236,7 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
         .and_then(|target| target.strip_prefix("refs/remotes/").map(str::to_owned))
         .filter(|name| remote_names.contains(name));
 
-    let default_pair: Option<(String, String)> = origin_head_target
+    origin_head_target
         .map(|name| (name.clone(), format!("refs/remotes/{name}")))
         .or_else(|| {
             remote_names
@@ -274,7 +271,27 @@ pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBran
                 .iter()
                 .next()
                 .map(|name| (name.clone(), format!("refs/remotes/{name}")))
-        });
+        })
+}
+
+/// Strictly local branch discovery for the New Agent Session composer.
+/// Never invokes `git fetch` or touches the network.
+pub(crate) fn list_workspace_branches(workspace_path: &Path) -> WorkspaceGitBranchesResponse {
+    let Ok(repo) = git2::Repository::discover(workspace_path) else {
+        return WorkspaceGitBranchesResponse::ineligible(
+            WorkspaceGitBranchIneligibleReason::NonGit,
+        );
+    };
+    let head = match resolve_repo_head(&repo) {
+        Ok(head) => head,
+        Err(reason) => return WorkspaceGitBranchesResponse::ineligible(reason),
+    };
+
+    let local_names = collect_local_branch_names(&repo);
+    let remote_names = collect_remote_branch_names(&repo);
+    let head_detached = repo.head_detached().unwrap_or(false);
+    let default_pair =
+        select_default_workspace_ref(&repo, &head, &local_names, &remote_names, head_detached);
     let (default_ref, default_full_ref) = match default_pair {
         Some((short, full)) => (Some(short), Some(full)),
         None => (None, None),
@@ -385,6 +402,20 @@ fn generate_unique_branch_name(
     ))
 }
 
+fn peel_direct_ref_commit(repo: &git2::Repository, full_ref: &str) -> Option<git2::Oid> {
+    let reference = repo.find_reference(full_ref).ok()?;
+    if reference.kind() == Some(git2::ReferenceType::Symbolic) {
+        return None;
+    }
+    reference.peel_to_commit().ok().map(|commit| commit.id())
+}
+
+fn base_branch_not_found_err(trimmed: &str) -> ManagedWorktreeError {
+    ManagedWorktreeError::BadRequest(format!(
+        "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
+    ))
+}
+
 /// Resolves a user-selected local branch, remote-tracking branch, or detached
 /// `HEAD` locally to an exact commit OID without running any network I/O.
 pub(crate) fn resolve_local_base_ref(
@@ -416,50 +447,29 @@ pub(crate) fn resolve_local_base_ref(
     // Preserve explicit ref namespaces so a local branch named `origin/main`
     // cannot shadow `refs/remotes/origin/main` when selected explicitly.
     if let Some(local_name) = trimmed.strip_prefix("refs/heads/") {
-        if !local_name.is_empty() {
-            if let Ok(reference) = repo.find_reference(trimmed) {
-                if reference.kind() != Some(git2::ReferenceType::Symbolic) {
-                    if let Ok(commit) = reference.peel_to_commit() {
-                        return Ok(commit.id());
-                    }
-                }
-            }
-        }
-        return Err(ManagedWorktreeError::BadRequest(format!(
-            "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
-        )));
+        let oid = (!local_name.is_empty())
+            .then(|| peel_direct_ref_commit(repo, trimmed))
+            .flatten();
+        return oid.ok_or_else(|| base_branch_not_found_err(trimmed));
     }
     if let Some(remote_name) = trimmed.strip_prefix("refs/remotes/") {
-        if !remote_name.is_empty() && !remote_name.ends_with("/HEAD") {
-            if let Ok(reference) = repo.find_reference(trimmed) {
-                if reference.kind() != Some(git2::ReferenceType::Symbolic) {
-                    if let Ok(commit) = reference.peel_to_commit() {
-                        return Ok(commit.id());
-                    }
-                }
-            }
-        }
-        return Err(ManagedWorktreeError::BadRequest(format!(
-            "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
-        )));
+        let oid = (!remote_name.is_empty() && !remote_name.ends_with("/HEAD"))
+            .then(|| peel_direct_ref_commit(repo, trimmed))
+            .flatten();
+        return oid.ok_or_else(|| base_branch_not_found_err(trimmed));
     }
-    if let Ok(reference) = repo.find_reference(&format!("refs/heads/{trimmed}")) {
-        if let Ok(commit) = reference.peel_to_commit() {
-            return Ok(commit.id());
-        }
+    let local_oid = repo
+        .find_reference(&format!("refs/heads/{trimmed}"))
+        .ok()
+        .and_then(|reference| reference.peel_to_commit().ok())
+        .map(|commit| commit.id());
+    if let Some(oid) = local_oid {
+        return Ok(oid);
     }
-    if !trimmed.ends_with("/HEAD") {
-        if let Ok(reference) = repo.find_reference(&format!("refs/remotes/{trimmed}")) {
-            if reference.kind() != Some(git2::ReferenceType::Symbolic) {
-                if let Ok(commit) = reference.peel_to_commit() {
-                    return Ok(commit.id());
-                }
-            }
-        }
-    }
-    Err(ManagedWorktreeError::BadRequest(format!(
-        "Base branch \"{trimmed}\" was not found locally. Refresh branches and try again."
-    )))
+    let remote_oid = (!trimmed.ends_with("/HEAD"))
+        .then(|| peel_direct_ref_commit(repo, &format!("refs/remotes/{trimmed}")))
+        .flatten();
+    remote_oid.ok_or_else(|| base_branch_not_found_err(trimmed))
 }
 
 fn ensure_not_symlink_dir(path: &Path) -> Result<(), ManagedWorktreeError> {
@@ -963,6 +973,72 @@ fn sha256_regular_file(path: &Path) -> Result<String, ManagedWorktreeError> {
     Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
+fn is_installed_orkworks_integration(status: &IntegrationStatus) -> bool {
+    status.registration == IntegrationRegistration::Installed
+        && status.ownership == IntegrationOwnership::OrkWorks
+}
+
+fn reconcile_tracked_hook_target(
+    binding: &IntegrationBinding,
+    handler: &dyn IntegrationHandler,
+    worktree_ctx: &IntegrationContext<'_>,
+    tool_name: &str,
+    relative_path: &str,
+) -> Result<WorktreeHookReconciliation, ManagedWorktreeError> {
+    // Never modify a Git-tracked file inside a managed worktree.
+    // Shared tracked-capable integrations (Codex, Antigravity) may
+    // reuse an already-installed owned hook entry as-is.
+    if matches!(
+        binding,
+        IntegrationBinding::Codex | IntegrationBinding::Antigravity
+    ) {
+        match handler.status(worktree_ctx) {
+            Ok(status) if is_installed_orkworks_integration(&status) => {
+                return Ok(WorktreeHookReconciliation::empty());
+            }
+            Err(IntegrationError::Io(err)) => {
+                return Err(ManagedWorktreeError::Io(err.to_string()));
+            }
+            _ => {}
+        }
+    }
+    Ok(WorktreeHookReconciliation::with_note(format!(
+        "{tool_name} workspace hooks were not modified because {relative_path} is tracked on this base branch; using terminal fallback."
+    )))
+}
+
+fn install_ignored_hook_target(
+    handler: &dyn IntegrationHandler,
+    worktree_ctx: &IntegrationContext<'_>,
+    managed_worktree: &Path,
+    tool_name: &str,
+    relative_path: &str,
+) -> Result<WorktreeHookReconciliation, ManagedWorktreeError> {
+    match handler.install(worktree_ctx) {
+        Ok(status) if is_installed_orkworks_integration(&status) => {
+            let written_path = managed_worktree.join(relative_path);
+            let sha256 = sha256_regular_file(&written_path)?;
+            Ok(WorktreeHookReconciliation {
+                managed_hook_files: vec![ManagedHookFileRecord {
+                    relative_path: relative_path.to_owned(),
+                    sha256,
+                }],
+                hook_note: None,
+            })
+        }
+        Ok(_) => Ok(WorktreeHookReconciliation::with_note(format!(
+            "{tool_name} workspace hooks could not be reconciled cleanly in this worktree; using terminal fallback."
+        ))),
+        Err(IntegrationError::Io(err)) => Err(ManagedWorktreeError::Io(err.to_string())),
+        Err(IntegrationError::RevisionChanged) => Err(ManagedWorktreeError::Io(
+            "Managed worktree hook file changed concurrently during provisioning.".into(),
+        )),
+        Err(err) => Ok(WorktreeHookReconciliation::with_note(format!(
+            "{tool_name} workspace hooks were skipped ({err}); using terminal fallback."
+        ))),
+    }
+}
+
 /// Reconciles workspace-local hook files for `binding` inside `managed_worktree`
 /// ONLY when `binding` is enabled and installed/owned in `parent_workspace`.
 ///
@@ -981,16 +1057,10 @@ pub(crate) fn reconcile_worktree_hooks(
     reporter_assets: &ReporterAssetResolver,
 ) -> Result<WorktreeHookReconciliation, ManagedWorktreeError> {
     if !enabled_in_parent {
-        return Ok(WorktreeHookReconciliation {
-            managed_hook_files: Vec::new(),
-            hook_note: None,
-        });
+        return Ok(WorktreeHookReconciliation::empty());
     }
     let Some((tool_name, relative_path)) = integration_relative_path(binding) else {
-        return Ok(WorktreeHookReconciliation {
-            managed_hook_files: Vec::new(),
-            hook_note: None,
-        });
+        return Ok(WorktreeHookReconciliation::empty());
     };
 
     let handler = integration_handler(binding);
@@ -1007,20 +1077,10 @@ pub(crate) fn reconcile_worktree_hooks(
         Err(IntegrationError::Io(err)) => {
             return Err(ManagedWorktreeError::Io(err.to_string()));
         }
-        Err(_) => {
-            return Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: None,
-            });
-        }
+        Err(_) => return Ok(WorktreeHookReconciliation::empty()),
     };
-    if parent_status.registration != IntegrationRegistration::Installed
-        || parent_status.ownership != IntegrationOwnership::OrkWorks
-    {
-        return Ok(WorktreeHookReconciliation {
-            managed_hook_files: Vec::new(),
-            hook_note: None,
-        });
+    if !is_installed_orkworks_integration(&parent_status) {
+        return Ok(WorktreeHookReconciliation::empty());
     }
 
     let target = match ValidatedWorkspaceTarget::new(managed_worktree, Path::new(relative_path)) {
@@ -1029,12 +1089,9 @@ pub(crate) fn reconcile_worktree_hooks(
             return Err(ManagedWorktreeError::Io(err.to_string()));
         }
         Err(err) => {
-            return Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: Some(format!(
-                    "{tool_name} workspace hooks could not be installed in this worktree ({err}); using terminal fallback."
-                )),
-            });
+            return Ok(WorktreeHookReconciliation::with_note(format!(
+                "{tool_name} workspace hooks could not be installed in this worktree ({err}); using terminal fallback."
+            )));
         }
     };
 
@@ -1044,12 +1101,9 @@ pub(crate) fn reconcile_worktree_hooks(
             return Err(ManagedWorktreeError::Io(err.to_string()));
         }
         Err(err) => {
-            return Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: Some(format!(
-                    "{tool_name} workspace hooks were skipped ({err}); using terminal fallback."
-                )),
-            });
+            return Ok(WorktreeHookReconciliation::with_note(format!(
+                "{tool_name} workspace hooks were skipped ({err}); using terminal fallback."
+            )));
         }
     };
 
@@ -1063,75 +1117,23 @@ pub(crate) fn reconcile_worktree_hooks(
     };
 
     match git_state {
-        GitTargetState::Tracked => {
-            // Never modify a Git-tracked file inside a managed worktree.
-            // Shared tracked-capable integrations (Codex, Antigravity) may
-            // reuse an already-installed owned hook entry as-is.
-            if matches!(
-                binding,
-                IntegrationBinding::Codex | IntegrationBinding::Antigravity
-            ) {
-                match handler.status(&worktree_ctx) {
-                    Ok(status)
-                        if status.registration == IntegrationRegistration::Installed
-                            && status.ownership == IntegrationOwnership::OrkWorks =>
-                    {
-                        return Ok(WorktreeHookReconciliation {
-                            managed_hook_files: Vec::new(),
-                            hook_note: None,
-                        });
-                    }
-                    Err(IntegrationError::Io(err)) => {
-                        return Err(ManagedWorktreeError::Io(err.to_string()));
-                    }
-                    _ => {}
-                }
-            }
-            Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: Some(format!(
-                    "{tool_name} workspace hooks were not modified because {relative_path} is tracked on this base branch; using terminal fallback."
-                )),
-            })
-        }
-        GitTargetState::UnignoredUntracked => Ok(WorktreeHookReconciliation {
-            managed_hook_files: Vec::new(),
-            hook_note: Some(format!(
-                "{tool_name} workspace hooks were skipped because {relative_path} is not gitignored on this base branch; using terminal fallback."
-            )),
-        }),
-        GitTargetState::IgnoredUntracked => match handler.install(&worktree_ctx) {
-            Ok(status)
-                if status.registration == IntegrationRegistration::Installed
-                    && status.ownership == IntegrationOwnership::OrkWorks =>
-            {
-                let written_path = managed_worktree.join(relative_path);
-                let sha256 = sha256_regular_file(&written_path)?;
-                Ok(WorktreeHookReconciliation {
-                    managed_hook_files: vec![ManagedHookFileRecord {
-                        relative_path: relative_path.to_owned(),
-                        sha256,
-                    }],
-                    hook_note: None,
-                })
-            }
-            Ok(_) => Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: Some(format!(
-                    "{tool_name} workspace hooks could not be reconciled cleanly in this worktree; using terminal fallback."
-                )),
-            }),
-            Err(IntegrationError::Io(err)) => Err(ManagedWorktreeError::Io(err.to_string())),
-            Err(IntegrationError::RevisionChanged) => Err(ManagedWorktreeError::Io(
-                "Managed worktree hook file changed concurrently during provisioning.".into(),
-            )),
-            Err(err) => Ok(WorktreeHookReconciliation {
-                managed_hook_files: Vec::new(),
-                hook_note: Some(format!(
-                    "{tool_name} workspace hooks were skipped ({err}); using terminal fallback."
-                )),
-            }),
-        },
+        GitTargetState::Tracked => reconcile_tracked_hook_target(
+            binding,
+            handler,
+            &worktree_ctx,
+            tool_name,
+            relative_path,
+        ),
+        GitTargetState::UnignoredUntracked => Ok(WorktreeHookReconciliation::with_note(format!(
+            "{tool_name} workspace hooks were skipped because {relative_path} is not gitignored on this base branch; using terminal fallback."
+        ))),
+        GitTargetState::IgnoredUntracked => install_ignored_hook_target(
+            handler,
+            &worktree_ctx,
+            managed_worktree,
+            tool_name,
+            relative_path,
+        ),
     }
 }
 
@@ -2409,18 +2411,18 @@ pub(crate) fn other_live_session_uses_worktree(
         if other_closed {
             continue;
         }
-        if path_inside_managed_root(Path::new(&handle.info.cwd), managed_root) {
+        let binding_root = handle
+            .info
+            .worktree_binding
+            .as_ref()
+            .map(|binding| binding.root.as_str());
+        let reported_cwd = reported_cwds.get(other_id).map(String::as_str);
+        if [Some(handle.info.cwd.as_str()), binding_root, reported_cwd]
+            .into_iter()
+            .flatten()
+            .any(|candidate| path_inside_managed_root(Path::new(candidate), managed_root))
+        {
             return true;
-        }
-        if let Some(binding) = &handle.info.worktree_binding {
-            if path_inside_managed_root(Path::new(&binding.root), managed_root) {
-                return true;
-            }
-        }
-        if let Some(reported) = reported_cwds.get(other_id) {
-            if path_inside_managed_root(Path::new(reported), managed_root) {
-                return true;
-            }
         }
     }
     false
