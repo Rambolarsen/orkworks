@@ -1,5 +1,6 @@
 use super::knowledge::{self, KnowledgeIdentity, VerifiedKnowledge};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -285,6 +286,7 @@ pub(crate) struct TaskmasterManualRequest {
     pub reason: TaskmasterManualRequestReason,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EvaluationReservation {
     Reserved,
@@ -293,6 +295,7 @@ pub(crate) enum EvaluationReservation {
     Skipped,
 }
 
+#[cfg(test)]
 impl EvaluationReservation {
     pub(crate) fn is_reserved(self) -> bool {
         self == Self::Reserved
@@ -343,32 +346,10 @@ struct RuntimeData {
 #[derive(Clone)]
 pub(crate) struct EvaluationSnapshot {
     pub settings: TaskmasterSettings,
-    pub knowledge: Option<KnowledgeBundle>,
     pub knowledge_identity: Option<KnowledgeIdentity>,
     pub generation: u64,
     pub custom_inference: Option<inference::CapturedInference>,
     pub native_revision: Option<super::provider_catalog::NativeRevision>,
-}
-
-impl EvaluationSnapshot {
-    pub(crate) fn cache_key(&self, prompt: &str) -> Result<String, String> {
-        let custom = self
-            .custom_inference
-            .as_ref()
-            .map(inference::CapturedInference::cache_identity)
-            .transpose()?;
-        let bytes = serde_json::to_vec(&(
-            1_u8,
-            &self.settings,
-            &self.knowledge_identity,
-            self.generation,
-            custom,
-            &self.native_revision,
-            prompt,
-        ))
-        .map_err(|_| "cannot encode Taskmaster evaluation cache key")?;
-        Ok(hex::encode(Sha256::digest(bytes)))
-    }
 }
 
 pub(crate) struct TaskmasterRuntime {
@@ -935,6 +916,7 @@ impl TaskmasterRuntime {
     }
 
     /// Caller owns the persistence lease and runtime-data mutex through the write.
+    #[cfg(test)]
     fn reserve_loaded(
         &self,
         data: &mut RuntimeData,
@@ -1032,7 +1014,6 @@ impl TaskmasterRuntime {
         ((allow_disabled || settings.enabled) && settings.selection.is_some()).then(|| {
             EvaluationSnapshot {
                 settings,
-                knowledge: data.knowledge.clone(),
                 knowledge_identity: data
                     .verified_knowledge
                     .as_ref()
