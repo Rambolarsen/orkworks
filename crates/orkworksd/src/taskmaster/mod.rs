@@ -109,27 +109,6 @@ pub(crate) enum RecommendationStatus {
     Failed,
 }
 
-pub(crate) fn active_workflow_recommendation(
-    recommendations: &[Recommendation],
-) -> Option<&Recommendation> {
-    recommendations.iter().find(|recommendation| {
-        is_brain_workflow_recommendation(recommendation)
-            && matches!(
-                recommendation.status,
-                RecommendationStatus::Proposed
-                    | RecommendationStatus::Accepted
-                    | RecommendationStatus::Executing
-            )
-    })
-}
-
-pub(crate) fn is_brain_workflow_recommendation(recommendation: &Recommendation) -> bool {
-    recommendation.recommendation_type == RecommendationType::ImproveWorkflow
-        && (recommendation.dedupe_key.starts_with("brain:v2:")
-            || recommendation.dedupe_key.starts_with("proactive:v1:")
-            || recommendation.dedupe_key.starts_with("rollup:v1:"))
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RecommendationConfidence {
@@ -1964,55 +1943,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_active_brain_improvements_block_another_analysis() {
-        let mut recommendation = evaluate_workflow_improvements(
-            &[
-                observation("one", 1, "session-a", 0.8, Impact::Low),
-                observation("two", 2, "session-b", 0.8, Impact::Low),
-            ],
-            &[],
-            "workspace-1",
-            "2026-08-21T12:00:00Z",
-        )
-        .pop()
-        .unwrap();
-
-        for status in [
-            RecommendationStatus::Proposed,
-            RecommendationStatus::Accepted,
-            RecommendationStatus::Executing,
-        ] {
-            recommendation.status = status;
-            assert!(
-                active_workflow_recommendation(std::slice::from_ref(&recommendation)).is_none()
-            );
-        }
-        recommendation.dedupe_key = "proactive:v1:documentation:fact-hash".into();
-        for status in [
-            RecommendationStatus::Proposed,
-            RecommendationStatus::Accepted,
-            RecommendationStatus::Executing,
-        ] {
-            recommendation.status = status;
-            assert!(
-                active_workflow_recommendation(std::slice::from_ref(&recommendation)).is_some()
-            );
-        }
-        recommendation.dedupe_key = "rollup:v1:brain-derived".into();
-        assert!(active_workflow_recommendation(std::slice::from_ref(&recommendation)).is_some());
-        for status in [
-            RecommendationStatus::Completed,
-            RecommendationStatus::Dismissed,
-            RecommendationStatus::Failed,
-        ] {
-            recommendation.status = status;
-            assert!(
-                active_workflow_recommendation(std::slice::from_ref(&recommendation)).is_none()
-            );
-        }
-    }
-
-    #[test]
     fn ignores_single_and_weak_high_impact_evidence() {
         let high = observation("high", 1, "session-a", 0.9, Impact::High);
         let weak = observation("weak", 2, "session-b", 0.59, Impact::High);
@@ -3411,34 +3341,6 @@ pub(crate) mod tests {
             rolled_up_by: None,
             proposed_change: None,
         }
-    }
-
-    #[test]
-    fn brain_analysis_is_brain_workflow_recommendation_recognizes_brain_v2() {
-        let brain_v2 = sample_recommendation(
-            "rec-brain",
-            "brain:v2:verification:add-verify-script",
-            RecommendationStatus::Proposed,
-        );
-        assert!(is_brain_workflow_recommendation(&brain_v2));
-
-        let proactive = sample_recommendation(
-            "rec-proactive",
-            "proactive:v1:tooling:abc",
-            RecommendationStatus::Proposed,
-        );
-        assert!(is_brain_workflow_recommendation(&proactive));
-
-        let peon = sample_recommendation(
-            "rec-peon",
-            "improve_workflow:v1:tooling:abc",
-            RecommendationStatus::Proposed,
-        );
-        assert!(!is_brain_workflow_recommendation(&peon));
-
-        let mut cleanup = brain_v2;
-        cleanup.recommendation_type = RecommendationType::Cleanup;
-        assert!(!is_brain_workflow_recommendation(&cleanup));
     }
 
     #[test]

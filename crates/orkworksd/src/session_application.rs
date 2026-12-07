@@ -3730,17 +3730,6 @@ impl SessionApplication {
                 "Assessment access reconciliation is unavailable; assessment consumers remain fenced"
             );
         }
-        match runtime.try_analysis_lease() {
-            Ok(Some(lease)) => {
-                if let Err(error) = runtime.recover_workspace_run(path, &lease) {
-                    tracing::warn!(path = %path.display(), %error, "failed to recover Taskmaster analysis status");
-                }
-            }
-            Ok(None) => tracing::debug!(
-                "Taskmaster analysis is active; defer assessment and run-status recovery"
-            ),
-            Err(_) => tracing::warn!("Taskmaster recovery lease is unavailable"),
-        }
     }
 
     fn recover_workspace_image_context(&self) {

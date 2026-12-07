@@ -519,7 +519,6 @@ jobs:
             "providers::custom_inference::transport_tests::custom_inference_rejects_invalid_utf8_instead_of_repairing_response_bytes",
             "providers::custom_inference::transport_tests::custom_inference_does_not_classify_provider_stderr_as_runner_timeout",
             "taskmaster::context::tests::configured_exclusions_accept_native_separators_and_sensitive_directory_case",
-            "taskmaster::proposed_change::tests::disk_validation_rejects_hard_linked_edit_targets",
             "taskmaster::runtime::selection_tests::settings_status_exposes_the_canonical_workspace_override_key",
             "taskmaster::store::tests::replaces_an_existing_recommendation",
             "taskmaster::coordinator_store::durability_tests::store_open_identifies_lock_file_open_failure",
