@@ -1,7 +1,6 @@
 //! Signed, complete Brain readiness rubric; never synthesized from retrieval.
 use super::knowledge::KnowledgePage;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub(crate) const CONCEPT_IDS: [&str; 14] = [
     "context-discovery",
@@ -64,9 +63,6 @@ impl ReadinessRubric {
         // serde_json's ordered Value map matches RFC 8785 for this closed shape.
         let value = serde_json::to_value(self).map_err(|_| "Readiness rubric cannot be encoded")?;
         serde_json::to_vec(&value).map_err(|_| "Readiness rubric cannot be encoded".into())
-    }
-    pub(crate) fn digest(&self) -> Result<String, String> {
-        Ok(hex::encode(Sha256::digest(self.canonical_bytes()?)))
     }
 }
 

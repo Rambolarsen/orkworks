@@ -342,27 +342,12 @@ struct RuntimeData {
 
 #[derive(Clone)]
 pub(crate) struct EvaluationSnapshot {
-    pub readiness_rubric: Option<super::readiness_rubric::ReadinessRubric>,
     pub settings: TaskmasterSettings,
     pub knowledge: Option<KnowledgeBundle>,
     pub knowledge_identity: Option<KnowledgeIdentity>,
     pub generation: u64,
     pub custom_inference: Option<inference::CapturedInference>,
     pub native_revision: Option<super::provider_catalog::NativeRevision>,
-}
-
-/// Server-owned identity for one bounded semantic rollup evaluation.
-///
-/// The token is carried only in memory between request construction and result
-/// application. It is never accepted from or persisted as model authority.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RollupEvaluationToken {
-    pub workspace_instance: u64,
-    pub generation: u64,
-    pub provider: String,
-    pub model: String,
-    pub prompt_version: String,
-    pub family_snapshot_hash: String,
 }
 
 impl EvaluationSnapshot {
@@ -459,21 +444,6 @@ impl TaskmasterRuntime {
     #[cfg(test)]
     pub(crate) fn knowledge_path(&self) -> PathBuf {
         proof_path(&self.root, &self.data.lock().unwrap()).unwrap()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn activate_fixture_bundle(&self, bundle: KnowledgeBundle) -> Result<(), String> {
-        let mut value = serde_json::to_value(&bundle).unwrap();
-        value["publishedAt"] =
-            serde_json::json!(chrono::DateTime::parse_from_rfc3339(&bundle.published_at)
-                .unwrap()
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        value["privacyPolicyVersion"] = serde_json::json!(1);
-        value["capabilities"] = serde_json::json!([]);
-        if bundle.pages.is_empty() {
-            value["pages"] = serde_json::json!([{"id":"fixture.md","title":"Fixture","type":"concept","status":"active","content":"","sha256":hex::encode(Sha256::digest(b"")),"relatedIds":[]}]);
-        }
-        self.activate_knowledge(&knowledge::test_support::activation(value, false))
     }
 
     pub(crate) fn root_path(&self) -> &Path {
@@ -1061,7 +1031,6 @@ impl TaskmasterRuntime {
         let settings = effective_settings(&data.settings, &workspace);
         ((allow_disabled || settings.enabled) && settings.selection.is_some()).then(|| {
             EvaluationSnapshot {
-                readiness_rubric: None,
                 settings,
                 knowledge: data.knowledge.clone(),
                 knowledge_identity: data
@@ -1127,29 +1096,6 @@ impl TaskmasterRuntime {
         }
         apply();
         Ok(true)
-    }
-
-    /// Revalidates the selected provider/model and generation before applying
-    /// a semantic rollup. The caller performs workspace and evidence checks in
-    /// the application layer while this guard owns durable Taskmaster config.
-    pub(crate) fn with_current_rollup_evaluation(
-        &self,
-        harnesses: &crate::harness::store::HarnessStore,
-        workspace: &Path,
-        snapshot: &EvaluationSnapshot,
-        token: &RollupEvaluationToken,
-        apply: impl FnOnce(),
-    ) -> Result<bool, String> {
-        let Some(selection) = snapshot.settings.selection.as_ref() else {
-            return Ok(false);
-        };
-        if snapshot.generation != token.generation
-            || selection.provider != token.provider
-            || selection.model != token.model
-        {
-            return Ok(false);
-        }
-        self.with_current_evaluation(harnesses, workspace, snapshot, apply)
     }
 }
 

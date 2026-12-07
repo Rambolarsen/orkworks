@@ -6071,10 +6071,6 @@ if (process.versions.electron) {
             fixture.hostile='<img data-inert-probe src=x onerror="window.modelScriptRan=true"> MODEL_DATA '+String.fromCharCode(96)+'pnpm test || true'+String.fromCharCode(96);
             fixture.accepted=[];
             fixture.recommendation={workspaceId:'/tmp/test',id:'recommendation-inert',type:'improve_workflow',status:'proposed',priority:'low',title:fixture.hostile,summary:fixture.hostile,reason:[fixture.hostile],evidence:[],repositoryEvidence:[],knowledgeEvidence:[],sourceSessionIds:[],targetSessionId:null,confidence:'medium',requiresApproval:true,dedupeKey:'proactive:v1:instructions:fixture',chainId:'fixture',chainDepth:0,createdAt:'2026-11-13T10:00:00Z',updatedAt:'2026-11-13T10:00:00Z',expiresAt:null,suggestedPrompt:null,assessment:{improvementReference:{version:2,intent:'implementation'}},workflowImprovement:{proposedImprovement:fixture.hostile,targetSurface:'instructions',observationIds:[],recurrenceCount:0,affectedSessionIds:[],impact:'low',expectedBenefit:fixture.hostile,supersedesRecommendationId:null,dismissalWatermark:null},completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rolledUpBy:null,proposedChange:null};
-            window.orkworks.getAdviceReadinessStatus=async()=>({protocolVersion:3,workspacePath:'/tmp/test',run:null,suggestionRun:null,snapshots:[],freshness:'unknown',retentionLimit:100,reasonCode:null});
-            window.orkworks.getAdviceImprovementStatus=async()=>({protocolVersion:3,workspacePath:'/tmp/test',available:false,reasonCode:'not_qualified',run:null});
-            window.orkworks.getAdviceRunStatus=async()=>({protocolVersion:3,workspacePath:'/tmp/test',activeAttempt:null,latestOutcome:null,assessment:{state:'idle',report:null,reused:false}});
-            window.orkworks.requestAdviceAnalysis=async()=>({protocolVersion:3,status:'active_recommendation',recommendation:fixture.recommendation,recoveryAllowed:false});
             window.orkworks.acceptAdviceRecommendation=async(_workspace,id,options)=>{fixture.accepted.push([id,options]);return {protocolVersion:3,...(fixture.recommendation.assessment.improvementReference.version===3?{id,status:'accepted',targetSessionId:options.sessionId}:{...fixture.recommendation,status:'accepted',targetSessionId:options.sessionId})}};
             const fetchBase=window.fetch;
             window.fetch=async(url,options)=>{
@@ -6239,7 +6235,7 @@ if (process.versions.electron) {
               fixture.cardDetailReads.push(id);
               return id===fixture.predecessor?.id?fixture.predecessor:id===fixture.completedPredecessor?.id?fixture.completedPredecessor:fixture.cardInbox.find(item=>item.id===id);
             };
-            for(const method of ['requestAdviceAnalysis','requestAdviceAssessment','requestAdviceReadinessSuggestion','requestAdviceReadinessAssessment','acceptAdviceRecommendation','dismissAdviceRecommendation','runAdviceAudit']){
+            for(const method of ['acceptAdviceRecommendation','dismissAdviceRecommendation']){
               window.orkworks[method]=async()=>{fixture.recommendationMutations++;throw Error('Unexpected recommendation mutation')};
             }
           }
@@ -6314,16 +6310,6 @@ if (process.versions.electron) {
           const adviceFetch=async path=>{const response=await window.fetch('http://127.0.0.1:12345'+path);if(!response.ok)throw Error('Fixture request failed '+response.status);return adviceReply(response.json());};
           window.orkworks.getAdviceRecommendations??=async()=>adviceFetch('/taskmaster/recommendations');
           window.orkworks.getAdviceRecommendation??=async(_workspace,_base,id)=>adviceFetch('/taskmaster/recommendations/'+encodeURIComponent(id));
-          window.orkworks.runAdviceAudit??=async()=>{const response=await window.fetch('http://127.0.0.1:12345/taskmaster/audit/recommendations',{method:'POST'});return adviceReply(response.json());};
-          window.orkworks.getAdviceReadinessStatus??=async()=>({protocolVersion:3,workspacePath:'/tmp/test',run:null,snapshots:[],freshness:'none',retentionLimit:100,reasonCode:null});
-          window.orkworks.getAdviceImprovementStatus??=async()=>({protocolVersion:3,workspacePath:'/tmp/test',available:false,run:null,reasonCode:'qualification_disabled'});
-          window.orkworks.getAdviceRunStatus??=async()=>({protocolVersion:3,workspacePath:'/tmp/test',activeAttempt:null,latestOutcome:null});
-          window.orkworks.requestAdviceImprovement??=async()=>({protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:'not_qualified'});
-          window.orkworks.cancelAdviceImprovement??=async(_workspace,id)=>({protocolVersion:3,outcome:'not_running',runId:id,reasonCode:null});
-          window.orkworks.requestAdviceReadinessAssessment??=async()=>({protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null});
-          window.orkworks.requestAdviceReadinessSuggestion??=async()=>({protocolVersion:3,outcome:'unavailable',runId:null,reasonCode:null});
-          window.orkworks.requestAdviceAssessment??=async()=>({protocolVersion:3,status:'unavailable'});
-          window.orkworks.requestAdviceAnalysis??=async()=>({protocolVersion:3,status:'unavailable',recoveryAllowed:false});
           window.orkworks.acceptAdviceRecommendation??=async()=>({protocolVersion:3});
           window.orkworks.dismissAdviceRecommendation??=async()=>({protocolVersion:3});
           function Preferences() {const prefs=useShellPreferences();return <ShellPreferencesNotice {...prefs} onCommand={command=>{fixture.noticeCommands.push(command);void prefs.reset()}}/>;}
