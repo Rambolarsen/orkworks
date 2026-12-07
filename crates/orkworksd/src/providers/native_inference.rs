@@ -20,8 +20,6 @@ pub(crate) enum NativeResponseShape {
     ImprovementFinalV1,
 }
 
-pub(crate) const ASSESSMENT_RESPONSE_CONSTRAINT_VERSION: &str = "taskmaster-response-shapes-v1";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum NativeProfile {
     Codex,
