@@ -1702,323 +1702,305 @@ async fn inspect_and_remove_managed_worktree_in_impl(
     outcome
 }
 
-async fn inspect_and_remove_managed_worktree_in_body(
+type RemovedManagedHook = (PathBuf, Vec<u8>, fs::Permissions);
+
+struct VerifiedManagedHooks {
+    verified_hooks: HashSet<String>,
+    hooks_to_delete: Vec<(PathBuf, String)>,
+}
+
+enum PreStatusCheck {
+    NeedPrune,
+    Ready {
+        canonical_root: PathBuf,
+        hooks: VerifiedManagedHooks,
+    },
+    EarlyOutcome(CleanupOutcome),
+}
+
+fn verify_detached_head_preserved(worktree_repo: &git2::Repository) -> Result<(), CleanupOutcome> {
+    let detached = worktree_repo
+        .head_detached()
+        .map_err(|err| CleanupOutcome::RemovalFailed {
+            note: format!("Could not inspect managed worktree HEAD state: {err}"),
+        })?;
+    if !detached {
+        return Ok(());
+    }
+    let head_oid = worktree_repo
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .map(|commit| commit.id())
+        .map_err(|err| CleanupOutcome::RemovalFailed {
+            note: format!("Could not inspect detached HEAD in managed worktree: {err}"),
+        })?;
+    match is_commit_preserved_by_durable_ref(worktree_repo, head_oid) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(CleanupOutcome::RetainedDirty {
+            note: "Worktree has detached HEAD commit(s) not referenced by any branch or tag; left intact on disk.".into(),
+        }),
+        Err(err) => Err(CleanupOutcome::RemovalFailed {
+            note: format!("Could not verify detached HEAD commit reachability: {err}"),
+        }),
+    }
+}
+
+fn verify_worktree_repo_ownership_and_head(
+    canonical_root: &Path,
+    recorded_common_dir: &str,
+) -> Result<git2::Repository, CleanupOutcome> {
+    let worktree_repo =
+        git2::Repository::open(canonical_root).map_err(|err| CleanupOutcome::RemovalFailed {
+            note: format!("Managed worktree is not a valid Git worktree: {err}"),
+        })?;
+    if !worktree_repo.is_worktree() {
+        return Err(CleanupOutcome::RemovalFailed {
+            note: "Refusing to remove a primary Git checkout.".into(),
+        });
+    }
+    let actual_common_dir = fs::canonicalize(worktree_repo.commondir()).map_err(|err| {
+        CleanupOutcome::RemovalFailed {
+            note: format!("Could not resolve worktree Git common dir: {err}"),
+        }
+    })?;
+    let expected_common_dir =
+        fs::canonicalize(recorded_common_dir).map_err(|err| CleanupOutcome::RemovalFailed {
+            note: format!("Could not resolve recorded Git common dir: {err}"),
+        })?;
+    if actual_common_dir != expected_common_dir {
+        return Err(CleanupOutcome::RemovalFailed {
+            note: "Managed worktree Git repository does not match the owning workspace.".into(),
+        });
+    }
+    // Step 6a-bis: Preserve detached HEAD commits unless demonstrably
+    // reachable from a durable branch or tag ref.
+    verify_detached_head_preserved(&worktree_repo)?;
+    Ok(worktree_repo)
+}
+
+fn verify_single_managed_hook(
+    canonical_root: &Path,
+    worktree_index: &git2::Index,
+    entry: &ManagedHookFileRecord,
+) -> Result<Option<(String, PathBuf)>, CleanupOutcome> {
+    if !is_valid_relative_hook_path(&entry.relative_path) {
+        return Err(CleanupOutcome::RemovalFailed {
+            note: "Recorded managed hook file path is invalid.".into(),
+        });
+    }
+    let rel_path = Path::new(&entry.relative_path);
+    let normalized_rel = entry.relative_path.replace('\\', "/");
+    if worktree_index
+        .get_path(Path::new(&normalized_rel), 0)
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let has_symlink = has_symlink_component_under(canonical_root, rel_path).map_err(|err| {
+        CleanupOutcome::RemovalFailed {
+            note: format!("Could not inspect managed hook file: {err}"),
+        }
+    })?;
+    if has_symlink {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: format!(
+                "Managed hook file {} was replaced with a symlink; worktree kept intact.",
+                entry.relative_path
+            ),
+        });
+    }
+    let full_path = canonical_root.join(rel_path);
+    let meta = match fs::symlink_metadata(&full_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(CleanupOutcome::RemovalFailed {
+                note: format!("Could not inspect managed hook file: {err}"),
+            });
+        }
+        Ok(meta) => meta,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: format!(
+                "Managed hook file {} was modified; worktree kept intact.",
+                entry.relative_path
+            ),
+        });
+    }
+    let Ok(canonical_hook) = fs::canonicalize(&full_path) else {
+        return Err(CleanupOutcome::RemovalFailed {
+            note: "Could not canonicalize managed hook file.".into(),
+        });
+    };
+    if !canonical_hook.starts_with(canonical_root) {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: format!(
+                "Managed hook file {} points outside the worktree; worktree kept intact.",
+                entry.relative_path
+            ),
+        });
+    }
+    let bytes = fs::read(&full_path).map_err(|err| CleanupOutcome::RemovalFailed {
+        note: format!("Could not read managed hook file: {err}"),
+    })?;
+    if hex::encode(Sha256::digest(&bytes)) != entry.sha256 {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: format!(
+                "Managed hook file {} has local edits; worktree kept intact.",
+                entry.relative_path
+            ),
+        });
+    }
+    Ok(Some((normalized_rel, full_path)))
+}
+
+fn verify_recorded_managed_hooks(
+    canonical_root: &Path,
+    worktree_index: &git2::Index,
+    entries: &[ManagedHookFileRecord],
+) -> Result<VerifiedManagedHooks, CleanupOutcome> {
+    // Step 6b: Explicit on-disk SHA-256 verification of every managedHookFiles entry.
+    // Skip entries that are now tracked in the Git index (e.g., force-committed by
+    // the user) so we never delete a tracked file before `git worktree remove`.
+    let mut verified_hooks: HashSet<String> = HashSet::new();
+    let mut hooks_to_delete: Vec<(PathBuf, String)> = Vec::new();
+    for entry in entries {
+        if let Some((normalized_rel, full_path)) =
+            verify_single_managed_hook(canonical_root, worktree_index, entry)?
+        {
+            verified_hooks.insert(normalized_rel);
+            hooks_to_delete.push((full_path, entry.sha256.clone()));
+        }
+    }
+    Ok(VerifiedManagedHooks {
+        verified_hooks,
+        hooks_to_delete,
+    })
+}
+
+fn run_pre_status_check(
     worktrees_base_root: &Path,
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
-    #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
-    #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
-) -> CleanupOutcome {
-    if record.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
-        #[cfg(test)]
-        CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
-        return CleanupOutcome::Removed;
+) -> PreStatusCheck {
+    let candidate_root = Path::new(&record.root);
+    if let Err(err) =
+        verify_managed_containment_lexical(worktrees_base_root, workspace_path, candidate_root)
+    {
+        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+            note: err.to_string(),
+        });
     }
 
-    enum PreStatusCheck {
-        NeedPrune,
-        Ready {
-            canonical_root: PathBuf,
-            verified_hooks: HashSet<String>,
-            hooks_to_delete: Vec<(PathBuf, String)>,
-        },
-        EarlyOutcome(CleanupOutcome),
+    // Step 5: If directory no longer exists on disk, prune Git's worktree
+    // registration and transition to Removed.
+    match fs::symlink_metadata(candidate_root) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return PreStatusCheck::NeedPrune;
+        }
+        Err(err) => {
+            return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+                note: format!("Could not inspect managed worktree: {err}"),
+            });
+        }
+        Ok(_) => {}
     }
 
-    #[cfg(test)]
-    let pre_status_started =
-        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::PreStatusCheck);
-    let check_base = worktrees_base_root.to_path_buf();
-    let check_workspace = workspace_path.to_path_buf();
-    let check_record = record.clone();
-    let pre_check = match tokio::task::spawn_blocking(move || -> PreStatusCheck {
-        let candidate_root = Path::new(&check_record.root);
-        if let Err(err) =
-            verify_managed_containment_lexical(&check_base, &check_workspace, candidate_root)
-        {
+    // Step 3: Strict canonical containment of existing directory.
+    let canonical_root = match verify_managed_containment_existing(
+        worktrees_base_root,
+        workspace_path,
+        candidate_root,
+    ) {
+        Ok(root) => root,
+        Err(err) => {
             return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
                 note: err.to_string(),
             });
         }
+    };
 
-        // Step 5: If directory no longer exists on disk, prune Git's worktree
-        // registration and transition to Removed.
-        match fs::symlink_metadata(candidate_root) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return PreStatusCheck::NeedPrune;
-            }
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Could not inspect managed worktree: {err}"),
-                });
-            }
-            Ok(_) => {}
-        }
-
-        // Step 3: Strict canonical containment of existing directory.
-        let canonical_root = match verify_managed_containment_existing(
-            &check_base,
-            &check_workspace,
-            candidate_root,
-        ) {
-            Ok(root) => root,
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: err.to_string(),
-                });
-            }
-        };
-
-        // Step 6a: Verify linked worktree sharing record.common_dir (never primary).
-        let worktree_repo = match git2::Repository::open(&canonical_root) {
+    // Step 6a: Verify linked worktree sharing record.common_dir (never primary).
+    let worktree_repo =
+        match verify_worktree_repo_ownership_and_head(&canonical_root, &record.common_dir) {
             Ok(repo) => repo,
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Managed worktree is not a valid Git worktree: {err}"),
-                });
-            }
+            Err(outcome) => return PreStatusCheck::EarlyOutcome(outcome),
         };
-        if !worktree_repo.is_worktree() {
-            return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                note: "Refusing to remove a primary Git checkout.".into(),
-            });
-        }
-        let actual_common_dir = match fs::canonicalize(worktree_repo.commondir()) {
-            Ok(path) => path,
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Could not resolve worktree Git common dir: {err}"),
-                });
-            }
-        };
-        let expected_common_dir = match fs::canonicalize(&check_record.common_dir) {
-            Ok(path) => path,
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Could not resolve recorded Git common dir: {err}"),
-                });
-            }
-        };
-        if actual_common_dir != expected_common_dir {
-            return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                note: "Managed worktree Git repository does not match the owning workspace.".into(),
-            });
-        }
-        // Step 6a-bis: Preserve detached HEAD commits unless demonstrably
-        // reachable from a durable branch or tag ref.
-        match worktree_repo.head_detached() {
-            Ok(true) => {
-                let head_oid = match worktree_repo
-                    .head()
-                    .and_then(|head| head.peel_to_commit())
-                    .map(|commit| commit.id())
-                {
-                    Ok(oid) => oid,
-                    Err(err) => {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                            note: format!(
-                                "Could not inspect detached HEAD in managed worktree: {err}"
-                            ),
-                        });
-                    }
-                };
-                match is_commit_preserved_by_durable_ref(&worktree_repo, head_oid) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
-                            note: "Worktree has detached HEAD commit(s) not referenced by any branch or tag; left intact on disk.".into(),
-                        });
-                    }
-                    Err(err) => {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                            note: format!(
-                                "Could not verify detached HEAD commit reachability: {err}"
-                            ),
-                        });
-                    }
-                }
-            }
-            Ok(false) => {}
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Could not inspect managed worktree HEAD state: {err}"),
-                });
-            }
-        }
-        let worktree_index = match worktree_repo.index() {
-            Ok(index) => index,
-            Err(err) => {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: format!("Could not inspect worktree Git index: {err}"),
-                });
-            }
-        };
-
-        // Step 6b: Explicit on-disk SHA-256 verification of every managedHookFiles entry.
-        // Skip entries that are now tracked in the Git index (e.g., force-committed by
-        // the user) so we never delete a tracked file before `git worktree remove`.
-        let mut verified_hooks: HashSet<String> = HashSet::new();
-        let mut hooks_to_delete: Vec<(PathBuf, String)> = Vec::new();
-        for entry in &check_record.managed_hook_files {
-            if !is_valid_relative_hook_path(&entry.relative_path) {
-                return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                    note: "Recorded managed hook file path is invalid.".into(),
-                });
-            }
-            let rel_path = Path::new(&entry.relative_path);
-            let normalized_rel = entry.relative_path.replace('\\', "/");
-            if worktree_index
-                .get_path(Path::new(&normalized_rel), 0)
-                .is_some()
-            {
-                continue;
-            }
-            match has_symlink_component_under(&canonical_root, rel_path) {
-                Ok(true) => {
-                    return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
-                        note: format!(
-                            "Managed hook file {} was replaced with a symlink; worktree kept intact.",
-                            entry.relative_path
-                        ),
-                    });
-                }
-                Err(err) => {
-                    return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                        note: format!("Could not inspect managed hook file: {err}"),
-                    });
-                }
-                Ok(false) => {}
-            }
-            let full_path = canonical_root.join(rel_path);
-            match fs::symlink_metadata(&full_path) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                        note: format!("Could not inspect managed hook file: {err}"),
-                    });
-                }
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
-                            note: format!(
-                                "Managed hook file {} was modified; worktree kept intact.",
-                                entry.relative_path
-                            ),
-                        });
-                    }
-                    let Ok(canonical_hook) = fs::canonicalize(&full_path) else {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                            note: "Could not canonicalize managed hook file.".into(),
-                        });
-                    };
-                    if !canonical_hook.starts_with(&canonical_root) {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
-                            note: format!(
-                                "Managed hook file {} points outside the worktree; worktree kept intact.",
-                                entry.relative_path
-                            ),
-                        });
-                    }
-                    let bytes = match fs::read(&full_path) {
-                        Ok(bytes) => bytes,
-                        Err(err) => {
-                            return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
-                                note: format!("Could not read managed hook file: {err}"),
-                            });
-                        }
-                    };
-                    let digest = hex::encode(Sha256::digest(&bytes));
-                    if digest != entry.sha256 {
-                        return PreStatusCheck::EarlyOutcome(CleanupOutcome::RetainedDirty {
-                            note: format!(
-                                "Managed hook file {} has local edits; worktree kept intact.",
-                                entry.relative_path
-                            ),
-                        });
-                    }
-                    verified_hooks.insert(normalized_rel);
-                    hooks_to_delete.push((full_path, entry.sha256.clone()));
-                }
-            }
-        }
-
-        PreStatusCheck::Ready {
-            canonical_root,
-            verified_hooks,
-            hooks_to_delete,
-        }
-    })
-    .await
-    {
-        Ok(res) => res,
+    let worktree_index = match worktree_repo.index() {
+        Ok(index) => index,
         Err(err) => {
-            #[cfg(test)]
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.pre_status_ms = Some(elapsed_ms(pre_status_started));
-            }
-            return CleanupOutcome::RemovalFailed {
-                note: format!("Managed worktree inspection task failed: {err}"),
-            };
+            return PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+                note: format!("Could not inspect worktree Git index: {err}"),
+            });
         }
     };
+
+    let hooks = match verify_recorded_managed_hooks(
+        &canonical_root,
+        &worktree_index,
+        &record.managed_hook_files,
+    ) {
+        Ok(verified) => verified,
+        Err(outcome) => return PreStatusCheck::EarlyOutcome(outcome),
+    };
+
+    PreStatusCheck::Ready {
+        canonical_root,
+        hooks,
+    }
+}
+
+async fn prune_missing_managed_worktree(
+    workspace_path: &Path,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> CleanupOutcome {
+    #[cfg(test)]
+    let prune_started =
+        CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::GitWorktreePrune);
+    let prune_raw = run_git_raw(
+        workspace_path,
+        &["worktree", "prune"],
+        GIT_WORKTREE_CLEANUP_TIMEOUT,
+    )
+    .await;
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
-        trace.pre_status_ms = Some(elapsed_ms(pre_status_started));
+        trace.git_prune_ms = Some(elapsed_ms(prune_started));
+        trace.git_prune_outcome = Some(git_command_outcome_from_raw(&prune_raw));
     }
-
-    let (canonical_root, verified_hooks, hooks_to_delete) = match pre_check {
-        PreStatusCheck::EarlyOutcome(outcome) => return outcome,
-        PreStatusCheck::NeedPrune => {
+    match prune_raw.map_err(map_probe_error) {
+        Ok((_, _, true)) => {
             #[cfg(test)]
-            let prune_started =
-                CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitWorktreePrune);
-            let prune_raw = run_git_raw(
-                workspace_path,
-                &["worktree", "prune"],
-                GIT_WORKTREE_CLEANUP_TIMEOUT,
-            )
-            .await;
-            #[cfg(test)]
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.git_prune_ms = Some(elapsed_ms(prune_started));
-                trace.git_prune_outcome = Some(git_command_outcome_from_raw(&prune_raw));
-            }
-            return match prune_raw.map_err(map_probe_error) {
-                Ok((_, _, true)) => {
-                    #[cfg(test)]
-                    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
-                    CleanupOutcome::Removed
-                }
-                Ok((_, stderr, false)) => CleanupOutcome::RemovalFailed {
-                    note: format!(
-                        "Managed worktree directory is gone, but git worktree prune failed: {}",
-                        concise_stderr(&stderr, "git worktree prune failed")
-                    ),
-                },
-                Err(err) => CleanupOutcome::RemovalFailed {
-                    note: format!(
-                        "Managed worktree directory is gone, but git worktree prune failed: {err}"
-                    ),
-                },
-            };
+            CleanupDiagnosticTrace::set_stage(trace, CleanupSubstage::Completed);
+            CleanupOutcome::Removed
         }
-        PreStatusCheck::Ready {
-            canonical_root,
-            verified_hooks,
-            hooks_to_delete,
-        } => (canonical_root, verified_hooks, hooks_to_delete),
-    };
+        Ok((_, stderr, false)) => CleanupOutcome::RemovalFailed {
+            note: format!(
+                "Managed worktree directory is gone, but git worktree prune failed: {}",
+                concise_stderr(&stderr, "git worktree prune failed")
+            ),
+        },
+        Err(err) => CleanupOutcome::RemovalFailed {
+            note: format!(
+                "Managed worktree directory is gone, but git worktree prune failed: {err}"
+            ),
+        },
+    }
+}
 
+async fn capture_worktree_status_entries(
+    canonical_root: &Path,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> Result<Vec<(String, String)>, CleanupOutcome> {
     // Step 6c: git status covering tracked, untracked, AND ignored files.
     // Use `--untracked-files=normal` with `--ignored=traditional` so ignored
     // disposable cache directories (e.g. `node_modules/` with 14,000+ files)
     // collapse to a single `!! <dir>/` entry instead of exhausting the 1 MiB
     // subprocess output cap before allowlist classification runs.
     #[cfg(test)]
-    let status_started =
-        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitStatus);
+    let status_started = CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::GitStatus);
     let status_raw = run_git_raw(
-        &canonical_root,
+        canonical_root,
         &[
             "status",
             "--porcelain=v1",
@@ -2034,104 +2016,281 @@ async fn inspect_and_remove_managed_worktree_in_body(
         trace.git_status_ms = Some(elapsed_ms(status_started));
         trace.git_status_outcome = Some(git_command_outcome_from_raw(&status_raw));
     }
-    let (stdout, stderr, ok) = match status_raw.map_err(map_probe_error) {
-        Ok(res) => res,
-        Err(err) => {
-            return CleanupOutcome::RemovalFailed {
+    let (stdout, stderr, ok) =
+        status_raw
+            .map_err(map_probe_error)
+            .map_err(|err| CleanupOutcome::RemovalFailed {
                 note: format!("Could not inspect worktree cleanliness: {err}"),
-            };
-        }
-    };
+            })?;
     if !ok {
-        return CleanupOutcome::RemovalFailed {
+        return Err(CleanupOutcome::RemovalFailed {
             note: format!(
                 "Could not inspect worktree cleanliness: {}",
                 concise_stderr(&stderr, "git status failed")
             ),
-        };
+        });
     }
     #[cfg(test)]
-    CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::ParseStatus);
-    let entries = match parse_porcelain_z(&stdout) {
-        Ok(entries) => entries,
-        Err(err) => {
-            return CleanupOutcome::RemovalFailed {
-                note: err.to_string(),
-            };
-        }
-    };
+    CleanupDiagnosticTrace::set_stage(trace, CleanupSubstage::ParseStatus);
+    let entries = parse_porcelain_z(&stdout).map_err(|err| CleanupOutcome::RemovalFailed {
+        note: err.to_string(),
+    })?;
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.status_entries_count = Some(entries.len());
     }
+    Ok(entries)
+}
 
-    #[cfg(test)]
-    let classify_started =
-        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::DirtyClassification);
-    let classify_root = canonical_root.clone();
-    let classify_hooks = verified_hooks;
-    let dirty_count_result = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let repo = git2::Repository::open(&classify_root)
-            .map_err(|err| format!("Could not open managed worktree repository: {err}"))?;
-        let index = repo
-            .index()
-            .map_err(|err| format!("Could not open managed worktree Git index: {err}"))?;
-        let mut verified_cache_dirs: std::collections::HashMap<String, bool> =
-            std::collections::HashMap::new();
-        let mut dirty_count: usize = 0;
-        for (xy, raw_path) in &entries {
-            let path = raw_path.replace('\\', "/");
-            if xy == "??" {
-                if classify_hooks.contains(&path) {
-                    continue;
-                }
-                if path.ends_with('/')
-                    && untracked_dir_only_contains_verified_hooks(
-                        &classify_root,
-                        &path,
-                        &classify_hooks,
+struct DirtyEntryClassifier<'a> {
+    canonical_root: &'a Path,
+    repo: &'a git2::Repository,
+    index: &'a git2::Index,
+    verified_hooks: &'a HashSet<String>,
+    verified_cache_dirs: std::collections::HashMap<String, bool>,
+}
+
+impl<'a> DirtyEntryClassifier<'a> {
+    fn is_ignored_entry_clean(&mut self, path: &str) -> bool {
+        if self.verified_hooks.contains(path) {
+            return true;
+        }
+        if let Some(cache_dir_rel) = allowlisted_cache_dir_prefix(path) {
+            let allowed = *self
+                .verified_cache_dirs
+                .entry(cache_dir_rel.clone())
+                .or_insert_with(|| {
+                    is_verified_ignored_cache_dir(
+                        self.canonical_root,
+                        self.repo,
+                        self.index,
+                        &cache_dir_rel,
                     )
-                {
-                    continue;
-                }
-                dirty_count += 1;
-            } else if xy == "!!" {
-                if classify_hooks.contains(&path) {
-                    continue;
-                }
-                if let Some(cache_dir_rel) = allowlisted_cache_dir_prefix(&path) {
-                    let allowed = *verified_cache_dirs
-                        .entry(cache_dir_rel.clone())
-                        .or_insert_with(|| {
-                            is_verified_ignored_cache_dir(
-                                &classify_root,
-                                &repo,
-                                &index,
-                                &cache_dir_rel,
-                            )
-                        });
-                    if allowed {
-                        continue;
-                    }
-                }
-                if path.ends_with('/')
-                    && ignored_dir_only_contains_managed_hooks_or_cache(
-                        &classify_root,
-                        &repo,
-                        &index,
-                        &path,
-                        &classify_hooks,
-                    )
-                {
-                    continue;
-                }
-                dirty_count += 1;
-            } else {
-                // Any tracked modification (M, A, D, R, C, U, etc.) is always dirty.
-                dirty_count += 1;
+                });
+            if allowed {
+                return true;
             }
         }
-        Ok(dirty_count)
+        path.ends_with('/')
+            && ignored_dir_only_contains_managed_hooks_or_cache(
+                self.canonical_root,
+                self.repo,
+                self.index,
+                path,
+                self.verified_hooks,
+            )
+    }
+
+    fn is_dirty(&mut self, xy: &str, raw_path: &str) -> bool {
+        let path = raw_path.replace('\\', "/");
+        match xy {
+            "??" => {
+                !(self.verified_hooks.contains(&path)
+                    || (path.ends_with('/')
+                        && untracked_dir_only_contains_verified_hooks(
+                            self.canonical_root,
+                            &path,
+                            self.verified_hooks,
+                        )))
+            }
+            "!!" => !self.is_ignored_entry_clean(&path),
+            // Any tracked modification (M, A, D, R, C, U, etc.) is always dirty.
+            _ => true,
+        }
+    }
+}
+
+fn count_dirty_worktree_entries(
+    canonical_root: &Path,
+    entries: &[(String, String)],
+    verified_hooks: &HashSet<String>,
+) -> Result<usize, String> {
+    let repo = git2::Repository::open(canonical_root)
+        .map_err(|err| format!("Could not open managed worktree repository: {err}"))?;
+    let index = repo
+        .index()
+        .map_err(|err| format!("Could not open managed worktree Git index: {err}"))?;
+    let mut classifier = DirtyEntryClassifier {
+        canonical_root,
+        repo: &repo,
+        index: &index,
+        verified_hooks,
+        verified_cache_dirs: std::collections::HashMap::new(),
+    };
+    let dirty_count = entries
+        .iter()
+        .filter(|(xy, raw_path)| classifier.is_dirty(xy, raw_path))
+        .count();
+    Ok(dirty_count)
+}
+
+fn remove_one_verified_hook(
+    hook_path: PathBuf,
+    expected_sha: &str,
+) -> Result<Option<RemovedManagedHook>, CleanupOutcome> {
+    let Ok(meta) = fs::symlink_metadata(&hook_path) else {
+        return Ok(None);
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: "Managed hook file changed before removal; worktree kept intact.".into(),
+        });
+    }
+    let permissions = meta.permissions();
+    let bytes = fs::read(&hook_path).map_err(|_| CleanupOutcome::RemovalFailed {
+        note: "Could not re-verify managed hook file before removal.".into(),
+    })?;
+    if hex::encode(Sha256::digest(&bytes)) != expected_sha {
+        return Err(CleanupOutcome::RetainedDirty {
+            note: "Managed hook file changed before removal; worktree kept intact.".into(),
+        });
+    }
+    match fs::remove_file(&hook_path) {
+        Ok(()) => Ok(Some((hook_path, bytes, permissions))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(CleanupOutcome::RemovalFailed {
+            note: format!("Could not remove managed hook file: {err}"),
+        }),
+    }
+}
+
+fn delete_verified_managed_hooks(
+    canonical_root: &Path,
+    hooks_to_delete: Vec<(PathBuf, String)>,
+) -> Result<Vec<RemovedManagedHook>, CleanupOutcome> {
+    let mut removed_hooks: Vec<RemovedManagedHook> = Vec::new();
+    for (hook_path, expected_sha) in hooks_to_delete {
+        match remove_one_verified_hook(hook_path, &expected_sha) {
+            Ok(Some(removed)) => removed_hooks.push(removed),
+            Ok(None) => {}
+            Err(outcome) => {
+                let _ = restore_removed_managed_hooks(canonical_root, &removed_hooks);
+                return Err(outcome);
+            }
+        }
+    }
+    Ok(removed_hooks)
+}
+
+async fn run_git_worktree_remove(
+    workspace_path: &Path,
+    root_str: &str,
+    #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
+) -> Result<(Vec<u8>, Vec<u8>, bool), ProbeError> {
+    #[cfg(test)]
+    {
+        match git_remove_behavior {
+            CleanupGitRemoveBehavior::Real => {
+                run_git_raw(
+                    workspace_path,
+                    &["worktree", "remove", "--", root_str],
+                    GIT_WORKTREE_CLEANUP_TIMEOUT,
+                )
+                .await
+            }
+            CleanupGitRemoveBehavior::InjectProbeError(err) => Err(err),
+        }
+    }
+    #[cfg(not(test))]
+    {
+        run_git_raw(
+            workspace_path,
+            &["worktree", "remove", "--", root_str],
+            GIT_WORKTREE_CLEANUP_TIMEOUT,
+        )
+        .await
+    }
+}
+
+fn format_git_worktree_remove_failure(
+    git_remove_raw: Result<(Vec<u8>, Vec<u8>, bool), ProbeError>,
+) -> Option<String> {
+    match git_remove_raw.map_err(map_probe_error) {
+        Ok((_, _, true)) => None,
+        Ok((_, stderr, false)) => Some(format!(
+            "Failed to remove managed worktree: {}",
+            concise_stderr(&stderr, "git worktree remove failed")
+        )),
+        Err(err) => Some(format!("Failed to remove managed worktree: {err}")),
+    }
+}
+
+async fn handle_git_worktree_remove_failure(
+    canonical_root: &Path,
+    mut note: String,
+    removed_hooks: Vec<RemovedManagedHook>,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> CleanupOutcome {
+    if !removed_hooks.is_empty() {
+        #[cfg(test)]
+        let restore_hooks_started = std::time::Instant::now();
+        let restore_root = canonical_root.to_path_buf();
+        let restore_result = tokio::task::spawn_blocking(move || {
+            restore_removed_managed_hooks(&restore_root, &removed_hooks)
+        })
+        .await;
+        #[cfg(test)]
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.restore_hooks_ms = Some(elapsed_ms(restore_hooks_started));
+            trace.restore_hooks_ok = Some(matches!(restore_result, Ok(Ok(()))));
+        }
+        match restore_result {
+            Ok(Ok(())) => {}
+            Ok(Err(restore_err)) => {
+                note.push_str(&format!(
+                    " (additionally failed to restore managed hooks: {restore_err})"
+                ));
+            }
+            Err(join_err) => {
+                note.push_str(&format!(
+                    " (additionally failed to restore managed hooks: {join_err})"
+                ));
+            }
+        }
+    }
+    CleanupOutcome::RemovalFailed { note }
+}
+
+async fn run_pre_status_check_stage(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> PreStatusCheck {
+    #[cfg(test)]
+    let pre_status_started =
+        CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::PreStatusCheck);
+    let check_base = worktrees_base_root.to_path_buf();
+    let check_workspace = workspace_path.to_path_buf();
+    let check_record = record.clone();
+    let pre_check_result = tokio::task::spawn_blocking(move || {
+        run_pre_status_check(&check_base, &check_workspace, &check_record)
+    })
+    .await;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.pre_status_ms = Some(elapsed_ms(pre_status_started));
+    }
+    match pre_check_result {
+        Ok(res) => res,
+        Err(err) => PreStatusCheck::EarlyOutcome(CleanupOutcome::RemovalFailed {
+            note: format!("Managed worktree inspection task failed: {err}"),
+        }),
+    }
+}
+
+async fn classify_dirty_worktree_entries_stage(
+    canonical_root: &Path,
+    entries: Vec<(String, String)>,
+    verified_hooks: HashSet<String>,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> Result<(), CleanupOutcome> {
+    #[cfg(test)]
+    let classify_started =
+        CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::DirtyClassification);
+    let classify_root = canonical_root.to_path_buf();
+    let dirty_count_result = tokio::task::spawn_blocking(move || {
+        count_dirty_worktree_entries(&classify_root, &entries, &verified_hooks)
     })
     .await;
     #[cfg(test)]
@@ -2140,165 +2299,155 @@ async fn inspect_and_remove_managed_worktree_in_body(
     }
     let dirty_count = match dirty_count_result {
         Ok(Ok(count)) => count,
-        Ok(Err(note)) => return CleanupOutcome::RemovalFailed { note },
+        Ok(Err(note)) => return Err(CleanupOutcome::RemovalFailed { note }),
         Err(err) => {
-            return CleanupOutcome::RemovalFailed {
+            return Err(CleanupOutcome::RemovalFailed {
                 note: format!("Managed worktree classification task failed: {err}"),
-            };
+            });
         }
     };
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.dirty_count = Some(dirty_count);
     }
-
     if dirty_count > 0 {
         let noun = if dirty_count == 1 { "item" } else { "items" };
-        return CleanupOutcome::RetainedDirty {
+        return Err(CleanupOutcome::RetainedDirty {
             note: format!(
                 "Worktree has {dirty_count} uncommitted or local {noun}; left intact on disk."
             ),
-        };
+        });
     }
+    Ok(())
+}
 
+async fn delete_verified_managed_hooks_stage(
+    canonical_root: &Path,
+    hooks_to_delete: Vec<(PathBuf, String)>,
+    #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
+) -> Result<Vec<RemovedManagedHook>, CleanupOutcome> {
     // Clean: delete exact-matching managedHookFiles after final SHA-256 check,
     // retaining their verified bytes so they are restored intact if
     // `git worktree remove` fails (e.g., on a locked worktree).
     #[cfg(test)]
     let delete_hooks_started =
-        CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::DeleteManagedHooks);
-    let delete_root = canonical_root.clone();
-    let delete_outcome = tokio::task::spawn_blocking(
-        move || -> Result<Vec<(PathBuf, Vec<u8>, fs::Permissions)>, CleanupOutcome> {
-            let mut removed_hooks: Vec<(PathBuf, Vec<u8>, fs::Permissions)> = Vec::new();
-            for (hook_path, expected_sha) in hooks_to_delete {
-                if let Ok(meta) = fs::symlink_metadata(&hook_path) {
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
-                        return Err(CleanupOutcome::RetainedDirty {
-                            note: "Managed hook file changed before removal; worktree kept intact."
-                                .into(),
-                        });
-                    }
-                    let permissions = meta.permissions();
-                    let bytes = match fs::read(&hook_path) {
-                        Ok(bytes) => bytes,
-                        Err(_) => {
-                            let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
-                            return Err(CleanupOutcome::RemovalFailed {
-                                note: "Could not re-verify managed hook file before removal."
-                                    .into(),
-                            });
-                        }
-                    };
-                    if hex::encode(Sha256::digest(&bytes)) != expected_sha {
-                        let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
-                        return Err(CleanupOutcome::RetainedDirty {
-                            note: "Managed hook file changed before removal; worktree kept intact."
-                                .into(),
-                        });
-                    }
-                    if let Err(err) = fs::remove_file(&hook_path) {
-                        if err.kind() != std::io::ErrorKind::NotFound {
-                            let _ = restore_removed_managed_hooks(&delete_root, &removed_hooks);
-                            return Err(CleanupOutcome::RemovalFailed {
-                                note: format!("Could not remove managed hook file: {err}"),
-                            });
-                        }
-                    } else {
-                        removed_hooks.push((hook_path, bytes, permissions));
-                    }
-                }
-            }
-            Ok(removed_hooks)
-        },
-    )
+        CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::DeleteManagedHooks);
+    let delete_root = canonical_root.to_path_buf();
+    let delete_outcome = tokio::task::spawn_blocking(move || {
+        delete_verified_managed_hooks(&delete_root, hooks_to_delete)
+    })
     .await;
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.delete_hooks_ms = Some(elapsed_ms(delete_hooks_started));
     }
-    let removed_hooks = match delete_outcome {
-        Ok(Ok(removed)) => removed,
-        Ok(Err(early)) => return early,
-        Err(err) => {
-            return CleanupOutcome::RemovalFailed {
-                note: format!("Hook cleanup task failed: {err}"),
-            };
+    match delete_outcome {
+        Ok(Ok(removed)) => Ok(removed),
+        Ok(Err(early)) => Err(early),
+        Err(err) => Err(CleanupOutcome::RemovalFailed {
+            note: format!("Hook cleanup task failed: {err}"),
+        }),
+    }
+}
+
+async fn inspect_and_remove_managed_worktree_in_body(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
+    #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
+) -> CleanupOutcome {
+    if record.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
+        #[cfg(test)]
+        CleanupDiagnosticTrace::set_stage(&mut trace, CleanupSubstage::Completed);
+        return CleanupOutcome::Removed;
+    }
+
+    let pre_check = run_pre_status_check_stage(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        #[cfg(test)]
+        &mut trace,
+    )
+    .await;
+
+    let (canonical_root, hooks) = match pre_check {
+        PreStatusCheck::EarlyOutcome(outcome) => return outcome,
+        PreStatusCheck::NeedPrune => {
+            return prune_missing_managed_worktree(
+                workspace_path,
+                #[cfg(test)]
+                &mut trace,
+            )
+            .await;
         }
+        PreStatusCheck::Ready {
+            canonical_root,
+            hooks,
+        } => (canonical_root, hooks),
+    };
+
+    let entries = match capture_worktree_status_entries(
+        &canonical_root,
+        #[cfg(test)]
+        &mut trace,
+    )
+    .await
+    {
+        Ok(entries) => entries,
+        Err(outcome) => return outcome,
+    };
+
+    if let Err(outcome) = classify_dirty_worktree_entries_stage(
+        &canonical_root,
+        entries,
+        hooks.verified_hooks,
+        #[cfg(test)]
+        &mut trace,
+    )
+    .await
+    {
+        return outcome;
+    }
+
+    let removed_hooks = match delete_verified_managed_hooks_stage(
+        &canonical_root,
+        hooks.hooks_to_delete,
+        #[cfg(test)]
+        &mut trace,
+    )
+    .await
+    {
+        Ok(removed) => removed,
+        Err(outcome) => return outcome,
     };
 
     #[cfg(test)]
     let git_remove_started =
         CleanupDiagnosticTrace::enter_stage(&mut trace, CleanupSubstage::GitWorktreeRemove);
     let root_str = git_cli_path(&canonical_root).to_string_lossy().into_owned();
-    let git_remove_raw = {
+    let git_remove_raw = run_git_worktree_remove(
+        workspace_path,
+        &root_str,
         #[cfg(test)]
-        {
-            match git_remove_behavior {
-                CleanupGitRemoveBehavior::Real => {
-                    run_git_raw(
-                        workspace_path,
-                        &["worktree", "remove", "--", &root_str],
-                        GIT_WORKTREE_CLEANUP_TIMEOUT,
-                    )
-                    .await
-                }
-                CleanupGitRemoveBehavior::InjectProbeError(err) => Err(err),
-            }
-        }
-        #[cfg(not(test))]
-        {
-            run_git_raw(
-                workspace_path,
-                &["worktree", "remove", "--", &root_str],
-                GIT_WORKTREE_CLEANUP_TIMEOUT,
-            )
-            .await
-        }
-    };
+        git_remove_behavior,
+    )
+    .await;
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.git_remove_ms = Some(elapsed_ms(git_remove_started));
         trace.git_remove_outcome = Some(git_command_outcome_from_raw(&git_remove_raw));
     }
-    let failure_note = match git_remove_raw.map_err(map_probe_error) {
-        Ok((_, _, true)) => None,
-        Ok((_, stderr, false)) => Some(format!(
-            "Failed to remove managed worktree: {}",
-            concise_stderr(&stderr, "git worktree remove failed")
-        )),
-        Err(err) => Some(format!("Failed to remove managed worktree: {err}")),
-    };
-    if let Some(mut note) = failure_note {
-        if !removed_hooks.is_empty() {
+    if let Some(note) = format_git_worktree_remove_failure(git_remove_raw) {
+        return handle_git_worktree_remove_failure(
+            &canonical_root,
+            note,
+            removed_hooks,
             #[cfg(test)]
-            let restore_hooks_started = std::time::Instant::now();
-            let restore_root = canonical_root.clone();
-            let restore_result = tokio::task::spawn_blocking(move || {
-                restore_removed_managed_hooks(&restore_root, &removed_hooks)
-            })
-            .await;
-            #[cfg(test)]
-            if let Some(trace) = trace.as_deref_mut() {
-                trace.restore_hooks_ms = Some(elapsed_ms(restore_hooks_started));
-                trace.restore_hooks_ok = Some(matches!(restore_result, Ok(Ok(()))));
-            }
-            match restore_result {
-                Ok(Ok(())) => {}
-                Ok(Err(restore_err)) => {
-                    note.push_str(&format!(
-                        " (additionally failed to restore managed hooks: {restore_err})"
-                    ));
-                }
-                Err(join_err) => {
-                    note.push_str(&format!(
-                        " (additionally failed to restore managed hooks: {join_err})"
-                    ));
-                }
-            }
-        }
-        return CleanupOutcome::RemovalFailed { note };
+            &mut trace,
+        )
+        .await;
     }
 
     // Best-effort cleanup of empty <workspace-hash> parent directory.
@@ -3723,6 +3872,58 @@ mod tests {
         .await
     }
 
+    fn record_node_modules_entry(
+        entry: fs::DirEntry,
+        is_root: bool,
+        remaining_groups: &mut usize,
+        remaining_files: &mut usize,
+        pending_dirs: &mut Vec<(PathBuf, bool)>,
+    ) {
+        let Ok(file_type) = entry.file_type() else {
+            return;
+        };
+        if file_type.is_symlink() {
+            return;
+        }
+        if file_type.is_dir() {
+            if is_root {
+                *remaining_groups += 1;
+            }
+            pending_dirs.push((entry.path(), false));
+        } else if file_type.is_file() {
+            *remaining_files += 1;
+        }
+    }
+
+    fn scan_node_modules_progress(
+        node_modules: PathBuf,
+        max_entries: usize,
+    ) -> (usize, usize, bool) {
+        let mut remaining_groups = 0usize;
+        let mut remaining_files = 0usize;
+        let mut visited_entries = 0usize;
+        let mut pending_dirs = vec![(node_modules, true)];
+        while let Some((dir, is_root)) = pending_dirs.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if visited_entries >= max_entries {
+                    return (remaining_groups, remaining_files, true);
+                }
+                visited_entries += 1;
+                record_node_modules_entry(
+                    entry,
+                    is_root,
+                    &mut remaining_groups,
+                    &mut remaining_files,
+                    &mut pending_dirs,
+                );
+            }
+        }
+        (remaining_groups, remaining_files, false)
+    }
+
     fn snapshot_worktree_cleanup_progress(
         workspace: &Path,
         worktree: &Path,
@@ -3740,46 +3941,15 @@ mod tests {
         let node_modules = worktree.join("node_modules");
         let node_modules_meta = fs::symlink_metadata(&node_modules).ok();
         let node_modules_exists = node_modules_meta.is_some();
-        let mut remaining_node_modules_groups = 0usize;
-        let mut remaining_node_modules_files = 0usize;
-        let mut scan_capped = false;
-
-        if node_modules_meta
-            .as_ref()
-            .is_some_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
-        {
-            let mut visited_entries = 0usize;
-            let mut pending_dirs = vec![(node_modules, true)];
-            while !scan_capped {
-                let Some((dir, is_root)) = pending_dirs.pop() else {
-                    break;
-                };
-                let Ok(entries) = fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    if visited_entries >= max_entries {
-                        scan_capped = true;
-                        break;
-                    }
-                    visited_entries += 1;
-                    let Ok(file_type) = entry.file_type() else {
-                        continue;
-                    };
-                    if file_type.is_symlink() {
-                        continue;
-                    }
-                    if file_type.is_dir() {
-                        if is_root {
-                            remaining_node_modules_groups += 1;
-                        }
-                        pending_dirs.push((entry.path(), false));
-                    } else if file_type.is_file() {
-                        remaining_node_modules_files += 1;
-                    }
-                }
-            }
-        }
+        let (remaining_node_modules_groups, remaining_node_modules_files, scan_capped) =
+            if node_modules_meta
+                .as_ref()
+                .is_some_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+            {
+                scan_node_modules_progress(node_modules, max_entries)
+            } else {
+                (0, 0, false)
+            };
 
         WorktreeCleanupProgress {
             worktree_exists,
