@@ -768,7 +768,7 @@ fn adopted_peon_route_child() {
             std::fs::canonicalize(&workspace).unwrap().to_str().unwrap()
         );
         assert_eq!(route.model(), "synthetic-model");
-        assert_eq!(route.endpoint(), "http://127.0.0.1:11434");
+        assert_eq!(route.endpoint(), Some("http://127.0.0.1:11434"));
         assert_eq!(route.execution(), Execution::Unknown);
         assert_eq!(route.transport_fingerprint().len(), 64);
         assert_eq!(route.revalidate(&state), Ok(()));

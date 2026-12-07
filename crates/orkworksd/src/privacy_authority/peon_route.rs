@@ -1,15 +1,22 @@
-//! Join of the actual adopted workspace and current applied Peon Ollama
-//! model/transport, plus reviewed-disclosure consent challenges and atomic Peon
-//! grant approval. Live Peon Ollama dispatch uses this owner via `peon_dispatch`.
+//! Join of the actual adopted workspace and current applied Peon route
+//! (direct Ollama HTTP or resolved CLI process), plus reviewed-disclosure
+//! consent challenges and atomic Peon grant approval. Live Peon dispatch uses
+//! this owner via `peon_dispatch`.
 use super::{
     ollama_route::{QualifiedRoute, RouteError},
     safe_text, Binding, Context, Error, Execution, Purpose, Revision, Snapshot, WorkspaceScope,
 };
-use crate::{providers::PeonPrivacySelection, workspace_runtime::WorkspaceIdentity, AppState};
+use crate::{
+    harness::definition::PromptTransport,
+    providers::{PeonPrivacySelection, PeonPrivacyTransport},
+    workspace_runtime::WorkspaceIdentity,
+    AppState,
+};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fmt,
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -217,27 +224,191 @@ pub(super) enum PeonCaptureError {
     Unavailable,
 }
 
-/// Captures the exact adopted workspace and qualified Peon Ollama route.
-/// Live Peon Ollama admission revalidates under live owner fences and
-/// executes through the qualified private transport owner.
+fn resolve_cli_executable(command: &str) -> Result<PathBuf, Error> {
+    if command.trim().is_empty() || command.chars().any(char::is_control) {
+        return Err(Error::Invalid);
+    }
+    let candidate = Path::new(command);
+    let target = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        let mut components = candidate.components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(_)), None) => {
+                crate::harness::detect::probe_installed_tool(command)
+                    .ok_or(Error::Unavailable)?
+                    .executable
+            }
+            // Reject ambient-CWD relative paths (e.g. `./tool`, `bin/tool`, or
+            // Windows drive-relative `C:tool.exe`).
+            _ => return Err(Error::Invalid),
+        }
+    };
+    let canonical = target.canonicalize().map_err(|_| Error::Unavailable)?;
+    let meta = canonical.metadata().map_err(|_| Error::Unavailable)?;
+    if !meta.is_file() {
+        return Err(Error::Unavailable);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(Error::Unavailable);
+        }
+    }
+    if canonical.to_str().is_none() {
+        return Err(Error::Invalid);
+    }
+    Ok(canonical)
+}
+
+fn cli_transport_fingerprint(
+    provider: &str,
+    command: &str,
+    resolved_executable: &Path,
+    default_args: &[String],
+    model_arg_template: Option<&str>,
+    supports_model: bool,
+    prompt_transport: &PromptTransport,
+    explicit_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    reasoning_effort_args: &[String],
+) -> Result<String, Error> {
+    let resolved_text = resolved_executable.to_str().ok_or(Error::Invalid)?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Record<'a> {
+        version: &'static str,
+        provider: &'a str,
+        command: &'a str,
+        resolved_executable: &'a str,
+        default_args: &'a [String],
+        model_arg_template: Option<&'a str>,
+        supports_model: bool,
+        prompt_transport: &'a PromptTransport,
+        explicit_model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+        reasoning_effort_args: &'a [String],
+    }
+    let bytes = serde_json::to_vec(&Record {
+        version: "peon-cli-v1",
+        provider,
+        command,
+        resolved_executable: resolved_text,
+        default_args,
+        model_arg_template,
+        supports_model,
+        prompt_transport,
+        explicit_model,
+        reasoning_effort,
+        reasoning_effort_args,
+    })
+    .map_err(|_| Error::Invalid)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub(super) struct PreparedPeonCliRoute {
+    command: String,
+    resolved_executable: PathBuf,
+    transport_fingerprint: String,
+}
+
+impl PreparedPeonCliRoute {
+    fn prepare(selection: &PeonPrivacySelection) -> Result<Self, Error> {
+        let PeonPrivacyTransport::Cli {
+            command,
+            default_args,
+            model_arg_template,
+            supports_model,
+            prompt_transport,
+            reasoning_effort,
+            reasoning_effort_args,
+        } = &selection.transport
+        else {
+            return Err(Error::Invalid);
+        };
+        let resolved_executable = resolve_cli_executable(command)?;
+        let transport_fingerprint = cli_transport_fingerprint(
+            &selection.provider,
+            command,
+            &resolved_executable,
+            default_args,
+            model_arg_template.as_deref(),
+            *supports_model,
+            prompt_transport,
+            selection.explicit_model.as_deref(),
+            reasoning_effort.as_deref(),
+            reasoning_effort_args,
+        )?;
+        Ok(Self {
+            command: command.clone(),
+            resolved_executable,
+            transport_fingerprint,
+        })
+    }
+
+    /// Executable path formatted for `std::process::Command::new`: on Windows
+    /// strips a safe local-drive `\\?\` verbatim prefix so `.cmd`/`.bat` shims
+    /// (invoked via `cmd.exe`) and Win32 tools launch cleanly while the
+    /// transport fingerprint retains the canonical path.
+    pub(super) fn launch_executable(&self) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(raw) = self.resolved_executable.to_str() {
+            return PathBuf::from(crate::image_context::windows_launch_program_path(raw));
+        }
+        self.resolved_executable.clone()
+    }
+
+    fn transport_fingerprint(&self) -> &str {
+        &self.transport_fingerprint
+    }
+
+    fn check_current(&self) -> Result<(), Error> {
+        let current = resolve_cli_executable(&self.command)?;
+        if current != self.resolved_executable {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum PreparedPeonTransport {
+    Ollama(QualifiedRoute),
+    Cli(PreparedPeonCliRoute),
+}
+
+/// Captures the exact adopted workspace and qualified Peon route (direct Ollama
+/// HTTP or resolved CLI executable). Live Peon admission revalidates under
+/// live owner fences and executes through the qualified transport owner.
 pub(crate) struct PreparedPeonRoute {
     workspace: AdoptedWorkspace,
     selection: PeonPrivacySelection,
-    route: QualifiedRoute,
+    transport: PreparedPeonTransport,
 }
 
 impl PreparedPeonRoute {
+    fn prepare_transport(selection: &PeonPrivacySelection) -> Result<PreparedPeonTransport, Error> {
+        match &selection.transport {
+            PeonPrivacyTransport::Ollama { origin } => Ok(PreparedPeonTransport::Ollama(
+                QualifiedRoute::prepare(origin).map_err(route_error)?,
+            )),
+            PeonPrivacyTransport::Cli { .. } => Ok(PreparedPeonTransport::Cli(
+                PreparedPeonCliRoute::prepare(selection)?,
+            )),
+        }
+    }
+
     pub(crate) fn capture(state: &AppState) -> Result<Self, Error> {
         let workspace = AdoptedWorkspace::capture(state)?;
         let selection = state.providers.privacy_peon_selection()?;
-        if !safe_text(&selection.model, 512) {
+        if !safe_text(&selection.provider, 256) || !safe_text(&selection.model, 512) {
             return Err(Error::Invalid);
         }
-        let route = QualifiedRoute::prepare(&selection.origin).map_err(route_error)?;
+        let transport = Self::prepare_transport(&selection)?;
         let prepared = Self {
             workspace,
             selection,
-            route,
+            transport,
         };
         prepared.revalidate(state)?;
         Ok(prepared)
@@ -252,18 +423,27 @@ impl PreparedPeonRoute {
             .providers
             .privacy_peon_selection()
             .map_err(|_| PeonCaptureError::ChangedRouteOrScope)?;
-        if !safe_text(&selection.model, 512) {
+        if !safe_text(&selection.provider, 256) || !safe_text(&selection.model, 512) {
             return Err(PeonCaptureError::ChangedRouteOrScope);
         }
-        let route = QualifiedRoute::prepare(&selection.origin).map_err(|err| match err {
-            RouteError::ProxyUnqualified => PeonCaptureError::ProxyUnqualified,
-            RouteError::InvalidEndpoint => PeonCaptureError::ChangedRouteOrScope,
-            RouteError::Unavailable => PeonCaptureError::Unavailable,
-        })?;
+        let transport =
+            match &selection.transport {
+                PeonPrivacyTransport::Ollama { origin } => PreparedPeonTransport::Ollama(
+                    QualifiedRoute::prepare(origin).map_err(|err| match err {
+                        RouteError::ProxyUnqualified => PeonCaptureError::ProxyUnqualified,
+                        RouteError::InvalidEndpoint => PeonCaptureError::ChangedRouteOrScope,
+                        RouteError::Unavailable => PeonCaptureError::Unavailable,
+                    })?,
+                ),
+                PeonPrivacyTransport::Cli { .. } => PreparedPeonTransport::Cli(
+                    PreparedPeonCliRoute::prepare(&selection)
+                        .map_err(|_| PeonCaptureError::ChangedRouteOrScope)?,
+                ),
+            };
         let prepared = Self {
             workspace,
             selection,
-            route,
+            transport,
         };
         prepared.revalidate(state).map_err(|err| match err {
             Error::Conflict | Error::Invalid => PeonCaptureError::ChangedRouteOrScope,
@@ -277,7 +457,7 @@ impl PreparedPeonRoute {
         if state.providers.privacy_peon_selection()? != self.selection {
             return Err(Error::Conflict);
         }
-        self.route.check_current().map_err(route_error)?;
+        self.check_route_current()?;
         self.workspace.check_same_owner(state)
     }
 
@@ -285,31 +465,44 @@ impl PreparedPeonRoute {
         &self.workspace.scope
     }
 
+    pub(crate) fn provider(&self) -> &str {
+        &self.selection.provider
+    }
+
     pub(crate) fn model(&self) -> &str {
         &self.selection.model
     }
 
-    pub(crate) fn endpoint(&self) -> &str {
-        self.route.origin()
+    pub(crate) fn endpoint(&self) -> Option<&str> {
+        match &self.transport {
+            PreparedPeonTransport::Ollama(route) => Some(route.origin()),
+            PreparedPeonTransport::Cli(_) => None,
+        }
     }
 
     pub(crate) fn execution(&self) -> Execution {
-        self.route.execution()
+        match &self.transport {
+            PreparedPeonTransport::Ollama(route) => route.execution(),
+            PreparedPeonTransport::Cli(_) => Execution::Unknown,
+        }
     }
 
     pub(crate) fn transport_fingerprint(&self) -> &str {
-        self.route.transport_fingerprint()
+        match &self.transport {
+            PreparedPeonTransport::Ollama(route) => route.transport_fingerprint(),
+            PreparedPeonTransport::Cli(route) => route.transport_fingerprint(),
+        }
     }
 
     pub(crate) fn binding(&self) -> Result<Binding, Error> {
         let binding = Binding {
             workspace: self.workspace.scope.clone(),
             purpose: Purpose::Peon,
-            provider: "ollama".into(),
-            transport_fingerprint: self.route.transport_fingerprint().into(),
+            provider: self.selection.provider.clone(),
+            transport_fingerprint: self.transport_fingerprint().into(),
             model: self.selection.model.clone(),
-            endpoint: Some(self.route.origin().into()),
-            execution: self.route.execution(),
+            endpoint: self.endpoint().map(str::to_owned),
+            execution: self.execution(),
             context: Context::PeonTerminal,
             exclusions: Vec::new(),
             disclosure_version: PEON_DISCLOSURE_VERSION,
@@ -324,16 +517,29 @@ impl PreparedPeonRoute {
         &self.selection
     }
 
-    pub(super) fn route(&self) -> &QualifiedRoute {
-        &self.route
+    pub(super) fn transport(&self) -> &PreparedPeonTransport {
+        &self.transport
     }
 
     pub(super) fn check_workspace_owner(&self, state: &AppState) -> Result<(), Error> {
         self.workspace.check_same_owner(state)
     }
 
-    fn check_route_current(&self) -> Result<(), Error> {
-        self.route.check_current().map_err(route_error)
+    pub(super) fn check_route_current(&self) -> Result<(), Error> {
+        match &self.transport {
+            PreparedPeonTransport::Ollama(route) => route.check_current().map_err(route_error),
+            PreparedPeonTransport::Cli(route) => route.check_current(),
+        }
+    }
+
+    /// Fast in-memory policy check safe to invoke while holding provider locks.
+    /// CLI executable/PATH checks run outside provider locks in `revalidate()`
+    /// and immediately before `with_peon_privacy_selection_locked`.
+    fn check_in_memory_route_policy(&self) -> Result<(), Error> {
+        match &self.transport {
+            PreparedPeonTransport::Ollama(route) => route.check_current().map_err(route_error),
+            PreparedPeonTransport::Cli(_) => Ok(()),
+        }
     }
 }
 
@@ -374,9 +580,9 @@ struct PeonDisclosureView<'a> {
     dispatch_integration: &'static str,
     workspace: &'a str,
     purpose: Purpose,
-    provider: &'static str,
+    provider: &'a str,
     model: &'a str,
-    endpoint: &'a str,
+    endpoint: Option<&'a str>,
     execution: Execution,
     automatic: bool,
     context: Context,
@@ -403,7 +609,7 @@ fn disclosure_view<'a>(
         dispatch_integration: "not-integrated",
         workspace: route.workspace_scope().canonical_path(),
         purpose: Purpose::Peon,
-        provider: "ollama",
+        provider: route.provider(),
         model: route.model(),
         endpoint: route.endpoint(),
         execution: route.execution(),
@@ -429,8 +635,10 @@ fn disclosure_view<'a>(
 /// Read-only desktop preview. No stored grant or approval token is constructed.
 pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error> {
     let route = PreparedPeonRoute::capture(state)?;
-    if !safe_text(route.endpoint(), 2048) {
-        return Err(Error::Invalid);
+    if let Some(endpoint) = route.endpoint() {
+        if !safe_text(endpoint, 2048) {
+            return Err(Error::Invalid);
+        }
     }
     let preview = serde_json::to_value(disclosure_view(&route, "preview-only"))
         .map_err(|_| Error::Invalid)?;
@@ -510,6 +718,9 @@ pub(crate) fn approve_peon_review(
     if pending.expected_revision != expected_revision {
         return Err(Error::Conflict);
     }
+    // Revalidate workspace/selection/executable outside `projection_lock` and
+    // provider locks so filesystem/PATH checks never block other operations.
+    pending.route.revalidate(state)?;
     // Hold the workspace-adoption fence across owner revalidation and the
     // authority commit so a concurrent workspace switch/reopen cannot retire
     // the reviewed workspace instance before `store.approve` publishes.
@@ -517,12 +728,12 @@ pub(crate) fn approve_peon_review(
         .projection_lock
         .lock()
         .map_err(|_| Error::Unavailable)?;
-    pending.route.revalidate(state)?;
+    pending.route.check_workspace_owner(state)?;
     let binding = pending.binding;
     state
         .providers
         .with_peon_privacy_selection_locked(pending.route.selection(), || {
-            pending.route.check_route_current()?;
+            pending.route.check_in_memory_route_policy()?;
             match store.approve(expected_revision, binding.clone()) {
                 Ok(snapshot) => Ok(snapshot),
                 // `binding` was already validated at review capture time;

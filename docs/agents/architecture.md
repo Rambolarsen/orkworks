@@ -246,7 +246,9 @@ accepted by the OS cannot be recalled. Execution classification remains
 unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
 `WorkspaceState`; `privacy_authority/peon_route.rs`
 joins that retained workspace/instance with the matching saved and applied
-Ollama model/origin and qualified transport, and detects changed scope or route
+Peon route (direct Ollama HTTP with canonical origin endpoint, or resolved
+CLI executable bound by a `peon-cli-v1` SHA-256 fingerprint with
+`endpoint: null` and `Execution::Unknown`), and detects changed scope or route
 on revalidation without holding the workspace lock over filesystem work.
 Desktop-main-only `GET /settings/privacy/peon-disclosure` returns the read-only
 current route and versioned content limits from the same Peon prompt builders
@@ -299,14 +301,16 @@ under `HarnessStore -> PersistenceGuard -> innermost Store` before writing
 `inference-trust.json` (preserving `Peon`), and
 `ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
 mutating an established saved selection or selected-provider availability.
-Source-level live Peon Ollama callers (`runtime/peon_runtime.rs` title and
+Source-level live Peon callers (`runtime/peon_runtime.rs` title and
 output inference, plus `runtime/terminal_runtime.rs` + `final_scan.rs` final
-ending scan) route through `privacy_authority::peon_dispatch`
-(`PreparedPeonRoute` + `QualifiedRoute::execute_guarded` +
-`PeonAdmissionReceipt::revalidate_for_publication`), never fall back silently
-on denial, discard results if authority or route changes before persistence,
-and report typed non-failure `PeonSchedulerState::Blocked` (`"blocked"`)
-diagnostics instead of `"provider_exhausted"`. The Desktop session inspector
+ending scan) route through `privacy_authority::peon_dispatch` for both direct
+Ollama HTTP (`QualifiedRoute::execute_guarded`) and CLI Peon providers
+(`ProviderManager::run_peon_cli_guarded` with `Store::with_admission` innermost
+around `command.spawn()`), revalidating `PeonAdmissionReceipt::revalidate_for_publication`
+before persistence, never falling back silently on denial, discarding results if
+authority or route changes before persistence, and reporting typed non-failure
+`PeonSchedulerState::Blocked` (`"blocked"`) diagnostics instead of
+`"provider_exhausted"`. The Desktop session inspector
 (`SessionDetailPanel.tsx` + `labels.ts::peonPrivacyBlockedNotice`) surfaces
 those blocked reasons outside debug metadata as a non-error `role="status"`
 notice with direct navigation to Settings -> Model providers. Following
@@ -315,9 +319,9 @@ Taskmaster model evaluation was removed so `taskmaster/brain_analysis.rs`
 (read-only Codex/Claude CLI; Ollama excluded) is the sole live Taskmaster LLM
 engine, and unreferenced legacy Taskmaster invocation helpers in `providers.rs`
 are restricted to `#[cfg(test)]` so no unguarded production Taskmaster
-inference path remains there. CLI Peon providers, live `brain_analysis.rs`
-privacy admission, and packaged native recovery qualification remain separate
-gates (`dispatchIntegration` remains `"not-integrated"`).
+inference path remains there. Live `brain_analysis.rs` privacy admission and
+packaged native recovery qualification remain separate gates
+(`dispatchIntegration` remains `"not-integrated"`).
 This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

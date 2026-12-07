@@ -32,7 +32,7 @@ function peonPreviewFailureMessage(err: unknown): string {
     return "Peon route changed while reading the preview. Refresh Peon preview to inspect the current disclosure.";
   }
   if (detail.includes("(503)")) {
-    return "No qualified Peon Ollama route preview is available for the current workspace. Configure and apply a direct Ollama Peon route without a proxy to preview what automatic observation would send.";
+    return "No qualified Peon route preview is available for the current workspace. Configure and apply a direct Ollama route without a proxy or an available CLI Peon provider to preview what automatic observation would send.";
   }
   return "Peon disclosure preview is currently unavailable. Refresh Peon preview to retry.";
 }
@@ -43,7 +43,7 @@ function peonReviewFailureMessage(err: unknown): string {
     return "Peon route or stored authority changed, or authority requires recovery. Refresh and start a new review.";
   }
   if (detail.includes("(503)")) {
-    return "Peon approval is unavailable for the current workspace. Configure and apply a direct Ollama Peon route without a proxy, and resolve any local denial, before starting a review.";
+    return "Peon approval is unavailable for the current workspace. Configure and apply a direct Ollama route without a proxy or an available CLI Peon provider, and resolve any local denial, before starting a review.";
   }
   return "Peon disclosure review is currently unavailable. Retry when ready.";
 }
@@ -93,7 +93,7 @@ function renderPeonDisclosureFacts(disclosure: PeonDisclosurePreview | PeonDiscl
     <div><dt>Workspace</dt><dd>{disclosure.workspace}</dd></div>
     <div><dt>Purpose</dt><dd>{purposes[disclosure.purpose]}</dd></div>
     <div><dt>Provider / model</dt><dd>{disclosure.provider} / {disclosure.model}</dd></div>
-    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint}</dd></div>
+    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
     <div><dt>Execution</dt><dd>{execution[disclosure.execution]}</dd></div>
     <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}. Terminal text and typed/pasted input may contain private content; OrkWorks does not promise secret detection.</dd></div>
     <div><dt>Outgoing text limits</dt><dd>Output/final-scan prefix: up to {disclosure.contextLimits.outputPrefixMaxScalars} Unicode scalars; title instruction prefix: up to {disclosure.contextLimits.titleInstructionPrefixMaxScalars} Unicode scalars; title recent-output suffix: up to {disclosure.contextLimits.titleRecentOutputSuffixMaxScalars} Unicode scalars (includes contextual refinement flag).</dd></div>
@@ -277,7 +277,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
         <dl className="recommendation-facts" style={{overflowWrap:"anywhere"}}>
           <div><dt>Workspace</dt><dd>{grant.workspace}</dd></div>
           <div><dt>Provider / model</dt><dd>{grant.provider} / {grant.model}</dd></div>
-          <div><dt>Configured endpoint</dt><dd>{grant.endpoint ?? "Not disclosed"}</dd></div>
+          <div><dt>Configured endpoint</dt><dd>{grant.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
           <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
           <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
           <div><dt>Excluded paths</dt><dd>{grant.exclusions.length ? <ul>{grant.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>

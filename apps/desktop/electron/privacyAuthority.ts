@@ -96,9 +96,9 @@ export interface PeonDisclosurePreview {
   dispatchIntegration: "not-integrated";
   workspace: string;
   purpose: "peon";
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   automatic: true;
   context: "peon_terminal";
@@ -112,9 +112,9 @@ export interface PeonDisclosureReview {
   dispatchIntegration: "not-integrated";
   workspace: string;
   purpose: "peon";
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   automatic: true;
   context: "peon_terminal";
@@ -221,15 +221,17 @@ function peonDisclosureFields<State extends "preview-only" | "review-ready">(
     || raw.dispatchIntegration !== "not-integrated"
     || !text(raw.workspace, 4096)
     || raw.purpose !== "peon"
-    || raw.provider !== "ollama"
+    || !text(raw.provider, 256)
     || !text(raw.model, 512)
-    || !canonicalOrigin(raw.endpoint)
     || !oneOf(raw.execution, ["local", "external", "unknown"] as const)
     || raw.automatic !== true
     || raw.context !== "peon_terminal"
     || !positiveInt(raw.disclosureVersion)
     || raw.terminalMayContainPrivateContent !== true
     || !record(raw.contextLimits)) invalidResponse(invalidMessage);
+  const endpoint: string | null = raw.provider === "ollama"
+    ? (canonicalOrigin(raw.endpoint) ? raw.endpoint : invalidResponse(invalidMessage))
+    : (raw.endpoint === null ? null : invalidResponse(invalidMessage));
   const limits = raw.contextLimits;
   if (!positiveInt(limits.outputPrefixMaxScalars)
     || !positiveInt(limits.titleInstructionPrefixMaxScalars)
@@ -247,7 +249,7 @@ function peonDisclosureFields<State extends "preview-only" | "review-ready">(
     purpose: raw.purpose,
     provider: raw.provider,
     model: raw.model,
-    endpoint: raw.endpoint,
+    endpoint,
     execution: raw.execution,
     automatic: raw.automatic,
     context: raw.context,

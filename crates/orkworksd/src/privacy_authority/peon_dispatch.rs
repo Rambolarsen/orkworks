@@ -1,20 +1,22 @@
-//! Live Peon Ollama dispatch admission, post-send result-publication
-//! revalidation, and typed non-failure privacy-blocked outcomes (#2174).
+//! Live Peon dispatch admission (direct Ollama HTTP and CLI providers),
+//! post-send result-publication revalidation, and typed non-failure
+//! privacy-blocked outcomes (#2174).
 use super::{
     ollama_route::{BlockedReason, GuardedRequest, GuardedSendError},
-    peon_route::{PeonCaptureError, PreparedPeonRoute},
+    peon_route::{PeonCaptureError, PreparedPeonRoute, PreparedPeonTransport},
     Binding, Error, Purpose, Revision, Store,
 };
 use crate::{
     peon,
     providers::{
-        AttemptOutcome, AttemptRecord, InferenceControl, OllamaProviderRunState, PeonAppliedState,
+        build_peon_cli_args_and_stdin, parse_error_hint, AttemptOutcome, AttemptRecord,
+        InferenceControl, PeonAppliedState, PeonPrivacyTransport, PeonProviderRunState,
         ProviderObservation, ProviderRunResult, ProviderRuntimeEntry,
     },
     AppState,
 };
 use serde::Deserialize;
-use std::{cell::Cell, collections::HashMap, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::HashMap, process::Command, sync::Arc, time::Duration};
 
 #[derive(Deserialize)]
 struct OllamaGenerateResponse {
@@ -88,8 +90,8 @@ pub(crate) struct PeonGuardedOutcome {
     pub(crate) cancelled: bool,
 }
 
-fn should_guard_ollama(state: &AppState, applied: &PeonAppliedState) -> bool {
-    if applied.provider.as_deref() != Some("ollama") {
+fn should_guard_peon(state: &AppState, applied: &PeonAppliedState) -> bool {
+    if applied.provider.is_none() {
         return false;
     }
     #[cfg(not(test))]
@@ -111,7 +113,7 @@ pub(crate) fn run_peon_title_for_caller(
     control: Option<InferenceControl>,
     caller_still_valid: impl Fn() -> bool,
 ) -> PeonGuardedOutcome {
-    if !should_guard_ollama(state, &applied) {
+    if !should_guard_peon(state, &applied) {
         return PeonGuardedOutcome {
             run_result: state
                 .providers
@@ -122,7 +124,7 @@ pub(crate) fn run_peon_title_for_caller(
         };
     }
     let prompt = peon::build_title_prompt(input, context);
-    execute_peon_ollama(state, prompt, None, control, caller_still_valid)
+    execute_peon_guarded(state, &applied, prompt, None, control, caller_still_valid)
 }
 
 pub(crate) fn run_peon_output_for_caller(
@@ -133,7 +135,7 @@ pub(crate) fn run_peon_output_for_caller(
     control: Option<InferenceControl>,
     caller_still_valid: impl Fn() -> bool,
 ) -> PeonGuardedOutcome {
-    if !should_guard_ollama(state, &applied) {
+    if !should_guard_peon(state, &applied) {
         return PeonGuardedOutcome {
             run_result: state.providers.run_inference_with_applied_timeout(
                 output,
@@ -146,8 +148,9 @@ pub(crate) fn run_peon_output_for_caller(
         };
     }
     let prompt = peon::build_prompt(output);
-    execute_peon_ollama(
+    execute_peon_guarded(
         state,
+        &applied,
         prompt,
         timeout_secs_override,
         control,
@@ -155,13 +158,13 @@ pub(crate) fn run_peon_output_for_caller(
     )
 }
 
-fn blocked_outcome(reason: PeonPrivacyBlockReason) -> PeonGuardedOutcome {
+fn blocked_outcome(provider_id: &str, reason: PeonPrivacyBlockReason) -> PeonGuardedOutcome {
     PeonGuardedOutcome {
         run_result: ProviderRunResult {
             inference: None,
             observation: None,
             attempts: vec![AttemptRecord {
-                provider_id: "ollama".into(),
+                provider_id: provider_id.into(),
                 outcome: AttemptOutcome::BlockedPrivacy,
             }],
             runtime: HashMap::new(),
@@ -172,17 +175,21 @@ fn blocked_outcome(reason: PeonPrivacyBlockReason) -> PeonGuardedOutcome {
     }
 }
 
-fn skipped_outcome(state: &AppState, outcome: AttemptOutcome) -> PeonGuardedOutcome {
+fn skipped_outcome(
+    state: &AppState,
+    provider_id: &str,
+    outcome: AttemptOutcome,
+) -> PeonGuardedOutcome {
     let runtime = HashMap::new();
     state
         .providers
-        .record_runtime_for_privacy_ollama(runtime.clone());
+        .record_runtime_for_privacy_peon(runtime.clone());
     PeonGuardedOutcome {
         run_result: ProviderRunResult {
             inference: None,
             observation: None,
             attempts: vec![AttemptRecord {
-                provider_id: "ollama".into(),
+                provider_id: provider_id.into(),
                 outcome,
             }],
             runtime,
@@ -193,25 +200,31 @@ fn skipped_outcome(state: &AppState, outcome: AttemptOutcome) -> PeonGuardedOutc
     }
 }
 
-fn failed_outcome(state: &AppState, model: Option<String>, summary: &str) -> PeonGuardedOutcome {
+fn failed_outcome(
+    state: &AppState,
+    provider_id: &str,
+    model: Option<String>,
+    summary: &str,
+    reset_hint: Option<String>,
+) -> PeonGuardedOutcome {
     let mut runtime = HashMap::new();
     runtime.insert(
-        "ollama".into(),
+        provider_id.into(),
         ProviderRuntimeEntry {
             provider_model: model,
             last_error_summary: Some(summary.into()),
-            reset_hint: None,
+            reset_hint,
         },
     );
     state
         .providers
-        .record_runtime_for_privacy_ollama(runtime.clone());
+        .record_runtime_for_privacy_peon(runtime.clone());
     PeonGuardedOutcome {
         run_result: ProviderRunResult {
             inference: None,
             observation: None,
             attempts: vec![AttemptRecord {
-                provider_id: "ollama".into(),
+                provider_id: provider_id.into(),
                 outcome: AttemptOutcome::Failed,
             }],
             runtime,
@@ -219,6 +232,20 @@ fn failed_outcome(state: &AppState, model: Option<String>, summary: &str) -> Peo
         admission: None,
         blocked: None,
         cancelled: false,
+    }
+}
+
+fn cancelled_outcome() -> PeonGuardedOutcome {
+    PeonGuardedOutcome {
+        run_result: ProviderRunResult {
+            inference: None,
+            observation: None,
+            attempts: Vec::new(),
+            runtime: HashMap::new(),
+        },
+        admission: None,
+        blocked: None,
+        cancelled: true,
     }
 }
 
@@ -259,39 +286,34 @@ fn map_blocked_reason(reason: BlockedReason) -> PeonPrivacyBlockReason {
     }
 }
 
-fn execute_peon_ollama(
+fn execute_peon_guarded(
     state: &AppState,
+    applied: &PeonAppliedState,
     prompt: String,
     timeout_secs_override: Option<u64>,
     control: Option<InferenceControl>,
     caller_still_valid: impl Fn() -> bool,
 ) -> PeonGuardedOutcome {
     if !caller_still_valid() || control.as_ref().is_some_and(InferenceControl::is_cancelled) {
-        return PeonGuardedOutcome {
-            run_result: ProviderRunResult {
-                inference: None,
-                observation: None,
-                attempts: Vec::new(),
-                runtime: HashMap::new(),
-            },
-            admission: None,
-            blocked: None,
-            cancelled: true,
-        };
+        return cancelled_outcome();
     }
 
+    let Some(provider_id) = applied.provider.as_deref() else {
+        return cancelled_outcome();
+    };
+
     let (provider_label, state_str, default_timeout_secs) =
-        match state.providers.ollama_provider_run_state() {
-            OllamaProviderRunState::Missing => {
-                return blocked_outcome(PeonPrivacyBlockReason::ChangedRouteOrScope);
+        match state.providers.peon_provider_run_state(provider_id) {
+            PeonProviderRunState::Missing => {
+                return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
             }
-            OllamaProviderRunState::Disabled => {
-                return skipped_outcome(state, AttemptOutcome::SkippedDisabled);
+            PeonProviderRunState::Disabled => {
+                return skipped_outcome(state, provider_id, AttemptOutcome::SkippedDisabled);
             }
-            OllamaProviderRunState::Capped => {
-                return skipped_outcome(state, AttemptOutcome::SkippedCapped);
+            PeonProviderRunState::Capped => {
+                return skipped_outcome(state, provider_id, AttemptOutcome::SkippedCapped);
             }
-            OllamaProviderRunState::Ready {
+            PeonProviderRunState::Ready {
                 label,
                 state_str,
                 timeout_secs,
@@ -299,50 +321,98 @@ fn execute_peon_ollama(
         };
 
     let Some(store) = state.providers.privacy_authority() else {
-        return blocked_outcome(PeonPrivacyBlockReason::AuthorityUnavailable);
+        return blocked_outcome(provider_id, PeonPrivacyBlockReason::AuthorityUnavailable);
     };
 
     let prepared = match PreparedPeonRoute::capture_for_dispatch(state) {
         Ok(prepared) => prepared,
         Err(PeonCaptureError::ProxyUnqualified) => {
-            return blocked_outcome(PeonPrivacyBlockReason::ProxyUnqualified);
+            return blocked_outcome(provider_id, PeonPrivacyBlockReason::ProxyUnqualified);
         }
         Err(PeonCaptureError::ChangedRouteOrScope) => {
-            return blocked_outcome(PeonPrivacyBlockReason::ChangedRouteOrScope);
+            return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
         }
         Err(PeonCaptureError::Unavailable) => {
-            return blocked_outcome(PeonPrivacyBlockReason::AuthorityUnavailable);
+            return blocked_outcome(provider_id, PeonPrivacyBlockReason::AuthorityUnavailable);
         }
     };
 
+    if prepared.provider() != provider_id {
+        return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
+    }
+
     let Ok(binding) = prepared.binding() else {
-        return blocked_outcome(PeonPrivacyBlockReason::ChangedRouteOrScope);
+        return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
     };
 
     if store.locally_denied() {
-        return blocked_outcome(PeonPrivacyBlockReason::Revoked);
+        return blocked_outcome(provider_id, PeonPrivacyBlockReason::Revoked);
     }
 
     let expected_grant = match store.capture(&binding) {
         Ok(Some(grant_revision)) => grant_revision,
-        Ok(None) => return blocked_outcome(classify_missing_grant(&store, &binding)),
+        Ok(None) => return blocked_outcome(provider_id, classify_missing_grant(&store, &binding)),
         Err(Error::RecoveryRequired(_)) => {
-            return blocked_outcome(PeonPrivacyBlockReason::RecoveryUnavailable);
+            return blocked_outcome(provider_id, PeonPrivacyBlockReason::RecoveryUnavailable);
         }
         Err(Error::Invalid | Error::Unavailable | Error::Conflict | Error::Limit) => {
             if store.locally_denied() {
-                return blocked_outcome(PeonPrivacyBlockReason::Revoked);
+                return blocked_outcome(provider_id, PeonPrivacyBlockReason::Revoked);
             }
-            return blocked_outcome(PeonPrivacyBlockReason::AuthorityUnavailable);
+            return blocked_outcome(provider_id, PeonPrivacyBlockReason::AuthorityUnavailable);
         }
     };
 
-    let timeout = Duration::from_secs(timeout_secs_override.unwrap_or(default_timeout_secs).max(1));
+    let timeout_secs = timeout_secs_override.unwrap_or(default_timeout_secs).max(1);
+    match prepared.transport() {
+        PreparedPeonTransport::Ollama(_) => execute_peon_ollama_transport(
+            state,
+            store,
+            prepared,
+            binding,
+            expected_grant,
+            provider_label,
+            state_str,
+            prompt,
+            Duration::from_secs(timeout_secs),
+            control,
+            caller_still_valid,
+        ),
+        PreparedPeonTransport::Cli(_) => execute_peon_cli_transport(
+            state,
+            store,
+            prepared,
+            binding,
+            expected_grant,
+            provider_label,
+            state_str,
+            prompt,
+            timeout_secs,
+            control,
+            caller_still_valid,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_peon_ollama_transport(
+    state: &AppState,
+    store: Arc<Store>,
+    prepared: PreparedPeonRoute,
+    binding: Binding,
+    expected_grant: Revision,
+    provider_label: String,
+    state_str: &'static str,
+    prompt: String,
+    timeout: Duration,
+    control: Option<InferenceControl>,
+    caller_still_valid: impl Fn() -> bool,
+) -> PeonGuardedOutcome {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return blocked_outcome(PeonPrivacyBlockReason::AuthorityUnavailable);
+        return blocked_outcome("ollama", PeonPrivacyBlockReason::AuthorityUnavailable);
     };
 
     let model = prepared.model().to_string();
@@ -378,11 +448,10 @@ fn execute_peon_ollama(
         }
     };
 
-    let send_result = runtime.block_on(prepared.route().execute_guarded(
-        &store,
-        request,
-        &mut outer_gate,
-    ));
+    let PreparedPeonTransport::Ollama(route) = prepared.transport() else {
+        return blocked_outcome("ollama", PeonPrivacyBlockReason::ChangedRouteOrScope);
+    };
+    let send_result = runtime.block_on(route.execute_guarded(&store, request, &mut outer_gate));
 
     match send_result {
         Ok(response) => {
@@ -393,17 +462,25 @@ fn execute_peon_ollama(
                 expected_grant,
             };
             if let Err(reason) = receipt.revalidate_for_publication(state) {
-                return blocked_outcome(reason);
+                return blocked_outcome("ollama", reason);
             }
             let Ok(parsed) = serde_json::from_slice::<OllamaGenerateResponse>(&response.body)
             else {
-                return failed_outcome(state, Some(model), "Ollama response could not be decoded");
+                return failed_outcome(
+                    state,
+                    "ollama",
+                    Some(model),
+                    "Ollama response could not be decoded",
+                    None,
+                );
             };
             let Some(inference) = peon::parse_inference(&parsed.response) else {
                 return failed_outcome(
                     state,
+                    "ollama",
                     Some(model),
                     "Ollama response did not contain a valid Peon inference",
+                    None,
                 );
             };
             let mut rt_map = HashMap::new();
@@ -416,7 +493,7 @@ fn execute_peon_ollama(
             );
             state
                 .providers
-                .record_runtime_for_privacy_ollama(rt_map.clone());
+                .record_runtime_for_privacy_peon(rt_map.clone());
             PeonGuardedOutcome {
                 run_result: ProviderRunResult {
                     inference: Some(inference),
@@ -443,40 +520,20 @@ fn execute_peon_ollama(
                 ..
             }
             | GuardedSendError::DiscardedAfterSend(BlockedReason::Cancelled),
-        ) => PeonGuardedOutcome {
-            run_result: ProviderRunResult {
-                inference: None,
-                observation: None,
-                attempts: Vec::new(),
-                runtime: HashMap::new(),
-            },
-            admission: None,
-            blocked: None,
-            cancelled: true,
-        },
+        ) => cancelled_outcome(),
         Err(
             GuardedSendError::Blocked {
                 reason: BlockedReason::OuterGateRejected,
                 ..
             }
             | GuardedSendError::DiscardedAfterSend(BlockedReason::OuterGateRejected),
-        ) if caller_invalidated.get() => PeonGuardedOutcome {
-            run_result: ProviderRunResult {
-                inference: None,
-                observation: None,
-                attempts: Vec::new(),
-                runtime: HashMap::new(),
-            },
-            admission: None,
-            blocked: None,
-            cancelled: true,
-        },
+        ) if caller_invalidated.get() => cancelled_outcome(),
         Err(GuardedSendError::Blocked {
             maybe_transmitted: true,
             ..
         })
         | Err(GuardedSendError::DiscardedAfterSend(_)) => {
-            blocked_outcome(PeonPrivacyBlockReason::DiscardedAfterSend)
+            blocked_outcome("ollama", PeonPrivacyBlockReason::DiscardedAfterSend)
         }
         Err(GuardedSendError::Blocked {
             reason,
@@ -488,26 +545,263 @@ fn execute_peon_ollama(
             } else {
                 map_blocked_reason(reason)
             };
-            blocked_outcome(mapped)
+            blocked_outcome("ollama", mapped)
         }
-        Err(GuardedSendError::Timeout) => {
-            failed_outcome(state, Some(model), "Ollama request timed out")
-        }
+        Err(GuardedSendError::Timeout) => failed_outcome(
+            state,
+            "ollama",
+            Some(model),
+            "Ollama request timed out",
+            None,
+        ),
         Err(GuardedSendError::HttpStatus(status)) => failed_outcome(
             state,
+            "ollama",
             Some(model),
             &format!("Ollama returned HTTP status {status}"),
+            None,
         ),
         Err(GuardedSendError::RedirectRejected(status)) => failed_outcome(
             state,
+            "ollama",
             Some(model),
             &format!("Ollama redirect rejected (HTTP {status})"),
+            None,
         ),
-        Err(GuardedSendError::OutputExceeded) => {
-            failed_outcome(state, Some(model), "Ollama response exceeded size limit")
+        Err(GuardedSendError::OutputExceeded) => failed_outcome(
+            state,
+            "ollama",
+            Some(model),
+            "Ollama response exceeded size limit",
+            None,
+        ),
+        Err(GuardedSendError::Transport) => failed_outcome(
+            state,
+            "ollama",
+            Some(model),
+            "Ollama transport connection failed",
+            None,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_peon_cli_transport(
+    state: &AppState,
+    store: Arc<Store>,
+    prepared: PreparedPeonRoute,
+    binding: Binding,
+    expected_grant: Revision,
+    provider_label: String,
+    state_str: &'static str,
+    prompt: String,
+    timeout_secs: u64,
+    control: Option<InferenceControl>,
+    caller_still_valid: impl Fn() -> bool,
+) -> PeonGuardedOutcome {
+    let provider_id = prepared.provider().to_string();
+    let PreparedPeonTransport::Cli(cli_route) = prepared.transport() else {
+        return blocked_outcome(&provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
+    };
+    let PeonPrivacyTransport::Cli {
+        default_args,
+        model_arg_template,
+        supports_model,
+        prompt_transport,
+        reasoning_effort,
+        reasoning_effort_args,
+        ..
+    } = &prepared.selection().transport
+    else {
+        return blocked_outcome(&provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
+    };
+
+    let explicit_model = prepared.selection().explicit_model.clone();
+    let provider_model = if *supports_model {
+        explicit_model.clone()
+    } else {
+        None
+    };
+    let (args, stdin_prompt) = build_peon_cli_args_and_stdin(
+        default_args,
+        model_arg_template.as_deref(),
+        *supports_model,
+        prompt_transport,
+        reasoning_effort_args,
+        explicit_model.as_deref(),
+        reasoning_effort.as_deref(),
+        prompt,
+    );
+    let mut command = Command::new(cli_route.launch_executable());
+    for arg in &args {
+        command.arg(arg);
+    }
+
+    let spawn_attempted = Cell::new(false);
+    let caller_invalidated = Cell::new(false);
+    let gate_rejected = Cell::new(false);
+    let gate_block_reason = Cell::new(None);
+    let mut dispatch_gate = |spawn: &mut dyn FnMut() -> std::io::Result<()>| {
+        if !caller_still_valid() || control.as_ref().is_some_and(InferenceControl::is_cancelled) {
+            caller_invalidated.set(true);
+            return None;
         }
-        Err(GuardedSendError::Transport) => {
-            failed_outcome(state, Some(model), "Ollama transport connection failed")
+        if prepared.check_workspace_owner(state).is_err() {
+            gate_rejected.set(true);
+            gate_block_reason.set(Some(PeonPrivacyBlockReason::ChangedRouteOrScope));
+            return None;
         }
+        // Re-verify CLI executable resolution outside provider locks so slow
+        // filesystem/PATH mounts cannot stall `operation_state` or `settings`.
+        if prepared.check_route_current().is_err() {
+            gate_rejected.set(true);
+            gate_block_reason.set(Some(PeonPrivacyBlockReason::ChangedRouteOrScope));
+            return None;
+        }
+        let mut spawn_result = None;
+        let locked = state.providers.with_peon_privacy_selection_locked(
+            prepared.selection(),
+            || match store.with_admission(&binding, expected_grant, || {
+                spawn_attempted.set(true);
+                spawn()
+            }) {
+                Ok(Some(io_res)) => {
+                    spawn_result = Some(io_res);
+                    Ok(())
+                }
+                Ok(None) => {
+                    gate_rejected.set(true);
+                    gate_block_reason.set(Some(PeonPrivacyBlockReason::Revoked));
+                    Err(Error::Conflict)
+                }
+                Err(Error::RecoveryRequired(_)) => {
+                    gate_rejected.set(true);
+                    gate_block_reason.set(Some(PeonPrivacyBlockReason::RecoveryUnavailable));
+                    Err(Error::Unavailable)
+                }
+                Err(err) => {
+                    gate_rejected.set(true);
+                    gate_block_reason.set(Some(if store.locally_denied() {
+                        PeonPrivacyBlockReason::Revoked
+                    } else {
+                        PeonPrivacyBlockReason::AuthorityUnavailable
+                    }));
+                    Err(err)
+                }
+            },
+        );
+        match locked {
+            Ok(()) => spawn_result,
+            Err(_) => {
+                gate_rejected.set(true);
+                if gate_block_reason.get().is_none() {
+                    gate_block_reason.set(Some(PeonPrivacyBlockReason::ChangedRouteOrScope));
+                }
+                None
+            }
+        }
+    };
+
+    let result = state.providers.run_peon_cli_guarded(
+        &provider_id,
+        &mut command,
+        &stdin_prompt,
+        timeout_secs,
+        control.as_ref(),
+        &mut dispatch_gate,
+    );
+
+    if !spawn_attempted.get() {
+        if caller_invalidated.get() || control.as_ref().is_some_and(InferenceControl::is_cancelled)
+        {
+            return cancelled_outcome();
+        }
+        if gate_rejected.get() {
+            return blocked_outcome(
+                &provider_id,
+                gate_block_reason
+                    .get()
+                    .unwrap_or(PeonPrivacyBlockReason::ChangedRouteOrScope),
+            );
+        }
+        // Failed before entering the dispatch gate (e.g. deadline expired or OS
+        // process-job setup error) — report as provider failure, not a privacy block.
+        let stderr = result.stderr.trim();
+        let (summary, hint) = if !stderr.is_empty() {
+            parse_error_hint(stderr)
+        } else {
+            (format!("provider {provider_id} failed before launch"), None)
+        };
+        return failed_outcome(state, &provider_id, provider_model, &summary, hint);
+    }
+
+    if !caller_still_valid() || control.as_ref().is_some_and(InferenceControl::is_cancelled) {
+        return cancelled_outcome();
+    }
+
+    let receipt = PeonAdmissionReceipt {
+        store,
+        route: prepared,
+        binding,
+        expected_grant,
+    };
+    if let Err(reason) = receipt.revalidate_for_publication(state) {
+        return blocked_outcome(&provider_id, reason);
+    }
+
+    if result.success {
+        if let Some(inference) = peon::parse_inference(&result.stdout) {
+            let mut rt_map = HashMap::new();
+            rt_map.insert(
+                provider_id.clone(),
+                ProviderRuntimeEntry {
+                    provider_model: provider_model.clone(),
+                    ..Default::default()
+                },
+            );
+            state
+                .providers
+                .record_runtime_for_privacy_peon(rt_map.clone());
+            return PeonGuardedOutcome {
+                run_result: ProviderRunResult {
+                    inference: Some(inference),
+                    observation: Some(ProviderObservation {
+                        provider_id: provider_id.clone(),
+                        provider_label,
+                        provider_model,
+                        provider_state: state_str.into(),
+                    }),
+                    attempts: vec![AttemptRecord {
+                        provider_id,
+                        outcome: AttemptOutcome::Succeeded,
+                    }],
+                    runtime: rt_map,
+                },
+                admission: Some(receipt),
+                blocked: None,
+                cancelled: false,
+            };
+        }
+        return failed_outcome(
+            state,
+            &provider_id,
+            provider_model,
+            "CLI response did not contain a valid Peon inference",
+            None,
+        );
+    }
+
+    let stderr = result.stderr.trim();
+    if !stderr.is_empty() {
+        let (summary, hint) = parse_error_hint(stderr);
+        failed_outcome(state, &provider_id, provider_model, &summary, hint)
+    } else {
+        failed_outcome(
+            state,
+            &provider_id,
+            provider_model,
+            &format!("provider {provider_id} failed"),
+            None,
+        )
     }
 }

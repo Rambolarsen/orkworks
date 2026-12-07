@@ -1243,3 +1243,709 @@ fn in_flight_revocation_helper_retries_past_transient_store_lock_contention() {
     assert!(!store.locally_denied());
     assert_eq!(store.capture(&binding), Ok(None));
 }
+
+fn write_peon_cli_script(
+    dir: &Path,
+    name: &str,
+    hits_file: &Path,
+    started_file: Option<&Path>,
+    release_file: Option<&Path>,
+    response_json: &str,
+) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        let mut script = String::from("#!/bin/sh\n");
+        script.push_str(&format!("printf 'hit\\n' >> '{}'\n", hits_file.display()));
+        if let Some(started) = started_file {
+            script.push_str(&format!("touch '{}'\n", started.display()));
+        }
+        if let Some(release) = release_file {
+            script.push_str(&format!(
+                "i=0\nwhile [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done\n",
+                release.display()
+            ));
+        }
+        script.push_str(&format!("printf '%s\\n' '{}'\n", response_json));
+        std::fs::write(&path, script).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.join(format!("{name}.cmd"));
+        let mut script = String::from("@echo off\r\n");
+        script.push_str(&format!("echo hit>>\"{}\"\r\n", hits_file.display()));
+        if let Some(started) = started_file {
+            script.push_str(&format!("type nul>\"{}\"\r\n", started.display()));
+        }
+        if let Some(release) = release_file {
+            script.push_str(&format!(
+                "set /a i=0\r\n:waitloop\r\nif exist \"{}\" goto donewait\r\nif %i% GEQ 200 goto donewait\r\nping -n 2 -w 50 127.0.0.1 >nul\r\nset /a i+=1\r\ngoto waitloop\r\n:donewait\r\n",
+                release.display()
+            ));
+        }
+        script.push_str(&format!("echo {}\r\n", response_json));
+        std::fs::write(&path, script).unwrap();
+        path
+    }
+}
+
+fn read_hit_count(hits_file: &Path) -> usize {
+    std::fs::read_to_string(hits_file)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn peon_cli_disclosure_approval_and_live_admission_across_title_output_and_final_scan() {
+    use crate::http::harness_handlers::{create_harness, list_harnesses};
+    use axum::{
+        body::{to_bytes, Body},
+        extract::State,
+        http::{Request, StatusCode},
+        response::IntoResponse,
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity);
+        crate::workspace_runtime::write_origin_file_if_absent(
+            &current.metadata.root_path(),
+            &canonical,
+        );
+    }
+    let store_dir = temp.path().join("privacy-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store = Arc::new(Store::new(store_dir));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let hits_file = temp.path().join("cli-hits.log");
+    let response_json =
+        r#"{"observedStatus":"working","summary":"CLI admitted summary","confidence":0.9}"#;
+    let script_path = write_peon_cli_script(
+        temp.path(),
+        "fake-peon-cli",
+        &hits_file,
+        None,
+        None,
+        response_json,
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let list_resp = list_harnesses(State(state.clone())).await.into_response();
+        let list_bytes = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let doc_rev: Value =
+            serde_json::from_slice::<Value>(&list_bytes).unwrap()["documentRevision"].clone();
+
+        let create_body = serde_json::to_vec(&json!({
+            "expectedRevision": doc_rev,
+            "definition": {
+                "id": "cli-peon",
+                "name": "CLI Peon",
+                "launch": {
+                    "kind": "command-template",
+                    "command": script_path.to_str().unwrap(),
+                    "args": [],
+                    "modelPrefix": null
+                },
+                "peon": {
+                    "commandOverride": script_path.to_str().unwrap(),
+                    "args": [],
+                    "supportsModel": true,
+                    "modelArgTemplate": "--model={model}",
+                    "timeoutSecs": 15,
+                    "promptTransport": "stdin"
+                }
+            }
+        }))
+        .unwrap();
+        let created = create_harness(State(state.clone()), axum::body::Bytes::from(create_body))
+            .await
+            .into_response();
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        let applied = PeonAppliedState {
+            provider: Some("cli-peon".into()),
+            model: Some("cli-model-1".into()),
+            reasoning_effort: None,
+            ollama_base_url: None,
+            applied_at: Some("2026-12-07T00:00:00Z".into()),
+            connection_revision: 1,
+        };
+        let status = state.providers.apply_settings(ProviderSettingsPayload {
+            revision: 1,
+            peon_selection: Some(PeonSelection {
+                provider: "cli-peon".into(),
+                model: "cli-model-1".into(),
+                reasoning_effort: None,
+                ollama_base_url: None,
+            }),
+            providers: vec![ProviderSettingsEntry {
+                id: "cli-peon".into(),
+                enabled: true,
+                fallback_order: 0,
+                model: Some("cli-model-1".into()),
+                default_state: ProviderCapacityState::Healthy,
+                override_state: None,
+            }],
+            ..Default::default()
+        });
+        assert!(status.last_apply_error.is_none());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+
+        // 1. Before approval: disclosure preview works with endpoint: null, and live dispatch blocks with 0 spawns.
+        let _token = crate::test_support::open_plan_token::set("peon-cli-test-token").await;
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+        );
+        let preview_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/settings/privacy/peon-disclosure")
+                    .header("x-orkworks-open-plan-token", "peon-cli-test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_resp.status(), StatusCode::OK);
+        let preview_bytes = to_bytes(preview_resp.into_body(), 64 * 1024).await.unwrap();
+        let preview: Value = serde_json::from_slice(&preview_bytes).unwrap();
+        assert_eq!(preview["provider"], "cli-peon");
+        assert_eq!(preview["model"], "cli-model-1");
+        assert_eq!(preview["endpoint"], Value::Null);
+        assert_eq!(preview["execution"], "unknown");
+        assert_eq!(preview["dispatchIntegration"], "not-integrated");
+
+        let blocked_title = run_peon_title_for_caller(
+            &state,
+            "Fix bug",
+            &["line 1".into()],
+            applied.clone(),
+            None,
+            || true,
+        );
+        assert_eq!(
+            blocked_title.blocked,
+            Some(PeonPrivacyBlockReason::AwaitingAcknowledgement)
+        );
+        assert_eq!(
+            blocked_title.run_result.attempts[0].outcome,
+            AttemptOutcome::BlockedPrivacy
+        );
+        assert_eq!(blocked_title.run_result.attempts[0].provider_id, "cli-peon");
+        assert_eq!(read_hit_count(&hits_file), 0);
+
+        let blocked_output = run_peon_output_for_caller(
+            &state,
+            &["output line".into()],
+            applied.clone(),
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(
+            blocked_output.blocked,
+            Some(PeonPrivacyBlockReason::AwaitingAcknowledgement)
+        );
+        assert_eq!(read_hit_count(&hits_file), 0);
+
+        // 2. Two-step reviewed-disclosure approval persists exact CLI Peon grant with endpoint: null.
+        let review_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/settings/privacy/peon-disclosure/review")
+                    .header("x-orkworks-open-plan-token", "peon-cli-test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(review_resp.status(), StatusCode::OK);
+        let review_bytes = to_bytes(review_resp.into_body(), 64 * 1024).await.unwrap();
+        let review: Value = serde_json::from_slice(&review_bytes).unwrap();
+        assert_eq!(review["provider"], "cli-peon");
+        assert_eq!(review["endpoint"], Value::Null);
+
+        let approve_body = serde_json::to_vec(&json!({
+            "action": "approvePeon",
+            "expectedRevision": review["expectedRevision"],
+            "reviewToken": review["reviewToken"],
+        }))
+        .unwrap();
+        let approve_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/settings/privacy/authority")
+                    .header("content-type", "application/json")
+                    .header("x-orkworks-open-plan-token", "peon-cli-test-token")
+                    .body(Body::from(approve_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(approve_resp.status(), StatusCode::OK);
+
+        // 3. After approval: title and output both spawn the real CLI executable and return a valid admission receipt.
+        let admitted_title = run_peon_title_for_caller(
+            &state,
+            "Fix bug",
+            &["line 1".into()],
+            applied.clone(),
+            None,
+            || true,
+        );
+        assert_eq!(admitted_title.blocked, None);
+        assert_eq!(
+            admitted_title
+                .run_result
+                .inference
+                .as_ref()
+                .and_then(|inf| inf.summary.as_deref()),
+            Some("CLI admitted summary")
+        );
+        assert!(admitted_title
+            .admission
+            .as_ref()
+            .unwrap()
+            .revalidate_for_publication(&state)
+            .is_ok());
+        assert_eq!(read_hit_count(&hits_file), 1);
+
+        let admitted_output = run_peon_output_for_caller(
+            &state,
+            &["output line".into()],
+            applied.clone(),
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(admitted_output.blocked, None);
+        assert_eq!(
+            admitted_output
+                .run_result
+                .inference
+                .as_ref()
+                .and_then(|inf| inf.summary.as_deref()),
+            Some("CLI admitted summary")
+        );
+        assert!(admitted_output
+            .admission
+            .as_ref()
+            .unwrap()
+            .revalidate_for_publication(&state)
+            .is_ok());
+        assert_eq!(read_hit_count(&hits_file), 2);
+
+        // 4. Revoking the grant blocks before process spawn (0 new spawns).
+        let snap = store.inspect().unwrap();
+        store.revoke_purpose(snap.revision, Purpose::Peon).unwrap();
+        let after_revoke = run_peon_output_for_caller(
+            &state,
+            &["after revoke".into()],
+            applied.clone(),
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(
+            after_revoke.blocked,
+            Some(PeonPrivacyBlockReason::AwaitingAcknowledgement)
+        );
+        assert_eq!(read_hit_count(&hits_file), 2);
+
+        // 5. In-flight revocation while CLI child is running discards the result with DiscardedAfterSend.
+        let started_file = temp.path().join("cli-started");
+        let release_file = temp.path().join("cli-release");
+        let _ = write_peon_cli_script(
+            temp.path(),
+            "fake-peon-cli",
+            &hits_file,
+            Some(&started_file),
+            Some(&release_file),
+            response_json,
+        );
+        let route_now = PreparedPeonRoute::capture(&state).unwrap();
+        let rev_now = store.inspect().unwrap().revision;
+        let _ = store
+            .approve(rev_now, route_now.binding().unwrap())
+            .unwrap();
+
+        let revoker_store = store.clone();
+        let revoker_started = started_file.clone();
+        let revoker_release = release_file.clone();
+        let revoker = thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !revoker_started.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "CLI child did not start"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            revoke_peon_with_lock_retry(&revoker_store, Duration::from_secs(2));
+            std::fs::write(&revoker_release, b"go").unwrap();
+        });
+        let discarded = run_peon_output_for_caller(
+            &state,
+            &["in flight".into()],
+            applied.clone(),
+            None,
+            None,
+            || true,
+        );
+        revoker.join().unwrap();
+        assert_eq!(
+            discarded.blocked,
+            Some(PeonPrivacyBlockReason::DiscardedAfterSend)
+        );
+        assert!(discarded.run_result.inference.is_none());
+        assert_eq!(read_hit_count(&hits_file), 3);
+
+        // 6. Removing the CLI executable invalidates route capture and blocks with 0 additional spawns.
+        std::fs::remove_file(&script_path).unwrap();
+        assert!(PreparedPeonRoute::capture(&state).is_err());
+        let missing_exec = run_peon_output_for_caller(
+            &state,
+            &["missing exec".into()],
+            applied,
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(
+            missing_exec.blocked,
+            Some(PeonPrivacyBlockReason::ChangedRouteOrScope)
+        );
+        assert_eq!(read_hit_count(&hits_file), 3);
+    });
+}
+
+#[test]
+fn peon_cli_default_model_fingerprint_isolation_and_final_scan_admission() {
+    use crate::http::harness_handlers::{list_harnesses, update_harness};
+    use axum::{
+        body::to_bytes,
+        extract::{Path as AxumPath, State},
+        http::StatusCode,
+        response::IntoResponse,
+    };
+    use serde_json::{json, Value};
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity);
+        crate::workspace_runtime::write_origin_file_if_absent(
+            &current.metadata.root_path(),
+            &canonical,
+        );
+    }
+    let store_dir = temp.path().join("privacy-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store = Arc::new(Store::new(store_dir));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let hits_file = temp.path().join("cli-final-hits.log");
+    let response_json =
+        r#"{"observedStatus":"idle","summary":"Final CLI summary","confidence":0.95}"#;
+    let script_path = write_peon_cli_script(
+        temp.path(),
+        "fake-codex-peon",
+        &hits_file,
+        None,
+        None,
+        response_json,
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let list_resp = list_harnesses(State(state.clone())).await.into_response();
+        let list_bytes = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let doc_rev: Value =
+            serde_json::from_slice::<Value>(&list_bytes).unwrap()["documentRevision"].clone();
+
+        // Override built-in `codex` Peon command to point at our disposable script so
+        // empty Codex default model vs literal `"provider-default"` are tested through real normalization.
+        let patch_body = serde_json::to_vec(&json!({
+            "kind": "BuiltinPatch",
+            "expectedRevision": doc_rev,
+            "patch": {
+                "peon": {
+                    "commandOverride": script_path.to_str().unwrap(),
+                    "args": []
+                }
+            }
+        }))
+        .unwrap();
+        let updated = update_harness(
+            State(state.clone()),
+            AxumPath("codex".into()),
+            axum::body::Bytes::from(patch_body),
+        )
+        .await
+        .into_response();
+        assert_eq!(updated.status(), StatusCode::OK);
+
+        let configure_codex = |model: &str, effort: Option<&str>, rev: u64| {
+            let applied = PeonAppliedState {
+                provider: Some("codex".into()),
+                model: (!model.is_empty()).then(|| model.to_string()),
+                reasoning_effort: effort.map(str::to_owned),
+                ollama_base_url: None,
+                applied_at: Some("2026-12-07T00:00:00Z".into()),
+                connection_revision: rev,
+            };
+            let status = state.providers.apply_settings(ProviderSettingsPayload {
+                revision: rev,
+                peon_selection: Some(PeonSelection {
+                    provider: "codex".into(),
+                    model: model.into(),
+                    reasoning_effort: effort.map(str::to_owned),
+                    ollama_base_url: None,
+                }),
+                providers: vec![ProviderSettingsEntry {
+                    id: "codex".into(),
+                    enabled: true,
+                    fallback_order: 0,
+                    model: (!model.is_empty()).then(|| model.to_string()),
+                    default_state: ProviderCapacityState::Healthy,
+                    override_state: None,
+                }],
+                ..Default::default()
+            });
+            assert!(status.last_apply_error.is_none());
+            state.providers.set_peon_applied_for_privacy_tests(applied);
+        };
+
+        configure_codex("", None, 1);
+        let default_route = PreparedPeonRoute::capture(&state).unwrap();
+        assert_eq!(default_route.provider(), "codex");
+        assert_eq!(default_route.model(), "provider-default");
+        assert_eq!(default_route.endpoint(), None);
+
+        configure_codex("provider-default", None, 2);
+        let literal_route = PreparedPeonRoute::capture(&state).unwrap();
+        assert_eq!(literal_route.model(), "provider-default");
+        assert_ne!(
+            default_route.transport_fingerprint(),
+            literal_route.transport_fingerprint(),
+            "empty default model and explicit literal 'provider-default' must not share a grant fingerprint"
+        );
+
+        configure_codex("provider-default", Some("low"), 3);
+        let effort_route = PreparedPeonRoute::capture(&state).unwrap();
+        assert_ne!(
+            literal_route.transport_fingerprint(),
+            effort_route.transport_fingerprint(),
+            "different reasoning_effort must not share a grant fingerprint"
+        );
+
+        // Final ending scan blocks before approval (0 spawns, session still finalizes cleanly).
+        configure_codex("provider-default", None, 4);
+        let blocked_id = "sess-cli-final-blocked";
+        let gen_blocked = insert_test_session(&state, blocked_id, "ending", &["done"]);
+        crate::runtime::terminal_runtime::finalize_session_ending(
+            state.clone(),
+            blocked_id.into(),
+            gen_blocked,
+            "ended".into(),
+        )
+        .await;
+        assert_eq!(read_hit_count(&hits_file), 0);
+        let blocked_meta = {
+            let ws = state.workspace.lock().unwrap();
+            ws.as_ref()
+                .unwrap()
+                .metadata
+                .read_session(blocked_id)
+                .unwrap()
+        };
+        assert_eq!(blocked_meta.lifecycle_phase, "ended");
+        assert!(blocked_meta.provider_id.is_none());
+
+        // Approving the empty-model grant must NOT authorize the explicit literal route.
+        let rev = store.inspect().unwrap().revision;
+        let _ = store
+            .approve(rev, default_route.binding().unwrap())
+            .unwrap();
+        let wrong_grant_id = "sess-cli-final-wrong-grant";
+        let gen_wrong = insert_test_session(&state, wrong_grant_id, "ending", &["done"]);
+        crate::runtime::terminal_runtime::finalize_session_ending(
+            state.clone(),
+            wrong_grant_id.into(),
+            gen_wrong,
+            "ended".into(),
+        )
+        .await;
+        assert_eq!(read_hit_count(&hits_file), 0);
+
+        // Approve the matching literal route -> final scan dispatches and persists Peon snapshot.
+        let rev2 = store.inspect().unwrap().revision;
+        let _ = store
+            .approve(rev2, literal_route.binding().unwrap())
+            .unwrap();
+        let ok_id = "sess-cli-final-admitted";
+        let gen_ok = insert_test_session(&state, ok_id, "ending", &["done"]);
+        crate::runtime::terminal_runtime::finalize_session_ending(
+            state.clone(),
+            ok_id.into(),
+            gen_ok,
+            "ended".into(),
+        )
+        .await;
+        assert_eq!(read_hit_count(&hits_file), 1);
+        let ok_meta = {
+            let ws = state.workspace.lock().unwrap();
+            ws.as_ref().unwrap().metadata.read_session(ok_id).unwrap()
+        };
+        assert_eq!(ok_meta.lifecycle_phase, "ended");
+        assert_eq!(ok_meta.provider_id.as_deref(), Some("codex"));
+        assert_eq!(
+            ok_meta
+                .final_observed_status_snapshot
+                .as_ref()
+                .map(|s| s.source.as_str()),
+            Some("peon")
+        );
+
+        // Pre-spawn deadline expiry must report Failed (not BlockedPrivacy) with 0 new spawns.
+        let expired_control = crate::providers::InferenceControl::new(
+            std::time::Instant::now() - Duration::from_secs(1),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let expired = run_peon_output_for_caller(
+            &state,
+            &["expired before launch".into()],
+            state.providers.get_applied(),
+            None,
+            Some(expired_control),
+            || true,
+        );
+        assert_eq!(expired.blocked, None);
+        assert!(!expired.cancelled);
+        assert_eq!(
+            expired.run_result.attempts[0].outcome,
+            AttemptOutcome::Failed
+        );
+        assert_eq!(read_hit_count(&hits_file), 1);
+
+        // Reject relative multi-component command overrides (ambient CWD) and Unix non-executable files.
+        let list_resp2 = list_harnesses(State(state.clone())).await.into_response();
+        let list_bytes2 = to_bytes(list_resp2.into_body(), usize::MAX).await.unwrap();
+        let doc_rev2: Value =
+            serde_json::from_slice::<Value>(&list_bytes2).unwrap()["documentRevision"].clone();
+        let rel_patch = serde_json::to_vec(&json!({
+            "kind": "BuiltinPatch",
+            "expectedRevision": doc_rev2,
+            "patch": {
+                "peon": {
+                    "commandOverride": "./relative-peon-cli",
+                    "args": []
+                }
+            }
+        }))
+        .unwrap();
+        let rel_resp = update_harness(
+            State(state.clone()),
+            AxumPath("codex".into()),
+            axum::body::Bytes::from(rel_patch),
+        )
+        .await
+        .into_response();
+        assert_eq!(rel_resp.status(), StatusCode::OK);
+        assert!(PreparedPeonRoute::capture(&state).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let non_exec = temp.path().join("non-exec-peon");
+            std::fs::write(&non_exec, "#!/bin/sh\necho ok\n").unwrap();
+            let mut perms = std::fs::metadata(&non_exec).unwrap().permissions();
+            perms.set_mode(0o644);
+            std::fs::set_permissions(&non_exec, perms).unwrap();
+            let list_resp3 = list_harnesses(State(state.clone())).await.into_response();
+            let list_bytes3 = to_bytes(list_resp3.into_body(), usize::MAX).await.unwrap();
+            let doc_rev3: Value =
+                serde_json::from_slice::<Value>(&list_bytes3).unwrap()["documentRevision"].clone();
+            let non_exec_patch = serde_json::to_vec(&json!({
+                "kind": "BuiltinPatch",
+                "expectedRevision": doc_rev3,
+                "patch": {
+                    "peon": {
+                        "commandOverride": non_exec.to_str().unwrap(),
+                        "args": []
+                    }
+                }
+            }))
+            .unwrap();
+            let non_exec_resp = update_harness(
+                State(state.clone()),
+                AxumPath("codex".into()),
+                axum::body::Bytes::from(non_exec_patch),
+            )
+            .await
+            .into_response();
+            assert_eq!(non_exec_resp.status(), StatusCode::OK);
+            assert!(PreparedPeonRoute::capture(&state).is_err());
+        }
+    });
+}
+
+#[test]
+fn peon_cli_argument_transport_places_effort_before_prompt_flag_even_without_model() {
+    let (args, stdin) = crate::providers::build_peon_cli_args_and_stdin(
+        &["-p".into()],
+        Some("--model={model}"),
+        false,
+        &crate::harness::definition::PromptTransport::Argument,
+        &["--effort={effort}".into()],
+        None,
+        Some("low"),
+        "prompt text".into(),
+    );
+    assert_eq!(args, vec!["--effort=low", "-p", "prompt text"]);
+    assert!(stdin.is_empty());
+}

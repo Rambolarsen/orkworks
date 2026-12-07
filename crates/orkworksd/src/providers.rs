@@ -108,7 +108,7 @@ pub enum AttemptOutcome {
     Failed,
 }
 
-pub(crate) enum OllamaProviderRunState {
+pub(crate) enum PeonProviderRunState {
     Missing,
     Disabled,
     Capped,
@@ -325,12 +325,30 @@ pub struct PeonAppliedState {
     pub connection_revision: u64,
 }
 
+/// Qualified transport details for a Peon privacy route (direct Ollama HTTP or CLI process).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PeonPrivacyTransport {
+    Ollama {
+        origin: String,
+    },
+    Cli {
+        command: String,
+        default_args: Vec<String>,
+        model_arg_template: Option<String>,
+        supports_model: bool,
+        prompt_transport: PromptTransport,
+        reasoning_effort: Option<String>,
+        reasoning_effort_args: Vec<String>,
+    },
+}
+
 /// Exact model/route snapshot, not a persisted grant or admission token.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Source-only privacy qualification; no dispatch caller yet.
 pub(crate) struct PeonPrivacySelection {
+    pub(crate) provider: String,
     pub(crate) model: String,
-    pub(crate) origin: String,
+    pub(crate) explicit_model: Option<String>,
+    pub(crate) transport: PeonPrivacyTransport,
     pub(crate) connection_revision: u64,
     pub(crate) settings_revision: u64,
 }
@@ -718,13 +736,13 @@ pub struct ProvidersResponse {
 
 // --- Invocation abstraction ---
 
-struct InvocationResult {
+pub(crate) struct InvocationResult {
     launch_failure: bool,
-    success: bool,
+    pub(crate) success: bool,
     #[cfg_attr(not(any(test, all(windows, target_arch = "x86_64"))), allow(dead_code))]
     exit_code: Option<i32>,
-    stdout: String,
-    stderr: String,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 const MAX_PROVIDER_OUTPUT_BYTES: usize = 64 * 1024;
@@ -1506,7 +1524,6 @@ impl ProcessRunner {
         )
     }
 
-    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
     fn run_prepared_with_control_and_gate(
         &self,
         id: &str,
@@ -2429,31 +2446,34 @@ impl ProviderManager {
     fn extract_peon_privacy_selection(
         applied: &PeonAppliedState,
         settings: &ProviderSettingsPayload,
+        definition: &ProviderDefinition,
     ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
         let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
+        let Some(applied_provider) = applied.provider.as_deref() else {
+            return Err(Error::Unavailable);
+        };
         if applied.connection_revision == 0
-            || applied.provider.as_deref() != Some("ollama")
-            || configured.provider != "ollama"
+            || applied_provider != configured.provider
+            || applied_provider != definition.id
+            || applied_provider.is_empty()
+            || applied_provider.len() > 256
+            || applied_provider.chars().any(char::is_control)
         {
             return Err(Error::Unavailable);
         }
-        if applied.model.as_deref() != Some(configured.model.as_str())
+        let expected_applied_model =
+            (!configured.model.is_empty()).then_some(configured.model.as_str());
+        if applied.model.as_deref() != expected_applied_model
+            || applied.reasoning_effort != configured.reasoning_effort
             || applied.ollama_base_url != configured.ollama_base_url
         {
             return Err(Error::Conflict);
         }
-        if applied.reasoning_effort.is_some()
-            || configured.reasoning_effort.is_some()
-            || configured.model.is_empty()
-        {
-            return Err(Error::Unavailable);
-        }
-        let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
         let mut entries = settings
             .providers
             .iter()
-            .filter(|entry| entry.id == "ollama");
+            .filter(|entry| entry.id == applied_provider);
         let entry = entries.next().ok_or(Error::Unavailable)?;
         if entries.next().is_some()
             || matches!(
@@ -2463,45 +2483,105 @@ impl ProviderManager {
         {
             return Err(Error::Unavailable);
         }
+
+        if applied_provider == "ollama" {
+            if applied.reasoning_effort.is_some()
+                || configured.reasoning_effort.is_some()
+                || configured.model.is_empty()
+            {
+                return Err(Error::Unavailable);
+            }
+            let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
+            return Ok(PeonPrivacySelection {
+                provider: "ollama".into(),
+                model: configured.model.clone(),
+                explicit_model: Some(configured.model.clone()),
+                transport: PeonPrivacyTransport::Ollama { origin },
+                connection_revision: applied.connection_revision,
+                settings_revision: settings.revision,
+            });
+        }
+
+        if applied.ollama_base_url.is_some() || configured.ollama_base_url.is_some() {
+            return Err(Error::Unavailable);
+        }
+        if configured.model.is_empty() && applied_provider != "codex" && definition.supports_model {
+            return Err(Error::Unavailable);
+        }
+        if applied.reasoning_effort.is_some() && definition.reasoning_effort_args.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let explicit_model = (!configured.model.is_empty()).then(|| configured.model.clone());
+        let display_model = explicit_model
+            .clone()
+            .unwrap_or_else(|| "provider-default".into());
         Ok(PeonPrivacySelection {
-            model: configured.model.clone(),
-            origin,
+            provider: applied_provider.to_string(),
+            model: display_model,
+            explicit_model,
+            transport: PeonPrivacyTransport::Cli {
+                command: definition.command.clone(),
+                default_args: definition.default_args.clone(),
+                model_arg_template: definition.model_arg_template.clone(),
+                supports_model: definition.supports_model,
+                prompt_transport: definition.prompt_transport.clone(),
+                reasoning_effort: applied.reasoning_effort.clone(),
+                reasoning_effort_args: definition.reasoning_effort_args.clone(),
+            },
             connection_revision: applied.connection_revision,
             settings_revision: settings.revision,
         })
     }
 
-    fn validate_peon_ollama_definition(&self) -> Result<(), crate::privacy_authority::Error> {
+    fn resolve_peon_privacy_definition(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderDefinition, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
-        // No nested workspace/provider/catalog locks. The code-owned HTTP
-        // route must be unambiguous, not an overlapping custom definition.
+        // No nested workspace/provider/catalog locks. The resolved provider
+        // definition must be unambiguous, not an overlapping duplicate.
         let definitions = self.definitions();
         let mut matches = definitions
             .iter()
-            .filter(|definition| definition.id == "ollama");
+            .filter(|definition| definition.id == provider_id);
         let definition = matches.next().ok_or(Error::Unavailable)?;
-        if matches.next().is_some()
-            || !definition.command.is_empty()
-            || !definition.default_args.is_empty()
-            || definition.supports_model
-            || definition.model_arg_template.is_some()
-            || definition.prompt_transport != PromptTransport::Stdin
-            || !definition.reasoning_effort_args.is_empty()
-            || !matches!(definition.model_discovery, Some(ModelCapability::Http))
+        if matches.next().is_some() {
+            return Err(Error::Unavailable);
+        }
+        if provider_id == "ollama" {
+            if !definition.command.is_empty()
+                || !definition.default_args.is_empty()
+                || definition.supports_model
+                || definition.model_arg_template.is_some()
+                || definition.prompt_transport != PromptTransport::Stdin
+                || !definition.reasoning_effort_args.is_empty()
+                || !matches!(definition.model_discovery, Some(ModelCapability::Http))
+            {
+                return Err(Error::Unavailable);
+            }
+        } else if definition.command.trim().is_empty()
+            || definition.command.chars().any(char::is_control)
         {
             return Err(Error::Unavailable);
         }
-        Ok(())
+        Ok(definition.clone())
     }
 
-    /// Capture the current applied Ollama model and explicit origin, only
-    /// when the saved selection agrees. This is a conservative snapshot: a
-    /// later consent or admission operation must use the live mutation fences,
-    /// not simply trust these renderer-supplied settings revision numbers.
+    /// Capture the current applied Peon selection (Ollama or CLI), only when
+    /// the saved selection agrees and the provider definition is unambiguous.
     pub(crate) fn privacy_peon_selection(
         &self,
     ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
+        let applied_provider = self
+            .operation_state
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .applied
+            .provider
+            .clone()
+            .ok_or(Error::Unavailable)?;
+        let definition = self.resolve_peon_privacy_definition(&applied_provider)?;
         let applied = self
             .operation_state
             .lock()
@@ -2509,9 +2589,18 @@ impl ProviderManager {
             .applied
             .clone();
         let settings = self.settings.read().map_err(|_| Error::Unavailable)?;
-        let selection = Self::extract_peon_privacy_selection(&applied, &settings)?;
+        let selection = Self::extract_peon_privacy_selection(&applied, &settings, &definition)?;
         drop(settings);
-        self.validate_peon_ollama_definition()?;
+        let rechecked_definition = self.resolve_peon_privacy_definition(&selection.provider)?;
+        if rechecked_definition.command != definition.command
+            || rechecked_definition.default_args != definition.default_args
+            || rechecked_definition.model_arg_template != definition.model_arg_template
+            || rechecked_definition.supports_model != definition.supports_model
+            || rechecked_definition.prompt_transport != definition.prompt_transport
+            || rechecked_definition.reasoning_effort_args != definition.reasoning_effort_args
+        {
+            return Err(Error::Conflict);
+        }
         if self
             .operation_state
             .lock()
@@ -2524,23 +2613,26 @@ impl ProviderManager {
         Ok(selection)
     }
 
-    /// Revalidate the exact Peon Ollama selection under the live provider
-    /// mutation owners (`operation_state` -> `settings`) before invoking an
-    /// innermost authority store operation.
+    /// Revalidate the exact Peon selection under the live provider mutation
+    /// owners (`operation_state` -> `settings`) before invoking an innermost
+    /// authority store operation.
     pub(crate) fn with_peon_privacy_selection_locked<T>(
         &self,
         expected: &PeonPrivacySelection,
         operation: impl FnOnce() -> Result<T, crate::privacy_authority::Error>,
     ) -> Result<T, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
-        self.validate_peon_ollama_definition()?;
+        let definition = self.resolve_peon_privacy_definition(&expected.provider)?;
         let applied_guard = self
             .operation_state
             .lock()
             .map_err(|_| Error::Unavailable)?;
         let settings_guard = self.settings.read().map_err(|_| Error::Unavailable)?;
-        let current =
-            Self::extract_peon_privacy_selection(&applied_guard.applied, &settings_guard)?;
+        let current = Self::extract_peon_privacy_selection(
+            &applied_guard.applied,
+            &settings_guard,
+            &definition,
+        )?;
         if current != *expected {
             return Err(Error::Conflict);
         }
@@ -4233,21 +4325,25 @@ impl ProviderManager {
         self.run_inference_with_applied_timeout(output, None, applied)
     }
 
-    pub(crate) fn ollama_provider_run_state(&self) -> OllamaProviderRunState {
+    pub(crate) fn peon_provider_run_state(&self, provider_id: &str) -> PeonProviderRunState {
         let definitions = self.definitions();
-        let Some(definition) = definitions.iter().find(|d| d.id == "ollama") else {
-            return OllamaProviderRunState::Missing;
+        let Some(definition) = definitions.iter().find(|d| d.id == provider_id) else {
+            return PeonProviderRunState::Missing;
         };
         let settings = self.settings.read().unwrap();
-        let Some(entry) = settings.providers.iter().find(|entry| entry.id == "ollama") else {
-            return OllamaProviderRunState::Missing;
+        let Some(entry) = settings
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider_id)
+        else {
+            return PeonProviderRunState::Missing;
         };
         if !entry.enabled {
-            return OllamaProviderRunState::Disabled;
+            return PeonProviderRunState::Disabled;
         }
         let effective = entry.effective_state();
         if effective == ProviderEffectiveState::Capped {
-            return OllamaProviderRunState::Capped;
+            return PeonProviderRunState::Capped;
         }
         let state_str = match effective {
             ProviderEffectiveState::Healthy => "healthy",
@@ -4256,18 +4352,41 @@ impl ProviderManager {
             ProviderEffectiveState::Unknown => "unknown",
             ProviderEffectiveState::Disabled => "disabled",
         };
-        OllamaProviderRunState::Ready {
+        PeonProviderRunState::Ready {
             label: definition.label.clone(),
             state_str,
             timeout_secs: definition.timeout_secs,
         }
     }
 
-    pub(crate) fn record_runtime_for_privacy_ollama(
+    pub(crate) fn record_runtime_for_privacy_peon(
         &self,
         runtime: HashMap<String, ProviderRuntimeEntry>,
     ) {
         *self.runtime.write().unwrap() = runtime;
+    }
+
+    /// Execute a prepared CLI Peon command through the real OS process runner,
+    /// holding the synchronous `dispatch_gate` around `command.spawn()`.
+    pub(crate) fn run_peon_cli_guarded(
+        &self,
+        provider_id: &str,
+        command: &mut Command,
+        prompt: &str,
+        timeout_secs: u64,
+        control: Option<&InferenceControl>,
+        gate: &mut ProviderDispatchGate<'_>,
+    ) -> InvocationResult {
+        ProcessRunner.run_prepared_with_control_and_gate(
+            provider_id,
+            command,
+            prompt,
+            timeout_secs,
+            false,
+            gate,
+            control,
+            None,
+        )
     }
 
     pub(crate) fn run_inference_with_applied_timeout(
@@ -4313,71 +4432,28 @@ impl ProviderManager {
             };
         };
         #[cfg(not(test))]
-        if applied_provider == "ollama" {
-            // Production Ollama dispatch must route through privacy_authority::peon_dispatch.
+        {
+            // All production Peon dispatch (Ollama and CLI) must route through
+            // privacy_authority::peon_dispatch; never allow an unguarded bypass.
+            let _ = (&settings, &prompt, timeout_secs_override, &mut runtime);
             attempts.push(AttemptRecord {
-                provider_id: "ollama".into(),
+                provider_id: applied_provider.into(),
                 outcome: AttemptOutcome::BlockedPrivacy,
             });
-            return ProviderRunResult {
+            ProviderRunResult {
                 inference: None,
                 observation: None,
                 attempts,
                 runtime,
-            };
+            }
         }
-        let Some(applied_entry) = settings
-            .providers
-            .iter()
-            .find(|entry| entry.id == applied_provider)
-        else {
-            return ProviderRunResult {
-                inference: None,
-                observation: None,
-                attempts,
-                runtime,
-            };
-        };
-
+        #[cfg(test)]
         {
-            let entry = applied_entry;
-
-            if !entry.enabled {
-                attempts.push(AttemptRecord {
-                    provider_id: entry.id.clone(),
-                    outcome: AttemptOutcome::SkippedDisabled,
-                });
-                *self.runtime.write().unwrap() = runtime.clone();
-                return ProviderRunResult {
-                    inference: None,
-                    observation: None,
-                    attempts,
-                    runtime,
-                };
-            }
-
-            if entry.effective_state() == ProviderEffectiveState::Capped {
-                attempts.push(AttemptRecord {
-                    provider_id: entry.id.clone(),
-                    outcome: AttemptOutcome::SkippedCapped,
-                });
-                *self.runtime.write().unwrap() = runtime.clone();
-                return ProviderRunResult {
-                    inference: None,
-                    observation: None,
-                    attempts,
-                    runtime,
-                };
-            }
-
-            let definitions = self.definitions();
-            let Some(definition) = definitions.iter().find(|d| d.id == entry.id.as_str()) else {
-                tracing::warn!(provider = %entry.id, "peon: no registry entry for provider");
-                attempts.push(AttemptRecord {
-                    provider_id: entry.id.clone(),
-                    outcome: AttemptOutcome::Failed,
-                });
-                *self.runtime.write().unwrap() = runtime.clone();
+            let Some(applied_entry) = settings
+                .providers
+                .iter()
+                .find(|entry| entry.id == applied_provider)
+            else {
                 return ProviderRunResult {
                     inference: None,
                     observation: None,
@@ -4386,153 +4462,158 @@ impl ProviderManager {
                 };
             };
 
-            let resolved_model = if definition.supports_model || entry.id == "ollama" {
-                applied.model.clone()
-            } else {
-                None
-            };
-            let model_arg = if definition.supports_model {
-                resolved_model.as_deref().and_then(|model| {
-                    definition
-                        .model_arg_template
-                        .as_deref()
-                        .map(|template| template.replace("{model}", model))
-                })
-            } else {
-                None
-            };
-            let effort_args = applied
-                .reasoning_effort
-                .as_deref()
-                .map(|effort| {
-                    definition
-                        .reasoning_effort_args
-                        .iter()
-                        .map(|arg| arg.replace("{effort}", effort))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let mut args: Vec<String> = Vec::with_capacity(
-                definition.default_args.len()
-                    + effort_args.len()
-                    + model_arg.as_ref().map_or(0, |_| 1)
-                    + 1,
-            );
-            // Argument prompt transport ends with a prompt-consuming flag
-            // (e.g. Copilot's `-p`), so the rendered model argument must
-            // precede the harness's default args; appending it after them
-            // would let `-p` swallow it as the prompt text. Stdin transport
-            // has no such flag, so appending keeps prior behavior there.
-            match (&model_arg, &definition.prompt_transport) {
-                (Some(rendered), PromptTransport::Argument) => {
-                    args.push(rendered.clone());
-                    args.extend(effort_args);
-                    args.extend(definition.default_args.iter().cloned());
-                }
-                _ => {
-                    args.extend(definition.default_args.iter().cloned());
-                    args.extend(effort_args);
-                    if let Some(rendered) = &model_arg {
-                        args.push(rendered.clone());
-                    }
-                }
-            }
+            {
+                let entry = applied_entry;
 
-            let invocation_prompt = match definition.prompt_transport {
-                PromptTransport::Stdin => prompt.clone(),
-                PromptTransport::Argument => {
-                    args.push(prompt.clone());
-                    String::new()
-                }
-            };
-            let timeout_secs = timeout_secs_override.unwrap_or(definition.timeout_secs);
-            let result = self.runner.run_with_connection(
-                &entry.id,
-                &definition.command,
-                &args,
-                &invocation_prompt,
-                timeout_secs,
-                if definition.supports_model || entry.id == "ollama" {
-                    resolved_model.as_deref()
-                } else {
-                    None
-                },
-                if entry.id == "ollama" {
-                    applied.ollama_base_url.as_deref()
-                } else {
-                    None
-                },
-            );
-
-            if result.success {
-                if let Some(inference) = peon::parse_inference(&result.stdout) {
-                    let provider_model = if definition.supports_model || entry.id == "ollama" {
-                        resolved_model.clone()
-                    } else {
-                        None
-                    };
-                    let rt_entry = ProviderRuntimeEntry {
-                        provider_model: provider_model.clone(),
-                        ..Default::default()
-                    };
+                if !entry.enabled {
                     attempts.push(AttemptRecord {
                         provider_id: entry.id.clone(),
-                        outcome: AttemptOutcome::Succeeded,
+                        outcome: AttemptOutcome::SkippedDisabled,
                     });
-                    runtime.insert(entry.id.clone(), rt_entry);
                     *self.runtime.write().unwrap() = runtime.clone();
-                    let effective = entry.effective_state();
-                    let state_str = match effective {
-                        ProviderEffectiveState::Healthy => "healthy",
-                        ProviderEffectiveState::Degraded => "degraded",
-                        ProviderEffectiveState::Capped => "capped",
-                        ProviderEffectiveState::Unknown => "unknown",
-                        ProviderEffectiveState::Disabled => "disabled",
-                    };
-                    let observation = ProviderObservation {
-                        provider_id: entry.id.clone(),
-                        provider_label: definition.label.clone(),
-                        provider_model,
-                        provider_state: state_str.to_string(),
-                    };
                     return ProviderRunResult {
-                        inference: Some(inference),
-                        observation: Some(observation),
+                        inference: None,
+                        observation: None,
                         attempts,
                         runtime,
                     };
                 }
+
+                if entry.effective_state() == ProviderEffectiveState::Capped {
+                    attempts.push(AttemptRecord {
+                        provider_id: entry.id.clone(),
+                        outcome: AttemptOutcome::SkippedCapped,
+                    });
+                    *self.runtime.write().unwrap() = runtime.clone();
+                    return ProviderRunResult {
+                        inference: None,
+                        observation: None,
+                        attempts,
+                        runtime,
+                    };
+                }
+
+                let definitions = self.definitions();
+                let Some(definition) = definitions.iter().find(|d| d.id == entry.id.as_str())
+                else {
+                    tracing::warn!(provider = %entry.id, "peon: no registry entry for provider");
+                    attempts.push(AttemptRecord {
+                        provider_id: entry.id.clone(),
+                        outcome: AttemptOutcome::Failed,
+                    });
+                    *self.runtime.write().unwrap() = runtime.clone();
+                    return ProviderRunResult {
+                        inference: None,
+                        observation: None,
+                        attempts,
+                        runtime,
+                    };
+                };
+
+                let resolved_model = if definition.supports_model || entry.id == "ollama" {
+                    applied.model.clone()
+                } else {
+                    None
+                };
+                let (args, invocation_prompt) = build_peon_cli_args_and_stdin(
+                    &definition.default_args,
+                    definition.model_arg_template.as_deref(),
+                    definition.supports_model,
+                    &definition.prompt_transport,
+                    &definition.reasoning_effort_args,
+                    resolved_model.as_deref(),
+                    applied.reasoning_effort.as_deref(),
+                    prompt.clone(),
+                );
+                let timeout_secs = timeout_secs_override.unwrap_or(definition.timeout_secs);
+                let result = self.runner.run_with_connection(
+                    &entry.id,
+                    &definition.command,
+                    &args,
+                    &invocation_prompt,
+                    timeout_secs,
+                    if definition.supports_model || entry.id == "ollama" {
+                        resolved_model.as_deref()
+                    } else {
+                        None
+                    },
+                    if entry.id == "ollama" {
+                        applied.ollama_base_url.as_deref()
+                    } else {
+                        None
+                    },
+                );
+
+                if result.success {
+                    if let Some(inference) = peon::parse_inference(&result.stdout) {
+                        let provider_model = if definition.supports_model || entry.id == "ollama" {
+                            resolved_model.clone()
+                        } else {
+                            None
+                        };
+                        let rt_entry = ProviderRuntimeEntry {
+                            provider_model: provider_model.clone(),
+                            ..Default::default()
+                        };
+                        attempts.push(AttemptRecord {
+                            provider_id: entry.id.clone(),
+                            outcome: AttemptOutcome::Succeeded,
+                        });
+                        runtime.insert(entry.id.clone(), rt_entry);
+                        *self.runtime.write().unwrap() = runtime.clone();
+                        let effective = entry.effective_state();
+                        let state_str = match effective {
+                            ProviderEffectiveState::Healthy => "healthy",
+                            ProviderEffectiveState::Degraded => "degraded",
+                            ProviderEffectiveState::Capped => "capped",
+                            ProviderEffectiveState::Unknown => "unknown",
+                            ProviderEffectiveState::Disabled => "disabled",
+                        };
+                        let observation = ProviderObservation {
+                            provider_id: entry.id.clone(),
+                            provider_label: definition.label.clone(),
+                            provider_model,
+                            provider_state: state_str.to_string(),
+                        };
+                        return ProviderRunResult {
+                            inference: Some(inference),
+                            observation: Some(observation),
+                            attempts,
+                            runtime,
+                        };
+                    }
+                }
+
+                let stderr = result.stderr.trim().to_string();
+                let rt_entry = if !stderr.is_empty() {
+                    let (summary, hint) = parse_error_hint(&stderr);
+                    ProviderRuntimeEntry {
+                        provider_model: resolved_model.clone(),
+                        last_error_summary: Some(summary),
+                        reset_hint: hint,
+                    }
+                } else {
+                    ProviderRuntimeEntry {
+                        provider_model: resolved_model.clone(),
+                        last_error_summary: Some(format!("provider {} failed", entry.id)),
+                        ..Default::default()
+                    }
+                };
+
+                attempts.push(AttemptRecord {
+                    provider_id: entry.id.clone(),
+                    outcome: AttemptOutcome::Failed,
+                });
+                runtime.insert(entry.id.clone(), rt_entry);
             }
 
-            let stderr = result.stderr.trim().to_string();
-            let rt_entry = if !stderr.is_empty() {
-                let (summary, hint) = parse_error_hint(&stderr);
-                ProviderRuntimeEntry {
-                    provider_model: resolved_model.clone(),
-                    last_error_summary: Some(summary),
-                    reset_hint: hint,
-                }
-            } else {
-                ProviderRuntimeEntry {
-                    provider_model: resolved_model.clone(),
-                    last_error_summary: Some(format!("provider {} failed", entry.id)),
-                    ..Default::default()
-                }
-            };
-
-            attempts.push(AttemptRecord {
-                provider_id: entry.id.clone(),
-                outcome: AttemptOutcome::Failed,
-            });
-            runtime.insert(entry.id.clone(), rt_entry);
-        }
-
-        *self.runtime.write().unwrap() = runtime.clone();
-        ProviderRunResult {
-            inference: None,
-            observation: None,
-            attempts,
-            runtime,
+            *self.runtime.write().unwrap() = runtime.clone();
+            ProviderRunResult {
+                inference: None,
+                observation: None,
+                attempts,
+                runtime,
+            }
         }
     }
 
@@ -4583,7 +4664,63 @@ impl ProviderManager {
     }
 }
 
-fn parse_error_hint(stderr: &str) -> (String, Option<String>) {
+pub(crate) fn build_peon_cli_args_and_stdin(
+    default_args: &[String],
+    model_arg_template: Option<&str>,
+    supports_model: bool,
+    prompt_transport: &PromptTransport,
+    reasoning_effort_args: &[String],
+    explicit_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    prompt: String,
+) -> (Vec<String>, String) {
+    let model_arg = if supports_model {
+        explicit_model
+            .and_then(|model| model_arg_template.map(|template| template.replace("{model}", model)))
+    } else {
+        None
+    };
+    let effort_args = reasoning_effort
+        .map(|effort| {
+            reasoning_effort_args
+                .iter()
+                .map(|arg| arg.replace("{effort}", effort))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut args: Vec<String> = Vec::with_capacity(
+        default_args.len() + effort_args.len() + model_arg.as_ref().map_or(0, |_| 1) + 1,
+    );
+    // Argument prompt transport ends with a prompt-consuming flag (e.g.
+    // Copilot's `-p`), so model and effort arguments must precede default args
+    // even when only one of them is present.
+    match prompt_transport {
+        PromptTransport::Argument => {
+            if let Some(rendered) = &model_arg {
+                args.push(rendered.clone());
+            }
+            args.extend(effort_args);
+            args.extend(default_args.iter().cloned());
+        }
+        PromptTransport::Stdin => {
+            args.extend(default_args.iter().cloned());
+            args.extend(effort_args);
+            if let Some(rendered) = &model_arg {
+                args.push(rendered.clone());
+            }
+        }
+    }
+    let stdin = match prompt_transport {
+        PromptTransport::Stdin => prompt,
+        PromptTransport::Argument => {
+            args.push(prompt);
+            String::new()
+        }
+    };
+    (args, stdin)
+}
+
+pub(crate) fn parse_error_hint(stderr: &str) -> (String, Option<String>) {
     if let Some(comma_pos) = stderr.find(',') {
         let summary = stderr[..comma_pos].trim().to_string();
         let after = stderr[comma_pos + 1..].trim();

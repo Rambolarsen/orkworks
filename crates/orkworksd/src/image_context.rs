@@ -144,8 +144,8 @@ pub(crate) struct WindowsExecutable {
 /// drive-letter path (`C:\...`) when it fits within `MAX_PATH` and has no
 /// verbatim-only components that Win32 path normalization would rewrite.
 /// Leaves UNC, volume-GUID, long, or non-ordinary paths unchanged.
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
-fn windows_launch_program_path(raw: &str) -> &str {
+#[cfg(any(test, windows))]
+pub(crate) fn windows_launch_program_path(raw: &str) -> &str {
     // Win32 `MAX_PATH` (260) includes the terminating UTF-16 NUL.
     const WINDOWS_MAX_PATH: usize = 260;
 

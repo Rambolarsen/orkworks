@@ -247,9 +247,25 @@ test("peon disclosure preview renders sidecar-derived limits and unknown executi
   assert.deepEqual(previewButtons,["Refresh Peon preview"]);
 });
 
+test("peon disclosure preview and review render CLI provider custody cleanly when endpoint is null",async t=>{
+  const cliPreview={...peonPreview,provider:"codex",model:"gpt-5.4",endpoint:null};
+  const cliReview={...peonReview,provider:"codex",model:"gpt-5.4",endpoint:null};
+  const f=await fixture(t,stored,false,null,{preview:cliPreview},{review:cliReview});
+  const rendered=text(f.render());
+  assert.match(rendered,/codex \/ gpt-5\.4/);
+  assert.match(rendered,/Managed by CLI tool/i);
+  assert.match(rendered,/Unknown execution location/);
+  await f.click("Review Peon disclosure for approval");
+  const reviewFieldset=nodes(f.render()).find(x=>x.type==="fieldset"&&x.props?.["aria-labelledby"]==="peon-consent-review-heading");
+  assert.ok(reviewFieldset);
+  const reviewText=text(reviewFieldset);
+  assert.match(reviewText,/codex \/ gpt-5\.4/);
+  assert.match(reviewText,/Managed by CLI tool/i);
+});
+
 test("peon disclosure 503, 409, and transient failures remain isolated from stored grants and clear stale preview",async t=>{
   const unavailable=await fixture(t,stored,false,null,{error:Error("Peon disclosure request failed (503)")});
-  assert.match(text(unavailable.render()),/No qualified Peon Ollama route preview/i);
+  assert.match(text(unavailable.render()),/No qualified Peon route preview/i);
   assert.match(text(unavailable.render()),/\/example/);
   await unavailable.click("Revoke stored grant");
   assert.equal(unavailable.calls.length,1);
@@ -295,7 +311,7 @@ test("late peon disclosure preview resolution or rejection after reopen is ignor
   rejectStale(Error("Peon disclosure request failed (503)"));
   await new Promise(setImmediate);
   assert.match(text(f2.render()),/fresh-after-reject/);
-  assert.doesNotMatch(text(f2.render()),/No qualified Peon Ollama route preview/i);
+  assert.doesNotMatch(text(f2.render()),/No qualified Peon route preview/i);
 });
 
 test("explicit two-step Peon approval reviews sidecar disclosure, cancels cleanly, and submits only expectedRevision and reviewToken",async t=>{
