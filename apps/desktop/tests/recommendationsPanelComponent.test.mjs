@@ -1423,3 +1423,94 @@ test("saving recommendation settings refreshes Brain availability without remoun
     "unmounted RecommendationsPanel must not listen for orkworks:taskmaster-settings-saved",
   );
 });
+
+test("privacy-blocked Brain analysis renders a non-error status notice with settings link and refreshes on authority change", async (t) => {
+  const blockedStatus = {
+    workspacePath: "/workspace",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "medium",
+    backgroundEnabled: false,
+    unavailableReason: null,
+    privacyBlockedReason: "privacy_awaiting_acknowledgement",
+    backgroundPrivacyBlockedReason: null,
+    bundleVersion: "brain-5",
+    run: null,
+    latestSnapshot: null,
+    previousSnapshot: null,
+    snapshots: [],
+  };
+  const view = await mountPanel(t, {
+    brainStatus: blockedStatus,
+    toReview: [],
+  });
+
+  const tree = view.render();
+  const analyzeBtn = nodes(tree).find((n) => n.type === "button" && text(n).trim() === "Analyze repo");
+  assert.ok(analyzeBtn);
+  assert.equal(analyzeBtn.props.disabled, true, "Analyze repo must be disabled while privacy authorization is pending");
+
+  // Privacy block must be rendered as a non-error role="status" notice, never role="alert".
+  const alerts = nodes(tree).filter((n) => n.props?.role === "alert");
+  assert.equal(alerts.length, 0, "privacy-blocked status must not render an error alert");
+  const statusNotices = nodes(tree).filter((n) => n.props?.role === "status").map(text).join(" ");
+  assert.match(statusNotices, /authorization/i);
+  assert.match(statusNotices, /Codex \/ gpt-5\.4/);
+
+  const reviewBtn = nodes(tree).find((n) => n.type === "button" && /Review authorization/i.test(text(n)));
+  assert.ok(reviewBtn, "expected Review authorization action button");
+  reviewBtn.props.onClick();
+  assert.equal(view.calls.settingsOpened, 1);
+
+  // Approving authority dispatches orkworks:privacy-authority-changed and enables Analyze repo.
+  view.setBrainStatus({
+    ...blockedStatus,
+    privacyBlockedReason: null,
+  });
+  globalThis.window.dispatchEvent(new Event("orkworks:privacy-authority-changed"));
+  await view.settle();
+  assert.equal(view.calls.getBrainAnalysis, 2);
+  const enabledBtn = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Analyze repo");
+  assert.equal(Boolean(enabledBtn.props.disabled), false);
+});
+
+test("post-send privacy-discarded Brain run renders a non-error status notice instead of failed error", async (t) => {
+  const discardedStatus = {
+    workspacePath: "/workspace",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "medium",
+    backgroundEnabled: false,
+    unavailableReason: null,
+    privacyBlockedReason: "privacy_revoked",
+    backgroundPrivacyBlockedReason: null,
+    bundleVersion: "brain-5",
+    run: {
+      id: "brain-run-discarded",
+      state: "blocked",
+      isManual: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      reasoningEffort: "medium",
+      startedAt: "2026-12-07T10:00:00Z",
+      completedAt: "2026-12-07T10:00:05Z",
+      error: null,
+      blockedReason: "privacy_discarded_after_send",
+      snapshotId: null,
+    },
+    latestSnapshot: null,
+    previousSnapshot: null,
+    snapshots: [],
+  };
+  const view = await mountPanel(t, {
+    brainStatus: discardedStatus,
+    toReview: [],
+  });
+  const tree = view.render();
+  const alerts = nodes(tree).filter((n) => n.props?.role === "alert");
+  assert.equal(alerts.length, 0, "discarded-after-send run must not render as failed error alert");
+  const statusNotices = nodes(tree).filter((n) => n.props?.role === "status").map(text).join(" ");
+  assert.match(statusNotices, /discarded/i);
+});

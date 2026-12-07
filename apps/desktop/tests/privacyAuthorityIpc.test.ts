@@ -722,3 +722,100 @@ test("approveTaskmasterManual and approveTaskmasterBackground enforce strict all
   }
   assert.equal(f.calls.length, 2);
 });
+
+const taskmasterCliManualLimits = {
+  mode: "cli_read_only" as const,
+  reasoningEffort: "medium" as string | null,
+  maxWorkflowObservations: 10,
+  maxObservationDescriptionChars: 240,
+  maxObservationEvidenceChars: 300,
+  embeddedBrainPageBudgetBytes: 153600,
+  maxBackgroundRunsPerDay: 0,
+  backgroundCooldownMinutes: 0,
+  cliDirectReadOnlyRepositoryInspection: true as const,
+  sidecarFileCapsEnforced: false as const,
+};
+const taskmasterCliBackgroundLimits = {
+  ...taskmasterCliManualLimits,
+  maxBackgroundRunsPerDay: 4,
+  backgroundCooldownMinutes: 60,
+};
+const taskmasterCliManualDisclosure = {
+  purpose: "taskmaster_manual" as const,
+  automatic: false,
+  provider: "codex",
+  model: "gpt-5.4",
+  endpoint: null,
+  execution: "unknown" as const,
+  context: "source_code" as const,
+  exclusions: [] as string[],
+  disclosureVersion: 2,
+  includesSignedReferenceKnowledge: true as const,
+  existingWorkflowApprovalGatesRetained: true as const,
+  contextLimits: taskmasterCliManualLimits,
+};
+const taskmasterCliBackgroundDisclosure = {
+  purpose: "taskmaster_background" as const,
+  automatic: true,
+  provider: "codex",
+  model: "gpt-5.4",
+  endpoint: null,
+  execution: "unknown" as const,
+  context: "source_code" as const,
+  exclusions: [] as string[],
+  disclosureVersion: 2,
+  includesSignedReferenceKnowledge: true as const,
+  existingWorkflowApprovalGatesRetained: true as const,
+  contextLimits: taskmasterCliBackgroundLimits,
+};
+
+test("taskmaster disclosure preview and review accept CLI Brain analysis routes with null endpoint and reject invalid CLI bounds", async () => {
+  const cliPreview = {
+    state: "preview-only" as const,
+    dispatchIntegration: "not-integrated" as const,
+    workspace: "/tm-cli-workspace",
+    manual: taskmasterCliManualDisclosure,
+    background: taskmasterCliBackgroundDisclosure,
+  };
+  assert.deepEqual(await fixture(cliPreview).invoke("get-taskmaster-disclosure"), cliPreview);
+
+  const claudeManualOnly = {
+    ...cliPreview,
+    manual: {
+      ...taskmasterCliManualDisclosure,
+      provider: "claude-code",
+      model: "claude-sonnet-4-6",
+      contextLimits: { ...taskmasterCliManualLimits, reasoningEffort: null },
+    },
+    background: null,
+  };
+  assert.deepEqual(await fixture(claudeManualOnly).invoke("get-taskmaster-disclosure"), claudeManualOnly);
+
+  const cliManualReview = {
+    state: "review-ready" as const,
+    dispatchIntegration: "not-integrated" as const,
+    workspace: "/tm-cli-workspace",
+    ...taskmasterCliManualDisclosure,
+    expectedRevision: revision,
+    reviewToken,
+  };
+  assert.deepEqual(
+    await fixture(cliManualReview).invoke("prepare-taskmaster-disclosure-review", "taskmaster_manual"),
+    cliManualReview,
+  );
+
+  for (const invalid of [
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, endpoint: "http://127.0.0.1:11435" } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, provider: "other-cli" } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, context: "workflow" } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, exclusions: ["secret.txt"] } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, disclosureVersion: 1 } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, contextLimits: { ...taskmasterCliManualLimits, sidecarFileCapsEnforced: true } } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, contextLimits: { ...taskmasterCliManualLimits, maxBackgroundRunsPerDay: 4 } } },
+    { ...cliPreview, background: { ...taskmasterCliBackgroundDisclosure, contextLimits: { ...taskmasterCliBackgroundLimits, maxBackgroundRunsPerDay: 0 } } },
+    { ...cliPreview, manual: { ...taskmasterCliManualDisclosure, contextLimits: { ...taskmasterCliManualLimits, reasoningEffort: "bad\neffort" } } },
+    { ...taskmasterPreview, manual: { ...taskmasterManualDisclosure, endpoint: null } },
+  ]) {
+    await assert.rejects(fixture(invalid).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster disclosure response/);
+  }
+});

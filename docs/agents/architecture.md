@@ -313,15 +313,30 @@ authority or route changes before persistence, and reporting typed non-failure
 `"provider_exhausted"`. The Desktop session inspector
 (`SessionDetailPanel.tsx` + `labels.ts::peonPrivacyBlockedNotice`) surfaces
 those blocked reasons outside debug metadata as a non-error `role="status"`
-notice with direct navigation to Settings -> Model providers. Following
-[ADR 0133](../adr/0133-simplified-read-only-brain-analysis.md), legacy
+notice with direct navigation to Settings -> Model providers. Following [ADR 0133](../adr/0133-simplified-read-only-brain-analysis.md), legacy
 Taskmaster model evaluation was removed so `taskmaster/brain_analysis.rs`
 (read-only Codex/Claude CLI; Ollama excluded) is the sole live Taskmaster LLM
 engine, and unreferenced legacy Taskmaster invocation helpers in `providers.rs`
 are restricted to `#[cfg(test)]` so no unguarded production Taskmaster
-inference path remains there. Live `brain_analysis.rs` privacy admission and
-packaged native recovery qualification remain separate gates
-(`dispatchIntegration` remains `"not-integrated"`).
+inference path remains there. `PreparedTaskmasterRoute` (`taskmaster_route.rs`)
+now qualifies both direct Ollama HTTP routes (disclosure version 1) and read-only
+Brain analysis CLI routes (`codex` / `claude-code`, disclosure version 2,
+`endpoint: null`, `taskmaster-brain-cli-v1` fingerprint binding both
+`invocation_path` and `canonical_path` plus optional Windows registered Codex
+identity). Live manual (`TaskmasterManual`) and background
+(`TaskmasterBackground`, gated by `backgroundBrainAnalysis`) runs in
+`taskmaster/brain_analysis.rs` route through `privacy_authority::taskmaster_dispatch`:
+pre-checking admission before reserving background budget or recording `Running`,
+guarding `command.spawn()` under `HarnessStore -> PersistenceGuard ->
+TaskmasterRuntime.data -> innermost Store::with_admission`, revalidating
+`TaskmasterAdmissionReceipt::revalidate_for_publication` before saving snapshots
+or publishing recommendations (discarding stale output as non-failure
+`BrainAnalysisRunState::Blocked` with `privacy_discarded_after_send`), and
+surfacing non-error `role="status"` blocked notices in `RecommendationsPanel.tsx`
+(`labels.ts::brainPrivacyBlockedNotice`) alongside CLI disclosure preview/review
+in `PrivacyAuthoritySettings.tsx`. Packaged macOS and Windows native recovery
+qualification remains the gate before lifting
+`dispatchIntegration: "not-integrated"`.
 This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

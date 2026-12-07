@@ -19,6 +19,11 @@ pub(crate) use peon_route::{
     approve_peon_review, prepare_peon_review, preview_peon, PeonReviewToken,
 };
 mod storage;
+mod taskmaster_dispatch;
+pub(crate) use taskmaster_dispatch::{
+    inspect_brain_privacy_status, prepare_brain_admission, TaskmasterAdmissionReceipt,
+    TaskmasterPrivacyBlockReason,
+};
 mod taskmaster_route;
 pub(crate) use taskmaster_route::{
     approve_taskmaster_review, prepare_taskmaster_review, preview_taskmaster,
@@ -28,6 +33,8 @@ pub(crate) use taskmaster_route::{
 mod catalog_revocation_tests;
 #[cfg(test)]
 mod peon_dispatch_tests;
+#[cfg(test)]
+mod taskmaster_dispatch_tests;
 #[cfg(test)]
 mod taskmaster_route_tests;
 #[cfg(test)]

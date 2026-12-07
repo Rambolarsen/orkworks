@@ -65,7 +65,7 @@ fn taskmaster_route_child() {
     assert_eq!(manual.purpose(), Purpose::TaskmasterManual);
     assert_eq!(manual.workspace_scope().canonical_path(), workspace_key);
     assert_eq!(manual.model(), "workspace-model");
-    assert_eq!(manual.endpoint(), "http://127.0.0.1:11435");
+    assert_eq!(manual.endpoint(), Some("http://127.0.0.1:11435"));
     assert_eq!(manual.execution(), Execution::Unknown);
     assert_eq!(manual.context(), Context::SourceCode);
     assert_eq!(manual.exclusions(), &["private.md".to_string()]);
@@ -2057,4 +2057,190 @@ fn taskmaster_locked_approval_and_settings_change_serialize_without_stale_grant(
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn taskmaster_cli_disclosure_preview_and_reviewed_approval_for_codex_and_claude() {
+    use super::taskmaster_route::{
+        approve_taskmaster_review, prepare_taskmaster_review, preview_taskmaster,
+        TaskmasterReviewToken,
+    };
+    use super::Store;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    let bin_dir = temp.path().join("bin");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    let codex_stub = bin_dir.join("codex-stub");
+    let claude_stub = bin_dir.join("claude-stub");
+    crate::test_support::write_test_executable(&codex_stub, "#!/bin/sh\nexit 0\n");
+    crate::test_support::write_test_executable(&claude_stub, "#!/bin/sh\nexit 0\n");
+
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    let metadata_root = {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity.clone());
+        let root = current.metadata.root_path();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &canonical);
+        root
+    };
+    let user_data = temp.path().join("user-data");
+    std::fs::create_dir_all(&user_data).unwrap();
+    let store = Arc::new(Store::new(user_data));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+    state
+        .brain_analysis
+        .set_test_executable("codex", codex_stub.clone());
+    state
+        .brain_analysis
+        .set_test_executable("claude-code", claude_stub.clone());
+
+    let runtime = TaskmasterRuntime::open(metadata_root.join("taskmaster"));
+    let mut settings = TaskmasterSettings::default();
+    settings.enabled = true;
+    settings.background_brain_analysis = false;
+    settings.selection = Some(TaskmasterSelection {
+        provider: "codex".into(),
+        model: "gpt-5.4".into(),
+        reasoning_effort: Some("medium".into()),
+        ollama_base_url: None,
+    });
+    runtime.replace_settings(settings.clone()).unwrap();
+
+    // Preview exposes manual CLI disclosure and omits background when backgroundBrainAnalysis == false.
+    let preview = preview_taskmaster(&state).expect("codex CLI disclosure preview");
+    assert_eq!(preview["state"], "preview-only");
+    assert_eq!(preview["dispatchIntegration"], "not-integrated");
+    assert_eq!(preview["workspace"], canonical.to_str().unwrap());
+    assert!(preview["background"].is_null());
+    let manual = &preview["manual"];
+    assert_eq!(manual["purpose"], "taskmaster_manual");
+    assert_eq!(manual["automatic"], false);
+    assert_eq!(manual["provider"], "codex");
+    assert_eq!(manual["model"], "gpt-5.4");
+    assert!(manual["endpoint"].is_null());
+    assert_eq!(manual["execution"], "unknown");
+    assert_eq!(manual["context"], "source_code");
+    assert_eq!(manual["exclusions"], serde_json::json!([]));
+    assert_eq!(manual["disclosureVersion"], 2);
+    assert_eq!(manual["includesSignedReferenceKnowledge"], true);
+    assert_eq!(manual["existingWorkflowApprovalGatesRetained"], true);
+    assert_eq!(manual["contextLimits"]["mode"], "cli_read_only");
+    assert_eq!(manual["contextLimits"]["reasoningEffort"], "medium");
+    assert_eq!(manual["contextLimits"]["maxWorkflowObservations"], 10);
+    assert_eq!(
+        manual["contextLimits"]["maxObservationDescriptionChars"],
+        240
+    );
+    assert_eq!(manual["contextLimits"]["maxObservationEvidenceChars"], 300);
+    assert_eq!(
+        manual["contextLimits"]["embeddedBrainPageBudgetBytes"],
+        153600
+    );
+    assert_eq!(manual["contextLimits"]["maxBackgroundRunsPerDay"], 0);
+    assert_eq!(manual["contextLimits"]["backgroundCooldownMinutes"], 0);
+    assert_eq!(
+        manual["contextLimits"]["cliDirectReadOnlyRepositoryInspection"],
+        true
+    );
+    assert_eq!(manual["contextLimits"]["sidecarFileCapsEnforced"], false);
+    let serialized = preview.to_string();
+    assert!(!serialized.contains("transportFingerprint"));
+    assert!(!serialized.contains(&codex_stub.display().to_string()));
+
+    // Background review is unavailable while backgroundBrainAnalysis == false.
+    assert_eq!(
+        prepare_taskmaster_review(&state, Purpose::TaskmasterBackground),
+        Err(Error::Unavailable)
+    );
+
+    // Manual review + approval persists a TaskmasterManual grant with endpoint == None.
+    let review = prepare_taskmaster_review(&state, Purpose::TaskmasterManual).unwrap();
+    assert_eq!(review["state"], "review-ready");
+    assert_eq!(review["provider"], "codex");
+    assert!(review["endpoint"].is_null());
+    let token: TaskmasterReviewToken =
+        serde_json::from_value(review["reviewToken"].clone()).unwrap();
+    let approved =
+        approve_taskmaster_review(&state, Purpose::TaskmasterManual, None, token).unwrap();
+    assert_eq!(approved.grants.len(), 1);
+    assert_eq!(
+        approved.grants[0].binding.purpose,
+        Purpose::TaskmasterManual
+    );
+    assert_eq!(approved.grants[0].binding.provider, "codex");
+    assert_eq!(approved.grants[0].binding.model, "gpt-5.4");
+    assert_eq!(approved.grants[0].binding.endpoint, None);
+    assert_eq!(approved.grants[0].binding.context, Context::SourceCode);
+    assert!(approved.grants[0].binding.exclusions.is_empty());
+    assert_eq!(approved.grants[0].binding.disclosure_version, 2);
+
+    // Enabling backgroundBrainAnalysis exposes background preview & independent approval.
+    settings.background_brain_analysis = true;
+    runtime.replace_settings(settings.clone()).unwrap();
+    let preview_bg = preview_taskmaster(&state).unwrap();
+    assert_eq!(preview_bg["background"]["purpose"], "taskmaster_background");
+    assert_eq!(preview_bg["background"]["automatic"], true);
+    assert_eq!(
+        preview_bg["background"]["contextLimits"]["maxBackgroundRunsPerDay"],
+        4
+    );
+    assert_eq!(
+        preview_bg["background"]["contextLimits"]["backgroundCooldownMinutes"],
+        60
+    );
+
+    let bg_review = prepare_taskmaster_review(&state, Purpose::TaskmasterBackground).unwrap();
+    let bg_token: TaskmasterReviewToken =
+        serde_json::from_value(bg_review["reviewToken"].clone()).unwrap();
+    let bg_approved = approve_taskmaster_review(
+        &state,
+        Purpose::TaskmasterBackground,
+        approved.revision,
+        bg_token,
+    )
+    .unwrap();
+    assert_eq!(bg_approved.grants.len(), 2);
+
+    // Changing reasoning effort invalidates an in-flight review before approval.
+    let stale_review = prepare_taskmaster_review(&state, Purpose::TaskmasterManual).unwrap();
+    let stale_token: TaskmasterReviewToken =
+        serde_json::from_value(stale_review["reviewToken"].clone()).unwrap();
+    settings.selection.as_mut().unwrap().reasoning_effort = Some("high".into());
+    runtime.replace_settings(settings.clone()).unwrap();
+    assert_eq!(
+        approve_taskmaster_review(
+            &state,
+            Purpose::TaskmasterManual,
+            bg_approved.revision,
+            stale_token,
+        ),
+        Err(Error::Conflict)
+    );
+
+    // Claude Code preview & approval work identically with reasoningEffort: null.
+    settings.selection = Some(TaskmasterSelection {
+        provider: "claude-code".into(),
+        model: "claude-sonnet-4-6".into(),
+        reasoning_effort: None,
+        ollama_base_url: None,
+    });
+    settings.background_brain_analysis = false;
+    runtime.replace_settings(settings).unwrap();
+    let claude_preview = preview_taskmaster(&state).unwrap();
+    assert_eq!(claude_preview["manual"]["provider"], "claude-code");
+    assert!(claude_preview["manual"]["endpoint"].is_null());
+    assert!(claude_preview["manual"]["contextLimits"]["reasoningEffort"].is_null());
+    assert!(claude_preview["background"].is_null());
 }

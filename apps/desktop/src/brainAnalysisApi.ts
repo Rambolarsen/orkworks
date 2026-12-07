@@ -1,7 +1,7 @@
 // Renderer contract for single-flow Brain analysis (#3045 / ADR 0133),
 // defined independently of Electron and Rust types to preserve the process boundary.
 
-export type BrainAnalysisRunState = "idle" | "running" | "succeeded" | "failed" | "cancelled";
+export type BrainAnalysisRunState = "idle" | "running" | "succeeded" | "failed" | "cancelled" | "blocked";
 
 export interface BrainAnalysisConceptRating {
   conceptId: string;
@@ -37,6 +37,7 @@ export interface BrainAnalysisRun {
   startedAt: string;
   completedAt: string | null;
   error: string | null;
+  blockedReason?: string | null;
   snapshotId: string | null;
 }
 
@@ -48,6 +49,8 @@ export interface BrainAnalysisStatus {
   reasoningEffort: string | null;
   backgroundEnabled: boolean;
   unavailableReason: string | null;
+  privacyBlockedReason?: string | null;
+  backgroundPrivacyBlockedReason?: string | null;
   bundleVersion: string | null;
   run: BrainAnalysisRun | null;
   latestSnapshot: BrainAnalysisSnapshot | null;
@@ -56,9 +59,10 @@ export interface BrainAnalysisStatus {
 }
 
 export interface BrainAnalysisAdmission {
-  outcome: "started" | "already_running" | "unavailable";
+  outcome: "started" | "already_running" | "unavailable" | "blocked";
   runId: string | null;
   reason: string | null;
+  blockedReason?: string | null;
 }
 
 export interface BrainAnalysisCancelResult {
@@ -72,12 +76,14 @@ const VALID_RUN_STATES = new Set<BrainAnalysisRunState>([
   "succeeded",
   "failed",
   "cancelled",
+  "blocked",
 ]);
 
 const VALID_ADMISSION_OUTCOMES = new Set<BrainAnalysisAdmission["outcome"]>([
   "started",
   "already_running",
   "unavailable",
+  "blocked",
 ]);
 
 function asObject(value: unknown, errorMessage: string): Record<string, unknown> {
@@ -186,6 +192,7 @@ function parseRun(value: unknown): BrainAnalysisRun {
   if (typeof run.isManual !== "boolean") {
     throw new Error(err);
   }
+  const blockedReason = asOptionalString(run.blockedReason, err);
   return {
     id: asRequiredString(run.id, err),
     state: run.state as BrainAnalysisRunState,
@@ -196,6 +203,7 @@ function parseRun(value: unknown): BrainAnalysisRun {
     startedAt: asRequiredString(run.startedAt, err),
     completedAt: asOptionalString(run.completedAt, err),
     error: asOptionalString(run.error, err),
+    ...(blockedReason !== null ? { blockedReason } : {}),
     snapshotId: asOptionalString(run.snapshotId, err),
   };
 }
@@ -216,6 +224,8 @@ export function parseBrainAnalysisStatus(
   if (status.snapshots !== undefined && !Array.isArray(status.snapshots)) {
     throw new Error(err);
   }
+  const privacyBlockedReason = asOptionalString(status.privacyBlockedReason, err);
+  const backgroundPrivacyBlockedReason = asOptionalString(status.backgroundPrivacyBlockedReason, err);
   return {
     workspacePath,
     configured: status.configured,
@@ -224,6 +234,8 @@ export function parseBrainAnalysisStatus(
     reasoningEffort: asOptionalString(status.reasoningEffort, err),
     backgroundEnabled: status.backgroundEnabled,
     unavailableReason: asOptionalString(status.unavailableReason, err),
+    ...(privacyBlockedReason !== null ? { privacyBlockedReason } : {}),
+    ...(backgroundPrivacyBlockedReason !== null ? { backgroundPrivacyBlockedReason } : {}),
     bundleVersion: asOptionalString(status.bundleVersion, err),
     run: status.run === undefined || status.run === null ? null : parseRun(status.run),
     latestSnapshot:
@@ -247,10 +259,12 @@ export function parseBrainAnalysisAdmission(value: unknown): BrainAnalysisAdmiss
   ) {
     throw new Error(err);
   }
+  const blockedReason = asOptionalString(item.blockedReason, err);
   return {
     outcome: item.outcome as BrainAnalysisAdmission["outcome"],
     runId: asOptionalString(item.runId, err),
     reason: asOptionalString(item.reason, err),
+    ...(blockedReason !== null ? { blockedReason } : {}),
   };
 }
 

@@ -1,6 +1,7 @@
-//! Source-only Taskmaster Ollama workspace/route/context candidate,
+//! Taskmaster Ollama and Brain analysis CLI workspace/route/context candidate,
 //! preference-revocation ordering, reviewed-disclosure challenges, and atomic
-//! single-purpose grant approval. Live Taskmaster dispatch remains unintegrated.
+//! single-purpose grant approval. Live Brain analysis CLI admission uses this
+//! owner via `taskmaster_dispatch`.
 use super::{
     ollama_route::QualifiedRoute,
     peon_route::{route_error, AdoptedWorkspace, MAX_PENDING_REVIEWS, REVIEW_CHALLENGE_TTL},
@@ -9,18 +10,25 @@ use super::{
 use crate::{
     providers::native_inference::NativeProfile,
     taskmaster::{
+        brain_analysis::{
+            resolve_brain_config, ResolvedCliExecutable, BACKGROUND_COOLDOWN_MINUTES,
+            EMBEDDED_BRAIN_PAGE_BUDGET_BYTES, MAX_OBSERVATION_DESCRIPTION_CHARS,
+            MAX_OBSERVATION_EVIDENCE_CHARS, MAX_PROMPT_OBSERVATIONS,
+        },
+        brain_analysis_store::DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
         context::{
             MAX_ASSESSMENT_WORKFLOW_OBSERVATIONS, MAX_DEPTH, MAX_FILES, MAX_FILE_BYTES, MAX_PATHS,
             MAX_PROPOSED_RECOMMENDATIONS, MAX_RECENT_WORKFLOW_OBSERVATIONS, MAX_TOTAL_BYTES,
         },
         provider_catalog::NativeRevision,
         runtime::{
-            effective_settings, ContextLevel, TaskmasterRuntime, TaskmasterSelection,
-            TaskmasterSettings,
+            effective_settings, ContextLevel, NativePrivacyRouteExpectation, TaskmasterRuntime,
+            TaskmasterSelection, TaskmasterSettings,
         },
     },
     AppState,
 };
+use sha2::{Digest, Sha256};
 
 const MAX_CATALOG_PATHS: usize = 512;
 const MAX_CATALOG_BYTES: usize = 16 * 1024;
@@ -163,6 +171,8 @@ struct EffectiveRoute {
     generation: u64,
     settings: TaskmasterSettings,
     selection: TaskmasterSelection,
+    model: String,
+    reasoning_effort: Option<String>,
     native: NativeRevision,
 }
 
@@ -173,6 +183,51 @@ impl EffectiveRoute {
         workspace: &Path,
         purpose: Purpose,
     ) -> Result<Self, Error> {
+        if purpose == Purpose::Peon {
+            return Err(Error::Invalid);
+        }
+        // Check global Brain analysis CLI selection first (`codex` / `claude-code`)
+        // because `brain_analysis.rs` evaluates global settings and `background_brain_analysis`.
+        if let Some(mut cli_snapshot) = runtime.brain_analysis_privacy_snapshot(workspace, true) {
+            if let Some(selection) = cli_snapshot.settings.selection.clone() {
+                if matches!(selection.provider.as_str(), "codex" | "claude-code") {
+                    if purpose == Purpose::TaskmasterBackground
+                        && !cli_snapshot.settings.background_brain_analysis
+                    {
+                        return Err(Error::Unavailable);
+                    }
+                    let config = resolve_brain_config(state, Some(&selection))
+                        .map_err(|_| Error::Unavailable)?;
+                    if selection.provider != config.profile.id() || !safe_text(&config.model, 512) {
+                        return Err(Error::Invalid);
+                    }
+                    runtime
+                        .bind_ready_evaluation_provider(
+                            &state.harness_store,
+                            workspace,
+                            &mut cli_snapshot,
+                        )
+                        .map_err(|_| Error::Unavailable)?;
+                    let native = cli_snapshot
+                        .native_revision
+                        .take()
+                        .ok_or(Error::Unavailable)?;
+                    if native.profile != config.profile || cli_snapshot.custom_inference.is_some() {
+                        return Err(Error::Unavailable);
+                    }
+                    return Ok(Self {
+                        runtime_root: runtime.root_path().to_path_buf(),
+                        generation: cli_snapshot.generation,
+                        settings: cli_snapshot.settings,
+                        selection,
+                        model: config.model,
+                        reasoning_effort: config.reasoning_effort,
+                        native,
+                    });
+                }
+            }
+        }
+
         let mut snapshot = match purpose {
             Purpose::TaskmasterManual => runtime.manual_evaluation_snapshot(workspace),
             Purpose::TaskmasterBackground => runtime.evaluation_snapshot(workspace),
@@ -210,26 +265,116 @@ impl EffectiveRoute {
         if native.profile != NativeProfile::Ollama || snapshot.custom_inference.is_some() {
             return Err(Error::Unavailable);
         }
+        let model = selection.model.clone();
         Ok(Self {
             runtime_root: runtime.root_path().to_path_buf(),
             generation: snapshot.generation,
             settings: snapshot.settings,
             selection,
+            model,
+            reasoning_effort: None,
             native,
         })
     }
+}
+
+struct PreparedTaskmasterCliRoute {
+    profile: NativeProfile,
+    resolved: ResolvedCliExecutable,
+    transport_fingerprint: String,
+}
+
+impl PreparedTaskmasterCliRoute {
+    fn prepare(
+        state: &AppState,
+        profile: NativeProfile,
+        model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> Result<Self, Error> {
+        let command = profile.cli_command().ok_or(Error::Invalid)?;
+        let resolved = state
+            .brain_analysis
+            .resolve_executable(profile)
+            .map_err(|_| Error::Unavailable)?;
+        let invocation_text = resolved.invocation_path().to_str().ok_or(Error::Invalid)?;
+        let canonical_text = resolved.canonical_path().to_str().ok_or(Error::Invalid)?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Record<'a> {
+            version: &'static str,
+            provider: &'a str,
+            command: &'a str,
+            invocation_path: &'a str,
+            resolved_executable: &'a str,
+            model: &'a str,
+            reasoning_effort: Option<&'a str>,
+            registered_codex_identity: Option<&'a str>,
+        }
+        let bytes = serde_json::to_vec(&Record {
+            version: "taskmaster-brain-cli-v1",
+            provider: profile.id(),
+            command,
+            invocation_path: invocation_text,
+            resolved_executable: canonical_text,
+            model,
+            reasoning_effort,
+            registered_codex_identity: resolved.registered_codex_identity(),
+        })
+        .map_err(|_| Error::Invalid)?;
+        Ok(Self {
+            profile,
+            resolved,
+            transport_fingerprint: format!("{:x}", Sha256::digest(bytes)),
+        })
+    }
+
+    fn launch_executable(&self) -> PathBuf {
+        self.resolved.launch_executable()
+    }
+
+    fn transport_fingerprint(&self) -> &str {
+        &self.transport_fingerprint
+    }
+
+    fn check_current(&self, state: &AppState) -> Result<(), Error> {
+        if !self.resolved.is_current() {
+            return Err(Error::Conflict);
+        }
+        let current = state
+            .brain_analysis
+            .resolve_executable(self.profile)
+            .map_err(|_| Error::Unavailable)?;
+        if current != self.resolved {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    fn check_in_memory_policy(&self) -> Result<(), Error> {
+        if self.resolved.is_current() {
+            Ok(())
+        } else {
+            Err(Error::Conflict)
+        }
+    }
+}
+
+enum PreparedTaskmasterTransport {
+    Ollama(QualifiedRoute),
+    Cli(PreparedTaskmasterCliRoute),
 }
 
 pub(crate) struct PreparedTaskmasterRoute {
     workspace: AdoptedWorkspace,
     purpose: Purpose,
     effective: EffectiveRoute,
-    route: QualifiedRoute,
+    transport: PreparedTaskmasterTransport,
 }
 
 impl PreparedTaskmasterRoute {
     /// The caller supplies its existing Taskmaster runtime owner, never a
-    /// renderer path or settings object. A missing explicit origin is blocked.
+    /// renderer path or settings object. Missing origins or unavailable CLI
+    /// executables fail closed.
     pub(crate) fn capture(
         state: &AppState,
         runtime: &TaskmasterRuntime,
@@ -242,17 +387,31 @@ impl PreparedTaskmasterRoute {
             Path::new(workspace.scope().canonical_path()),
             purpose,
         )?;
-        let origin = effective
-            .selection
-            .ollama_base_url
-            .as_deref()
-            .ok_or(Error::Unavailable)?;
-        let route = QualifiedRoute::prepare(origin).map_err(route_error)?;
+        let transport = match effective.native.profile {
+            NativeProfile::Ollama => {
+                let origin = effective
+                    .selection
+                    .ollama_base_url
+                    .as_deref()
+                    .ok_or(Error::Unavailable)?;
+                PreparedTaskmasterTransport::Ollama(
+                    QualifiedRoute::prepare(origin).map_err(route_error)?,
+                )
+            }
+            NativeProfile::Codex | NativeProfile::Claude => {
+                PreparedTaskmasterTransport::Cli(PreparedTaskmasterCliRoute::prepare(
+                    state,
+                    effective.native.profile,
+                    &effective.model,
+                    effective.reasoning_effort.as_deref(),
+                )?)
+            }
+        };
         let prepared = Self {
             workspace,
             purpose,
             effective,
-            route,
+            transport,
         };
         prepared.revalidate(state, runtime)?;
         Ok(prepared)
@@ -274,7 +433,14 @@ impl PreparedTaskmasterRoute {
         {
             return Err(Error::Conflict);
         }
-        self.route.check_current().map_err(route_error)?;
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(route) => {
+                route.check_current().map_err(route_error)?;
+            }
+            PreparedTaskmasterTransport::Cli(route) => {
+                route.check_current(state)?;
+            }
+        }
         self.workspace.check_same_owner(state)
     }
 
@@ -284,38 +450,97 @@ impl PreparedTaskmasterRoute {
     pub(crate) fn workspace_scope(&self) -> &WorkspaceScope {
         self.workspace.scope()
     }
-    pub(crate) fn model(&self) -> &str {
-        &self.effective.selection.model
+    pub(crate) fn provider(&self) -> &'static str {
+        self.effective.native.profile.id()
     }
-    pub(crate) fn endpoint(&self) -> &str {
-        self.route.origin()
+    pub(crate) fn model(&self) -> &str {
+        &self.effective.model
+    }
+    pub(crate) fn reasoning_effort(&self) -> Option<&str> {
+        self.effective.reasoning_effort.as_deref()
+    }
+    pub(crate) fn endpoint(&self) -> Option<&str> {
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(route) => Some(route.origin()),
+            PreparedTaskmasterTransport::Cli(_) => None,
+        }
     }
     pub(crate) fn execution(&self) -> Execution {
-        self.route.execution()
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(route) => route.execution(),
+            PreparedTaskmasterTransport::Cli(_) => Execution::Unknown,
+        }
     }
     pub(crate) fn transport_fingerprint(&self) -> &str {
-        self.route.transport_fingerprint()
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(route) => route.transport_fingerprint(),
+            PreparedTaskmasterTransport::Cli(route) => route.transport_fingerprint(),
+        }
     }
     pub(crate) fn context(&self) -> Context {
-        match self.effective.settings.context_level {
-            ContextLevel::SessionObservations => Context::SessionObservations,
-            ContextLevel::WorkflowContext => Context::Workflow,
-            ContextLevel::SourceCode => Context::SourceCode,
+        match &self.transport {
+            PreparedTaskmasterTransport::Cli(_) => Context::SourceCode,
+            PreparedTaskmasterTransport::Ollama(_) => match self.effective.settings.context_level {
+                ContextLevel::SessionObservations => Context::SessionObservations,
+                ContextLevel::WorkflowContext => Context::Workflow,
+                ContextLevel::SourceCode => Context::SourceCode,
+            },
         }
     }
     pub(crate) fn exclusions(&self) -> &[String] {
-        &self.effective.settings.excluded_paths
+        match &self.transport {
+            PreparedTaskmasterTransport::Cli(_) => &[],
+            PreparedTaskmasterTransport::Ollama(_) => &self.effective.settings.excluded_paths,
+        }
+    }
+    pub(crate) fn disclosure_version(&self) -> u32 {
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(_) => TASKMASTER_DISCLOSURE_VERSION,
+            PreparedTaskmasterTransport::Cli(_) => TASKMASTER_CLI_DISCLOSURE_VERSION,
+        }
+    }
+    pub(super) fn is_cli(&self) -> bool {
+        matches!(self.transport, PreparedTaskmasterTransport::Cli(_))
+    }
+    pub(super) fn cli_launch_executable(&self) -> Option<PathBuf> {
+        match &self.transport {
+            PreparedTaskmasterTransport::Cli(route) => Some(route.launch_executable()),
+            PreparedTaskmasterTransport::Ollama(_) => None,
+        }
+    }
+    fn background_enabled_in_settings(&self) -> bool {
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(_) => self.effective.settings.enabled,
+            PreparedTaskmasterTransport::Cli(_) => {
+                self.effective.settings.background_brain_analysis
+            }
+        }
     }
 
     fn runtime_root(&self) -> &Path {
         &self.effective.runtime_root
     }
 
-    fn check_route_current(&self) -> Result<(), Error> {
-        self.route.check_current().map_err(route_error)
+    pub(super) fn native_expectation(&self) -> NativePrivacyRouteExpectation<'_> {
+        NativePrivacyRouteExpectation {
+            workspace: Path::new(self.workspace.scope().canonical_path()),
+            generation: self.effective.generation,
+            settings: &self.effective.settings,
+            native: &self.effective.native,
+            allow_disabled: self.purpose == Purpose::TaskmasterManual,
+        }
     }
 
-    fn check_workspace_owner(&self, state: &AppState) -> Result<(), Error> {
+    pub(super) fn check_in_memory_route_policy(&self) -> Result<(), Error> {
+        match &self.transport {
+            PreparedTaskmasterTransport::Ollama(route) => {
+                route.check_current().map_err(route_error)
+            }
+            PreparedTaskmasterTransport::Cli(route) => route.check_in_memory_policy(),
+        }
+    }
+
+    pub(super) fn check_workspace_owner(&self, state: &AppState) -> Result<(), Error> {
         self.workspace.check_same_owner(state)
     }
 
@@ -323,14 +548,14 @@ impl PreparedTaskmasterRoute {
         let binding = Binding {
             workspace: self.workspace.scope().clone(),
             purpose: self.purpose,
-            provider: "ollama".into(),
-            transport_fingerprint: self.route.transport_fingerprint().into(),
-            model: self.effective.selection.model.clone(),
-            endpoint: Some(self.route.origin().into()),
-            execution: self.route.execution(),
+            provider: self.provider().into(),
+            transport_fingerprint: self.transport_fingerprint().into(),
+            model: self.model().into(),
+            endpoint: self.endpoint().map(str::to_owned),
+            execution: self.execution(),
             context: self.context(),
-            exclusions: self.effective.settings.excluded_paths.clone(),
-            disclosure_version: TASKMASTER_DISCLOSURE_VERSION,
+            exclusions: self.exclusions().to_vec(),
+            disclosure_version: self.disclosure_version(),
         };
         if !binding.valid() {
             return Err(Error::Invalid);
@@ -339,14 +564,17 @@ impl PreparedTaskmasterRoute {
     }
 }
 
-/// Version 1 reflects the code-owned Taskmaster workspace-observation,
-/// recommendation, rollup, catalog, and repository-context bounds for
-/// independent manual and background purpose scopes.
+/// Version 1 reflects the code-owned Ollama Taskmaster workspace-observation,
+/// recommendation, rollup, catalog, and repository-context bounds.
 const TASKMASTER_DISCLOSURE_VERSION: u32 = 1;
+/// Version 2 reflects read-only Brain analysis CLI routes (`codex` /
+/// `claude-code`), where the CLI directly inspects the workspace read-only
+/// without sidecar file/byte/exclusion caps.
+const TASKMASTER_CLI_DISCLOSURE_VERSION: u32 = 2;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskmasterContextLimits {
+struct TaskmasterOllamaContextLimits {
     max_workflow_observations: usize,
     max_proposed_recommendations: usize,
     includes_rollup_snapshots: bool,
@@ -363,7 +591,65 @@ struct TaskmasterContextLimits {
     max_catalog_bytes: usize,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskmasterCliContextLimits {
+    mode: &'static str,
+    reasoning_effort: Option<String>,
+    max_workflow_observations: usize,
+    max_observation_description_chars: usize,
+    max_observation_evidence_chars: usize,
+    embedded_brain_page_budget_bytes: usize,
+    max_background_runs_per_day: u32,
+    background_cooldown_minutes: i64,
+    cli_direct_read_only_repository_inspection: bool,
+    sidecar_file_caps_enforced: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TaskmasterContextLimits {
+    Ollama(TaskmasterOllamaContextLimits),
+    Cli(TaskmasterCliContextLimits),
+}
+
 impl TaskmasterContextLimits {
+    fn for_route(route: &PreparedTaskmasterRoute) -> Self {
+        match &route.transport {
+            PreparedTaskmasterTransport::Cli(_) => {
+                let automatic = route.purpose() == Purpose::TaskmasterBackground;
+                Self::Cli(TaskmasterCliContextLimits {
+                    mode: "cli_read_only",
+                    reasoning_effort: route.reasoning_effort().map(str::to_owned),
+                    max_workflow_observations: MAX_PROMPT_OBSERVATIONS,
+                    max_observation_description_chars: MAX_OBSERVATION_DESCRIPTION_CHARS,
+                    max_observation_evidence_chars: MAX_OBSERVATION_EVIDENCE_CHARS,
+                    embedded_brain_page_budget_bytes: EMBEDDED_BRAIN_PAGE_BUDGET_BYTES,
+                    max_background_runs_per_day: if automatic {
+                        DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY
+                    } else {
+                        0
+                    },
+                    background_cooldown_minutes: if automatic {
+                        BACKGROUND_COOLDOWN_MINUTES
+                    } else {
+                        0
+                    },
+                    cli_direct_read_only_repository_inspection: true,
+                    sidecar_file_caps_enforced: false,
+                })
+            }
+            PreparedTaskmasterTransport::Ollama(_) => {
+                Self::Ollama(TaskmasterOllamaContextLimits::for_purpose_and_context(
+                    route.purpose(),
+                    route.context(),
+                ))
+            }
+        }
+    }
+}
+
+impl TaskmasterOllamaContextLimits {
     fn for_purpose_and_context(purpose: Purpose, context: Context) -> Self {
         if context == Context::SessionObservations {
             Self {
@@ -431,7 +717,7 @@ struct TaskmasterPurposeDisclosure<'a> {
     automatic: bool,
     provider: &'static str,
     model: &'a str,
-    endpoint: &'a str,
+    endpoint: Option<&'a str>,
     execution: Execution,
     context: Context,
     exclusions: &'a [String],
@@ -447,19 +733,16 @@ impl<'a> TaskmasterPurposeDisclosure<'a> {
         Self {
             purpose: route.purpose(),
             automatic,
-            provider: "ollama",
+            provider: route.provider(),
             model: route.model(),
             endpoint: route.endpoint(),
             execution: route.execution(),
             context: route.context(),
             exclusions: route.exclusions(),
-            disclosure_version: TASKMASTER_DISCLOSURE_VERSION,
+            disclosure_version: route.disclosure_version(),
             includes_signed_reference_knowledge: true,
             existing_workflow_approval_gates_retained: true,
-            context_limits: TaskmasterContextLimits::for_purpose_and_context(
-                route.purpose(),
-                route.context(),
-            ),
+            context_limits: TaskmasterContextLimits::for_route(route),
         }
     }
 }
@@ -512,8 +795,10 @@ fn capture_optional(
 ) -> Result<Option<PreparedTaskmasterRoute>, Error> {
     match PreparedTaskmasterRoute::capture(state, runtime, purpose) {
         Ok(route) => {
-            if !safe_text(route.endpoint(), 2048) {
-                return Err(Error::Invalid);
+            if let Some(endpoint) = route.endpoint() {
+                if !safe_text(endpoint, 2048) {
+                    return Err(Error::Invalid);
+                }
             }
             Ok(Some(route))
         }
@@ -525,8 +810,8 @@ fn capture_optional(
 }
 
 /// Read-only desktop preview for the current adopted workspace's Taskmaster
-/// Ollama manual and background disclosures. No approval token or grant is
-/// constructed and live dispatch remains unintegrated.
+/// (Ollama or Brain analysis CLI) manual and background disclosures. No
+/// approval token or grant is constructed.
 pub(crate) fn preview_taskmaster(state: &AppState) -> Result<serde_json::Value, Error> {
     let runtime = taskmaster_runtime_for_privacy(state)?;
     preview_taskmaster_with_runtime(state, &runtime)
@@ -549,7 +834,7 @@ fn preview_taskmaster_with_runtime(
             m.workspace_scope().canonical_path()
         }
         (Some(route), None) => {
-            if route.effective.settings.enabled {
+            if route.background_enabled_in_settings() {
                 return Err(Error::Conflict);
             }
             route.workspace_scope().canonical_path()
@@ -675,6 +960,9 @@ pub(crate) fn approve_taskmaster_review(
     if runtime.root_path() != pending.route.runtime_root() {
         return Err(Error::Conflict);
     }
+    // Revalidate workspace/settings/CLI executable outside `projection_lock`
+    // and Taskmaster locks so filesystem/PATH probes never block other owners.
+    pending.route.revalidate(state, &runtime)?;
     // Hold the workspace-adoption fence across Taskmaster owner revalidation
     // and authority commit so a concurrent workspace switch/reopen, harness
     // override, or Taskmaster settings mutation cannot race with `store.approve`.
@@ -682,18 +970,12 @@ pub(crate) fn approve_taskmaster_review(
         .projection_lock
         .lock()
         .map_err(|_| Error::Unavailable)?;
-    pending.route.revalidate(state, &runtime)?;
+    pending.route.check_workspace_owner(state)?;
     let binding = pending.binding;
-    let expected = crate::taskmaster::runtime::NativePrivacyRouteExpectation {
-        workspace: Path::new(pending.route.workspace_scope().canonical_path()),
-        generation: pending.route.effective.generation,
-        settings: &pending.route.effective.settings,
-        native: &pending.route.effective.native,
-        allow_disabled: expected_purpose == Purpose::TaskmasterManual,
-    };
+    let expected = pending.route.native_expectation();
     let locked = runtime
         .with_current_native_privacy_route(&state.harness_store, &expected, || {
-            pending.route.check_route_current()?;
+            pending.route.check_in_memory_route_policy()?;
             pending.route.check_workspace_owner(state)?;
             match store.approve(expected_revision, binding.clone()) {
                 Ok(snapshot) => Ok(snapshot),

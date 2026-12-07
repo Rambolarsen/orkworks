@@ -30,7 +30,7 @@ export type PrivacyAuthorityMutation =
 
 export type TaskmasterReviewPurpose = "taskmaster_manual" | "taskmaster_background";
 
-export interface TaskmasterContextLimits {
+export interface TaskmasterOllamaContextLimits {
   maxWorkflowObservations: number;
   maxProposedRecommendations: number;
   includesRollupSnapshots: true;
@@ -47,12 +47,27 @@ export interface TaskmasterContextLimits {
   maxCatalogBytes: number;
 }
 
+export interface TaskmasterCliContextLimits {
+  mode: "cli_read_only";
+  reasoningEffort: string | null;
+  maxWorkflowObservations: number;
+  maxObservationDescriptionChars: number;
+  maxObservationEvidenceChars: number;
+  embeddedBrainPageBudgetBytes: number;
+  maxBackgroundRunsPerDay: number;
+  backgroundCooldownMinutes: number;
+  cliDirectReadOnlyRepositoryInspection: true;
+  sidecarFileCapsEnforced: false;
+}
+
+export type TaskmasterContextLimits = TaskmasterOllamaContextLimits | TaskmasterCliContextLimits;
+
 export interface TaskmasterPurposeDisclosure {
   purpose: TaskmasterReviewPurpose;
   automatic: boolean;
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   context: "session_observations" | "workflow" | "source_code";
   exclusions: string[];
@@ -291,11 +306,16 @@ const TASKMASTER_PURPOSE_KEYS = [
   "context", "exclusions", "disclosureVersion", "includesSignedReferenceKnowledge",
   "existingWorkflowApprovalGatesRetained", "contextLimits",
 ];
-const TASKMASTER_LIMIT_KEYS = [
+const TASKMASTER_OLLAMA_LIMIT_KEYS = [
   "maxWorkflowObservations", "maxProposedRecommendations", "includesRollupSnapshots",
   "maxRollupInputBytes", "repositoryFilesEnabled", "maxFiles", "maxSingleFileBytes",
   "maxRangeBytes", "maxRanges", "maxTotalBytes", "maxDepth", "maxPaths",
   "maxCatalogPaths", "maxCatalogBytes",
+];
+const TASKMASTER_CLI_LIMIT_KEYS = [
+  "mode", "reasoningEffort", "maxWorkflowObservations", "maxObservationDescriptionChars",
+  "maxObservationEvidenceChars", "embeddedBrainPageBudgetBytes", "maxBackgroundRunsPerDay",
+  "backgroundCooldownMinutes", "cliDirectReadOnlyRepositoryInspection", "sidecarFileCapsEnforced",
 ];
 
 function taskmasterReviewPurpose(raw: unknown): TaskmasterReviewPurpose {
@@ -313,9 +333,8 @@ function taskmasterPurposeDisclosure(
     || (!allowExtraTopLevel && !exactKeys(raw, TASKMASTER_PURPOSE_KEYS))
     || raw.purpose !== expectedPurpose
     || raw.automatic !== (expectedPurpose === "taskmaster_background")
-    || raw.provider !== "ollama"
+    || !oneOf(raw.provider, ["ollama", "codex", "claude-code"] as const)
     || !text(raw.model, 512)
-    || !canonicalOrigin(raw.endpoint)
     || !oneOf(raw.execution, ["local", "external", "unknown"] as const)
     || !oneOf(raw.context, ["session_observations", "workflow", "source_code"] as const)
     || !Array.isArray(raw.exclusions) || raw.exclusions.length > 64
@@ -323,55 +342,51 @@ function taskmasterPurposeDisclosure(
     || !positiveInt(raw.disclosureVersion)
     || raw.includesSignedReferenceKnowledge !== true
     || raw.existingWorkflowApprovalGatesRetained !== true
-    || !record(raw.contextLimits)
-    || !exactKeys(raw.contextLimits, TASKMASTER_LIMIT_KEYS)) invalidResponse(invalidMessage);
+    || !record(raw.contextLimits)) invalidResponse(invalidMessage);
+
   const limits = raw.contextLimits;
-  if (!positiveInt(limits.maxWorkflowObservations)
-    || !positiveInt(limits.maxProposedRecommendations)
-    || limits.includesRollupSnapshots !== true
-    || !positiveInt(limits.maxRollupInputBytes)
-    || typeof limits.repositoryFilesEnabled !== "boolean"
-    || !nonNegativeInt(limits.maxFiles)
-    || !nonNegativeInt(limits.maxSingleFileBytes)
-    || !nonNegativeInt(limits.maxRangeBytes)
-    || !nonNegativeInt(limits.maxRanges)
-    || !nonNegativeInt(limits.maxTotalBytes)
-    || !nonNegativeInt(limits.maxDepth)
-    || !nonNegativeInt(limits.maxPaths)
-    || !nonNegativeInt(limits.maxCatalogPaths)
-    || !nonNegativeInt(limits.maxCatalogBytes)) invalidResponse(invalidMessage);
-  if (raw.context === "session_observations") {
-    if (limits.repositoryFilesEnabled !== false
-      || limits.maxFiles !== 0 || limits.maxSingleFileBytes !== 0
-      || limits.maxRangeBytes !== 0 || limits.maxRanges !== 0
-      || limits.maxTotalBytes !== 0 || limits.maxDepth !== 0
-      || limits.maxPaths !== 0 || limits.maxCatalogPaths !== 0
-      || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
-  } else {
-    if (limits.repositoryFilesEnabled !== true
-      || !positiveInt(limits.maxFiles) || !positiveInt(limits.maxSingleFileBytes)
-      || !positiveInt(limits.maxRangeBytes) || !positiveInt(limits.maxRanges)
-      || !positiveInt(limits.maxTotalBytes) || !positiveInt(limits.maxDepth)
-      || !positiveInt(limits.maxPaths)) invalidResponse(invalidMessage);
-    if (expectedPurpose === "taskmaster_background") {
-      if (limits.maxCatalogPaths !== 0 || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
-    } else if (!positiveInt(limits.maxCatalogPaths) || !positiveInt(limits.maxCatalogBytes)) {
+  let validatedEndpoint: string | null;
+  let validatedLimits: TaskmasterContextLimits;
+
+  if (raw.provider === "ollama") {
+    if (!canonicalOrigin(raw.endpoint) || !exactKeys(limits, TASKMASTER_OLLAMA_LIMIT_KEYS)) {
       invalidResponse(invalidMessage);
     }
-  }
-  return {
-    purpose: expectedPurpose,
-    automatic: raw.automatic,
-    provider: raw.provider,
-    model: raw.model,
-    endpoint: raw.endpoint,
-    execution: raw.execution,
-    context: raw.context,
-    exclusions: [...raw.exclusions],
-    disclosureVersion: raw.disclosureVersion,
-    includesSignedReferenceKnowledge: raw.includesSignedReferenceKnowledge,
-    existingWorkflowApprovalGatesRetained: raw.existingWorkflowApprovalGatesRetained,
-    contextLimits: {
+    validatedEndpoint = raw.endpoint;
+    if (!positiveInt(limits.maxWorkflowObservations)
+      || !positiveInt(limits.maxProposedRecommendations)
+      || limits.includesRollupSnapshots !== true
+      || !positiveInt(limits.maxRollupInputBytes)
+      || typeof limits.repositoryFilesEnabled !== "boolean"
+      || !nonNegativeInt(limits.maxFiles)
+      || !nonNegativeInt(limits.maxSingleFileBytes)
+      || !nonNegativeInt(limits.maxRangeBytes)
+      || !nonNegativeInt(limits.maxRanges)
+      || !nonNegativeInt(limits.maxTotalBytes)
+      || !nonNegativeInt(limits.maxDepth)
+      || !nonNegativeInt(limits.maxPaths)
+      || !nonNegativeInt(limits.maxCatalogPaths)
+      || !nonNegativeInt(limits.maxCatalogBytes)) invalidResponse(invalidMessage);
+    if (raw.context === "session_observations") {
+      if (limits.repositoryFilesEnabled !== false
+        || limits.maxFiles !== 0 || limits.maxSingleFileBytes !== 0
+        || limits.maxRangeBytes !== 0 || limits.maxRanges !== 0
+        || limits.maxTotalBytes !== 0 || limits.maxDepth !== 0
+        || limits.maxPaths !== 0 || limits.maxCatalogPaths !== 0
+        || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
+    } else {
+      if (limits.repositoryFilesEnabled !== true
+        || !positiveInt(limits.maxFiles) || !positiveInt(limits.maxSingleFileBytes)
+        || !positiveInt(limits.maxRangeBytes) || !positiveInt(limits.maxRanges)
+        || !positiveInt(limits.maxTotalBytes) || !positiveInt(limits.maxDepth)
+        || !positiveInt(limits.maxPaths)) invalidResponse(invalidMessage);
+      if (expectedPurpose === "taskmaster_background") {
+        if (limits.maxCatalogPaths !== 0 || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
+      } else if (!positiveInt(limits.maxCatalogPaths) || !positiveInt(limits.maxCatalogBytes)) {
+        invalidResponse(invalidMessage);
+      }
+    }
+    validatedLimits = {
       maxWorkflowObservations: limits.maxWorkflowObservations,
       maxProposedRecommendations: limits.maxProposedRecommendations,
       includesRollupSnapshots: limits.includesRollupSnapshots,
@@ -386,7 +401,60 @@ function taskmasterPurposeDisclosure(
       maxPaths: limits.maxPaths,
       maxCatalogPaths: limits.maxCatalogPaths,
       maxCatalogBytes: limits.maxCatalogBytes,
-    },
+    };
+  } else {
+    if (raw.endpoint !== null
+      || raw.context !== "source_code"
+      || raw.exclusions.length !== 0
+      || raw.disclosureVersion < 2
+      || !exactKeys(limits, TASKMASTER_CLI_LIMIT_KEYS)
+      || limits.mode !== "cli_read_only"
+      || !(limits.reasoningEffort === null || text(limits.reasoningEffort, 64))
+      || !positiveInt(limits.maxWorkflowObservations)
+      || !positiveInt(limits.maxObservationDescriptionChars)
+      || !positiveInt(limits.maxObservationEvidenceChars)
+      || !positiveInt(limits.embeddedBrainPageBudgetBytes)
+      || !nonNegativeInt(limits.maxBackgroundRunsPerDay)
+      || !nonNegativeInt(limits.backgroundCooldownMinutes)
+      || limits.cliDirectReadOnlyRepositoryInspection !== true
+      || limits.sidecarFileCapsEnforced !== false) {
+      invalidResponse(invalidMessage);
+    }
+    if (expectedPurpose === "taskmaster_background") {
+      if (!positiveInt(limits.maxBackgroundRunsPerDay) || !positiveInt(limits.backgroundCooldownMinutes)) {
+        invalidResponse(invalidMessage);
+      }
+    } else if (limits.maxBackgroundRunsPerDay !== 0 || limits.backgroundCooldownMinutes !== 0) {
+      invalidResponse(invalidMessage);
+    }
+    validatedEndpoint = null;
+    validatedLimits = {
+      mode: limits.mode,
+      reasoningEffort: limits.reasoningEffort,
+      maxWorkflowObservations: limits.maxWorkflowObservations,
+      maxObservationDescriptionChars: limits.maxObservationDescriptionChars,
+      maxObservationEvidenceChars: limits.maxObservationEvidenceChars,
+      embeddedBrainPageBudgetBytes: limits.embeddedBrainPageBudgetBytes,
+      maxBackgroundRunsPerDay: limits.maxBackgroundRunsPerDay,
+      backgroundCooldownMinutes: limits.backgroundCooldownMinutes,
+      cliDirectReadOnlyRepositoryInspection: limits.cliDirectReadOnlyRepositoryInspection,
+      sidecarFileCapsEnforced: limits.sidecarFileCapsEnforced,
+    };
+  }
+
+  return {
+    purpose: expectedPurpose,
+    automatic: raw.automatic,
+    provider: raw.provider,
+    model: raw.model,
+    endpoint: validatedEndpoint,
+    execution: raw.execution,
+    context: raw.context,
+    exclusions: [...raw.exclusions],
+    disclosureVersion: raw.disclosureVersion,
+    includesSignedReferenceKnowledge: raw.includesSignedReferenceKnowledge,
+    existingWorkflowApprovalGatesRetained: raw.existingWorkflowApprovalGatesRetained,
+    contextLimits: validatedLimits,
   };
 }
 

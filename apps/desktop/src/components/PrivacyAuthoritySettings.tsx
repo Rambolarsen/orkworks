@@ -54,7 +54,7 @@ function taskmasterPreviewFailureMessage(err: unknown): string {
     return "Taskmaster route changed while reading the preview. Refresh Taskmaster preview to inspect the current disclosure.";
   }
   if (detail.includes("(503)")) {
-    return "No qualified Taskmaster Ollama route preview is available for the current workspace. Configure a direct Ollama Taskmaster route without a proxy to preview what Taskmaster analysis would send.";
+    return "No qualified Taskmaster route preview is available for the current workspace. Configure Codex, Claude Code, or a direct Ollama Taskmaster route without a proxy to preview what Taskmaster analysis would send.";
   }
   return "Taskmaster disclosure preview is currently unavailable. Refresh Taskmaster preview to retry.";
 }
@@ -65,25 +65,34 @@ function taskmasterReviewFailureMessage(err: unknown): string {
     return "Taskmaster route or stored authority changed, or authority requires recovery. Refresh and start a new Taskmaster review.";
   }
   if (detail.includes("(503)")) {
-    return "Taskmaster approval is unavailable for this purpose in the current workspace. Verify a direct Ollama Taskmaster route without a proxy (and enable background evaluation for automatic analysis), and resolve any local denial, before starting a review.";
+    return "Taskmaster approval is unavailable for this purpose in the current workspace. Verify Codex, Claude Code, or a direct Ollama Taskmaster route without a proxy (and enable background analysis for automatic analysis), and resolve any local denial, before starting a review.";
   }
   return "Taskmaster disclosure review is currently unavailable. Retry when ready.";
 }
 
 function renderTaskmasterDisclosureFacts(disclosure: TaskmasterPurposeDisclosure, workspace: string) {
   const limits = disclosure.contextLimits;
+  const cliLimits = "mode" in limits && limits.mode === "cli_read_only" ? limits : null;
+  const ollamaLimits = "mode" in limits ? null : limits;
   return <dl className="recommendation-facts" style={{ overflowWrap: "anywhere" }}>
     <div><dt>Workspace</dt><dd>{workspace}</dd></div>
     <div><dt>Purpose</dt><dd>{purposes[disclosure.purpose]}</dd></div>
     <div><dt>Trigger</dt><dd>{disclosure.automatic ? "Automatic background evaluation" : "Explicit user-triggered analysis"}</dd></div>
     <div><dt>Provider / model</dt><dd>{disclosure.provider} / {disclosure.model}</dd></div>
-    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint}</dd></div>
+    <div><dt>Configured endpoint</dt><dd>{disclosure.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
+    {cliLimits && <div><dt>Reasoning effort</dt><dd>{cliLimits.reasoningEffort ?? "Provider default"}</dd></div>}
     <div><dt>Execution</dt><dd>{execution[disclosure.execution]}</dd></div>
     <div><dt>Content scope</dt><dd>{contexts[disclosure.context]}</dd></div>
-    <div><dt>Excluded paths</dt><dd>{disclosure.exclusions.length ? <ul>{disclosure.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
-    <div><dt>Workspace observation & recommendation limits</dt><dd>Up to {limits.maxWorkflowObservations} workflow observations, up to {limits.maxProposedRecommendations} proposed recommendations, and rollup snapshots up to {limits.maxRollupInputBytes} bytes.</dd></div>
-    <div><dt>Repository file limits</dt><dd>{limits.repositoryFilesEnabled ? `Up to ${limits.maxFiles} files, ${limits.maxSingleFileBytes} bytes per file (${limits.maxRanges} ranges of up to ${limits.maxRangeBytes} bytes), ${limits.maxTotalBytes} total bytes, depth ${limits.maxDepth}, ${limits.maxPaths} traversed paths${limits.maxCatalogPaths > 0 ? `; path catalog up to ${limits.maxCatalogPaths} paths (${limits.maxCatalogBytes} bytes)` : "; no path catalog"}.` : "Repository files disabled (0 files, 0 bytes)."}</dd></div>
-    <div><dt>Reference knowledge & gates</dt><dd>Includes signed reference knowledge; existing workflow approval gates are retained.</dd></div>
+    {cliLimits ? <>
+      <div><dt>Repository inspection</dt><dd>Read-only direct workspace inspection by CLI tool (no sidecar file/byte caps or path-exclusion filtering; CLI follows its own read-only sandbox/tool rules).</dd></div>
+      <div><dt>Workspace observations &amp; Brain knowledge</dt><dd>Up to {cliLimits.maxWorkflowObservations} recent workflow observations ({cliLimits.maxObservationDescriptionChars} chars description / {cliLimits.maxObservationEvidenceChars} chars evidence each) and verified signed Brain reference pages (up to {cliLimits.embeddedBrainPageBudgetBytes} bytes embedded, remainder read-only).</dd></div>
+      {disclosure.automatic && <div><dt>Background cadence</dt><dd>Automatic background runs on workspace open or Git HEAD change, capped at {cliLimits.maxBackgroundRunsPerDay} runs/day with {cliLimits.backgroundCooldownMinutes}-minute workspace cooldown.</dd></div>}
+    </> : ollamaLimits ? <>
+      <div><dt>Excluded paths</dt><dd>{disclosure.exclusions.length ? <ul>{disclosure.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
+      <div><dt>Workspace observation &amp; recommendation limits</dt><dd>Up to {ollamaLimits.maxWorkflowObservations} workflow observations, up to {ollamaLimits.maxProposedRecommendations} proposed recommendations, and rollup snapshots up to {ollamaLimits.maxRollupInputBytes} bytes.</dd></div>
+      <div><dt>Repository file limits</dt><dd>{ollamaLimits.repositoryFilesEnabled ? `Up to ${ollamaLimits.maxFiles} files, ${ollamaLimits.maxSingleFileBytes} bytes per file (${ollamaLimits.maxRanges} ranges of up to ${ollamaLimits.maxRangeBytes} bytes), ${ollamaLimits.maxTotalBytes} total bytes, depth ${ollamaLimits.maxDepth}, ${ollamaLimits.maxPaths} traversed paths${ollamaLimits.maxCatalogPaths > 0 ? `; path catalog up to ${ollamaLimits.maxCatalogPaths} paths (${ollamaLimits.maxCatalogBytes} bytes)` : "; no path catalog"}.` : "Repository files disabled (0 files, 0 bytes)."}</dd></div>
+    </> : null}
+    <div><dt>Reference knowledge &amp; gates</dt><dd>Includes signed reference knowledge; existing workflow approval gates are retained.</dd></div>
     <div><dt>Disclosure version</dt><dd>{disclosure.disclosureVersion}</dd></div>
   </dl>;
 }
@@ -158,6 +167,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (generation.current !== current) return;
       setView(next);
       if (request) {
+        window.dispatchEvent?.(new Event("orkworks:privacy-authority-changed"));
         setMessage(request.action === "approvePeon"
           ? "Peon authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
           : request.action === "approveTaskmasterManual"
@@ -319,7 +329,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
 
     <fieldset aria-labelledby="taskmaster-disclosure-preview-heading">
       <legend id="taskmaster-disclosure-preview-heading">Current Taskmaster disclosure preview</legend>
-      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic Ollama routes and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic routes and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
       {tmPreview && <>
         {tmPreview.manual && renderTaskmasterDisclosureFacts(tmPreview.manual, tmPreview.workspace)}
         {tmPreview.background

@@ -495,7 +495,7 @@ test("taskmaster disclosure preview renders independent manual and background bo
 test("taskmaster disclosure preview surfaces 409 and 503 errors without leaking raw text", async t => {
   const f = await fixture(t, stored, false, null, {}, {}, { error: Error("Taskmaster disclosure request failed (503) secret-leak") });
   const rendered503 = text(f.render());
-  assert.match(rendered503, /No qualified Taskmaster Ollama route preview/i);
+  assert.match(rendered503, /No qualified Taskmaster route preview/i);
   assert.doesNotMatch(rendered503, /secret-leak/);
 
   f.setTmPreviewError(Error("Taskmaster disclosure request failed (409) internal-body"));
@@ -595,4 +595,74 @@ test("taskmaster preview and review coalesce duplicate clicks, clear on refresh/
   await new Promise(setImmediate);
   assert.match(text(f.render()), /\/fresh-tm-workspace/);
   assert.doesNotMatch(text(f.render()), /\/stale-tm-workspace/);
+});
+
+test("taskmaster CLI disclosure preview and review render direct read-only inspection and null endpoint truthfully", async t => {
+  const cliManual = {
+    purpose: "taskmaster_manual",
+    automatic: false,
+    provider: "codex",
+    model: "gpt-5.4",
+    endpoint: null,
+    execution: "unknown",
+    context: "source_code",
+    exclusions: [],
+    disclosureVersion: 2,
+    includesSignedReferenceKnowledge: true,
+    existingWorkflowApprovalGatesRetained: true,
+    contextLimits: {
+      mode: "cli_read_only",
+      reasoningEffort: "medium",
+      maxWorkflowObservations: 10,
+      maxObservationDescriptionChars: 240,
+      maxObservationEvidenceChars: 300,
+      embeddedBrainPageBudgetBytes: 153600,
+      maxBackgroundRunsPerDay: 0,
+      backgroundCooldownMinutes: 0,
+      cliDirectReadOnlyRepositoryInspection: true,
+      sidecarFileCapsEnforced: false,
+    },
+  };
+  const cliBackground = {
+    ...cliManual,
+    purpose: "taskmaster_background",
+    automatic: true,
+    contextLimits: {
+      ...cliManual.contextLimits,
+      maxBackgroundRunsPerDay: 4,
+      backgroundCooldownMinutes: 60,
+    },
+  };
+  const cliPreview = {
+    state: "preview-only",
+    dispatchIntegration: "not-integrated",
+    workspace: "/tm-cli-workspace",
+    manual: cliManual,
+    background: cliBackground,
+  };
+  const cliReview = {
+    state: "review-ready",
+    dispatchIntegration: "not-integrated",
+    workspace: "/tm-cli-workspace",
+    ...cliManual,
+    expectedRevision: revision,
+    reviewToken: tmToken,
+  };
+  const f = await fixture(t, stored, false, null, {}, {}, { preview: cliPreview }, { review: cliReview });
+  const rendered = text(f.render());
+  assert.match(rendered, /codex \/ gpt-5\.4/);
+  assert.match(rendered, /Managed by CLI tool/i);
+  assert.match(rendered, /medium/);
+  assert.match(rendered, /read-only direct workspace inspection/i);
+  assert.match(rendered, /10 recent workflow observations/i);
+  assert.match(rendered, /4 runs\/day/i);
+  assert.match(rendered, /60-minute/i);
+
+  await f.click("Review Taskmaster explicit analysis");
+  const reviewFieldset = nodes(f.render()).find(x => x.type === "fieldset" && x.props?.["aria-labelledby"] === "taskmaster-consent-review-heading");
+  assert.ok(reviewFieldset);
+  const reviewText = text(reviewFieldset);
+  assert.match(reviewText, /codex \/ gpt-5\.4/);
+  assert.match(reviewText, /Managed by CLI tool/i);
+  assert.match(reviewText, /read-only direct workspace inspection/i);
 });

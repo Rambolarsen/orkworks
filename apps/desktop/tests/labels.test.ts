@@ -20,6 +20,7 @@ import {
   relativeTime,
   resumeActionLabel,
   resumeChoices,
+  brainPrivacyBlockedNotice,
   peonPrivacyBlockedNotice,
   peonTimeoutNotice,
   situationHeadline,
@@ -293,6 +294,47 @@ test("peonPrivacyBlockedNotice stays quiet for non-blocked scheduler states and 
       observationCount: 0,
     },
   })), null);
+});
+
+test("brainPrivacyBlockedNotice maps manual, background, and discarded-after-send privacy reasons cleanly", () => {
+  const base = {
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    backgroundEnabled: true,
+    unavailableReason: null,
+    privacyBlockedReason: null as string | null,
+    backgroundPrivacyBlockedReason: null as string | null,
+    run: null as { state: string; blockedReason?: string | null } | null,
+  };
+  assert.equal(brainPrivacyBlockedNotice(null), null);
+  assert.equal(brainPrivacyBlockedNotice(base), null);
+  assert.equal(brainPrivacyBlockedNotice({ ...base, configured: false, privacyBlockedReason: "privacy_awaiting_acknowledgement" }), null);
+
+  const awaiting = brainPrivacyBlockedNotice({ ...base, privacyBlockedReason: "privacy_awaiting_acknowledgement" });
+  assert.equal(awaiting?.scope, "manual");
+  assert.equal(awaiting?.actionLabel, "Review authorization");
+  assert.match(awaiting?.message ?? "", /Codex \/ gpt-5\.4/);
+
+  const changed = brainPrivacyBlockedNotice({ ...base, privacyBlockedReason: "privacy_changed_route_or_scope" });
+  assert.equal(changed?.scope, "manual");
+  assert.match(changed?.message ?? "", /changed since approval/i);
+
+  const recovery = brainPrivacyBlockedNotice({ ...base, privacyBlockedReason: "privacy_recovery_unavailable" });
+  assert.equal(recovery?.actionLabel, "Open provider settings");
+
+  const bgOnly = brainPrivacyBlockedNotice({ ...base, backgroundPrivacyBlockedReason: "privacy_awaiting_acknowledgement" });
+  assert.equal(bgOnly?.scope, "background");
+  assert.match(bgOnly?.message ?? "", /automatic background Brain analysis/i);
+  assert.equal(brainPrivacyBlockedNotice({ ...base, backgroundEnabled: false, backgroundPrivacyBlockedReason: "privacy_awaiting_acknowledgement" }), null);
+
+  const discarded = brainPrivacyBlockedNotice({
+    ...base,
+    privacyBlockedReason: "privacy_revoked",
+    run: { state: "blocked", blockedReason: "privacy_discarded_after_send" },
+  });
+  assert.equal(discarded?.scope, "run_discarded");
+  assert.match(discarded?.message ?? "", /discarded/i);
 });
 
 test("VOCAB uses 'Workspace' consistently (no 'Folder' drift)", () => {

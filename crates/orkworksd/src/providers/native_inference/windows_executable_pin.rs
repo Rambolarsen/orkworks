@@ -389,6 +389,10 @@ impl RegisteredCodexBinding {
         &self.pin.target.path
     }
 
+    pub(crate) fn identity(&self) -> &str {
+        &self.identity
+    }
+
     pub(crate) fn verify_child(&self, child: &Child) -> io::Result<()> {
         // SAFETY: `Child` owns a live process handle with query access.
         unsafe { self.verify_child_handle(child.as_raw_handle()) }

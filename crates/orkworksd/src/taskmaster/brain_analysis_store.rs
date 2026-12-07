@@ -105,6 +105,7 @@ pub(crate) enum BrainAnalysisRunState {
     Succeeded,
     Failed,
     Cancelled,
+    Blocked,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -122,6 +123,8 @@ pub(crate) struct BrainAnalysisRunRecord {
     pub completed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
 }
@@ -1137,6 +1140,7 @@ mod tests {
             started_at: "2026-12-06T01:00:00Z".into(),
             completed_at: Some("2026-12-06T01:00:10Z".into()),
             error: Some("Invalid JSON output".into()),
+            blocked_reason: None,
             snapshot_id: None,
         };
         store.save_run(failed_run.clone()).unwrap();
