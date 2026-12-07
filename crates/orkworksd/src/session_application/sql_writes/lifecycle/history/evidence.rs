@@ -108,35 +108,6 @@ impl CapturedEnding {
     }
 }
 impl CapturedEndingEvidence {
-    pub(crate) fn run_generation(&self) -> u64 {
-        self.ending.runtime.run_generation
-    }
-
-    /// Authoritative fallback data, without renewing the original authority snapshot.
-    pub(crate) async fn ending_metadata(&self) -> Result<metadata::SessionMetadata, StoreError> {
-        let metadata = self.ending.read_evidence_record().await?;
-        let instance = self.writer.instance_id();
-        let current = self
-            .ending
-            .owner
-            .lifecycle_access(
-                self.ending.id.clone(),
-                self.ending.runtime.clone(),
-                Some(self.ending.snapshot.clone()),
-                None,
-                Access::Async,
-                move |ws, _| ws.workflow_observations.instance_id() == instance,
-            )
-            .await?
-            .unwrap_or(false);
-        if !current {
-            return Err(StoreError::Conflict);
-        }
-        Ok(metadata)
-    }
-    pub(crate) async fn final_scan_output(&self) -> Result<Vec<String>, StoreError> {
-        self.ending.final_scan_output().await
-    }
     pub(crate) async fn persist_provider_context(
         &self,
         provider: crate::providers::ProviderObservation,

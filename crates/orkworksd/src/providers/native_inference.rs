@@ -13,8 +13,10 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeResponseShape {
     DiscoveryV1,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     ReadinessInvestigationV1,
     AssessmentV1,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     ReadinessDiscoveryV2,
     ReadinessV1,
     ImprovementEvidenceV1,

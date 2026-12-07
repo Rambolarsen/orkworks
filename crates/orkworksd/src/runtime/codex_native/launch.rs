@@ -1722,6 +1722,7 @@ pub(crate) async fn installed_diagnostic_plan(
 mod listener_identity_tests {
     use super::super::listener_identity::prove;
     use super::*;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use std::io::Write;
     use std::net::TcpStream;
 

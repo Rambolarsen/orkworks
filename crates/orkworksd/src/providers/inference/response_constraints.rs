@@ -53,6 +53,7 @@ fn schema(shape: NativeResponseShape) -> Value {
                 }
             })
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
         NativeResponseShape::ReadinessInvestigationV1 => json!({
             "type":"object","additionalProperties":false,
             "required":["version","conceptPageIds","requestedFileIds"],
@@ -60,6 +61,7 @@ fn schema(shape: NativeResponseShape) -> Value {
                 "conceptPageIds":{"type":"array","items":{"type":"string"},"description":"One to three distinct supplied signed concept page IDs."},
                 "requestedFileIds":{"type":"array","items":{"type":"integer"},"description":"Zero to eight distinct supplied numeric catalog IDs."}}
         }),
+        #[cfg(all(windows, target_arch = "x86_64"))]
         NativeResponseShape::ReadinessDiscoveryV2 => {
             json!({"type":"object","additionalProperties":false,"required":["version","preferredFileIds"],"properties":{"version":{"type":"integer","enum":[2]},"preferredFileIds":{"type":"array","items":{"type":"integer"}}}})
         }
