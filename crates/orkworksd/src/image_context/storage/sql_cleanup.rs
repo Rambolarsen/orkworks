@@ -398,8 +398,13 @@ mod tests {
             drop(guard);
         }
     }
-    #[test]
-    fn sql_image_owner_rejects_ambiguous_markers_without_deleting_payloads() {
+    #[tokio::test]
+    async fn sql_image_owner_rejects_ambiguous_markers_without_deleting_payloads() {
+        if isolated_case("sql_image_owner_rejects_ambiguous_markers_without_deleting_payloads")
+            .await
+        {
+            return;
+        }
         for fault in [
             "missing",
             "malformed",
@@ -470,8 +475,12 @@ mod tests {
         result.unwrap();
         assert!(!path.exists());
     }
-    #[test]
-    fn sql_image_owner_unlinks_leaf_symlinks_without_touching_the_target() {
+    #[tokio::test]
+    async fn sql_image_owner_unlinks_leaf_symlinks_without_touching_the_target() {
+        if isolated_case("sql_image_owner_unlinks_leaf_symlinks_without_touching_the_target").await
+        {
+            return;
+        }
         let (root, _lease, path, cleanup) = fixture();
         let foreign = root.path().join("foreign");
         std::fs::write(&foreign, b"keep").unwrap();
@@ -580,8 +589,15 @@ mod tests {
         assert!(bind_sql_cleanup(root.path(), ID, &lease).is_err());
         assert!(original.join(ID).join("0.png").exists());
     }
-    #[test]
-    fn sql_image_owner_absent_root_holds_publication_fence_until_progress_receipt() {
+    #[tokio::test]
+    async fn sql_image_owner_absent_root_holds_publication_fence_until_progress_receipt() {
+        if isolated_case(
+            "sql_image_owner_absent_root_holds_publication_fence_until_progress_receipt",
+        )
+        .await
+        {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let lease = WorkspaceLease::acquire(root.path()).unwrap();
         let workspace_ino = std::fs::metadata(root.path()).unwrap().ino();
@@ -631,8 +647,11 @@ mod tests {
         )
         .is_ok());
     }
-    #[test]
-    fn sql_image_owner_removes_more_than_eight_live_attached_images() {
+    #[tokio::test]
+    async fn sql_image_owner_removes_more_than_eight_live_attached_images() {
+        if isolated_case("sql_image_owner_removes_more_than_eight_live_attached_images").await {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let lease = WorkspaceLease::acquire(root.path()).unwrap();
         publish(root.path(), ID);
