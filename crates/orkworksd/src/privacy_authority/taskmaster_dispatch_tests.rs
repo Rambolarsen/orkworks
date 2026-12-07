@@ -663,3 +663,27 @@ async fn brain_analysis_claude_code_admitted_and_manual_independent_of_backgroun
     assert_eq!(stored.snapshots.len(), 1);
     assert_eq!(stored.snapshots[0].provider, "claude-code");
 }
+
+#[tokio::test]
+async fn brain_analysis_status_reports_missing_cli_as_unavailable_not_privacy_changed() {
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), false);
+    // Point test executable to a nonexistent absolute path so resolution fails.
+    fixture
+        .state
+        .brain_analysis
+        .set_test_executable("codex", fixture.bin_dir.join("missing-codex-binary"));
+
+    let status = fixture.status();
+    assert!(status.configured);
+    assert!(
+        status.unavailable_reason.is_some(),
+        "missing CLI executable must populate unavailable_reason"
+    );
+    assert_eq!(
+        status.privacy_blocked_reason, None,
+        "missing CLI executable must not falsely report privacy_changed_route_or_scope"
+    );
+    let admission = fixture.trigger_manual();
+    assert_eq!(admission.outcome, "unavailable");
+    assert_eq!(admission.blocked_reason, None);
+}

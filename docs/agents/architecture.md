@@ -333,8 +333,9 @@ TaskmasterRuntime.data -> innermost Store::with_admission`, revalidating
 or publishing recommendations (discarding stale output as non-failure
 `BrainAnalysisRunState::Blocked` with `privacy_discarded_after_send`), and
 surfacing non-error `role="status"` blocked notices in `RecommendationsPanel.tsx`
-(`labels.ts::brainPrivacyBlockedNotice`) alongside CLI disclosure preview/review
-in `PrivacyAuthoritySettings.tsx`. Packaged macOS and Windows native recovery
+(`labels.ts::brainPrivacyBlockedNotice`) with direct navigation to Settings ->
+Model providers alongside CLI disclosure preview/review in
+`PrivacyAuthoritySettings.tsx`. Packaged macOS and Windows native recovery
 qualification remains the gate before lifting
 `dispatchIntegration: "not-integrated"`.
 This does not replace custom adapter trust.

@@ -2,7 +2,13 @@
 //! revalidation, post-send result-publication revalidation, and typed
 //! non-failure privacy-blocked outcomes (#2174).
 use super::{taskmaster_route::PreparedTaskmasterRoute, Binding, Error, Purpose, Revision, Store};
-use crate::{taskmaster::runtime::TaskmasterRuntime, AppState};
+use crate::{
+    taskmaster::{
+        brain_analysis::{ResolvedCliExecutable, ResolvedConfig},
+        runtime::TaskmasterRuntime,
+    },
+    AppState,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +84,13 @@ pub(crate) struct TaskmasterAdmissionReceipt {
 }
 
 impl TaskmasterAdmissionReceipt {
-    pub(crate) fn launch_executable(&self) -> Option<std::path::PathBuf> {
-        self.route.cli_launch_executable()
+    /// Return the exact CLI config and resolved executable bound into this
+    /// admitted receipt so dispatch cannot suffer a TOCTOU mismatch between
+    /// pre-admission config/executable resolution and the admitted grant.
+    pub(crate) fn resolved_cli_config_and_executable(
+        &self,
+    ) -> Option<(ResolvedConfig, ResolvedCliExecutable)> {
+        self.route.resolved_cli_config_and_executable()
     }
 
     /// Re-verify workspace adoption and CLI executable path/target outside

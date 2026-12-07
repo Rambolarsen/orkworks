@@ -168,7 +168,7 @@ impl TaskmasterRuntime {
             return Ok(None);
         };
         let expected_profile = expected.native.profile;
-        if expected_profile.id() != selection.provider.trim() {
+        if expected_profile.id() != selection.provider {
             return Ok(None);
         }
         let Some(workspace_key) = canonical_workspace_key(expected.workspace) else {
@@ -177,7 +177,7 @@ impl TaskmasterRuntime {
         harnesses
             .with_locked_snapshot(|current| {
                 if current.document_revision != expected.native.document_revision
-                    || NativeProfile::resolve(&current, selection.provider.trim())
+                    || NativeProfile::resolve(&current, &selection.provider)
                         != Some(expected_profile)
                 {
                     return Ok(None);

@@ -563,13 +563,56 @@ export function brainPrivacyBlockedNotice(
     ? status.backgroundPrivacyBlockedReason?.trim() || null
     : null;
   if (bgReason) {
-    return {
-      reason: bgReason,
-      scope: "background",
-      title: "Automatic Brain analysis awaiting authorization",
-      message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused until automatic analysis authorization is reviewed and approved for this workspace.`,
-      actionLabel: "Review authorization",
-    };
+    switch (bgReason) {
+      case "privacy_awaiting_acknowledgement":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis awaiting authorization",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused until automatic analysis authorization is reviewed and approved for this workspace.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_changed_route_or_scope":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis authorization needs review",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused because the route, CLI executable, or background settings changed since approval.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_revoked":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis paused",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused because automatic analysis authorization was revoked.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_recovery_unavailable":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Provider authorization needs recovery",
+          message: `Automatic background Brain analysis with ${target} is paused because the local provider authorization store needs recovery.`,
+          actionLabel: "Open provider settings",
+        };
+      case "privacy_authority_unavailable":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Provider authorization unavailable",
+          message: `Automatic background Brain analysis with ${target} is paused because local provider authorization couldn't be verified.`,
+          actionLabel: "Open provider settings",
+        };
+      default:
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis paused",
+          message: `Automatic background Brain analysis with ${target} is paused until automatic analysis authorization is confirmed.`,
+          actionLabel: "Review authorization",
+        };
+    }
   }
 
   return null;

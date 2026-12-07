@@ -496,7 +496,7 @@ manual (`Purpose::TaskmasterManual`) and automatic background
   `src/brainAnalysisApi.ts`), `PrivacyAuthoritySettings.tsx`, and
   `RecommendationsPanel.tsx` (`labels.ts::brainPrivacyBlockedNotice`) validate
   and render CLI Taskmaster disclosures and non-error `role="status"` blocked
-  notices with direct navigation to Recommendations settings, refreshing
+  notices with direct navigation to Settings -> Model providers, refreshing
   availability on `orkworks:privacy-authority-changed`.
 `dispatchIntegration` remains `"not-integrated"` until packaged macOS and
 Windows native recovery qualification is complete.

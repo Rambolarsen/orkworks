@@ -57,6 +57,7 @@ export interface RecommendationsPanelProps {
   focusRecommendationId?: string | null;
   onRecommendationFocusHandled?: (id: string) => void;
   onOpenSettings?: () => void;
+  onOpenPrivacySettings?: () => void;
 }
 
 type PanelTab = "analysis" | "observations" | "history";
@@ -938,6 +939,7 @@ function RecommendationsPanel({
   focusRecommendationId,
   onRecommendationFocusHandled,
   onOpenSettings,
+  onOpenPrivacySettings,
 }: RecommendationsPanelProps) {
   const ownSource = useActionsRecommendations(
     workspacePath ?? "",
@@ -1534,8 +1536,8 @@ function RecommendationsPanel({
               <p>
                 <strong>{privacyNotice.title}:</strong> {privacyNotice.message}
               </p>
-              {onOpenSettings && (
-                <button type="button" onClick={onOpenSettings}>
+              {(onOpenPrivacySettings ?? onOpenSettings) && (
+                <button type="button" onClick={onOpenPrivacySettings ?? onOpenSettings}>
                   {privacyNotice.actionLabel}
                 </button>
               )}

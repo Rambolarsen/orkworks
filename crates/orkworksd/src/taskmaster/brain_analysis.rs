@@ -454,16 +454,21 @@ impl BrainAnalysisManager {
 
         let settings = runtime.status(None).settings;
         let selection_result = resolve_brain_config(state, settings.selection.as_ref());
-        let (configured, provider, model, reasoning_effort, config_error) = match selection_result {
-            Ok(config) => (
-                true,
-                Some(config.profile.id().to_string()),
-                Some(config.model),
-                config.reasoning_effort,
-                None,
-            ),
-            Err(reason) => (false, None, None, None, Some(reason)),
-        };
+        let (configured, provider, model, reasoning_effort, config_error, executable_error) =
+            match selection_result {
+                Ok(config) => {
+                    let exec_err = self.resolve_executable(config.profile).err();
+                    (
+                        true,
+                        Some(config.profile.id().to_string()),
+                        Some(config.model),
+                        config.reasoning_effort,
+                        None,
+                        exec_err,
+                    )
+                }
+                Err(reason) => (false, None, None, None, Some(reason), None),
+            };
 
         let knowledge_result = load_verified_bundle_and_rubric(&runtime);
         let (bundle_version, knowledge_error) = match &knowledge_result {
@@ -491,6 +496,8 @@ impl BrainAnalysisManager {
         let unavailable_reason = if workspace_path.is_none() {
             Some("No workspace is selected".into())
         } else if let Some(reason) = config_error {
+            Some(reason)
+        } else if let Some(reason) = executable_error {
             Some(reason)
         } else {
             knowledge_error
@@ -820,6 +827,24 @@ impl BrainAnalysisManager {
             Err(reason) => return blocked(privacy_blocked(reason, purpose)),
         };
 
+        // When privacy admission is active, derive `config` and `executable`
+        // directly from the admitted receipt so a settings or executable change
+        // between preflight and `prepare_brain_admission` cannot launch an
+        // unapproved provider, model, reasoning effort, or binary.
+        let (config, executable) = if let Some(receipt) = privacy_admission.as_ref() {
+            match receipt.resolved_cli_config_and_executable() {
+                Some(pair) => pair,
+                None => {
+                    return blocked(privacy_blocked(
+                        TaskmasterPrivacyBlockReason::ChangedRouteOrScope,
+                        purpose,
+                    ));
+                }
+            }
+        } else {
+            (config, executable)
+        };
+
         let git_head = read_git_head(&workspace.workspace_path);
         let today_utc = utc_day_string();
         let store = BrainAnalysisStore::open(&workspace.metadata_root);
@@ -1060,7 +1085,7 @@ async fn run_brain_analysis_task(
         return;
     }
 
-    if !executable.is_current() {
+    if privacy_admission.is_none() && !executable.is_current() {
         persist_failed_run(
             &state,
             &active,
@@ -1069,10 +1094,7 @@ async fn run_brain_analysis_task(
         return;
     }
 
-    let launch_executable = privacy_admission
-        .as_ref()
-        .and_then(TaskmasterAdmissionReceipt::launch_executable)
-        .unwrap_or_else(|| executable.launch_executable());
+    let launch_executable = executable.launch_executable();
 
     let prepared = match build_cli_invocation(
         config.profile,
@@ -1205,21 +1227,19 @@ fn finalize_completed_brain_analysis(
         }
     };
 
-    if !executable.is_current() {
-        persist_failed_run(
-            state,
-            active,
-            "Registered Codex CLI selection changed during Brain analysis".into(),
-        );
-        return;
-    }
-
     if let Some((receipt, runtime_root)) = privacy_revalidation {
         let runtime = state.brain_analysis.open_runtime(runtime_root);
         if let Err(reason) = receipt.revalidate_for_publication(state, &runtime) {
             persist_blocked_run(state, active, reason.code());
             return;
         }
+    } else if !executable.is_current() {
+        persist_failed_run(
+            state,
+            active,
+            "Registered Codex CLI selection changed during Brain analysis".into(),
+        );
+        return;
     }
 
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
@@ -1413,7 +1433,7 @@ async fn execute_cli_invocation(
         return CliOutcome::Cancelled;
     }
 
-    if !executable.is_current() {
+    if privacy_spawn.is_none() && !executable.is_current() {
         return CliOutcome::Failed("Registered Codex CLI selection changed before launch".into());
     }
 

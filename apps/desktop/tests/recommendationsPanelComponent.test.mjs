@@ -266,6 +266,7 @@ async function mountPanel(t, options = {}) {
     dismissed: [],
     fixed: [],
     settingsOpened: 0,
+    privacySettingsOpened: 0,
     selectedSessions: [],
     legacyAdviceStatus: 0,
     legacyReadinessStatus: 0,
@@ -499,6 +500,7 @@ async function mountPanel(t, options = {}) {
     onSelectSession: (id) => calls.selectedSessions.push(id),
     onFixWithAi: (rec) => calls.fixed.push(rec),
     onOpenSettings: () => { calls.settingsOpened++; },
+    onOpenPrivacySettings: () => { calls.privacySettingsOpened++; },
     focusedRecommendationId: options.focusedRecommendationId ?? null,
     expandedRecommendationId: expandedId,
     onToggleRecommendation: (id) => {
@@ -1461,7 +1463,8 @@ test("privacy-blocked Brain analysis renders a non-error status notice with sett
   const reviewBtn = nodes(tree).find((n) => n.type === "button" && /Review authorization/i.test(text(n)));
   assert.ok(reviewBtn, "expected Review authorization action button");
   reviewBtn.props.onClick();
-  assert.equal(view.calls.settingsOpened, 1);
+  assert.equal(view.calls.privacySettingsOpened, 1);
+  assert.equal(view.calls.settingsOpened, 0);
 
   // Approving authority dispatches orkworks:privacy-authority-changed and enables Analyze repo.
   view.setBrainStatus({

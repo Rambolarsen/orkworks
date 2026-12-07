@@ -326,6 +326,12 @@ test("brainPrivacyBlockedNotice maps manual, background, and discarded-after-sen
   const bgOnly = brainPrivacyBlockedNotice({ ...base, backgroundPrivacyBlockedReason: "privacy_awaiting_acknowledgement" });
   assert.equal(bgOnly?.scope, "background");
   assert.match(bgOnly?.message ?? "", /automatic background Brain analysis/i);
+  const bgChanged = brainPrivacyBlockedNotice({ ...base, backgroundPrivacyBlockedReason: "privacy_changed_route_or_scope" });
+  assert.equal(bgChanged?.scope, "background");
+  assert.match(bgChanged?.title ?? "", /needs review/i);
+  const bgRevoked = brainPrivacyBlockedNotice({ ...base, backgroundPrivacyBlockedReason: "privacy_revoked" });
+  assert.equal(bgRevoked?.scope, "background");
+  assert.match(bgRevoked?.message ?? "", /revoked/i);
   assert.equal(brainPrivacyBlockedNotice({ ...base, backgroundEnabled: false, backgroundPrivacyBlockedReason: "privacy_awaiting_acknowledgement" }), null);
 
   const discarded = brainPrivacyBlockedNotice({

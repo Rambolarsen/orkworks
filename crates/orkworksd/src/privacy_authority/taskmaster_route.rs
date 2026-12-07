@@ -11,9 +11,10 @@ use crate::{
     providers::native_inference::NativeProfile,
     taskmaster::{
         brain_analysis::{
-            resolve_brain_config, ResolvedCliExecutable, BACKGROUND_COOLDOWN_MINUTES,
-            EMBEDDED_BRAIN_PAGE_BUDGET_BYTES, MAX_OBSERVATION_DESCRIPTION_CHARS,
-            MAX_OBSERVATION_EVIDENCE_CHARS, MAX_PROMPT_OBSERVATIONS,
+            resolve_brain_config, ResolvedCliExecutable, ResolvedConfig,
+            BACKGROUND_COOLDOWN_MINUTES, EMBEDDED_BRAIN_PAGE_BUDGET_BYTES,
+            MAX_OBSERVATION_DESCRIPTION_CHARS, MAX_OBSERVATION_EVIDENCE_CHARS,
+            MAX_PROMPT_OBSERVATIONS,
         },
         brain_analysis_store::DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
         context::{
@@ -350,12 +351,13 @@ impl PreparedTaskmasterCliRoute {
         Ok(())
     }
 
+    /// Strictly in-memory check safe to call while holding `projection_lock`,
+    /// `HarnessStore`, `PersistenceGuard`, and `TaskmasterRuntime.data`.
+    /// Filesystem/PATH executable re-verification runs outside locks in
+    /// `check_current()` immediately beforehand, and Windows launch also
+    /// verifies the suspended child handle via `verify_child_handle`.
     fn check_in_memory_policy(&self) -> Result<(), Error> {
-        if self.resolved.is_current() {
-            Ok(())
-        } else {
-            Err(Error::Conflict)
-        }
+        Ok(())
     }
 }
 
@@ -502,9 +504,18 @@ impl PreparedTaskmasterRoute {
     pub(super) fn is_cli(&self) -> bool {
         matches!(self.transport, PreparedTaskmasterTransport::Cli(_))
     }
-    pub(super) fn cli_launch_executable(&self) -> Option<PathBuf> {
+    pub(super) fn resolved_cli_config_and_executable(
+        &self,
+    ) -> Option<(ResolvedConfig, ResolvedCliExecutable)> {
         match &self.transport {
-            PreparedTaskmasterTransport::Cli(route) => Some(route.launch_executable()),
+            PreparedTaskmasterTransport::Cli(route) => Some((
+                ResolvedConfig {
+                    profile: route.profile,
+                    model: self.effective.model.clone(),
+                    reasoning_effort: self.effective.reasoning_effort.clone(),
+                },
+                route.resolved.clone(),
+            )),
             PreparedTaskmasterTransport::Ollama(_) => None,
         }
     }
