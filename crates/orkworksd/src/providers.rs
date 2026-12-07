@@ -3068,7 +3068,10 @@ impl ProviderManager {
     }
 
     /// Explicit code-owned shape; arbitrary schemas and prompt-derived selection
-    /// never cross this interface. Other consumers keep the unconstrained entry.
+    /// never cross this interface. Kept test-only after ADR 0133 removed legacy
+    /// Taskmaster model evaluation so no unguarded production Taskmaster
+    /// inference entry point remains in `ProviderManager`.
+    #[cfg(test)]
     pub(crate) fn invoke_native_taskmaster_prompt_with_response_shape(
         &self,
         profile: native_inference::NativeProfile,
@@ -3091,30 +3094,7 @@ impl ProviderManager {
         )
     }
 
-    pub(crate) fn invoke_native_taskmaster_prompt_controlled(
-        &self,
-        profile: native_inference::NativeProfile,
-        model: &str,
-        reasoning_effort: Option<&str>,
-        ollama_base_url: Option<&str>,
-        prompt: String,
-        response_shape: Option<native_inference::NativeResponseShape>,
-        dispatch_gate: &mut ProviderDispatchGate<'_>,
-        control: &InferenceControl,
-    ) -> Result<String, ProviderOperationError> {
-        self.invoke_taskmaster_definition(
-            &profile.definition(),
-            model,
-            reasoning_effort,
-            ollama_base_url,
-            prompt,
-            Some(dispatch_gate),
-            response_shape,
-            Some(control),
-        )
-    }
-
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
     pub(crate) fn invoke_registered_codex_taskmaster_prompt(
         &self,
         binding: &native_inference::RegisteredCodexBinding,
@@ -3256,6 +3236,11 @@ impl ProviderManager {
         )
     }
 
+    /// Legacy Taskmaster inference helper kept test-only after ADR 0133
+    /// (`taskmaster/brain_analysis.rs` is the sole live Taskmaster LLM engine).
+    /// Restricting this path out of production builds guarantees no unguarded
+    /// Taskmaster Ollama/CLI bypass exists in `ProviderManager`.
+    #[cfg(test)]
     fn invoke_taskmaster_definition(
         &self,
         definition: &ProviderDefinition,

@@ -959,6 +959,177 @@ fn taskmaster_settings_change_revokes_authority_before_durable_publication() {
 }
 
 #[test]
+fn taskmaster_background_brain_analysis_toggle_revokes_only_background_grant_and_fails_closed() {
+    use super::{Binding, Context, Execution, Store, WorkspaceScope};
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let store = Arc::new(Store::new(home.clone()));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    let (meta_root, runtime_root) = {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity.clone());
+        let root = current.metadata.root_path();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &canonical);
+        (root.clone(), root.join("taskmaster"))
+    };
+    let ws_scope = WorkspaceScope::capture(&identity, &meta_root).unwrap();
+    let seed_all = || {
+        for purpose in [
+            Purpose::Peon,
+            Purpose::TaskmasterManual,
+            Purpose::TaskmasterBackground,
+        ] {
+            let rev = store.inspect().unwrap().revision;
+            let ctx = if purpose == Purpose::Peon {
+                Context::PeonTerminal
+            } else {
+                Context::Workflow
+            };
+            store
+                .approve(
+                    rev,
+                    Binding {
+                        workspace: ws_scope.clone(),
+                        purpose,
+                        provider: "ollama".into(),
+                        transport_fingerprint: "b".repeat(64),
+                        model: "qwen".into(),
+                        endpoint: Some("http://127.0.0.1:11434".into()),
+                        execution: Execution::Unknown,
+                        context: ctx,
+                        exclusions: Vec::new(),
+                        disclosure_version: 1,
+                    },
+                )
+                .unwrap();
+        }
+    };
+    let stored_purposes = || -> Vec<Purpose> {
+        store
+            .inspect()
+            .unwrap()
+            .grants
+            .into_iter()
+            .map(|g| g.binding.purpose)
+            .collect()
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _token = crate::test_support::open_plan_token::set("tm-brain-bg-revoke-token").await;
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("renderer-token".into()),
+        );
+        let post_settings = |settings: &TaskmasterSettings| {
+            let router = router.clone();
+            let body = serde_json::to_vec(settings).unwrap();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/settings/taskmaster")
+                    .header("content-type", "application/json")
+                    .header("x-orkworks-open-plan-token", "tm-brain-bg-revoke-token")
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = router.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+                let json = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+                (status, json)
+            }
+        };
+
+        let mut settings = TaskmasterSettings {
+            enabled: true,
+            background_brain_analysis: false,
+            selection: Some(TaskmasterSelection {
+                provider: "codex".into(),
+                model: "gpt-5.4".into(),
+                reasoning_effort: None,
+                ollama_base_url: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+
+        // Enabling backgroundBrainAnalysis revokes ONLY TaskmasterBackground.
+        seed_all();
+        settings.background_brain_analysis = true;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(
+            stored_purposes(),
+            vec![Purpose::Peon, Purpose::TaskmasterManual]
+        );
+
+        // Disabling backgroundBrainAnalysis revokes ONLY TaskmasterBackground.
+        let rev = store.inspect().unwrap().revision;
+        store
+            .approve(
+                rev,
+                Binding {
+                    workspace: ws_scope.clone(),
+                    purpose: Purpose::TaskmasterBackground,
+                    provider: "ollama".into(),
+                    transport_fingerprint: "b".repeat(64),
+                    model: "qwen".into(),
+                    endpoint: Some("http://127.0.0.1:11434".into()),
+                    execution: Execution::Unknown,
+                    context: Context::Workflow,
+                    exclusions: Vec::new(),
+                    disclosure_version: 1,
+                },
+            )
+            .unwrap();
+        settings.background_brain_analysis = false;
+        assert_eq!(post_settings(&settings).await.0, StatusCode::OK);
+        assert_eq!(
+            stored_purposes(),
+            vec![Purpose::Peon, Purpose::TaskmasterManual]
+        );
+
+        // Corrupt authority store fails closed with 503 and leaves settings.json untouched.
+        let before_disk = std::fs::read(runtime_root.join("settings.json")).unwrap();
+        std::fs::write(home.join("privacy").join("authority.json"), b"malformed").unwrap();
+        settings.background_brain_analysis = true;
+        let (status, err_body) = post_settings(&settings).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(err_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("durably revoked"));
+        assert!(store.locally_denied());
+        assert_eq!(
+            std::fs::read(runtime_root.join("settings.json")).unwrap(),
+            before_disk
+        );
+    });
+}
+
+#[test]
 #[ignore = "child only: synthetic workspace and proxy-free Taskmaster consent approval"]
 fn taskmaster_consent_approval_child() {
     assert_eq!(

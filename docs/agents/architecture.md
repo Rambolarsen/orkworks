@@ -260,17 +260,18 @@ workspace-adoption fence (`projection_lock`) and provider mutation owners
 (`operation_state` then `settings`) with the authority store as the innermost
 lock. Desktop-main-only `GET /settings/privacy/taskmaster-disclosure` returns
 the read-only independent manual and background Ollama disclosures for the
-current adopted workspace using `PreparedTaskmasterRoute` and the code-owned
-Taskmaster observation, recommendation, rollup, catalog, and repository-context
-bounds (`taskmaster/context.rs`, `taskmaster/assessment_context.rs`,
-`taskmaster/assessment_context/improvement.rs`, and `taskmaster/rollup.rs`),
+current adopted workspace using `PreparedTaskmasterRoute` and the version-1
+code-owned Taskmaster observation, recommendation, rollup, catalog, and
+repository-context bounds (`taskmaster/context.rs` and
+`privacy_authority/taskmaster_route.rs`),
 with neither raw prompts/files nor fingerprints, approval tokens, or grants.
 `POST /settings/taskmaster` runs Taskmaster preference-revocation ordering
 inside `replace_settings_with_durable_reconcile` (under `PERSISTENCE_LOCK`,
 `.evaluation.lock`, and runtime data lock, with `privacy_authority::Store`
 innermost) before assessment-access redaction or writing `evaluations.json` and
 `settings.json`: unchanged effective settings preserve grants, background-only
-trigger/cadence changes revoke only `TaskmasterBackground` (preserving
+trigger/cadence changes (including `backgroundBrainAnalysis`) revoke only
+`TaskmasterBackground` (preserving
 `TaskmasterManual` and `Peon`), effective route/context/exclusion changes or
 missing/unreadable `settings.json` atomically revoke both `TaskmasterManual`
 and `TaskmasterBackground` (`Store::revoke_taskmaster`, preserving `Peon`), and
@@ -308,9 +309,15 @@ and report typed non-failure `PeonSchedulerState::Blocked` (`"blocked"`)
 diagnostics instead of `"provider_exhausted"`. The Desktop session inspector
 (`SessionDetailPanel.tsx` + `labels.ts::peonPrivacyBlockedNotice`) surfaces
 those blocked reasons outside debug metadata as a non-error `role="status"`
-notice with direct navigation to Settings -> Model providers. CLI Peon
-providers, Taskmaster live dispatch, and packaged native recovery qualification
-remain separate gates (`dispatchIntegration` remains `"not-integrated"`).
+notice with direct navigation to Settings -> Model providers. Following
+[ADR 0133](../adr/0133-simplified-read-only-brain-analysis.md), legacy
+Taskmaster model evaluation was removed so `taskmaster/brain_analysis.rs`
+(read-only Codex/Claude CLI; Ollama excluded) is the sole live Taskmaster LLM
+engine, and unreferenced legacy Taskmaster invocation helpers in `providers.rs`
+are restricted to `#[cfg(test)]` so no unguarded production Taskmaster
+inference path remains there. CLI Peon providers, live `brain_analysis.rs`
+privacy admission, and packaged native recovery qualification remain separate
+gates (`dispatchIntegration` remains `"not-integrated"`).
 This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:
