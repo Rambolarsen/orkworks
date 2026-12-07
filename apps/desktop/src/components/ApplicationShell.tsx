@@ -40,6 +40,8 @@ import GitChangesPanel from "./GitChangesPanel";
 import SessionDetailPanel from "./SessionDetailPanel";
 import DocumentPreview, { type PreviewReadingPosition } from "./DocumentPreview";
 import TerminalPanel from "./TerminalPanel";
+import AttachTerminalImageButton from "./AttachTerminalImageButton";
+import { isSessionStarting } from "../terminalPresentation";
 import RecommendationsPanel from "./RecommendationsPanel";
 import SkillsSettings from "./SkillsSettings";
 import ActionsOverview from "./ActionsOverview";
@@ -891,6 +893,14 @@ export default function ApplicationShell(props: Props) {
             workspacePath={workspace.info.workspaceIdentity || workspace.info.path} session={session} disabled={!sourcesReady} compact={compact} />}
           {showTerminal && sourcesReady && isSessionAlive(session) && session.attention === "idle" &&
             <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
+          {showTerminal && sourcesReady && session && workspace.info && isSessionAlive(session) && !isSessionStarting(session) &&
+            <AttachTerminalImageButton
+              key={`attach-image:${actionsScope}:${session.id}`}
+              sessionId={session.id}
+              workspaceIdentity={workspace.info.workspaceIdentity || workspace.info.path}
+              disabled={isSwitchingWorkspace || backendStatus !== "connected"}
+              onError={message => pushToast("error", message)}
+            />}
           {!showComposer && canResume && session && <ResumeChooser key={`${workspaceGeneration}:${session.id}`} header compact={compact}
             pending={isResuming} options={resumeChoices(session)} onWarningOpenChange={setToolbarResumeWarningOpen} onSelect={option => sessions.onResume(session.id, option.strategy)} />}
           {session?.hasOpenablePlan && review.onOpen && !showComposer && <button type="button" data-shell-command="review"

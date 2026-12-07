@@ -20,6 +20,21 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f]/;
 const POSIX_SAFE_UNQUOTED = /^[A-Za-z0-9._/@:+-]+$/;
 const WINDOWS_NEEDS_QUOTING = /[\s&|<>()^%!;`$'#@{}\[\],]/;
 const SUPPORTED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const inFlightLiveImageSessions = new Set<string>();
+
+export function tryBeginLiveImageAttach(sessionId: string): boolean {
+  if (!sessionId || inFlightLiveImageSessions.has(sessionId)) return false;
+  inFlightLiveImageSessions.add(sessionId);
+  return true;
+}
+
+export function endLiveImageAttach(sessionId: string): void {
+  inFlightLiveImageSessions.delete(sessionId);
+}
+
+export function isLiveImageAttachBusy(sessionId: string): boolean {
+  return inFlightLiveImageSessions.has(sessionId);
+}
 
 export function basenameFromPath(filePath: string): string {
   const trimmed = filePath.replace(/[\\/]+$/, "");
