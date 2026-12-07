@@ -224,12 +224,18 @@ pub(super) enum PeonCaptureError {
     Unavailable,
 }
 
-fn resolve_cli_executable(command: &str) -> Result<PathBuf, Error> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedCliExecutable {
+    invocation_path: PathBuf,
+    canonical_path: PathBuf,
+}
+
+fn resolve_cli_executable(command: &str) -> Result<ResolvedCliExecutable, Error> {
     if command.trim().is_empty() || command.chars().any(char::is_control) {
         return Err(Error::Invalid);
     }
     let candidate = Path::new(command);
-    let target = if candidate.is_absolute() {
+    let invocation_path = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
         let mut components = candidate.components();
@@ -244,8 +250,10 @@ fn resolve_cli_executable(command: &str) -> Result<PathBuf, Error> {
             _ => return Err(Error::Invalid),
         }
     };
-    let canonical = target.canonicalize().map_err(|_| Error::Unavailable)?;
-    let meta = canonical.metadata().map_err(|_| Error::Unavailable)?;
+    let canonical_path = invocation_path
+        .canonicalize()
+        .map_err(|_| Error::Unavailable)?;
+    let meta = canonical_path.metadata().map_err(|_| Error::Unavailable)?;
     if !meta.is_file() {
         return Err(Error::Unavailable);
     }
@@ -256,16 +264,19 @@ fn resolve_cli_executable(command: &str) -> Result<PathBuf, Error> {
             return Err(Error::Unavailable);
         }
     }
-    if canonical.to_str().is_none() {
+    if invocation_path.to_str().is_none() || canonical_path.to_str().is_none() {
         return Err(Error::Invalid);
     }
-    Ok(canonical)
+    Ok(ResolvedCliExecutable {
+        invocation_path,
+        canonical_path,
+    })
 }
 
 fn cli_transport_fingerprint(
     provider: &str,
     command: &str,
-    resolved_executable: &Path,
+    resolved: &ResolvedCliExecutable,
     default_args: &[String],
     model_arg_template: Option<&str>,
     supports_model: bool,
@@ -274,13 +285,15 @@ fn cli_transport_fingerprint(
     reasoning_effort: Option<&str>,
     reasoning_effort_args: &[String],
 ) -> Result<String, Error> {
-    let resolved_text = resolved_executable.to_str().ok_or(Error::Invalid)?;
+    let invocation_text = resolved.invocation_path.to_str().ok_or(Error::Invalid)?;
+    let resolved_text = resolved.canonical_path.to_str().ok_or(Error::Invalid)?;
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Record<'a> {
         version: &'static str,
         provider: &'a str,
         command: &'a str,
+        invocation_path: &'a str,
         resolved_executable: &'a str,
         default_args: &'a [String],
         model_arg_template: Option<&'a str>,
@@ -294,6 +307,7 @@ fn cli_transport_fingerprint(
         version: "peon-cli-v1",
         provider,
         command,
+        invocation_path: invocation_text,
         resolved_executable: resolved_text,
         default_args,
         model_arg_template,
@@ -309,7 +323,7 @@ fn cli_transport_fingerprint(
 
 pub(super) struct PreparedPeonCliRoute {
     command: String,
-    resolved_executable: PathBuf,
+    resolved: ResolvedCliExecutable,
     transport_fingerprint: String,
 }
 
@@ -327,11 +341,11 @@ impl PreparedPeonCliRoute {
         else {
             return Err(Error::Invalid);
         };
-        let resolved_executable = resolve_cli_executable(command)?;
+        let resolved = resolve_cli_executable(command)?;
         let transport_fingerprint = cli_transport_fingerprint(
             &selection.provider,
             command,
-            &resolved_executable,
+            &resolved,
             default_args,
             model_arg_template.as_deref(),
             *supports_model,
@@ -342,21 +356,24 @@ impl PreparedPeonCliRoute {
         )?;
         Ok(Self {
             command: command.clone(),
-            resolved_executable,
+            resolved,
             transport_fingerprint,
         })
     }
 
-    /// Executable path formatted for `std::process::Command::new`: on Windows
-    /// strips a safe local-drive `\\?\` verbatim prefix so `.cmd`/`.bat` shims
-    /// (invoked via `cmd.exe`) and Win32 tools launch cleanly while the
-    /// transport fingerprint retains the canonical path.
+    /// Executable path formatted for `std::process::Command::new`: preserves
+    /// the resolved `invocation_path` so both native symlinked dispatchers
+    /// (e.g. `mise`) and shebang script shims (`#!/bin/sh`, `#!/usr/bin/env node`)
+    /// receive the configured shim name in `argv[0]`/`$0`, while stripping any
+    /// safe Windows `\\?\` verbatim prefix. `check_current()` and the
+    /// `peon-cli-v1` fingerprint remain bound to both `invocation_path` and
+    /// `canonical_path`.
     pub(super) fn launch_executable(&self) -> PathBuf {
         #[cfg(windows)]
-        if let Some(raw) = self.resolved_executable.to_str() {
+        if let Some(raw) = self.resolved.invocation_path.to_str() {
             return PathBuf::from(crate::image_context::windows_launch_program_path(raw));
         }
-        self.resolved_executable.clone()
+        self.resolved.invocation_path.clone()
     }
 
     fn transport_fingerprint(&self) -> &str {
@@ -365,7 +382,7 @@ impl PreparedPeonCliRoute {
 
     fn check_current(&self) -> Result<(), Error> {
         let current = resolve_cli_executable(&self.command)?;
-        if current != self.resolved_executable {
+        if current != self.resolved {
             return Err(Error::Conflict);
         }
         Ok(())

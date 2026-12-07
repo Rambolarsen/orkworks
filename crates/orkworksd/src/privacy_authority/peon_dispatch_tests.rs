@@ -1949,3 +1949,161 @@ fn peon_cli_argument_transport_places_effort_before_prompt_flag_even_without_mod
     assert_eq!(args, vec!["--effort=low", "-p", "prompt text"]);
     assert!(stdin.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn peon_cli_symlinked_dispatcher_preserves_argv0_and_invalidates_on_retarget() {
+    use crate::http::harness_handlers::{create_harness, list_harnesses};
+    use axum::{body::to_bytes, extract::State, http::StatusCode, response::IntoResponse};
+    use serde_json::{json, Value};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut state = crate::test_support::test_app_state_with_workspace(&workspace);
+    let identity = Arc::new(WorkspaceIdentity::resolve(&workspace).unwrap());
+    let canonical = identity.canonical_path().to_path_buf();
+    {
+        let mut guard = state.workspace.lock().unwrap();
+        let current = guard.as_mut().unwrap();
+        current.path = canonical.clone();
+        current.adopted_identity = Some(identity);
+        crate::workspace_runtime::write_origin_file_if_absent(
+            &current.metadata.root_path(),
+            &canonical,
+        );
+    }
+    let store_dir = temp.path().join("privacy-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store = Arc::new(Store::new(store_dir));
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .providers
+        .set_privacy_authority_for_tests(store.clone());
+
+    let hits_file = temp.path().join("shim-hits.log");
+    let dispatcher = temp.path().join("mise-dispatcher");
+    let alt_dispatcher = temp.path().join("other-dispatcher");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$(basename \"$0\")\" != \"codex-shim\" ]; then\n  echo \"wrong argv0: $0\" >&2\n  exit 1\nfi\nprintf 'hit\\n' >> '{}'\nprintf '%s\\n' '{{\"observedStatus\":\"working\",\"summary\":\"Dispatched via shim\",\"confidence\":0.9}}'\n",
+        hits_file.display()
+    );
+    for target in [&dispatcher, &alt_dispatcher] {
+        std::fs::write(target, &script).unwrap();
+        let mut perms = std::fs::metadata(target).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(target, perms).unwrap();
+    }
+    let shim_link = temp.path().join("codex-shim");
+    symlink(&dispatcher, &shim_link).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let list_resp = list_harnesses(State(state.clone())).await.into_response();
+        let list_bytes = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let doc_rev: Value =
+            serde_json::from_slice::<Value>(&list_bytes).unwrap()["documentRevision"].clone();
+        let create_body = serde_json::to_vec(&json!({
+            "expectedRevision": doc_rev,
+            "definition": {
+                "id": "shim-peon",
+                "name": "Shim Peon",
+                "launch": {
+                    "kind": "command-template",
+                    "command": shim_link.to_str().unwrap(),
+                    "args": [],
+                    "modelPrefix": null
+                },
+                "peon": {
+                    "commandOverride": shim_link.to_str().unwrap(),
+                    "args": [],
+                    "supportsModel": true,
+                    "modelArgTemplate": "--model={model}",
+                    "timeoutSecs": 15,
+                    "promptTransport": "stdin"
+                }
+            }
+        }))
+        .unwrap();
+        let created = create_harness(State(state.clone()), axum::body::Bytes::from(create_body))
+            .await
+            .into_response();
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        let applied = PeonAppliedState {
+            provider: Some("shim-peon".into()),
+            model: Some("shim-model".into()),
+            reasoning_effort: None,
+            ollama_base_url: None,
+            applied_at: Some("2026-12-07T00:00:00Z".into()),
+            connection_revision: 1,
+        };
+        let status = state.providers.apply_settings(ProviderSettingsPayload {
+            revision: 1,
+            peon_selection: Some(PeonSelection {
+                provider: "shim-peon".into(),
+                model: "shim-model".into(),
+                reasoning_effort: None,
+                ollama_base_url: None,
+            }),
+            providers: vec![ProviderSettingsEntry {
+                id: "shim-peon".into(),
+                enabled: true,
+                fallback_order: 0,
+                model: Some("shim-model".into()),
+                default_state: ProviderCapacityState::Healthy,
+                override_state: None,
+            }],
+            ..Default::default()
+        });
+        assert!(status.last_apply_error.is_none());
+        state
+            .providers
+            .set_peon_applied_for_privacy_tests(applied.clone());
+
+        let route = PreparedPeonRoute::capture(&state).unwrap();
+        let rev = store.inspect().unwrap().revision;
+        let _ = store.approve(rev, route.binding().unwrap()).unwrap();
+
+        // Symlinked dispatcher sees argv[0] ending in `codex-shim` and succeeds.
+        let ok = run_peon_output_for_caller(
+            &state,
+            &["shim line".into()],
+            applied.clone(),
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(ok.blocked, None);
+        assert_eq!(
+            ok.run_result
+                .inference
+                .as_ref()
+                .and_then(|inf| inf.summary.as_deref()),
+            Some("Dispatched via shim")
+        );
+        assert_eq!(read_hit_count(&hits_file), 1);
+
+        // Retargeting the symlink to a different canonical binary invalidates the approved grant.
+        std::fs::remove_file(&shim_link).unwrap();
+        symlink(&alt_dispatcher, &shim_link).unwrap();
+        assert!(route.revalidate(&state).is_err());
+        let blocked = run_peon_output_for_caller(
+            &state,
+            &["after retarget".into()],
+            applied,
+            None,
+            None,
+            || true,
+        );
+        assert_eq!(
+            blocked.blocked,
+            Some(PeonPrivacyBlockReason::ChangedRouteOrScope)
+        );
+        assert_eq!(read_hit_count(&hits_file), 1);
+    });
+}
