@@ -1454,6 +1454,121 @@ if (process.versions.electron) {
         await waitFor('!document.querySelector(".workspace-picker-screen") && !document.querySelector(".shell-layout").inert');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'app-workspace-picker-connecting') {
+        await waitFor('document.querySelector(".workspace-picker-screen") && document.querySelectorAll(".workspace-picker-card .workspace-history-row-open").length === 2');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-card--connecting")'), false);
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-connecting")'), false);
+        assert.equal(await evaluate('document.querySelector(".shell-layout").inert'), true);
+        const initialCardHeight = await evaluate('document.querySelector(".workspace-picker-card").getBoundingClientRect().height');
+        assert.ok(initialCardHeight > 0, 'picker card has rendered height before opening');
+
+        // Click a remembered workspace in .workspace-picker-card and emit "opening".
+        await evaluate('document.querySelectorAll(".workspace-picker-card .workspace-history-row-open")[0].click()');
+        assert.deepEqual(await evaluate('fixture.openedRememberedPaths'), ['/tmp/alpha-project']);
+        await evaluate('fixture.lifecycle({state:"opening"})');
+        await waitFor('document.querySelector(".workspace-picker-card.workspace-picker-card--connecting") && document.querySelector(".workspace-picker-connecting")');
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+
+        const connecting = await evaluate(`(() => {
+          const card = document.querySelector('.workspace-picker-card');
+          const status = document.querySelector('.workspace-picker-connecting');
+          const bar = document.querySelector('.workspace-picker-connecting-bar');
+          const spinner = document.querySelector('.workspace-picker-connecting-spinner');
+          const headline = document.querySelector('.workspace-picker-connecting-headline');
+          const subtitle = document.querySelector('.workspace-picker-connecting-subtitle');
+          const cardRect = card.getBoundingClientRect();
+          const barRect = bar?.getBoundingClientRect();
+          const spinnerRect = spinner?.getBoundingClientRect();
+          return {
+            hasConnectingCardClass: card.classList.contains('workspace-picker-card--connecting'),
+            cardHeight: cardRect.height,
+            role: status.getAttribute('role'),
+            ariaLive: status.getAttribute('aria-live'),
+            headlineText: headline?.textContent?.trim() ?? null,
+            subtitleText: subtitle?.textContent?.trim() ?? null,
+            headlineColor: headline ? getComputedStyle(headline).color : null,
+            subtitleColor: subtitle ? getComputedStyle(subtitle).color : null,
+            barAriaHidden: bar?.getAttribute('aria-hidden') ?? null,
+            barWidth: barRect?.width ?? 0,
+            barHeight: barRect?.height ?? 0,
+            spinnerAriaHidden: spinner?.getAttribute('aria-hidden') ?? null,
+            spinnerWidth: spinnerRect?.width ?? 0,
+            spinnerHeight: spinnerRect?.height ?? 0,
+            hasHistoryList: !!document.querySelector('.workspace-history-list'),
+          };
+        })()`);
+        assert.equal(connecting.hasConnectingCardClass, true);
+        assert.equal(connecting.role, 'status');
+        assert.equal(connecting.ariaLive, 'polite');
+        assert.equal(connecting.headlineText, 'Opening alpha-project…');
+        assert.equal(connecting.subtitleText, 'Starting local sidecar and restoring workspace…');
+        assert.notEqual(connecting.subtitleColor, connecting.headlineColor, 'connecting subtitle stays muted relative to headline');
+        assert.equal(connecting.barAriaHidden, 'true');
+        assert.ok(connecting.barWidth > 0 && connecting.barHeight >= 3, 'connecting progress bar renders with visible geometry');
+        assert.equal(connecting.spinnerAriaHidden, 'true');
+        assert.ok(connecting.spinnerWidth >= 20 && connecting.spinnerHeight >= 20, 'connecting spinner renders with visible geometry');
+        assert.equal(connecting.hasHistoryList, false, 'workspace list is replaced while connecting');
+        assert.ok(connecting.cardHeight >= 220, `connecting card height (${connecting.cardHeight}) must not collapse below min-height`);
+
+        // Emit plain "picker" (no failure) and verify connecting view clears without an error alert.
+        await evaluate('fixture.lifecycle({state:"picker"})');
+        await evaluate('fixture.resolveRememberedWorkspace?.(false)');
+        await waitFor('!document.querySelector(".workspace-picker-connecting") && document.querySelector(".workspace-history-list")');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-card--connecting")'), false);
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-alert--error")'), false);
+
+        // Re-open the first remembered workspace, emit "opening", then emit "picker" with a failure diagnostic.
+        await evaluate('document.querySelectorAll(".workspace-picker-card .workspace-history-row-open")[0].click()');
+        await evaluate('fixture.lifecycle({state:"opening"})');
+        await waitFor('document.querySelector(".workspace-picker-connecting-headline")?.textContent?.trim() === "Opening alpha-project…"');
+        await evaluate('fixture.lifecycle({state:"picker",failure:{code:"sidecar_failed",message:"Sidecar exited before readiness"}})');
+        await evaluate('fixture.resolveRememberedWorkspace?.(false)');
+        await waitFor('!document.querySelector(".workspace-picker-connecting") && document.querySelector(".workspace-picker-alert--error") && document.querySelector(".workspace-history-list")');
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+
+        const failed = await evaluate(`(() => {
+          const card = document.querySelector('.workspace-picker-card');
+          const alerts = document.querySelector('.workspace-picker-alerts');
+          const errorAlert = document.querySelector('.workspace-picker-alert--error');
+          const retryButton = errorAlert?.querySelector('.workspace-picker-alert-action');
+          const historyList = document.querySelector('.workspace-history-list');
+          const alertsRect = alerts.getBoundingClientRect();
+          const historyRect = historyList.getBoundingClientRect();
+          return {
+            hasConnectingCardClass: card.classList.contains('workspace-picker-card--connecting'),
+            hasConnectingView: !!document.querySelector('.workspace-picker-connecting'),
+            alertRole: errorAlert?.getAttribute('role') ?? null,
+            alertTitle: errorAlert?.getAttribute('title') ?? null,
+            alertText: errorAlert?.textContent?.trim() ?? null,
+            retryText: retryButton?.textContent?.trim() ?? null,
+            retryDisabled: retryButton ? retryButton.disabled : null,
+            alertsBottom: alertsRect.bottom,
+            historyTop: historyRect.top,
+          };
+        })()`);
+        assert.equal(failed.hasConnectingCardClass, false);
+        assert.equal(failed.hasConnectingView, false);
+        assert.equal(failed.alertRole, 'alert');
+        assert.equal(failed.alertTitle, 'Sidecar exited before readiness');
+        assert.match(failed.alertText, /Workspace switch needs attention/);
+        assert.equal(failed.retryText, 'Retry');
+        assert.equal(failed.retryDisabled, false);
+        assert.ok(failed.alertsBottom <= failed.historyTop + 1, `diagnostic alert (${failed.alertsBottom}) must sit cleanly above the workspace list (${failed.historyTop})`);
+
+        // Click the second remembered workspace, emit "opening", then emit "ready" to dismiss picker cleanly.
+        await evaluate('document.querySelectorAll(".workspace-picker-card .workspace-history-row-open")[1].click()');
+        assert.deepEqual(await evaluate('fixture.openedRememberedPaths'), ['/tmp/alpha-project', '/tmp/alpha-project', '/tmp/beta-project']);
+        await evaluate('fixture.lifecycle({state:"opening"})');
+        await waitFor('document.querySelector(".workspace-picker-connecting-headline")?.textContent?.trim() === "Opening beta-project…"');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-alert--error")'), false, 'new opening transition clears prior failure alert');
+
+        await evaluate('fixture.lifecycle({state:"ready",port:12345,workspace:{path:"/tmp/beta-project",workspaceIdentity:"/tmp/beta-project",lastActiveSessionId:null,activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await evaluate('fixture.resolveRememberedWorkspace?.(true)');
+        await waitFor('!document.querySelector(".workspace-picker-screen") && !document.querySelector(".shell-layout").inert');
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-connecting")'), false);
+        assert.equal(await evaluate('!!document.querySelector(".workspace-picker-card--connecting")'), false);
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-workspace-hook-notice') {
         await waitFor('document.querySelector(".workspace-alert")?.textContent.includes("The OrkWorks hook for Codex is outdated. OrkWorks may miss session attention updates.")');
         assert.equal(await evaluate('document.querySelector(".workspace-alert button").textContent'), 'Review hook');
@@ -5686,7 +5801,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -5803,6 +5918,7 @@ if (process.versions.electron) {
           };
           window.orkworks = {platform:${javascriptLiteral(scenario)}==='terminal-copy-context-menu'?'win32':undefined,copyToClipboard:async text=>{fixture.clipboardWrites.push(text)},pasteIntoTerminal:async()=>{fixture.nativePasteCalls=(fixture.nativePasteCalls||0)+1},getSkillInventory:async()=>({skills:[],diagnostics:[],roots:[],apm:{available:true,compatible:true,path:"/usr/local/bin/apm",version:"0.33.0",executableOverride:null,message:"APM 0.33.0 supports reviewed installation."}}),pickSkillSource:async()=>'/tmp/skill',previewSkillAdd:async request=>{fixture.skillRequest=request;return null},notifyPanelVisibility:()=>{},getBackendUrl:()=>Promise.resolve('http://127.0.0.1:12345'),getWorkspaceHistory:async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null}),getBrainAnalysis:async ws=>({workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]}),runBrainAnalysis:async()=>({outcome:'unavailable',runId:null,reason:'Stubbed in fixture'}),cancelBrainAnalysis:async()=>({cancelled:false,runId:null})};
           if(${scenario === 'app-skills-picker'}) window.orkworks.getWorkspaceHistory=async()=>new Promise(resolve=>{fixture.finishWorkspaceHistory=resolve});
+          if(${scenario === 'app-workspace-picker-connecting'}) window.orkworks.getWorkspaceHistory=async()=>({pinned:[],recent:['/tmp/alpha-project','/tmp/beta-project'],diagnostic:null});
           fixture.nativeInspections=[];fixture.nativeOpened=[];fixture.nativeMissing=${javascriptLiteral(scenario)}==='open-session-app';
           window.orkworks.inspectSessionApp=async(workspace,id,destination)=>{
             fixture.nativeInspections.push([workspace,id,destination]);
@@ -5936,11 +6052,11 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback({state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
-              openRememberedWorkspace:async()=>new Promise((resolve,reject)=>{fixture.rejectRememberedWorkspace=reject}),
+              openRememberedWorkspace:async path=>{fixture.openedRememberedPaths=fixture.openedRememberedPaths||[];fixture.openedRememberedPaths.push(path);return new Promise((resolve,reject)=>{fixture.resolveRememberedWorkspace=resolve;fixture.rejectRememberedWorkspace=reject})},
               getSettings:async()=>({debug:{showSessionIds:false,rendererHealthLogMs:0}}),
               getProviderModels:async id=>{
                 if(id==='codex' && fixture.deferModels) await new Promise(resolve=>fixture.modelResolvers.push(resolve));
@@ -5998,6 +6114,7 @@ if (process.versions.electron) {
             window.fetch=async (url,options={})=>{
               const path=new URL(url).pathname;
               const response=value=>({ok:true,status:200,json:async()=>value});
+              if(path==='/health' && ${javascriptLiteral(scenario)}==='app-workspace-picker-connecting') return new Promise(()=>{});
               if(path==='/sessions' && options.method==='POST'){
                 fixture.posts++;
                 fixture.creationRequest = JSON.parse(options.body);
