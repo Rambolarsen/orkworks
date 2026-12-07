@@ -1952,9 +1952,44 @@ mod tests {
         drop(bundle);
         assert!(!path.exists());
     }
-    #[test]
     #[cfg(unix)]
-    fn accepted_bundle_survives_runtime_and_is_removed_with_owner() {
+    async fn isolated_case(case: &str) -> bool {
+        // Other tests can fork while a session-images/.lock FD is open, retaining
+        // its flock until exec despite O_CLOEXEC. Create multi-lock fixtures' FDs
+        // only in an isolated child process so sibling forks cannot cause WouldBlock.
+        const CHILD: &str = "ORKWORKS_IMAGE_CONTEXT_LOCK_TEST_CASE";
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::{case}");
+        let marker = format!("isolated image context case: {test}");
+        if std::env::var(CHILD).as_deref() != Ok(test.as_str()) {
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .env(CHILD, &test)
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .expect("isolated image context case timed out")
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(&marker),
+                "isolated image context case did not pass\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return true;
+        }
+        println!("{marker}");
+        false
+    }
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn accepted_bundle_survives_runtime_and_is_removed_with_owner() {
+        if isolated_case("accepted_bundle_survives_runtime_and_is_removed_with_owner").await {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let mut bundle =
@@ -2013,9 +2048,16 @@ mod tests {
         assert!(state.sessions.lock().unwrap().is_empty());
         server.abort();
     }
-    #[test]
+    #[tokio::test]
     #[cfg(unix)]
-    fn recovery_preserves_retained_or_unreadable_metadata_and_discards_owned_orphans() {
+    async fn recovery_preserves_retained_or_unreadable_metadata_and_discards_owned_orphans() {
+        if isolated_case(
+            "recovery_preserves_retained_or_unreadable_metadata_and_discards_owned_orphans",
+        )
+        .await
+        {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let metadata = crate::metadata::MetadataStore::new(root.path());
         let id = uuid::Uuid::new_v4().to_string();
@@ -2084,9 +2126,12 @@ mod tests {
             ]
         );
     }
-    #[test]
+    #[tokio::test]
     #[cfg(unix)]
-    fn contended_cleanup_preserves_metadata_and_can_be_retried() {
+    async fn contended_cleanup_preserves_metadata_and_can_be_retried() {
+        if isolated_case("contended_cleanup_preserves_metadata_and_can_be_retried").await {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let workspace = state.workspace.lock().unwrap();
@@ -2124,9 +2169,12 @@ mod tests {
         assert!(!ws.metadata.session_file_exists(&id));
         assert!(!image.exists());
     }
-    #[test]
+    #[tokio::test]
     #[cfg(unix)]
-    fn failed_bundle_removal_preserves_metadata_for_retry() {
+    async fn failed_bundle_removal_preserves_metadata_for_retry() {
+        if isolated_case("failed_bundle_removal_preserves_metadata_for_retry").await {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let workspace = state.workspace.lock().unwrap();
@@ -2710,8 +2758,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn append_creates_appends_enforces_caps_rejects_tampered_and_cleans_up() {
+    #[tokio::test]
+    async fn append_creates_appends_enforces_caps_rejects_tampered_and_cleans_up() {
+        if isolated_case("append_creates_appends_enforces_caps_rejects_tampered_and_cleans_up")
+            .await
+        {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
