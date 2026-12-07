@@ -592,7 +592,10 @@ jobs:
             "image_context::tests::windows_image_delivery_rejects_shims_missing_roots_and_unqualified_binaries",
             "image_context::storage::windows::tests::refuses_an_inherited_acl_and_a_reparse_root",
             "image_context::storage::windows::tests::recovery_removes_abandoned_bundles_and_keeps_persisted_owners",
-            "image_context::windows_qualification::tests::locked_image_is_rejected_by_preflight"
+            "image_context::windows_qualification::tests::locked_image_is_rejected_by_preflight",
+            "taskmaster::brain_analysis::tests::windows_codex_selection_retains_pin_and_fails_closed_without_loose_fallback",
+            "taskmaster::brain_analysis::tests::windows_registered_codex_execute_verifies_exact_child_and_blocks_stale_resume",
+            "taskmaster::brain_analysis::tests::windows_registered_codex_publication_blocks_when_selection_changes_mid_flight"
           )
           foreach ($test in $required) {
             if ($listed -notcontains "$($test): test") { throw "Missing required Windows test: $test" }
@@ -668,6 +671,8 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
       - name: Test Windows image context delivery and storage
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd image_context
+      - name: Test Windows registered Codex custody in Brain analysis
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_
       - name: Test native PTY startup fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd

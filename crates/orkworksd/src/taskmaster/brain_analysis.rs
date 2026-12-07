@@ -208,6 +208,41 @@ struct ResolvedConfig {
     reasoning_effort: Option<String>,
 }
 
+#[derive(Debug)]
+struct ResolvedCliExecutable {
+    program: PathBuf,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    registered_codex: Option<crate::providers::native_inference::RegisteredCodexBinding>,
+}
+
+impl ResolvedCliExecutable {
+    fn from_path(program: PathBuf) -> Self {
+        Self {
+            program,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            registered_codex: None,
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn from_registered_codex(
+        binding: crate::providers::native_inference::RegisteredCodexBinding,
+    ) -> Self {
+        Self {
+            program: binding.program().to_path_buf(),
+            registered_codex: Some(binding),
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(binding) = &self.registered_codex {
+            return binding.is_current();
+        }
+        true
+    }
+}
+
 struct WorkspaceCapture {
     workspace_key: String,
     workspace_path: PathBuf,
@@ -311,10 +346,10 @@ impl BrainAnalysisManager {
         DEFAULT_ANALYSIS_TIMEOUT
     }
 
-    fn resolve_executable(&self, profile: NativeProfile) -> Result<PathBuf, String> {
+    fn resolve_executable(&self, profile: NativeProfile) -> Result<ResolvedCliExecutable, String> {
         #[cfg(test)]
         if let Some(path) = self.test_executables.lock().unwrap().get(profile.id()) {
-            return Ok(path.clone());
+            return Ok(ResolvedCliExecutable::from_path(path.clone()));
         }
         resolve_cli_executable(profile)
     }
@@ -883,7 +918,7 @@ async fn run_brain_analysis_task(
     active: Arc<ActiveRun>,
     workspace: WorkspaceCapture,
     config: ResolvedConfig,
-    executable: PathBuf,
+    executable: ResolvedCliExecutable,
     bundle: KnowledgeBundle,
     rubric: ReadinessRubric,
     git_head: Option<String>,
@@ -900,9 +935,18 @@ async fn run_brain_analysis_task(
         return;
     }
 
+    if !executable.is_current() {
+        persist_failed_run(
+            &state,
+            &active,
+            "Registered Codex CLI selection changed before launch".into(),
+        );
+        return;
+    }
+
     let prepared = match build_cli_invocation(
         config.profile,
-        &executable,
+        &executable.program,
         &workspace.workspace_path,
         &config.model,
         config.reasoning_effort.as_deref(),
@@ -917,7 +961,7 @@ async fn run_brain_analysis_task(
         }
     };
 
-    let execution = execute_cli_invocation(prepared, &active, timeout).await;
+    let execution = execute_cli_invocation(prepared, &executable, &active, timeout).await;
     if active.is_cancelled() {
         return;
     }
@@ -953,30 +997,66 @@ async fn run_brain_analysis_task(
         }
     };
 
+    finalize_completed_brain_analysis(
+        &state,
+        &active,
+        &workspace,
+        &config,
+        &executable,
+        &bundle,
+        &rubric,
+        git_head,
+        is_manual,
+        &raw_stdout,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_completed_brain_analysis(
+    state: &AppState,
+    active: &ActiveRun,
+    workspace: &WorkspaceCapture,
+    config: &ResolvedConfig,
+    executable: &ResolvedCliExecutable,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    git_head: Option<String>,
+    is_manual: bool,
+    raw_stdout: &str,
+) {
     let raw_json = match config.profile {
-        NativeProfile::Codex => extract_codex_output(&raw_stdout),
-        NativeProfile::Claude => extract_claude_output(&raw_stdout),
+        NativeProfile::Codex => extract_codex_output(raw_stdout),
+        NativeProfile::Claude => extract_claude_output(raw_stdout),
         NativeProfile::Ollama => Err(UNSUPPORTED_PROVIDER_REASON.into()),
     };
     let raw_json = match raw_json {
         Ok(json) => json,
         Err(error) => {
-            persist_failed_run(&state, &active, error);
+            persist_failed_run(state, active, error);
             return;
         }
     };
 
-    let (output, coverage, overall_score) = match validate_and_score(&raw_json, &rubric) {
+    let (output, coverage, overall_score) = match validate_and_score(&raw_json, rubric) {
         Ok(scored) => scored,
         Err(error) => {
             persist_failed_run(
-                &state,
-                &active,
+                state,
+                active,
                 format!("Invalid Brain analysis output: {error}"),
             );
             return;
         }
     };
+
+    if !executable.is_current() {
+        persist_failed_run(
+            state,
+            active,
+            "Registered Codex CLI selection changed during Brain analysis".into(),
+        );
+        return;
+    }
 
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
     let published = {
@@ -1014,10 +1094,10 @@ async fn run_brain_analysis_task(
                     started_at: active.run.started_at.clone(),
                     completed_at: completed_at.clone(),
                     provider: config.profile.id().to_string(),
-                    model: config.model,
-                    reasoning_effort: config.reasoning_effort,
+                    model: config.model.clone(),
+                    reasoning_effort: config.reasoning_effort.clone(),
                     git_head,
-                    bundle_version: bundle.version,
+                    bundle_version: bundle.version.clone(),
                     summary: output.summary,
                     concepts: output.concepts,
                     coverage,
@@ -1044,7 +1124,7 @@ async fn run_brain_analysis_task(
             Err(error) => Some(format!("Failed to publish Brain recommendations: {error}")),
         };
         if let Some(error) = completion_error {
-            persist_failed_run_locked(&active, &mut control, workspace_guard.as_ref(), error);
+            persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
             false
         } else {
             true
@@ -1110,6 +1190,7 @@ enum CliOutcome {
 
 async fn execute_cli_invocation(
     prepared: PreparedCliInvocation,
+    executable: &ResolvedCliExecutable,
     active: &ActiveRun,
     timeout: Duration,
 ) -> CliOutcome {
@@ -1122,6 +1203,10 @@ async fn execute_cli_invocation(
 
     if active.is_cancelled() {
         return CliOutcome::Cancelled;
+    }
+
+    if !executable.is_current() {
+        return CliOutcome::Failed("Registered Codex CLI selection changed before launch".into());
     }
 
     let mut command = tokio::process::Command::from(std_command);
@@ -1169,8 +1254,21 @@ async fn execute_cli_invocation(
             ),
             (Some(raw_handle), Some(process_id)) => {
                 let mut cancelled_during_spawn = false;
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let mut custody_failure: Option<String> = None;
                 let attach_result =
                     process_job.attach_and_resume_raw(raw_handle, process_id, || {
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        if let Some(binding) = executable.registered_codex.as_ref() {
+                            // SAFETY: `child` owns `raw_handle` and remains alive and suspended
+                            // with query access until `attach_and_resume_raw` resumes it.
+                            if let Err(error) = unsafe { binding.verify_child_handle(raw_handle) } {
+                                custody_failure = Some(format!(
+                                    "Registered Codex CLI verification failed before launch: {error}"
+                                ));
+                                return Err(error);
+                            }
+                        }
                         let mut control = active
                             .control
                             .lock()
@@ -1186,8 +1284,12 @@ async fn execute_cli_invocation(
                         control.process_job = Some(process_job.clone());
                         Ok(())
                     });
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
+                let custody_failure: Option<String> = None;
                 if cancelled_during_spawn {
                     AttachOutcome::Cancelled
+                } else if let Some(message) = custody_failure {
+                    AttachOutcome::Failed(message)
                 } else if let Err(error) = attach_result {
                     if let Ok(mut control) = active.control.lock() {
                         control.child_pid = None;
@@ -1588,21 +1690,44 @@ fn resolve_config(
     })
 }
 
-fn resolve_cli_executable(profile: NativeProfile) -> Result<PathBuf, String> {
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn resolve_windows_codex_selection<F>(
+    selection: std::io::Result<crate::providers::native_inference::InstalledCodexSelection>,
+    probe_inherited: F,
+) -> Result<ResolvedCliExecutable, String>
+where
+    F: FnOnce() -> Option<PathBuf>,
+{
+    use crate::providers::native_inference::InstalledCodexSelection;
+    match selection {
+        Ok(InstalledCodexSelection::Registered(binding)) => {
+            Ok(ResolvedCliExecutable::from_registered_codex(binding))
+        }
+        Ok(InstalledCodexSelection::Inherited) => probe_inherited()
+            .filter(|path| path.is_absolute())
+            .map(ResolvedCliExecutable::from_path)
+            .ok_or_else(|| "Installed Codex CLI selection changed during lookup".to_string()),
+        Ok(InstalledCodexSelection::Missing) => Err("Codex CLI was not found on PATH".to_string()),
+        Ok(InstalledCodexSelection::Indeterminate) => {
+            Err("Installed Codex CLI selection could not be verified".to_string())
+        }
+        Err(_) => Err("Installed Codex CLI could not be pinned safely".to_string()),
+    }
+}
+
+fn resolve_cli_executable(profile: NativeProfile) -> Result<ResolvedCliExecutable, String> {
     let command = profile
         .cli_command()
         .ok_or_else(|| UNSUPPORTED_PROVIDER_REASON.to_string())?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     if profile == NativeProfile::Codex {
-        use crate::providers::native_inference::{InstalledCodexSelection, RegisteredCodexBinding};
-        if let Ok(InstalledCodexSelection::Registered(binding)) =
-            RegisteredCodexBinding::resolve_current()
-        {
-            return Ok(binding.program().to_path_buf());
-        }
+        use crate::providers::native_inference::RegisteredCodexBinding;
+        return resolve_windows_codex_selection(RegisteredCodexBinding::resolve_current(), || {
+            crate::harness::detect::probe_inherited_tool(command).map(|tool| tool.executable)
+        });
     }
     crate::harness::detect::probe_installed_tool(command)
-        .map(|tool| tool.executable)
+        .map(|tool| ResolvedCliExecutable::from_path(tool.executable))
         .ok_or_else(|| format!("{} CLI was not found on PATH", profile.label()))
 }
 
@@ -4002,5 +4127,366 @@ mod tests {
             status.run.as_ref().unwrap().state,
             BrainAnalysisRunState::Cancelled
         );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_brain_custody_marker_child() {
+        if let Some(path) = std::env::var_os("ORKWORKS_BRAIN_CUSTODY_MARKER") {
+            fs::write(path, b"fixture ran").unwrap();
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_codex_selection_retains_pin_and_fails_closed_without_loose_fallback() {
+        use crate::providers::native_inference::{InstalledCodexSelection, RegisteredCodexBinding};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("bin");
+        fs::create_dir(&parent).unwrap();
+        let exe = parent.join("codex.exe");
+        fs::write(&exe, b"synthetic registered codex fixture").unwrap();
+
+        let binding = RegisteredCodexBinding::fixture_with_selection(&exe, || true).unwrap();
+        let expected_program = binding.program().to_path_buf();
+        let probe_called = AtomicBool::new(false);
+        let resolved = resolve_windows_codex_selection(
+            Ok(InstalledCodexSelection::Registered(binding)),
+            || {
+                probe_called.store(true, Ordering::SeqCst);
+                Some(PathBuf::from(r"C:\unexpected\codex.exe"))
+            },
+        )
+        .unwrap();
+        assert!(!probe_called.load(Ordering::SeqCst));
+        assert_eq!(resolved.program, expected_program);
+        assert!(resolved.registered_codex.is_some());
+        // Custody handles must stay pinned while ResolvedCliExecutable is held.
+        assert!(fs::write(&exe, b"replaced").is_err());
+        assert!(fs::rename(&exe, parent.join("renamed.exe")).is_err());
+        assert!(fs::rename(&parent, dir.path().join("renamed-bin")).is_err());
+        drop(resolved);
+        fs::rename(&parent, dir.path().join("renamed-bin")).unwrap();
+
+        // Inherited selection uses only the inherited probe and fails closed on miss.
+        let inherited =
+            resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || {
+                Some(PathBuf::from(r"C:\inherited\codex.exe"))
+            })
+            .unwrap();
+        assert_eq!(inherited.program, PathBuf::from(r"C:\inherited\codex.exe"));
+        assert!(inherited.registered_codex.is_none());
+        assert!(
+            resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || None,)
+                .is_err()
+        );
+        assert!(
+            resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || Some(
+                PathBuf::from(r"relative\codex.exe")
+            ),)
+            .is_err()
+        );
+
+        // Missing, indeterminate, and pin errors must fail closed without probing PATH.
+        for outcome in [
+            Ok(InstalledCodexSelection::Missing),
+            Ok(InstalledCodexSelection::Indeterminate),
+            Err(std::io::Error::other("pin failed")),
+        ] {
+            let called = AtomicBool::new(false);
+            let error = resolve_windows_codex_selection(outcome, || {
+                called.store(true, Ordering::SeqCst);
+                Some(PathBuf::from(r"C:\loose-fallback\codex.exe"))
+            })
+            .unwrap_err();
+            assert!(
+                !called.load(Ordering::SeqCst),
+                "must not fall back: {error}"
+            );
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn windows_registered_codex_execute_verifies_exact_child_and_blocks_stale_resume() {
+        use crate::providers::native_inference::RegisteredCodexBinding;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let current_exe = std::env::current_exe().unwrap();
+        let make_prepared = |program: &Path, marker: &Path| {
+            let mut command = Command::new(program);
+            command.args([
+                "--exact",
+                "taskmaster::brain_analysis::tests::windows_brain_custody_marker_child",
+            ]);
+            command.env("ORKWORKS_BRAIN_CUSTODY_MARKER", marker);
+            PreparedCliInvocation {
+                command,
+                prompt: String::new(),
+                brain_dir: None,
+                _temp_files: RunTempFiles {
+                    temp_dir: Some(tempfile::tempdir().unwrap()),
+                    readonly_files: Vec::new(),
+                },
+            }
+        };
+        let make_active = || {
+            ActiveRun::new(
+                BrainAnalysisRunRecord {
+                    id: "brain-run-custody-test".into(),
+                    state: BrainAnalysisRunState::Running,
+                    is_manual: true,
+                    provider: "codex".into(),
+                    model: "gpt-5.4".into(),
+                    reasoning_effort: None,
+                    started_at: now_iso(),
+                    completed_at: None,
+                    error: None,
+                    snapshot_id: None,
+                },
+                dir.path().to_path_buf(),
+                1,
+                dir.path().to_path_buf(),
+            )
+        };
+
+        // Positive: exact current child passes verification and runs.
+        let positive_marker = dir.path().join("positive.marker");
+        let positive_binding =
+            RegisteredCodexBinding::fixture_with_selection(&current_exe, || true).unwrap();
+        let positive_exec = ResolvedCliExecutable::from_registered_codex(positive_binding);
+        let outcome = execute_cli_invocation(
+            make_prepared(&positive_exec.program, &positive_marker),
+            &positive_exec,
+            &make_active(),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                CliOutcome::Completed {
+                    exit_code: Some(0),
+                    ..
+                }
+            ),
+            "expected positive registered child to succeed"
+        );
+        assert!(positive_marker.exists(), "positive child should have run");
+
+        // Negative 1: selection flips stale after spawn, before suspended-child resume.
+        let stale_marker = dir.path().join("stale.marker");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let stale_binding =
+            RegisteredCodexBinding::fixture_with_selection(&current_exe, move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst) == 0
+            })
+            .unwrap();
+        let stale_exec = ResolvedCliExecutable::from_registered_codex(stale_binding);
+        let outcome = execute_cli_invocation(
+            make_prepared(&stale_exec.program, &stale_marker),
+            &stale_exec,
+            &make_active(),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(
+            matches!(outcome, CliOutcome::Failed(ref msg) if msg.contains("verification failed")),
+            "expected pre-resume verification failure"
+        );
+        assert!(
+            calls.load(Ordering::SeqCst) >= 2,
+            "must check currentness both pre-spawn and pre-resume"
+        );
+        assert!(
+            !stale_marker.exists(),
+            "stale suspended child must never execute configured code"
+        );
+
+        // Negative 2: bound executable differs from spawned child image.
+        let decoy = dir.path().join("decoy.exe");
+        fs::write(&decoy, b"different executable identity").unwrap();
+        let wrong_marker = dir.path().join("wrong.marker");
+        let decoy_binding =
+            RegisteredCodexBinding::fixture_with_selection(&decoy, || true).unwrap();
+        let decoy_exec = ResolvedCliExecutable::from_registered_codex(decoy_binding);
+        let outcome = execute_cli_invocation(
+            make_prepared(&current_exe, &wrong_marker),
+            &decoy_exec,
+            &make_active(),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(
+            matches!(outcome, CliOutcome::Failed(ref msg) if msg.contains("verification failed")),
+            "expected child image mismatch failure"
+        );
+        assert!(
+            !wrong_marker.exists(),
+            "mismatched suspended child must never execute configured code"
+        );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_registered_codex_publication_blocks_when_selection_changes_mid_flight() {
+        use crate::providers::native_inference::RegisteredCodexBinding;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_path = dir.path().join("repo");
+        fs::create_dir_all(&workspace_path).unwrap();
+        let git_head = Some(init_git_repo(&workspace_path));
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let state = test_state(&workspace_path);
+        let workspace = capture_workspace(&state).unwrap();
+        let runtime = state.brain_analysis.open_runtime(&runtime_root);
+        let (bundle, rubric) = load_verified_bundle_and_rubric(&runtime).unwrap();
+        let config = ResolvedConfig {
+            profile: NativeProfile::Codex,
+            model: "gpt-5.4".into(),
+            reasoning_effort: None,
+        };
+
+        let exe = dir.path().join("codex.exe");
+        fs::write(&exe, b"synthetic registered codex fixture").unwrap();
+        let current = Arc::new(AtomicBool::new(false));
+        let binding = RegisteredCodexBinding::fixture(&exe, current.clone()).unwrap();
+        let executable = ResolvedCliExecutable::from_registered_codex(binding);
+
+        let concepts: Vec<Value> = CONCEPT_IDS
+            .iter()
+            .map(|id| {
+                json!({
+                    "conceptId": id,
+                    "maturity": 2,
+                    "rationale": "Verified in fixture.",
+                    "nextStep": null,
+                    "evidencePaths": ["AGENTS.md"]
+                })
+            })
+            .collect();
+        let payload = json!({
+            "summary": "Fixture summary",
+            "concepts": concepts,
+            "recommendations": [{
+                "title": "Add fixture check",
+                "summary": "Keep fixture checks green.",
+                "proposedImprovement": "Run fixture checks in CI.",
+                "expectedBenefit": "Catches regressions earlier.",
+                "targetSurface": "test",
+                "priority": "medium",
+                "conceptIds": [CONCEPT_IDS[0]],
+                "evidencePaths": ["AGENTS.md"],
+                "verificationHint": null
+            }]
+        });
+        let raw_stdout = serde_json::to_string(&json!({
+            "type": "item.completed",
+            "item": {
+                "type": "agent_message",
+                "text": serde_json::to_string(&payload).unwrap()
+            }
+        }))
+        .unwrap();
+
+        let active = Arc::new(ActiveRun::new(
+            BrainAnalysisRunRecord {
+                id: "brain-run-stale-pub".into(),
+                state: BrainAnalysisRunState::Running,
+                is_manual: true,
+                provider: "codex".into(),
+                model: "gpt-5.4".into(),
+                reasoning_effort: None,
+                started_at: now_iso(),
+                completed_at: None,
+                error: None,
+                snapshot_id: None,
+            },
+            workspace.workspace_path.clone(),
+            workspace.workspace_instance_id,
+            workspace.metadata_root.clone(),
+        ));
+
+        finalize_completed_brain_analysis(
+            &state,
+            &active,
+            &workspace,
+            &config,
+            &executable,
+            &bundle,
+            &rubric,
+            git_head.clone(),
+            true,
+            &raw_stdout,
+        );
+
+        let stored = BrainAnalysisStore::open(&workspace.metadata_root)
+            .load()
+            .unwrap();
+        let run = stored.current_run.as_ref().unwrap();
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(
+            run.error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("selection changed")),
+            "expected stale-selection error, got {:?}",
+            run.error
+        );
+        assert!(
+            stored.snapshots.is_empty(),
+            "stale run must not save snapshot"
+        );
+        assert!(
+            workspace.recommendation_store.list().unwrap().is_empty(),
+            "stale run must not publish recommendations"
+        );
+
+        // Positive control: when selection remains current, publication succeeds.
+        current.store(true, Ordering::SeqCst);
+        let active_ok = Arc::new(ActiveRun::new(
+            BrainAnalysisRunRecord {
+                id: "brain-run-current-pub".into(),
+                state: BrainAnalysisRunState::Running,
+                is_manual: true,
+                provider: "codex".into(),
+                model: "gpt-5.4".into(),
+                reasoning_effort: None,
+                started_at: now_iso(),
+                completed_at: None,
+                error: None,
+                snapshot_id: None,
+            },
+            workspace.workspace_path.clone(),
+            workspace.workspace_instance_id,
+            workspace.metadata_root.clone(),
+        ));
+        finalize_completed_brain_analysis(
+            &state,
+            &active_ok,
+            &workspace,
+            &config,
+            &executable,
+            &bundle,
+            &rubric,
+            git_head,
+            true,
+            &raw_stdout,
+        );
+        let stored_ok = BrainAnalysisStore::open(&workspace.metadata_root)
+            .load()
+            .unwrap();
+        assert_eq!(
+            stored_ok.current_run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert_eq!(stored_ok.snapshots.len(), 1);
+        assert_eq!(workspace.recommendation_store.list().unwrap().len(), 1);
     }
 }
