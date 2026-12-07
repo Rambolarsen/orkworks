@@ -141,6 +141,48 @@ errors, transport failures, parse failures and documented nonzero outcomes
 (such as no search matches or pending checks). Do not rerun denied operations
 blindly, switch identities, or weaken restrictions to make a probe pass.
 
+## Reporting unsuccessful source inspection
+
+A bare `Exited (status 1)` during read-only source inspection — including
+PowerShell inspection on Windows — is ambiguous on its own and does not
+establish a shared execution failure, missing file, or tooling defect. When an
+inspection command returns a nonzero status and the outcome matters to a task
+or handoff, report five privacy-preserving fields instead of only the exit
+code:
+
+1. **Inspection category:** the class of read-only check (for example, text
+   search, file/path listing, Git metadata read, or PowerShell inspection).
+2. **Expected outcome:** which exit codes or empty results are normal for that
+   tool (for example, `rg` or `git grep` exits `1` for no matches and `2` for
+   an error; PowerShell cmdlets such as `Select-String` return empty with exit
+   `0` unless a native subcommand sets `$LASTEXITCODE` or an error stops the
+   command).
+3. **Observed exit status:** the numeric exit code and whether diagnostic
+   output was present.
+4. **Classification:** assign one of four outcomes:
+   - **Expected nonzero outcome** — documented non-error exit (such as no
+     search matches or an expected false predicate).
+   - **Restricted access** — sandbox, ACL, or shell-profile denial (such as
+     `Access is denied` or `EPERM`). Preserve existing execution restrictions;
+     do not weaken sandboxes, bypass policy, or edit user-level profiles to
+     make an inspection pass. In Windows PowerShell, separate an unreadable
+     startup-profile warning from the inspection command's own exit status.
+   - **Unexpected error** — concrete syntax, invalid-flag, missing-path, or
+     tool runtime error in the inspection command itself.
+   - **Unknown cause** — nonzero exit without usable diagnostic context. State
+     the uncertainty explicitly; do not infer absent matches, missing files,
+     or a tooling defect.
+5. **Sanitized context:** workspace-relative or redacted target surface and
+   error class only. Do not include sensitive arguments, tokens, unrestricted
+   command output, or raw repository file contents.
+
+| Category | Expected outcome | Observed status | Classification | Sanitized context |
+| --- | --- | --- | --- | --- |
+| Text search (`rg`) | `0` match, `1` no match, `2` error | `1` (empty stderr) | Expected nonzero outcome | Searched `docs/agents/` for literal marker; zero matches returned. |
+| PowerShell inspection | `0` read, nonzero on error | `1` (`UnauthorizedAccessException`) | Restricted access | Read denied on sibling path outside sandbox; restrictions preserved, target left unread. |
+| PowerShell inspection | `0` read, nonzero on error | `1` (`ItemNotFoundException`) | Unexpected error | Target path `docs/example-missing.md` not found in checked-out worktree. |
+| Source inspection | `0` success, nonzero varies by tool | `1` (no stderr captured) | Unknown cause | Cause undetermined from exit code alone; target state remains unverified. |
+
 ## Branch and PR workflow
 
 `main` is the trunk, not the workspace. All changes — code and docs alike — land through branches and PRs.
