@@ -8,17 +8,15 @@ use crate::harness::{
     inference::InferenceCapability,
     store::{HarnessSnapshot, HarnessStore},
 };
-use crate::providers::{
-    custom_inference,
-    native_inference::{NativeProfile, NativeResponseShape},
-    InferenceControl, ProviderDispatchGate, ProviderManager, ProviderOperationError,
-    ProviderOperationErrorCode,
-};
+use crate::providers::native_inference::NativeProfile;
+#[cfg(test)]
+use crate::providers::{custom_inference, ProviderOperationError, ProviderOperationErrorCode};
 use crate::taskmaster::{
     inference_trust::{AdapterIdentity, InferenceTrustStore},
     provider_catalog::{self, Availability, Transport},
 };
 use serde::Serialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -28,19 +26,6 @@ pub(crate) enum ProviderBindError {
     MissingSelection,
     ProviderUnavailable,
     ProviderChanged,
-}
-
-pub(crate) struct AuthorizedInferenceRequest<'a> {
-    pub(crate) prompt: String,
-    pub(crate) codex_response_shape: Option<NativeResponseShape>,
-    pub(crate) control: Option<&'a InferenceControl>,
-}
-
-#[derive(Debug)]
-pub(crate) enum AuthorizedInferenceError {
-    MissingTransport,
-    Rejected(ProviderOperationError),
-    Provider(ProviderOperationError),
 }
 
 /// An immutable evaluation identity, never deserialized from caller-supplied data.
@@ -56,14 +41,8 @@ pub(crate) struct CapturedInference {
     trust_generation: u64,
 }
 
+#[cfg(test)]
 impl CapturedInference {
-    fn matches_snapshot(&self, workspace: &Path, snapshot: &EvaluationSnapshot) -> bool {
-        self.knowledge_identity == snapshot.knowledge_identity
-            && self.runtime_generation == snapshot.generation
-            && self.settings == snapshot.settings
-            && canonical_workspace_key(workspace).as_ref() == Some(&self.workspace)
-    }
-
     /// Include this in the eventual prompt cache key; approval cycles invalidate it.
     pub(crate) fn cache_identity(&self) -> Result<String, String> {
         let bytes =
@@ -88,6 +67,7 @@ fn resolve(snapshot: &HarnessSnapshot, id: &str) -> Option<(AdapterIdentity, Inf
     Some((identity, capability.clone()))
 }
 
+#[cfg(test)]
 impl EvaluationSnapshot {
     /// Cheap, bounded local selection recheck; no new identity is acquired.
     pub(crate) fn native_executable_current(&self) -> bool {
@@ -114,6 +94,7 @@ pub(crate) struct NativePrivacyRouteExpectation<'a> {
 impl TaskmasterRuntime {
     /// Hold the native harness revision and Taskmaster snapshot identity
     /// through a provider side effect such as process spawn or HTTP send.
+    #[cfg(test)]
     pub(crate) fn with_current_native_evaluation(
         &self,
         harnesses: &HarnessStore,
@@ -124,6 +105,7 @@ impl TaskmasterRuntime {
         self.with_current_native_data(harnesses, workspace, snapshot, |_| apply())
     }
 
+    #[cfg(test)]
     fn with_current_native_data(
         &self,
         harnesses: &HarnessStore,
@@ -221,26 +203,6 @@ impl TaskmasterRuntime {
                 Ok(Some(apply()))
             })
             .map_err(|_| "native inference configuration unavailable".to_string())?
-    }
-
-    /// Preserve custom authority through final commit, including its binding to
-    /// the evaluation's settings and workspace. Never downgrade a custom identity
-    /// to the legacy generation-only path when verification fails.
-    pub(crate) fn with_current_evaluation(
-        &self,
-        harnesses: &HarnessStore,
-        workspace: &Path,
-        snapshot: &EvaluationSnapshot,
-        apply: impl FnOnce(),
-    ) -> Result<bool, String> {
-        if let Some(captured) = &snapshot.custom_inference {
-            if !captured.matches_snapshot(workspace, snapshot) {
-                return Ok(false);
-            }
-            self.with_current_custom_inference(harnesses, captured, apply)
-        } else {
-            self.with_current_native_evaluation(harnesses, workspace, snapshot, apply)
-        }
     }
 
     /// Inspect the provider catalog against current trust state, verify the
@@ -353,159 +315,6 @@ impl TaskmasterRuntime {
         }
     }
 
-    /// Invoke either the bound custom or native transport while holding
-    /// Taskmaster inference authority (`HarnessStore -> PersistenceGuard ->
-    /// RuntimeData`) symmetrically across `before_spawn` and actual dispatch.
-    ///
-    /// `before_spawn` runs *inside* that authority guard and therefore must
-    /// never re-enter `TaskmasterRuntime` authority checks; it only enforces
-    /// inner caller guards (such as workspace/input freshness) and invokes the
-    /// supplied `start` callback while holding them.
-    pub(crate) fn invoke_authorized_inference(
-        &self,
-        providers: &ProviderManager,
-        harnesses: &HarnessStore,
-        workspace: &Path,
-        snapshot: &EvaluationSnapshot,
-        request: AuthorizedInferenceRequest<'_>,
-        before_spawn: &mut ProviderDispatchGate<'_>,
-    ) -> Result<String, AuthorizedInferenceError> {
-        let Some(selection) = snapshot.settings.selection.as_ref() else {
-            return Err(AuthorizedInferenceError::MissingTransport);
-        };
-        if let Some(captured) = snapshot.custom_inference.as_ref() {
-            if !captured.matches_snapshot(workspace, snapshot) {
-                return Err(AuthorizedInferenceError::Rejected(ProviderOperationError {
-                    code: ProviderOperationErrorCode::StaleGeneration,
-                    message: "custom inference authorization or configuration changed".into(),
-                }));
-            }
-            let mut gate_rejected = false;
-            let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
-                let result = before_spawn(start);
-                if result.is_none() {
-                    gate_rejected = true;
-                }
-                result
-            };
-            self.invoke_custom_inference_inner(
-                harnesses,
-                captured,
-                request.prompt,
-                &mut gate,
-                request.control,
-            )
-            .map_err(|error| {
-                if gate_rejected
-                    || matches!(
-                        error.code,
-                        ProviderOperationErrorCode::StaleGeneration
-                            | ProviderOperationErrorCode::VerificationRequired
-                    )
-                {
-                    AuthorizedInferenceError::Rejected(error)
-                } else {
-                    AuthorizedInferenceError::Provider(error)
-                }
-            })
-        } else if let Some(native) = snapshot.native_revision.as_ref() {
-            let mut gate_rejected = false;
-            let mut gate = |start: &mut dyn FnMut() -> std::io::Result<()>| {
-                let result = self.run_native_dispatch_gate(
-                    harnesses,
-                    workspace,
-                    snapshot,
-                    before_spawn,
-                    start,
-                );
-                if result.is_none() {
-                    gate_rejected = true;
-                }
-                result
-            };
-            let shape = (native.profile == NativeProfile::Codex)
-                .then_some(request.codex_response_shape)
-                .flatten();
-            let invoke_legacy = |prompt: String, gate: &mut ProviderDispatchGate<'_>| {
-                if let Some(control) = request.control {
-                    providers.invoke_native_taskmaster_prompt_controlled(
-                        native.profile,
-                        &selection.model,
-                        selection.reasoning_effort.as_deref(),
-                        selection.ollama_base_url.as_deref(),
-                        prompt,
-                        shape,
-                        gate,
-                        control,
-                    )
-                } else {
-                    providers.invoke_native_taskmaster_prompt_with_response_shape(
-                        native.profile,
-                        &selection.model,
-                        selection.reasoning_effort.as_deref(),
-                        selection.ollama_base_url.as_deref(),
-                        prompt,
-                        shape,
-                        gate,
-                    )
-                }
-            };
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            let result = if let Some(binding) = native.registered_executable.as_ref() {
-                providers.invoke_registered_codex_taskmaster_prompt(
-                    binding,
-                    &selection.model,
-                    selection.reasoning_effort.as_deref(),
-                    request.prompt,
-                    shape,
-                    &mut gate,
-                    request.control,
-                )
-            } else {
-                invoke_legacy(request.prompt, &mut gate)
-            };
-            #[cfg(not(all(windows, target_arch = "x86_64")))]
-            let result = invoke_legacy(request.prompt, &mut gate);
-            result.map_err(|error| {
-                if gate_rejected
-                    || matches!(error.code, ProviderOperationErrorCode::StaleGeneration)
-                {
-                    AuthorizedInferenceError::Rejected(error)
-                } else {
-                    AuthorizedInferenceError::Provider(error)
-                }
-            })
-        } else {
-            Err(AuthorizedInferenceError::MissingTransport)
-        }
-    }
-
-    pub(crate) fn run_native_dispatch_gate(
-        &self,
-        harnesses: &HarnessStore,
-        workspace: &Path,
-        snapshot: &EvaluationSnapshot,
-        before_spawn: &mut ProviderDispatchGate<'_>,
-        start: &mut dyn FnMut() -> std::io::Result<()>,
-    ) -> Option<std::io::Result<()>> {
-        let mut dispatch_result = None;
-        let mut selection_changed = false;
-        let current = self
-            .with_current_native_evaluation(harnesses, workspace, snapshot, || {
-                dispatch_result = before_spawn(&mut || {
-                    if !snapshot.native_executable_current() {
-                        selection_changed = true;
-                        return Err(std::io::ErrorKind::Interrupted.into());
-                    }
-                    start()
-                });
-            })
-            .unwrap_or(false);
-        (current && !selection_changed)
-            .then_some(dispatch_result)
-            .flatten()
-    }
-
     /// Invoke only the captured custom transport, revalidating through actual
     /// spawn. This does not reserve usage or accept output into recommendations;
     /// the scheduler must do both separately before this path can be activated.
@@ -520,6 +329,7 @@ impl TaskmasterRuntime {
         self.invoke_custom_inference_inner(harnesses, captured, prompt, &mut gate, None)
     }
 
+    #[cfg(test)]
     fn invoke_custom_inference_inner(
         &self,
         harnesses: &HarnessStore,
@@ -678,6 +488,7 @@ impl TaskmasterRuntime {
     /// for inference completion. The action must not call other locking store APIs.
     /// The caller still checks live workspace identity and model evidence inside
     /// the action; this guard does not validate recommendation content.
+    #[cfg(test)]
     pub(crate) fn with_current_custom_inference(
         &self,
         harnesses: &HarnessStore,
@@ -687,6 +498,7 @@ impl TaskmasterRuntime {
         self.with_current_custom_data(harnesses, captured, |_| apply())
     }
 
+    #[cfg(test)]
     fn with_current_custom_data(
         &self,
         harnesses: &HarnessStore,
