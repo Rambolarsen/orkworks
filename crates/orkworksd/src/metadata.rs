@@ -4455,6 +4455,213 @@ mod tests {
     }
 
     #[test]
+    fn peon_nonprompt_status_clears_and_rejects_latched_question_fields() {
+        for status in ["working", "idle", "done", "stale"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = MetadataStore::new(dir.path());
+            let id = format!("peon-nonprompt-{status}");
+            let mut meta = test_metadata(&id);
+            meta.metadata_source = "peon".into();
+            meta.observed_status = Some(status.into());
+            meta.attention = canonical_attention(Some(status));
+            meta.needs_user_input = Some(true);
+            meta.detected_question = Some("Old latched question?".into());
+            meta.suggested_options = Some(vec!["Yes".into(), "No".into()]);
+            store.write_session(&meta);
+
+            // Even if Peon echoes a scrollback question alongside a non-prompt status,
+            // prompt fields must be cleared rather than latched.
+            let inf = crate::peon::PeonInference {
+                observed_status: Some(status.into()),
+                phase: Some("implementing".into()),
+                summary: Some("Continuing task".into()),
+                next_action: None,
+                needs_user_input: Some(true),
+                detected_question: Some("Scrollback question?".into()),
+                suggested_options: Some(vec!["A".into(), "B".into()]),
+                blocker_description: None,
+                failed_command: None,
+                failed_test: None,
+                capacity_hints: None,
+                confidence: 0.8,
+                detected_harness: None,
+                detected_model: None,
+                harness_session_id: None,
+                workflow_observations: Vec::new(),
+            };
+            store
+                .merge_peon_inference(&id, &inf, "2026-12-07T10:00:00Z", None)
+                .unwrap();
+
+            let updated = store.read_session(&id).unwrap();
+            assert_eq!(updated.observed_status.as_deref(), Some(status));
+            assert_eq!(updated.needs_user_input, None, "status={status}");
+            assert_eq!(updated.detected_question, None, "status={status}");
+            assert_eq!(updated.suggested_options, None, "status={status}");
+        }
+    }
+
+    #[test]
+    fn peon_leaving_waiting_for_input_clears_stale_question_and_options() {
+        let base_waiting = |id: &str| {
+            let mut meta = test_metadata(id);
+            meta.metadata_source = "peon".into();
+            meta.observed_status = Some("waiting_for_input".into());
+            meta.attention = Some("needs_you".into());
+            meta.needs_user_input = Some(true);
+            meta.detected_question = Some("Approve migration?".into());
+            meta.suggested_options = Some(vec!["Yes".into(), "No".into()]);
+            meta
+        };
+
+        // Transitioning waiting_for_input -> done/idle/stale/failed without a new
+        // question clears the old prompt fields and options.
+        for next_status in ["done", "idle", "stale", "failed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = MetadataStore::new(dir.path());
+            let id = format!("leave-wait-{next_status}");
+            store.write_session(&base_waiting(&id));
+
+            let inf = crate::peon::PeonInference {
+                observed_status: Some(next_status.into()),
+                phase: None,
+                summary: Some(format!("Session is now {next_status}")),
+                next_action: None,
+                needs_user_input: None,
+                detected_question: None,
+                suggested_options: None,
+                blocker_description: None,
+                failed_command: (next_status == "failed").then(|| "cargo test".into()),
+                failed_test: None,
+                capacity_hints: None,
+                confidence: 0.85,
+                detected_harness: None,
+                detected_model: None,
+                harness_session_id: None,
+                workflow_observations: Vec::new(),
+            };
+            store
+                .merge_peon_inference(&id, &inf, "2026-12-07T10:01:00Z", None)
+                .unwrap();
+
+            let updated = store.read_session(&id).unwrap();
+            assert_eq!(updated.observed_status.as_deref(), Some(next_status));
+            assert_ne!(updated.attention.as_deref(), Some("needs_you"));
+            assert_eq!(updated.needs_user_input, None, "next_status={next_status}");
+            assert_eq!(updated.detected_question, None, "next_status={next_status}");
+            assert_eq!(updated.suggested_options, None, "next_status={next_status}");
+            assert_eq!(updated.last_activity, "2026-12-07T10:01:00Z");
+        }
+
+        // Transitioning waiting_for_input -> blocked with a fresh question drops old
+        // options and keeps the new question.
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        store.write_session(&base_waiting("leave-wait-blocked"));
+        let blocked_inf = crate::peon::PeonInference {
+            observed_status: Some("blocked".into()),
+            phase: None,
+            summary: Some("Missing credentials".into()),
+            next_action: None,
+            needs_user_input: Some(true),
+            detected_question: Some("Which registry?".into()),
+            suggested_options: None,
+            blocker_description: Some("Registry token missing".into()),
+            failed_command: None,
+            failed_test: None,
+            capacity_hints: None,
+            confidence: 0.85,
+            detected_harness: None,
+            detected_model: None,
+            harness_session_id: None,
+            workflow_observations: Vec::new(),
+        };
+        store
+            .merge_peon_inference(
+                "leave-wait-blocked",
+                &blocked_inf,
+                "2026-12-07T10:02:00Z",
+                None,
+            )
+            .unwrap();
+        let blocked = store.read_session("leave-wait-blocked").unwrap();
+        assert_eq!(blocked.observed_status.as_deref(), Some("blocked"));
+        assert_eq!(blocked.needs_user_input, Some(true));
+        assert_eq!(
+            blocked.detected_question.as_deref(),
+            Some("Which registry?")
+        );
+        assert_eq!(blocked.suggested_options, None);
+    }
+
+    #[test]
+    fn peon_explicit_needs_user_input_false_clears_prompt_and_reentry_allows_new_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        let id = "explicit-false-clear";
+        let mut meta = test_metadata(id);
+        meta.metadata_source = "peon".into();
+        meta.observed_status = Some("blocked".into());
+        meta.attention = Some("blocked".into());
+        meta.needs_user_input = Some(true);
+        meta.detected_question = Some("Proceed?".into());
+        meta.suggested_options = Some(vec!["Yes".into(), "No".into()]);
+        store.write_session(&meta);
+
+        let clear_inf = crate::peon::PeonInference {
+            observed_status: Some("blocked".into()),
+            phase: None,
+            summary: Some("Waiting on external lock".into()),
+            next_action: None,
+            needs_user_input: Some(false),
+            detected_question: Some("Proceed?".into()),
+            suggested_options: Some(vec!["Yes".into()]),
+            blocker_description: Some("External lock".into()),
+            failed_command: None,
+            failed_test: None,
+            capacity_hints: None,
+            confidence: 0.85,
+            detected_harness: None,
+            detected_model: None,
+            harness_session_id: None,
+            workflow_observations: Vec::new(),
+        };
+        store
+            .merge_peon_inference(id, &clear_inf, "2026-12-07T10:03:00Z", None)
+            .unwrap();
+
+        let cleared = store.read_session(id).unwrap();
+        assert_eq!(cleared.needs_user_input, Some(false));
+        assert_eq!(cleared.detected_question, None);
+        assert_eq!(cleared.suggested_options, None);
+
+        // Re-entering waiting_for_input with a new question (even if needs_user_input
+        // is omitted) must not stay suppressed by the previous Some(false).
+        let wait_inf = crate::peon::PeonInference {
+            observed_status: Some("waiting_for_input".into()),
+            needs_user_input: None,
+            detected_question: Some("Retry now?".into()),
+            suggested_options: Some(vec!["Retry".into(), "Cancel".into()]),
+            ..clear_inf
+        };
+        store
+            .merge_peon_inference(id, &wait_inf, "2026-12-07T10:04:00Z", None)
+            .unwrap();
+
+        let waiting = store.read_session(id).unwrap();
+        assert_eq!(
+            waiting.observed_status.as_deref(),
+            Some("waiting_for_input")
+        );
+        assert_eq!(waiting.attention.as_deref(), Some("needs_you"));
+        assert_eq!(waiting.detected_question.as_deref(), Some("Retry now?"));
+        assert_eq!(
+            waiting.suggested_options.as_deref(),
+            Some(["Retry".to_string(), "Cancel".to_string()].as_slice())
+        );
+    }
+
+    #[test]
     fn session_replacements_advance_durable_revision_even_for_identical_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let store = MetadataStore::new(dir.path());

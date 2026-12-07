@@ -486,25 +486,7 @@ pub(crate) fn apply_peon(
             meta.next_action = inf.next_action.clone().or(meta.next_action.take());
         }
         if attention_allowed && infer_attention {
-            meta.needs_user_input = inf.needs_user_input.or(meta.needs_user_input);
-        }
-        // Normalize: treat empty-string question as absent (LLM may emit "" instead of null).
-        if attention_allowed && infer_attention {
-            let incoming_q = inf
-                .detected_question
-                .as_deref()
-                .filter(|q| !q.is_empty())
-                .map(str::to_string);
-            // Options belong to their question; clear them when the question changes so
-            // stale options never appear under a different question.
-            if incoming_q.is_some() && incoming_q.as_deref() != meta.detected_question.as_deref() {
-                meta.suggested_options = None;
-            }
-            meta.detected_question = incoming_q.or(meta.detected_question.take());
-            meta.suggested_options = inf
-                .suggested_options
-                .clone()
-                .or(meta.suggested_options.take());
+            apply_peon_prompt_fields(meta, inf, situation_before.0.as_deref());
         }
         // Hook authority covers attention and prompt fields only. Peon still
         // contributes useful diagnostics about blockers and failed work while
@@ -587,6 +569,62 @@ pub(crate) fn apply_peon(
             Disposition::PeonSkipped { permanent_hold }
         },
     })
+}
+
+fn apply_peon_prompt_fields(
+    meta: &mut SessionMetadata,
+    inf: &crate::peon::PeonInference,
+    prev_observed_status: Option<&str>,
+) {
+    // Non-prompt statuses cannot carry a Peon-detected question or input request.
+    if matches!(
+        meta.observed_status.as_deref(),
+        Some("working" | "idle" | "done" | "stale")
+    ) {
+        meta.needs_user_input = None;
+        meta.detected_question = None;
+        meta.suggested_options = None;
+        return;
+    }
+
+    // Leaving waiting_for_input for another status drops the prior prompt before
+    // applying any fresh fields from `inf`.
+    if prev_observed_status == Some("waiting_for_input")
+        && meta.observed_status.as_deref() != Some("waiting_for_input")
+    {
+        meta.needs_user_input = None;
+        meta.detected_question = None;
+        meta.suggested_options = None;
+    }
+
+    if meta.observed_status.as_deref() == Some("waiting_for_input")
+        && meta.needs_user_input == Some(false)
+    {
+        meta.needs_user_input = None;
+    }
+    meta.needs_user_input = inf.needs_user_input.or(meta.needs_user_input);
+    if meta.needs_user_input == Some(false) {
+        meta.detected_question = None;
+        meta.suggested_options = None;
+        return;
+    }
+
+    // Normalize: treat empty-string question as absent (LLM may emit "" instead of null).
+    let incoming_q = inf
+        .detected_question
+        .as_deref()
+        .filter(|q| !q.is_empty())
+        .map(str::to_string);
+    // Options belong to their question; clear them when the question changes so
+    // stale options never appear under a different question.
+    if incoming_q.is_some() && incoming_q.as_deref() != meta.detected_question.as_deref() {
+        meta.suggested_options = None;
+    }
+    meta.detected_question = incoming_q.or(meta.detected_question.take());
+    meta.suggested_options = inf
+        .suggested_options
+        .clone()
+        .or(meta.suggested_options.take());
 }
 
 pub(crate) fn hook_tuple_matches(
