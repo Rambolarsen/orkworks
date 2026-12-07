@@ -856,20 +856,12 @@ fn peon_ollama_admitted_and_revoked_child() {
         let in_flight_server = LoopbackOllama::start(
             r#"{"observedStatus":"done","summary":"Stale final summary","confidence":0.9}"#.into(),
             Some(Arc::new(move |_| {
-                // Allow the client's send poll to park on TCP read (releasing `.lock`)
-                // so Windows non-blocking `try_lock_exclusive` never hits transient
-                // contention during the simulated concurrent revocation.
+                // Allow the client's send poll to park on TCP read (releasing `.lock`),
+                // then retry transient `Unavailable` lock contention on both `inspect`
+                // and `revoke_purpose` so Windows non-blocking `try_lock_exclusive`
+                // cannot flake during the simulated concurrent revocation.
                 thread::sleep(Duration::from_millis(25));
-                let snap = loop {
-                    match store_revoke_in_flight.inspect() {
-                        Ok(snap) => break snap,
-                        Err(super::Error::Unavailable) => thread::sleep(Duration::from_millis(5)),
-                        Err(err) => panic!("unexpected inspect error during revocation: {err:?}"),
-                    }
-                };
-                store_revoke_in_flight
-                    .revoke_purpose(snap.revision, Purpose::Peon)
-                    .expect("in-flight Peon revocation must succeed");
+                revoke_peon_with_lock_retry(&store_revoke_in_flight, Duration::from_secs(5));
                 revocations_done_cb.fetch_add(1, Ordering::AcqRel);
             })),
         );
@@ -1161,4 +1153,93 @@ fn peon_ollama_admitted_and_revoked_child() {
         );
         drop(stalled_server);
     });
+}
+
+fn inspect_with_lock_retry(store: &Store, deadline: std::time::Instant) -> super::Snapshot {
+    loop {
+        match store.inspect() {
+            Ok(snap) => return snap,
+            Err(super::Error::Unavailable) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("unexpected inspect error during revocation: {err:?}"),
+        }
+    }
+}
+
+fn revoke_peon_revision_with_lock_retry(
+    store: &Store,
+    mut expected: Option<super::Revision>,
+    deadline: std::time::Instant,
+) {
+    loop {
+        match store.revoke_purpose(expected, Purpose::Peon) {
+            Ok(_) => return,
+            Err(super::Error::Unavailable) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(super::Error::Conflict) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+                expected = inspect_with_lock_retry(store, deadline).revision;
+            }
+            Err(err) => panic!("in-flight Peon revocation must succeed: {err:?}"),
+        }
+    }
+}
+
+fn revoke_peon_with_lock_retry(store: &Store, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    let snap = inspect_with_lock_retry(store, deadline);
+    revoke_peon_revision_with_lock_retry(store, snap.revision, deadline);
+}
+
+#[test]
+fn in_flight_revocation_helper_retries_past_transient_store_lock_contention() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::new(temp.path().to_path_buf()));
+    let binding = super::Binding {
+        purpose: Purpose::Peon,
+        workspace: super::WorkspaceScope {
+            canonical_path: temp.path().to_string_lossy().into_owned(),
+            directory_fingerprint: "a".repeat(64),
+        },
+        provider: "ollama".into(),
+        model: "qwen-peon".into(),
+        endpoint: Some("http://127.0.0.1:11434".into()),
+        transport_fingerprint: "b".repeat(64),
+        execution: super::Execution::Unknown,
+        context: super::Context::PeonTerminal,
+        exclusions: Vec::new(),
+        disclosure_version: 1,
+    };
+    let approved = store.approve(None, binding.clone()).unwrap();
+    let grant = store.capture(&binding).unwrap().unwrap();
+    let expected = approved.revision;
+    assert!(expected.is_some());
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let holder_store = store.clone();
+    let holder_binding = binding.clone();
+    let holder = thread::spawn(move || {
+        let admitted = holder_store
+            .with_admission(&holder_binding, grant, || {
+                locked_tx.send(()).unwrap();
+                // Exceed Unix's 100ms lock wait so both Unix and Windows exercise `Unavailable`
+                // directly on `revoke_purpose` after `inspect` has already succeeded.
+                thread::sleep(Duration::from_millis(180));
+            })
+            .unwrap();
+        assert!(admitted.is_some());
+    });
+    locked_rx.recv().unwrap();
+
+    revoke_peon_revision_with_lock_retry(
+        &store,
+        expected,
+        std::time::Instant::now() + Duration::from_secs(2),
+    );
+    holder.join().unwrap();
+
+    assert!(!store.locally_denied());
+    assert_eq!(store.capture(&binding), Ok(None));
 }
