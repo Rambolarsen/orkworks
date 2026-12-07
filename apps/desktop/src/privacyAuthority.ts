@@ -44,9 +44,9 @@ export interface PeonDisclosurePreview {
   dispatchIntegration: "not-integrated";
   workspace: string;
   purpose: "peon";
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   automatic: true;
   context: "peon_terminal";
@@ -60,9 +60,9 @@ export interface PeonDisclosureReview {
   dispatchIntegration: "not-integrated";
   workspace: string;
   purpose: "peon";
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   automatic: true;
   context: "peon_terminal";

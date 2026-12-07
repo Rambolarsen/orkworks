@@ -177,12 +177,40 @@ test("peon disclosure preview uses fixed desktop-private GET transport and strip
   assert.equal(f.queued(), 0);
 });
 
+test("peon disclosure preview and review accept CLI providers with null endpoint while enforcing Ollama origin invariant", async () => {
+  const cliPreview = {
+    ...peonPreview,
+    provider: "codex",
+    model: "gpt-5.4",
+    endpoint: null,
+  };
+  const previewFixture = fixture({
+    ...cliPreview,
+    transportFingerprint: "must-be-stripped",
+  });
+  assert.deepEqual(await previewFixture.invoke("get-peon-disclosure"), cliPreview);
+
+  const cliReview = {
+    ...cliPreview,
+    state: "review-ready" as const,
+    expectedRevision: revision,
+    reviewToken: recoveryToken,
+  };
+  const reviewFixture = fixture({
+    ...cliReview,
+    transportFingerprint: "must-be-stripped",
+  });
+  assert.deepEqual(await reviewFixture.invoke("prepare-peon-disclosure-review"), cliReview);
+});
+
 test("peon disclosure preview rejects malformed shapes, non-canonical endpoints, and HTTP/size/generation failures", async () => {
   for (const invalid of [
     { ...peonPreview, state: "stored" },
     { ...peonPreview, dispatchIntegration: "active" },
     { ...peonPreview, purpose: "taskmaster_manual" },
     { ...peonPreview, provider: "codex" },
+    { ...peonPreview, provider: "", endpoint: null },
+    { ...peonPreview, provider: "bad\nprovider", endpoint: null },
     { ...peonPreview, endpoint: null },
     { ...peonPreview, endpoint: "http://127.0.0.1:11434/" },
     { ...peonPreview, endpoint: "http://127.0.0.1:11434?" },
