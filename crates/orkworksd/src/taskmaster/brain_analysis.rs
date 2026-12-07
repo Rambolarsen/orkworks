@@ -1254,6 +1254,7 @@ async fn execute_cli_invocation(
             ),
             (Some(raw_handle), Some(process_id)) => {
                 let mut cancelled_during_spawn = false;
+                #[cfg(all(windows, target_arch = "x86_64"))]
                 let mut custody_failure: Option<String> = None;
                 let attach_result =
                     process_job.attach_and_resume_raw(raw_handle, process_id, || {
@@ -1283,6 +1284,8 @@ async fn execute_cli_invocation(
                         control.process_job = Some(process_job.clone());
                         Ok(())
                     });
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
+                let custody_failure: Option<String> = None;
                 if cancelled_during_spawn {
                     AttachOutcome::Cancelled
                 } else if let Some(message) = custody_failure {
@@ -1701,6 +1704,7 @@ where
             Ok(ResolvedCliExecutable::from_registered_codex(binding))
         }
         Ok(InstalledCodexSelection::Inherited) => probe_inherited()
+            .filter(|path| path.is_absolute())
             .map(ResolvedCliExecutable::from_path)
             .ok_or_else(|| "Installed Codex CLI selection changed during lookup".to_string()),
         Ok(InstalledCodexSelection::Missing) => Err("Codex CLI was not found on PATH".to_string()),
@@ -4177,6 +4181,12 @@ mod tests {
         assert!(
             resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || None,)
                 .is_err()
+        );
+        assert!(
+            resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || Some(
+                PathBuf::from(r"relative\codex.exe")
+            ),)
+            .is_err()
         );
 
         // Missing, indeterminate, and pin errors must fail closed without probing PATH.
