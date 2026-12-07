@@ -115,6 +115,13 @@ probe or repeat subscription attempts after a transport denial. Check the
 installed command's help when selecting it for an actual wait. Exit 8 means
 pending checks for `gh pr checks`, but a timeout without an event for
 `gh event listen`; neither means all checks passed or proves a network failure.
+Similarly, a preview capability warning (for example, `"Event subscriptions are
+in preview and may not be enabled for your account."`) establishes neither
+actual subscription availability or failure, nor a failed GitHub operation, nor
+any pull request outcome. Judge the command by its actual exit status, observed
+events, and independently verified remote state, and do not recommend enabling
+preview features or changing account or network settings based solely on the
+warning.
 If snapshot reads also fail, use the ordered diagnostics and, where available,
 the independently authorized connector path below. Do not change credentials,
 accounts or allowlists to bypass a denial.

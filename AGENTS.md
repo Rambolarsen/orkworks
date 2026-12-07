@@ -112,7 +112,9 @@ connection is not an authentication failure and leaves remote state unknown — 
 never establishes that a remote issue, branch, or pull request is absent. Read
 access does not establish write permission, and historical use of another
 application capability does not establish current availability or authorization;
-preserve existing network and access restrictions.
+preserve existing network and access restrictions. Preview event-subscription
+warnings establish neither operation failure nor remote state; rely on actual
+exit status and independently verified remote state.
 
 A Git warning that the user-level ignore file is unreadable does not by itself
 establish command failure. Check the command's exit status and actual output;
