@@ -227,6 +227,78 @@ mod tests {
         sql.close().await.unwrap();
     }
     #[tokio::test]
+    async fn peon_stale_prompt_clearing_matches_json_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::metadata::MetadataStore::new(&dir.path().join("legacy"));
+        let sql = SessionStore::initialize(dir.path().join("sql"), "/workspace".into())
+            .await
+            .unwrap();
+        let mut d = super::super::tests::document("stale-prompt");
+        d.as_object_mut().unwrap().remove("futureExtension");
+        d["metadataSource"] = json!("peon");
+        d["attentionSource"] = json!("peon");
+        d["attentionConfidence"] = json!(0.8);
+        d["attentionOrigin"] = json!("peon");
+        d["attentionUpdatedAt"] = json!("2000-01-01T00:00:00Z");
+        d["workMetadataUpdatedAt"] = json!("2020-01-01T00:00:00Z");
+        d["observedStatus"] = json!("waiting_for_input");
+        d["attention"] = json!("needs_you");
+        d["needsUserInput"] = json!(true);
+        d["detectedQuestion"] = json!("Approve migration?");
+        d["suggestedOptions"] = json!(["Yes", "No"]);
+        files
+            .try_write_session(&serde_json::from_value(d.clone()).unwrap())
+            .unwrap();
+        sql.create(d).await.unwrap();
+
+        let next_inf = crate::peon::PeonInference {
+            observed_status: Some("done".into()),
+            summary: Some("Migration complete".into()),
+            ..inference()
+        };
+        files
+            .merge_peon_inference_with_history_policy_scoped(
+                "stale-prompt",
+                &next_inf,
+                "2026-12-07T10:05:00Z",
+                None,
+                Some("Migration complete"),
+                crate::metadata::PeonAttentionPolicy::Infer,
+            )
+            .unwrap();
+        let mut actual = sql
+            .mutate_internal(
+                "stale-prompt".into(),
+                "2026-01-01T00:00:00Z".into(),
+                None,
+                InternalMutation::Peon {
+                    inference: next_inf,
+                    timestamp: "2026-12-07T10:05:00Z".into(),
+                    provider: None,
+                    history_summary: Some("Migration complete".into()),
+                    policy: PeonPolicy::Infer,
+                },
+            )
+            .await
+            .unwrap()
+            .document
+            .unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(files.sessions_dir().join("stale-prompt.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(actual["observedStatus"], json!("done"));
+        assert!(actual["needsUserInput"].is_null());
+        assert!(actual["detectedQuestion"].is_null());
+        assert!(actual["suggestedOptions"].is_null());
+        for field in ["attentionUpdatedAt", "workMetadataUpdatedAt"] {
+            actual.as_object_mut().unwrap().remove(field);
+            legacy.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(actual, legacy);
+        sql.close().await.unwrap();
+    }
+    #[tokio::test]
     async fn delayed_peon_uses_latest_agent_source_instead_of_its_captured_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
