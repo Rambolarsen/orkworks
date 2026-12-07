@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 /// Code-owned response shapes; neither user JSON nor evidence can define one.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeResponseShape {
     DiscoveryV1,

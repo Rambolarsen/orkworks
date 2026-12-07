@@ -1,20 +1,26 @@
 //! Login-preserving recommendation profiles, separate from interactive/Peon argv.
 //! Optional integrations are disabled; administrator-managed policy remains
 //! authoritative (ADR 0054). This is not a guarantee of zero CLI side effects.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 use super::{ProviderDefinition, ProviderOperationError, ProviderOperationErrorCode};
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 use serde_json::{json, Value};
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 use std::{fs, io::Read, path::Path, process::Command};
 
+#[cfg(test)]
 mod response_constraints;
 #[cfg(all(test, unix))]
 mod transport_tests;
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 #[derive(Clone, Copy)]
 enum Profile {
     Codex,
     Claude,
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn profile(definition: &ProviderDefinition) -> Option<Profile> {
     match super::native_inference::NativeProfile::from_provider_definition(definition) {
         Some(super::native_inference::NativeProfile::Codex) => Some(Profile::Codex),
@@ -28,6 +34,7 @@ pub(super) fn supports(definition: &ProviderDefinition) -> bool {
     profile(definition).is_some()
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn invalid(message: &str) -> ProviderOperationError {
     ProviderOperationError {
         code: ProviderOperationErrorCode::Malformed,
@@ -35,14 +42,17 @@ fn invalid(message: &str) -> ProviderOperationError {
     }
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(super) struct PreparedInference {
     pub(super) command: Command,
+    #[cfg(test)]
     pub(super) stdin: String,
     profile: Profile,
     // Own all temporary configuration until the process and pipe readers finish.
     _directory: tempfile::TempDir,
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(super) fn prepare(
     definition: &ProviderDefinition,
     model: &str,
@@ -64,15 +74,27 @@ pub(super) fn prepare(
     prepare_with_preferences(definition, model, effort, prompt, &preferences)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn prepare_for_discovery(
+    definition: &ProviderDefinition,
+    #[cfg(test)] use_fixture_preferences: bool,
+) -> Result<PreparedInference, ProviderOperationError> {
+    #[cfg(test)]
+    if use_fixture_preferences {
+        return prepare_with_preferences(definition, "default", None, String::new(), &[]);
+    }
+    prepare(definition, "default", None, String::new())
+}
+
+#[cfg(test)]
 pub(super) fn prepare_with_response_shape(
     definition: &ProviderDefinition,
     model: &str,
     effort: Option<&str>,
     prompt: String,
     shape: Option<super::native_inference::NativeResponseShape>,
-    #[cfg(test)] use_fixture_preferences: bool,
+    use_fixture_preferences: bool,
 ) -> Result<PreparedInference, ProviderOperationError> {
-    #[cfg(test)]
     if use_fixture_preferences {
         // Fakes still use the native command builder, with no host login preferences.
         return prepare_with_preferences_and_shape(definition, model, effort, prompt, &[], shape);
@@ -80,6 +102,7 @@ pub(super) fn prepare_with_response_shape(
     apply_response_shape(prepare(definition, model, effort, prompt)?, shape)
 }
 
+#[cfg(test)]
 fn apply_response_shape(
     mut invocation: PreparedInference,
     shape: Option<super::native_inference::NativeResponseShape>,
@@ -105,6 +128,7 @@ pub(crate) fn valid_native_model(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-._/:@+".contains(c))
 }
 
+#[cfg(test)]
 pub(super) fn native_cli_failure_summary(
     provider: &str,
     stderr: &str,
@@ -167,6 +191,7 @@ pub(super) fn native_cli_failure_summary(
     (code, summary)
 }
 
+#[cfg(test)]
 pub(super) fn native_cli_failure_details(
     provider: &str,
     stderr: &str,
@@ -181,6 +206,7 @@ pub(super) fn native_cli_failure_details(
     }
 }
 
+#[cfg(test)]
 fn classify_known_failure_text(
     message: &str,
 ) -> Option<(ProviderOperationErrorCode, &'static str)> {
@@ -284,12 +310,14 @@ fn classify_known_failure_text(
     }
 }
 
+#[cfg(test)]
 fn has_http_status(message: &str, status: u16) -> bool {
     [format!("http {status}"), format!("status {status}")]
         .iter()
         .any(|needle| message.contains(needle))
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn prepare_with_preferences(
     definition: &ProviderDefinition,
     model: &str,
@@ -431,6 +459,7 @@ fn prepare_with_preferences(
     }
     Ok(PreparedInference {
         command,
+        #[cfg(test)]
         stdin: prompt,
         profile,
         _directory: directory,
@@ -452,6 +481,7 @@ fn prepare_with_preferences_and_shape(
     )
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn codex_catalog(model: &str) -> Value {
     // Explicit selection only: no other model is present to route/fall back to.
     // This describes an inference task, not a coding-agent tool configuration.
@@ -470,6 +500,7 @@ fn codex_catalog(model: &str) -> Value {
     }]})
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn read_codex_login_preferences(path: &Path) -> Result<Vec<String>, ProviderOperationError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
@@ -486,6 +517,7 @@ fn read_codex_login_preferences(path: &Path) -> Result<Vec<String>, ProviderOper
     parse_codex_login_preferences(&config)
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn parse_codex_login_preferences(config: &str) -> Result<Vec<String>, ProviderOperationError> {
     #[derive(serde::Deserialize, Default)]
     struct Features {
@@ -538,6 +570,7 @@ fn parse_codex_login_preferences(config: &str) -> Result<Vec<String>, ProviderOp
     Ok(settings)
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 impl PreparedInference {
     #[cfg(test)]
     pub(super) fn check_version(
@@ -548,6 +581,7 @@ impl PreparedInference {
         self.check_version_controlled(runner, id, None)
     }
 
+    #[cfg(test)]
     pub(super) fn check_version_controlled(
         &self,
         runner: &dyn super::ProviderRunner,
@@ -649,6 +683,7 @@ impl PreparedInference {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn decode(&self, stdout: &str) -> Result<String, ProviderOperationError> {
         match self.profile {
             Profile::Claude => {
@@ -671,6 +706,7 @@ impl PreparedInference {
     }
 }
 
+#[cfg(test)]
 fn decode_codex(stdout: &str) -> Result<String, ProviderOperationError> {
     let mut answer = None;
     let mut complete = false;

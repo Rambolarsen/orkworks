@@ -14,12 +14,15 @@ impl InferenceCapability {
     pub(crate) fn command(&self) -> &str {
         &self.0.command
     }
+    #[cfg(test)]
     pub(crate) fn args(&self) -> &[String] {
         &self.0.args
     }
+    #[cfg(test)]
     pub(crate) fn input(&self) -> Input {
         self.0.input
     }
+    #[cfg(test)]
     pub(crate) fn timeout_secs(&self) -> u64 {
         self.0.timeout_secs
     }
