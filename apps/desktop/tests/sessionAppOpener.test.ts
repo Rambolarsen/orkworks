@@ -188,6 +188,65 @@ test("VS Code falls back to cwd only without a task-worktree binding and support
   assert.deepEqual(f.opened, ["vscode://file/C:/My%20Project/repo/"]);
 });
 
+test("VS Code normalizes Windows verbatim local-drive paths from canonicalized sidecar cwd", async () => {
+  const checked: string[] = [];
+  const f = fixture("antigravity");
+  f.deps.platform = "win32";
+  f.deps.checkDirectory = async cwd => { checked.push(cwd); };
+  f.setSessions([{ id: "selected", cwd: "\\\\?\\C:\\My Project\\a#b?c%done" }]);
+  assert.deepEqual(await inspectSessionApp("selected", f.deps, "vscode"), {
+    label: "Visual Studio Code", installed: true, available: true,
+  });
+  await openSessionApp("selected", f.deps, "vscode");
+  assert.deepEqual(checked, ["C:\\My Project\\a#b?c%done", "C:\\My Project\\a#b?c%done"]);
+  assert.deepEqual(f.opened, ["vscode://file/C:/My%20Project/a%23b%3Fc%25done/"]);
+});
+
+test("VS Code rejects Windows UNC, verbatim UNC, and malformed verbatim paths", async () => {
+  for (const cwd of ["\\\\server\\share\\repo", "\\\\?\\UNC\\server\\share\\repo", "\\\\?\\C:relative", "\\\\?\\C:/repo"]) {
+    const f = fixture();
+    f.deps.platform = "win32";
+    f.setSessions([{ id: "selected", cwd }]);
+    const result = await inspectSessionApp("selected", f.deps, "vscode");
+    assert.equal(result.available, false, `expected ${cwd} to be unavailable`);
+    await assert.rejects(openSessionApp("selected", f.deps, "vscode"));
+    assert.deepEqual(f.opened, []);
+  }
+  const nonWin = fixture();
+  nonWin.deps.platform = "darwin";
+  nonWin.setSessions([{ id: "selected", cwd: "\\\\?\\C:\\My Project\\repo" }]);
+  assert.equal((await inspectSessionApp("selected", nonWin.deps, "vscode")).available, false);
+  await assert.rejects(openSessionApp("selected", nonWin.deps, "vscode"));
+  assert.deepEqual(nonWin.opened, []);
+});
+
+test("Claude desktop handoff normalizes Windows verbatim local-drive cwd and rejects UNC paths", async () => {
+  const checked: string[] = [];
+  const f = fixture("claude-code");
+  f.deps.platform = "win32";
+  f.deps.arch = "x64";
+  f.deps.checkDirectory = async cwd => { checked.push(cwd); };
+  f.setSessions([{ id: "selected", harnessId: "claude-code", cwd: "\\\\?\\C:\\Users\\dev\\repo", lifecycle: "dead", resume: { harnessSessionId: nativeId } }]);
+  assert.deepEqual(await inspectSessionApp("selected", f.deps), { label: "Claude", available: true });
+  await openSessionApp("selected", f.deps);
+  assert.deepEqual(checked, ["C:\\Users\\dev\\repo", "C:\\Users\\dev\\repo"]);
+  assert.deepEqual(f.commands, [
+    { command: "claude", args: ["--help"], cwd: "C:\\Users\\dev\\repo" },
+    { command: "claude", args: ["--help"], cwd: "C:\\Users\\dev\\repo" },
+    { command: "claude", args: ["--desktop", "--resume", nativeId], cwd: "C:\\Users\\dev\\repo" },
+  ]);
+
+  for (const cwd of ["\\\\server\\share\\repo", "\\\\?\\UNC\\server\\share\\repo"]) {
+    const unc = fixture("claude-code");
+    unc.deps.platform = "win32";
+    unc.deps.arch = "x64";
+    unc.setSessions([{ id: "selected", harnessId: "claude-code", cwd, lifecycle: "dead", resume: { harnessSessionId: nativeId } }]);
+    assert.equal((await inspectSessionApp("selected", unc.deps)).available, false, `expected ${cwd} to be unavailable`);
+    await assert.rejects(openSessionApp("selected", unc.deps));
+    assert.deepEqual(unc.commands, []);
+  }
+});
+
 test("missing VS Code is marked uninstalled and cannot be dispatched", async () => {
   const f = fixture();
   f.deps.applicationForProtocol = async () => "";

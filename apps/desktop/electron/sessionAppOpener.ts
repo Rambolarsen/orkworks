@@ -1,4 +1,4 @@
-import { isAbsolute, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 // Deliberately duplicated in the renderer: neither side imports across the boundary.
 export type SessionAppAvailability = { label: string; available: boolean; reason?: string; installed?: boolean };
@@ -19,6 +19,16 @@ const record = (value: unknown): RecordValue => value && typeof value === "objec
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const projectDirectory = (session: RecordValue): unknown => session.worktreeBinding == null ? session.cwd : record(session.worktreeBinding).root;
+// Rust's std::fs::canonicalize returns Windows verbatim paths (\\?\C:\...) that
+// reject drive-prefix checks, vscode:// URLs, and cmd.exe current directories.
+// Strip only local-drive verbatim prefixes so network shares (\\?\UNC\...) stay rejected.
+const normalizeDirectory = (value: unknown, platform: string): string | null => {
+  if (typeof value !== "string") return null;
+  const normalized = platform === "win32" && /^\\\\\?\\[a-z]:\\/i.test(value) ? value.slice(4) : value;
+  const absolute = platform === "win32" ? /^[a-z]:[\\/]/i.test(normalized) : posix.isAbsolute(normalized);
+  if (!absolute || /[\x00-\x1f\x7f]/.test(normalized)) return null;
+  return normalized;
+};
 
 async function resolveSessionApp(sessionId: unknown, deps: SessionAppDependencies, destination: unknown): Promise<{ availability: SessionAppAvailability; nativeId?: string; harnessId?: string; command?: string; cwd?: string; url?: string }> {
   if (destination !== "native" && destination !== "vscode") throw new Error("Unsupported application destination.");
@@ -32,9 +42,8 @@ async function resolveSessionApp(sessionId: unknown, deps: SessionAppDependencie
     const installed = !!await deps.applicationForProtocol("vscode://").catch(() => "");
     const availability = { label: "Visual Studio Code", installed, available: false };
     if (!installed) return { availability: { ...availability, reason: "Visual Studio Code has no registered application link handler." } };
-    const cwd = projectDirectory(session);
-    const absolute = typeof cwd === "string" && (deps.platform === "win32" ? /^[a-z]:[\\/]/i.test(cwd) : isAbsolute(cwd));
-    if (!absolute || typeof cwd !== "string" || /[\x00-\x1f\x7f]/.test(cwd)) return { availability: { ...availability, reason: "The session project directory is unavailable." } };
+    const cwd = normalizeDirectory(projectDirectory(session), deps.platform);
+    if (!cwd) return { availability: { ...availability, reason: "The session project directory is unavailable." } };
     try { await deps.checkDirectory(cwd); }
     catch { return { availability: { ...availability, reason: "The session project directory is unavailable." } }; }
     deps.signal.throwIfAborted();
@@ -66,8 +75,9 @@ async function resolveSessionApp(sessionId: unknown, deps: SessionAppDependencie
     const launch = record(harness.launch);
     if (launch.kind !== "command-template" || typeof launch.command !== "string" || !launch.command || /[\x00-\x1f]/.test(launch.command)) return unavailable("Claude's executable is unavailable.");
     command = launch.command;
-    if (typeof session.cwd !== "string" || !isAbsolute(session.cwd) || session.cwd.includes("\0")) return unavailable("The session directory is unavailable.");
-    cwd = session.cwd;
+    const sessionCwd = normalizeDirectory(session.cwd, deps.platform);
+    if (!sessionCwd) return unavailable("The session directory is unavailable.");
+    cwd = sessionCwd;
     await deps.checkDirectory(cwd);
     const help = await deps.run(command, ["--help"], cwd);
     if (!/--desktop\b/.test(help) || !/--resume\b/.test(help)) return unavailable("Update Claude Code to a version supporting desktop session handoff (2.1.285+).");
@@ -88,13 +98,13 @@ export async function openSessionApp(sessionId: unknown, deps: SessionAppDepende
   const sessions = await deps.readSessions();
   const current = record(Array.isArray(sessions) ? sessions.find(value => record(value).id === sessionId) : undefined);
   if (destination === "vscode") {
-    if (!current.id || projectDirectory(current) !== target.cwd) throw new Error("The session project directory changed while checking its application destination.");
+    if (!current.id || normalizeDirectory(projectDirectory(current), deps.platform) !== target.cwd) throw new Error("The session project directory changed while checking its application destination.");
     deps.signal.throwIfAborted();
     await deps.openExternal(target.url!);
     return;
   }
   if (current.harnessId !== target.harnessId || record(current.resume).harnessSessionId !== target.nativeId
-    || (target.command && (current.lifecycle !== "dead" || current.cwd !== target.cwd))) {
+    || (target.command && (current.lifecycle !== "dead" || normalizeDirectory(current.cwd, deps.platform) !== target.cwd))) {
     throw new Error("The session changed while checking its desktop destination. Close any running Claude session and try again.");
   }
   deps.signal.throwIfAborted();
