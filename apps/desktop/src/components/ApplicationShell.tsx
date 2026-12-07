@@ -762,6 +762,7 @@ export default function ApplicationShell(props: Props) {
       knownSessionIds={sourcesReady && (sessions.sourceStatus === "ready" || sessions.sourceStatus === "partial") ? new Set(sessions.items.map(item => item.id)) : undefined}
       onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
       onOpenSettings={() => preferences.onOpenSettings("recommendations")}
+      onOpenPrivacySettings={() => preferences.onOpenSettings("providers")}
       focusedRecommendationId={linkedRecommendationId} expandedRecommendationId={expandedRecommendationId}
       onToggleRecommendation={toggleRecommendation}
       focusRecommendationId={recommendationExpansion.focusPending ? expandedRecommendationId : null}

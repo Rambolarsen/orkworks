@@ -477,6 +477,37 @@ impl TaskmasterRuntime {
         self.evaluation_snapshot_with_disabled(workspace, true)
     }
 
+    /// Durable snapshot for CLI Brain analysis (`codex` / `claude-code`), which
+    /// uses global `settings.selection` and `settings.background_brain_analysis`
+    /// rather than legacy `enabled` / workspace override settings.
+    pub(crate) fn brain_analysis_privacy_snapshot(
+        &self,
+        workspace: &Path,
+        allow_background_disabled: bool,
+    ) -> Option<EvaluationSnapshot> {
+        let _workspace = canonical_workspace_key(workspace)?;
+        let _guard = PersistenceGuard::acquire(&self.root).ok()?;
+        let mut data = self.data.lock().expect("taskmaster runtime lock poisoned");
+        reload_durable(&self.root, &mut data);
+        if !data.ledger_readable || !data.settings_durable {
+            return None;
+        }
+        let mut settings = data.settings.clone();
+        settings.workspace_overrides.clear();
+        ((allow_background_disabled || settings.background_brain_analysis)
+            && settings.selection.is_some())
+        .then(|| EvaluationSnapshot {
+            settings,
+            knowledge_identity: data
+                .verified_knowledge
+                .as_ref()
+                .map(|proof| proof.identity().clone()),
+            generation: data.ledger.generation,
+            custom_inference: None,
+            native_revision: None,
+        })
+    }
+
     fn evaluation_snapshot_with_disabled(
         &self,
         workspace: &Path,

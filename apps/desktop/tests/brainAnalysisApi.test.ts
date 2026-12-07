@@ -258,3 +258,51 @@ test("getBrainAnalysis, runBrainAnalysis, and cancelBrainAnalysis call preload b
     await assert.rejects(cancelBrainAnalysis("/repo"), /Brain analysis IPC is unavailable/);
   });
 });
+
+test("parseBrainAnalysisStatus and parseBrainAnalysisAdmission support blocked privacy states and typed reasons", () => {
+  const blockedStatus = parseBrainAnalysisStatus({
+    workspacePath: "/repo",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "medium",
+    backgroundEnabled: true,
+    unavailableReason: null,
+    privacyBlockedReason: "privacy_awaiting_acknowledgement",
+    backgroundPrivacyBlockedReason: "privacy_changed_route_or_scope",
+    bundleVersion: "brain-5",
+    run: {
+      id: "brain-run-blocked",
+      state: "blocked",
+      isManual: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      startedAt: "2026-12-07T10:00:00Z",
+      completedAt: "2026-12-07T10:00:05Z",
+      blockedReason: "privacy_discarded_after_send",
+    },
+    latestSnapshot: null,
+    previousSnapshot: null,
+    snapshots: [],
+  }, "/repo");
+
+  assert.equal(blockedStatus.privacyBlockedReason, "privacy_awaiting_acknowledgement");
+  assert.equal(blockedStatus.backgroundPrivacyBlockedReason, "privacy_changed_route_or_scope");
+  assert.equal(blockedStatus.run?.state, "blocked");
+  assert.equal(blockedStatus.run?.blockedReason, "privacy_discarded_after_send");
+  assert.equal(blockedStatus.run?.error, null);
+
+  assert.deepEqual(
+    parseBrainAnalysisAdmission({
+      outcome: "blocked",
+      reason: "Review and approve Taskmaster authorization first.",
+      blockedReason: "privacy_awaiting_acknowledgement",
+    }),
+    {
+      outcome: "blocked",
+      runId: null,
+      reason: "Review and approve Taskmaster authorization first.",
+      blockedReason: "privacy_awaiting_acknowledgement",
+    },
+  );
+});

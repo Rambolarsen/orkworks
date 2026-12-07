@@ -8,6 +8,10 @@ use super::brain_analysis_store::{
 use super::knowledge::{KnowledgeBundle, KnowledgePage};
 use super::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
 use super::runtime::TaskmasterRuntime;
+use crate::privacy_authority::{
+    inspect_brain_privacy_status, prepare_brain_admission, Purpose, TaskmasterAdmissionReceipt,
+    TaskmasterPrivacyBlockReason,
+};
 use crate::providers::native_inference::NativeProfile;
 use crate::workflow_observations::WorkflowObservation;
 use crate::AppState;
@@ -23,9 +27,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
-const BACKGROUND_COOLDOWN_MINUTES: i64 = 60;
-const EMBEDDED_BRAIN_PAGE_BUDGET_BYTES: usize = 150 * 1024;
-const MAX_PROMPT_OBSERVATIONS: usize = 10;
+pub(crate) const BACKGROUND_COOLDOWN_MINUTES: i64 = 60;
+pub(crate) const EMBEDDED_BRAIN_PAGE_BUDGET_BYTES: usize = 150 * 1024;
+pub(crate) const MAX_PROMPT_OBSERVATIONS: usize = 10;
+pub(crate) const MAX_OBSERVATION_DESCRIPTION_CHARS: usize = 240;
+pub(crate) const MAX_OBSERVATION_EVIDENCE_CHARS: usize = 300;
 const MAX_CLI_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CLI_STDERR_BYTES: usize = 256 * 1024;
 const UNSUPPORTED_PROVIDER_REASON: &str = "Brain analysis requires Codex or Claude Code";
@@ -44,6 +50,10 @@ pub(crate) struct BrainAnalysisStatusResponse {
     pub background_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_blocked_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_privacy_blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +74,8 @@ pub(crate) struct BrainAnalysisAdmission {
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,39 +214,102 @@ fn workspace_matches(
     })
 }
 
-struct ResolvedConfig {
-    profile: NativeProfile,
-    model: String,
-    reasoning_effort: Option<String>,
+pub(crate) struct ResolvedConfig {
+    pub(crate) profile: NativeProfile,
+    pub(crate) model: String,
+    pub(crate) reasoning_effort: Option<String>,
 }
 
-#[derive(Debug)]
-struct ResolvedCliExecutable {
-    program: PathBuf,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedCliExecutable {
+    invocation_path: PathBuf,
+    canonical_path: PathBuf,
     #[cfg(all(windows, target_arch = "x86_64"))]
     registered_codex: Option<crate::providers::native_inference::RegisteredCodexBinding>,
 }
 
 impl ResolvedCliExecutable {
-    fn from_path(program: PathBuf) -> Self {
-        Self {
-            program,
+    fn from_path(invocation_path: PathBuf) -> Result<Self, String> {
+        if !invocation_path.is_absolute() {
+            return Err("Brain analysis CLI executable path must be absolute".into());
+        }
+        let canonical_path = invocation_path
+            .canonicalize()
+            .map_err(|_| "Brain analysis CLI executable could not be resolved".to_string())?;
+        let meta = canonical_path
+            .metadata()
+            .map_err(|_| "Brain analysis CLI executable metadata unavailable".to_string())?;
+        if !meta.is_file() {
+            return Err("Brain analysis CLI executable is not a regular file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return Err("Brain analysis CLI executable is not executable".into());
+            }
+        }
+        if invocation_path.to_str().is_none() || canonical_path.to_str().is_none() {
+            return Err("Brain analysis CLI executable path is not valid UTF-8".into());
+        }
+        Ok(Self {
+            invocation_path,
+            canonical_path,
             #[cfg(all(windows, target_arch = "x86_64"))]
             registered_codex: None,
-        }
+        })
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn from_registered_codex(
         binding: crate::providers::native_inference::RegisteredCodexBinding,
     ) -> Self {
+        let program = binding.program().to_path_buf();
         Self {
-            program: binding.program().to_path_buf(),
+            invocation_path: program.clone(),
+            canonical_path: program,
             registered_codex: Some(binding),
         }
     }
 
-    fn is_current(&self) -> bool {
+    pub(crate) fn invocation_path(&self) -> &Path {
+        &self.invocation_path
+    }
+
+    pub(crate) fn canonical_path(&self) -> &Path {
+        &self.canonical_path
+    }
+
+    pub(crate) fn registered_codex_identity(&self) -> Option<&str> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            self.registered_codex
+                .as_ref()
+                .map(crate::providers::native_inference::RegisteredCodexBinding::identity)
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            None
+        }
+    }
+
+    /// Executable path formatted for `std::process::Command::new`: preserves
+    /// `invocation_path` so symlinked dispatchers (e.g. `mise`) and shebang
+    /// shims receive their configured name in `argv[0]`/`$0`, while stripping
+    /// safe Windows `\\?\` verbatim prefixes on non-registered paths.
+    pub(crate) fn launch_executable(&self) -> PathBuf {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.registered_codex.is_some() {
+            return self.invocation_path.clone();
+        }
+        #[cfg(windows)]
+        if let Some(raw) = self.invocation_path.to_str() {
+            return PathBuf::from(crate::image_context::windows_launch_program_path(raw));
+        }
+        self.invocation_path.clone()
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(binding) = &self.registered_codex {
             return binding.is_current();
@@ -346,10 +421,13 @@ impl BrainAnalysisManager {
         DEFAULT_ANALYSIS_TIMEOUT
     }
 
-    fn resolve_executable(&self, profile: NativeProfile) -> Result<ResolvedCliExecutable, String> {
+    pub(crate) fn resolve_executable(
+        &self,
+        profile: NativeProfile,
+    ) -> Result<ResolvedCliExecutable, String> {
         #[cfg(test)]
         if let Some(path) = self.test_executables.lock().unwrap().get(profile.id()) {
-            return Ok(ResolvedCliExecutable::from_path(path.clone()));
+            return ResolvedCliExecutable::from_path(path.clone());
         }
         resolve_cli_executable(profile)
     }
@@ -375,17 +453,22 @@ impl BrainAnalysisManager {
         };
 
         let settings = runtime.status(None).settings;
-        let selection_result = resolve_config(state, settings.selection.as_ref());
-        let (configured, provider, model, reasoning_effort, config_error) = match selection_result {
-            Ok(config) => (
-                true,
-                Some(config.profile.id().to_string()),
-                Some(config.model),
-                config.reasoning_effort,
-                None,
-            ),
-            Err(reason) => (false, None, None, None, Some(reason)),
-        };
+        let selection_result = resolve_brain_config(state, settings.selection.as_ref());
+        let (configured, provider, model, reasoning_effort, config_error, executable_error) =
+            match selection_result {
+                Ok(config) => {
+                    let exec_err = self.resolve_executable(config.profile).err();
+                    (
+                        true,
+                        Some(config.profile.id().to_string()),
+                        Some(config.model),
+                        config.reasoning_effort,
+                        None,
+                        exec_err,
+                    )
+                }
+                Err(reason) => (false, None, None, None, Some(reason), None),
+            };
 
         let knowledge_result = load_verified_bundle_and_rubric(&runtime);
         let (bundle_version, knowledge_error) = match &knowledge_result {
@@ -414,9 +497,27 @@ impl BrainAnalysisManager {
             Some("No workspace is selected".into())
         } else if let Some(reason) = config_error {
             Some(reason)
+        } else if let Some(reason) = executable_error {
+            Some(reason)
         } else {
             knowledge_error
         };
+
+        let (privacy_blocked_reason, background_privacy_blocked_reason) =
+            if unavailable_reason.is_none() {
+                let manual_blocked =
+                    inspect_brain_privacy_status(state, &runtime, Purpose::TaskmasterManual)
+                        .map(|reason| reason.code().to_string());
+                let bg_blocked = if background_enabled {
+                    inspect_brain_privacy_status(state, &runtime, Purpose::TaskmasterBackground)
+                        .map(|reason| reason.code().to_string())
+                } else {
+                    None
+                };
+                (manual_blocked, bg_blocked)
+            } else {
+                (None, None)
+            };
 
         let run = active_run.or_else(|| {
             stored.current_run.clone().map(|mut record| {
@@ -440,6 +541,8 @@ impl BrainAnalysisManager {
             reasoning_effort,
             background_enabled,
             unavailable_reason,
+            privacy_blocked_reason,
+            background_privacy_blocked_reason,
             bundle_version,
             run,
             latest_snapshot,
@@ -622,6 +725,7 @@ impl BrainAnalysisManager {
                     state: BrainAnalysisRunState::Cancelled,
                     completed_at: Some(now_iso()),
                     error: None,
+                    blocked_reason: None,
                     snapshot_id: None,
                     ..active.run.clone()
                 };
@@ -698,7 +802,7 @@ impl BrainAnalysisManager {
         }
 
         let settings = runtime.status(None).settings;
-        let config = match resolve_config(&state, settings.selection.as_ref()) {
+        let config = match resolve_brain_config(&state, settings.selection.as_ref()) {
             Ok(config) => config,
             Err(reason) => return blocked(unavailable(reason)),
         };
@@ -711,6 +815,34 @@ impl BrainAnalysisManager {
         let (bundle, rubric) = match load_verified_bundle_and_rubric(&runtime) {
             Ok(pair) => pair,
             Err(reason) => return blocked(unavailable(reason)),
+        };
+
+        let purpose = if is_manual {
+            Purpose::TaskmasterManual
+        } else {
+            Purpose::TaskmasterBackground
+        };
+        let privacy_admission = match prepare_brain_admission(&state, &runtime, purpose) {
+            Ok(receipt) => receipt,
+            Err(reason) => return blocked(privacy_blocked(reason, purpose)),
+        };
+
+        // When privacy admission is active, derive `config` and `executable`
+        // directly from the admitted receipt so a settings or executable change
+        // between preflight and `prepare_brain_admission` cannot launch an
+        // unapproved provider, model, reasoning effort, or binary.
+        let (config, executable) = if let Some(receipt) = privacy_admission.as_ref() {
+            match receipt.resolved_cli_config_and_executable() {
+                Some(pair) => pair,
+                None => {
+                    return blocked(privacy_blocked(
+                        TaskmasterPrivacyBlockReason::ChangedRouteOrScope,
+                        purpose,
+                    ));
+                }
+            }
+        } else {
+            (config, executable)
         };
 
         let git_head = read_git_head(&workspace.workspace_path);
@@ -729,6 +861,7 @@ impl BrainAnalysisManager {
             started_at: started_at.clone(),
             completed_at: None,
             error: None,
+            blocked_reason: None,
             snapshot_id: None,
         };
         let active = Arc::new(ActiveRun::new(
@@ -747,6 +880,7 @@ impl BrainAnalysisManager {
                     outcome: "already_running".into(),
                     run_id: Some(existing.run.id.clone()),
                     reason: Some("Brain analysis is already running for this workspace".into()),
+                    blocked_reason: None,
                 });
             }
             if let Some(draining) = registry.in_flight.iter().find(|entry| {
@@ -759,6 +893,7 @@ impl BrainAnalysisManager {
                     reason: Some(
                         "Previous Brain analysis for this workspace is shutting down".into(),
                     ),
+                    blocked_reason: None,
                 });
             }
 
@@ -836,8 +971,19 @@ impl BrainAnalysisManager {
         let task_state = state.clone();
         tokio::spawn(async move {
             run_brain_analysis_task(
-                task_state, active, workspace, config, executable, bundle, rubric, git_head,
-                is_manual, timeout,
+                task_state,
+                runtime_root,
+                today_utc,
+                active,
+                workspace,
+                config,
+                executable,
+                privacy_admission,
+                bundle,
+                rubric,
+                git_head,
+                is_manual,
+                timeout,
             )
             .await;
         });
@@ -847,6 +993,7 @@ impl BrainAnalysisManager {
                 outcome: "started".into(),
                 run_id: Some(run_id),
                 reason: None,
+                blocked_reason: None,
             },
             BackgroundTriggerOutcome::Started {
                 git_head: latched_head,
@@ -915,10 +1062,13 @@ impl Drop for ActiveRunGuard {
 #[allow(clippy::too_many_arguments)]
 async fn run_brain_analysis_task(
     state: Arc<AppState>,
+    runtime_root: PathBuf,
+    today_utc: String,
     active: Arc<ActiveRun>,
     workspace: WorkspaceCapture,
     config: ResolvedConfig,
     executable: ResolvedCliExecutable,
+    privacy_admission: Option<TaskmasterAdmissionReceipt>,
     bundle: KnowledgeBundle,
     rubric: ReadinessRubric,
     git_head: Option<String>,
@@ -935,7 +1085,7 @@ async fn run_brain_analysis_task(
         return;
     }
 
-    if !executable.is_current() {
+    if privacy_admission.is_none() && !executable.is_current() {
         persist_failed_run(
             &state,
             &active,
@@ -944,9 +1094,11 @@ async fn run_brain_analysis_task(
         return;
     }
 
+    let launch_executable = executable.launch_executable();
+
     let prepared = match build_cli_invocation(
         config.profile,
-        &executable.program,
+        &launch_executable,
         &workspace.workspace_path,
         &config.model,
         config.reasoning_effort.as_deref(),
@@ -961,13 +1113,35 @@ async fn run_brain_analysis_task(
         }
     };
 
-    let execution = execute_cli_invocation(prepared, &executable, &active, timeout).await;
+    let privacy_admission = privacy_admission.map(Arc::new);
+    let execution = execute_cli_invocation(
+        prepared,
+        &executable,
+        &active,
+        timeout,
+        privacy_admission
+            .as_ref()
+            .map(|receipt| PrivacySpawnContext {
+                state: state.clone(),
+                runtime_root: runtime_root.clone(),
+                receipt: receipt.clone(),
+            }),
+    )
+    .await;
     if active.is_cancelled() {
         return;
     }
 
     let raw_stdout = match execution {
         CliOutcome::Cancelled => return,
+        CliOutcome::BlockedPrivacy(reason) => {
+            if !is_manual {
+                let _ =
+                    BackgroundUsageStore::open(&runtime_root).release_background_run(&today_utc);
+            }
+            persist_blocked_run(&state, &active, reason.code());
+            return;
+        }
         CliOutcome::TimedOut => {
             persist_failed_run(
                 &state,
@@ -997,18 +1171,26 @@ async fn run_brain_analysis_task(
         }
     };
 
-    finalize_completed_brain_analysis(
-        &state,
-        &active,
-        &workspace,
-        &config,
-        &executable,
-        &bundle,
-        &rubric,
-        git_head,
-        is_manual,
-        &raw_stdout,
-    );
+    let finalize_state = state.clone();
+    let finalize_active = active.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        finalize_completed_brain_analysis(
+            &finalize_state,
+            &finalize_active,
+            &workspace,
+            &config,
+            &executable,
+            privacy_admission
+                .as_deref()
+                .map(|receipt| (receipt, runtime_root.as_path())),
+            &bundle,
+            &rubric,
+            git_head,
+            is_manual,
+            &raw_stdout,
+        );
+    })
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1018,6 +1200,7 @@ fn finalize_completed_brain_analysis(
     workspace: &WorkspaceCapture,
     config: &ResolvedConfig,
     executable: &ResolvedCliExecutable,
+    privacy_revalidation: Option<(&TaskmasterAdmissionReceipt, &Path)>,
     bundle: &KnowledgeBundle,
     rubric: &ReadinessRubric,
     git_head: Option<String>,
@@ -1049,27 +1232,18 @@ fn finalize_completed_brain_analysis(
         }
     };
 
-    if !executable.is_current() {
-        persist_failed_run(
-            state,
-            active,
-            "Registered Codex CLI selection changed during Brain analysis".into(),
-        );
-        return;
-    }
-
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
-    let published = {
+    let publish_snapshot_and_recommendations = move || -> bool {
         let mut control = active
             .control
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if control.cancelled || control.finalized {
-            return;
+            return false;
         }
         let Ok(workspace_guard) = state.workspace.lock() else {
             control.finalized = true;
-            return;
+            return false;
         };
         if !workspace_matches(
             workspace_guard.as_ref(),
@@ -1077,7 +1251,7 @@ fn finalize_completed_brain_analysis(
             workspace.workspace_instance_id,
         ) {
             control.finalized = true;
-            return;
+            return false;
         }
         let completion_error = match super::publish_brain_analysis_recommendations(
             &workspace.recommendation_store,
@@ -1108,6 +1282,7 @@ fn finalize_completed_brain_analysis(
                     state: BrainAnalysisRunState::Succeeded,
                     completed_at: Some(completed_at),
                     error: None,
+                    blocked_reason: None,
                     snapshot_id: Some(snapshot_id),
                     ..active.run.clone()
                 };
@@ -1131,8 +1306,63 @@ fn finalize_completed_brain_analysis(
         }
     };
 
+    let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
+        let runtime = state.brain_analysis.open_runtime(runtime_root);
+        match receipt.admit_publication(state, &runtime, publish_snapshot_and_recommendations) {
+            Ok(published) => published,
+            Err(reason) => {
+                persist_blocked_run(state, active, reason.code());
+                return;
+            }
+        }
+    } else {
+        if !executable.is_current() {
+            persist_failed_run(
+                state,
+                active,
+                "Registered Codex CLI selection changed during Brain analysis".into(),
+            );
+            return;
+        }
+        publish_snapshot_and_recommendations()
+    };
+
     if published {
         state.updates.recommendations_changed();
+    }
+}
+
+fn persist_blocked_run(state: &AppState, active: &ActiveRun, blocked_reason: &str) {
+    let mut control = active
+        .control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if control.cancelled || control.finalized {
+        return;
+    }
+    let Ok(workspace_guard) = state.workspace.lock() else {
+        control.finalized = true;
+        return;
+    };
+    control.finalized = true;
+    if !workspace_matches(
+        workspace_guard.as_ref(),
+        &active.workspace_path,
+        active.workspace_instance_id,
+    ) {
+        return;
+    }
+    let blocked_run = BrainAnalysisRunRecord {
+        state: BrainAnalysisRunState::Blocked,
+        completed_at: Some(now_iso()),
+        error: None,
+        blocked_reason: Some(blocked_reason.to_string()),
+        snapshot_id: None,
+        ..active.run.clone()
+    };
+    if let Err(store_error) = BrainAnalysisStore::open(&active.metadata_root).save_run(blocked_run)
+    {
+        tracing::warn!(error = %store_error, "failed to persist blocked Brain analysis run");
     }
 }
 
@@ -1169,12 +1399,19 @@ fn persist_failed_run_locked(
         state: BrainAnalysisRunState::Failed,
         completed_at: Some(now_iso()),
         error: Some(error),
+        blocked_reason: None,
         snapshot_id: None,
         ..active.run.clone()
     };
     if let Err(store_error) = BrainAnalysisStore::open(&active.metadata_root).save_run(failed_run) {
         tracing::warn!(error = %store_error, "failed to persist failed Brain analysis run");
     }
+}
+
+struct PrivacySpawnContext {
+    state: Arc<AppState>,
+    runtime_root: PathBuf,
+    receipt: Arc<TaskmasterAdmissionReceipt>,
 }
 
 enum CliOutcome {
@@ -1185,6 +1422,7 @@ enum CliOutcome {
     },
     TimedOut,
     Cancelled,
+    BlockedPrivacy(TaskmasterPrivacyBlockReason),
     Failed(String),
 }
 
@@ -1193,6 +1431,7 @@ async fn execute_cli_invocation(
     executable: &ResolvedCliExecutable,
     active: &ActiveRun,
     timeout: Duration,
+    privacy_spawn: Option<PrivacySpawnContext>,
 ) -> CliOutcome {
     let PreparedCliInvocation {
         command: std_command,
@@ -1205,7 +1444,7 @@ async fn execute_cli_invocation(
         return CliOutcome::Cancelled;
     }
 
-    if !executable.is_current() {
+    if privacy_spawn.is_none() && !executable.is_current() {
         return CliOutcome::Failed("Registered Codex CLI selection changed before launch".into());
     }
 
@@ -1230,10 +1469,41 @@ async fn execute_cli_invocation(
         }
     };
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
+    let mut child = if let Some(ctx) = privacy_spawn {
+        let handle = tokio::runtime::Handle::current();
+        let active_cancelled = active.is_cancelled();
+        if active_cancelled {
+            return CliOutcome::Cancelled;
+        }
+        let spawn_attempt = tokio::task::spawn_blocking(move || {
+            let _enter = handle.enter();
+            let runtime = ctx.state.brain_analysis.open_runtime(&ctx.runtime_root);
+            ctx.receipt
+                .check_route_executable_current(&ctx.state, &runtime)?;
+            ctx.receipt
+                .admit_process_spawn(&ctx.state, &runtime, || command.spawn())
+        })
+        .await;
+        match spawn_attempt {
+            Ok(Ok(Ok(child))) => child,
+            Ok(Ok(Err(error))) => {
+                return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
+            }
+            Ok(Err(reason)) => {
+                return CliOutcome::BlockedPrivacy(reason);
+            }
+            Err(_) => {
+                return CliOutcome::BlockedPrivacy(
+                    TaskmasterPrivacyBlockReason::AuthorityUnavailable,
+                );
+            }
+        }
+    } else {
+        match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
+            }
         }
     };
 
@@ -1599,11 +1869,13 @@ fn evaluate_workspace_background_guardrails(
 fn latest_attempt_timestamp(stored: &BrainAnalysisFile) -> Option<chrono::DateTime<chrono::Utc>> {
     let mut candidates = Vec::new();
     if let Some(run) = &stored.current_run {
-        if let Some(ts) = run.completed_at.as_deref().and_then(parse_utc_timestamp) {
-            candidates.push(ts);
-        }
-        if let Some(ts) = parse_utc_timestamp(&run.started_at) {
-            candidates.push(ts);
+        if run.state != BrainAnalysisRunState::Blocked {
+            if let Some(ts) = run.completed_at.as_deref().and_then(parse_utc_timestamp) {
+                candidates.push(ts);
+            }
+            if let Some(ts) = parse_utc_timestamp(&run.started_at) {
+                candidates.push(ts);
+            }
         }
     }
     if let Some(snapshot) = stored.latest_snapshot() {
@@ -1647,7 +1919,7 @@ fn capture_workspace(state: &AppState) -> Option<WorkspaceCapture> {
     })
 }
 
-fn resolve_config(
+pub(crate) fn resolve_brain_config(
     state: &AppState,
     selection: Option<&super::runtime::TaskmasterSelection>,
 ) -> Result<ResolvedConfig, String> {
@@ -1705,8 +1977,8 @@ where
         }
         Ok(InstalledCodexSelection::Inherited) => probe_inherited()
             .filter(|path| path.is_absolute())
-            .map(ResolvedCliExecutable::from_path)
-            .ok_or_else(|| "Installed Codex CLI selection changed during lookup".to_string()),
+            .ok_or_else(|| "Installed Codex CLI selection changed during lookup".to_string())
+            .and_then(ResolvedCliExecutable::from_path),
         Ok(InstalledCodexSelection::Missing) => Err("Codex CLI was not found on PATH".to_string()),
         Ok(InstalledCodexSelection::Indeterminate) => {
             Err("Installed Codex CLI selection could not be verified".to_string())
@@ -1727,8 +1999,8 @@ fn resolve_cli_executable(profile: NativeProfile) -> Result<ResolvedCliExecutabl
         });
     }
     crate::harness::detect::probe_installed_tool(command)
-        .map(|tool| ResolvedCliExecutable::from_path(tool.executable))
         .ok_or_else(|| format!("{} CLI was not found on PATH", profile.label()))
+        .and_then(|tool| ResolvedCliExecutable::from_path(tool.executable))
 }
 
 fn load_verified_bundle_and_rubric(
@@ -1930,8 +2202,16 @@ fn build_prompt(
     if !observations.is_empty() {
         out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
         for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
-            let desc: String = obs.description.chars().take(240).collect();
-            let evidence: String = obs.evidence.chars().take(300).collect();
+            let desc: String = obs
+                .description
+                .chars()
+                .take(MAX_OBSERVATION_DESCRIPTION_CHARS)
+                .collect();
+            let evidence: String = obs
+                .evidence
+                .chars()
+                .take(MAX_OBSERVATION_EVIDENCE_CHARS)
+                .collect();
             out.push_str(&format!(
                 "- [{} | {}] {} — {}\n",
                 obs.observed_at,
@@ -2255,6 +2535,19 @@ fn unavailable(reason: impl Into<String>) -> BrainAnalysisAdmission {
         outcome: "unavailable".into(),
         run_id: None,
         reason: Some(reason.into()),
+        blocked_reason: None,
+    }
+}
+
+fn privacy_blocked(
+    reason: TaskmasterPrivacyBlockReason,
+    purpose: Purpose,
+) -> BrainAnalysisAdmission {
+    BrainAnalysisAdmission {
+        outcome: "blocked".into(),
+        run_id: None,
+        reason: Some(reason.user_message(purpose).into()),
+        blocked_reason: Some(reason.code().into()),
     }
 }
 
@@ -3341,6 +3634,7 @@ mod tests {
                 started_at: "2026-12-06T00:00:00Z".into(),
                 completed_at: None,
                 error: None,
+                blocked_reason: None,
                 snapshot_id: None,
             })
             .unwrap();
@@ -3412,6 +3706,7 @@ mod tests {
             started_at: now_iso(),
             completed_at: None,
             error: None,
+            blocked_reason: None,
             snapshot_id: None,
         };
         let active = Arc::new(ActiveRun::new(
@@ -3486,6 +3781,7 @@ mod tests {
             started_at: now_iso(),
             completed_at: None,
             error: None,
+            blocked_reason: None,
             snapshot_id: None,
         };
         BrainAnalysisStore::open(&metadata_root_a)
@@ -4161,7 +4457,7 @@ mod tests {
         )
         .unwrap();
         assert!(!probe_called.load(Ordering::SeqCst));
-        assert_eq!(resolved.program, expected_program);
+        assert_eq!(resolved.invocation_path(), expected_program.as_path());
         assert!(resolved.registered_codex.is_some());
         // Custody handles must stay pinned while ResolvedCliExecutable is held.
         assert!(fs::write(&exe, b"replaced").is_err());
@@ -4171,12 +4467,14 @@ mod tests {
         fs::rename(&parent, dir.path().join("renamed-bin")).unwrap();
 
         // Inherited selection uses only the inherited probe and fails closed on miss.
+        let inherited_exe = dir.path().join("inherited-codex.exe");
+        fs::write(&inherited_exe, b"synthetic inherited codex fixture").unwrap();
         let inherited =
             resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || {
-                Some(PathBuf::from(r"C:\inherited\codex.exe"))
+                Some(inherited_exe.clone())
             })
             .unwrap();
-        assert_eq!(inherited.program, PathBuf::from(r"C:\inherited\codex.exe"));
+        assert_eq!(inherited.invocation_path(), inherited_exe.as_path());
         assert!(inherited.registered_codex.is_none());
         assert!(
             resolve_windows_codex_selection(Ok(InstalledCodexSelection::Inherited), || None,)
@@ -4245,6 +4543,7 @@ mod tests {
                     started_at: now_iso(),
                     completed_at: None,
                     error: None,
+                    blocked_reason: None,
                     snapshot_id: None,
                 },
                 dir.path().to_path_buf(),
@@ -4259,10 +4558,11 @@ mod tests {
             RegisteredCodexBinding::fixture_with_selection(&current_exe, || true).unwrap();
         let positive_exec = ResolvedCliExecutable::from_registered_codex(positive_binding);
         let outcome = execute_cli_invocation(
-            make_prepared(&positive_exec.program, &positive_marker),
+            make_prepared(&positive_exec.launch_executable(), &positive_marker),
             &positive_exec,
             &make_active(),
             Duration::from_secs(10),
+            None,
         )
         .await;
         assert!(
@@ -4288,10 +4588,11 @@ mod tests {
             .unwrap();
         let stale_exec = ResolvedCliExecutable::from_registered_codex(stale_binding);
         let outcome = execute_cli_invocation(
-            make_prepared(&stale_exec.program, &stale_marker),
+            make_prepared(&stale_exec.launch_executable(), &stale_marker),
             &stale_exec,
             &make_active(),
             Duration::from_secs(10),
+            None,
         )
         .await;
         assert!(
@@ -4319,6 +4620,7 @@ mod tests {
             &decoy_exec,
             &make_active(),
             Duration::from_secs(10),
+            None,
         )
         .await;
         assert!(
@@ -4407,6 +4709,7 @@ mod tests {
                 started_at: now_iso(),
                 completed_at: None,
                 error: None,
+                blocked_reason: None,
                 snapshot_id: None,
             },
             workspace.workspace_path.clone(),
@@ -4420,6 +4723,7 @@ mod tests {
             &workspace,
             &config,
             &executable,
+            None,
             &bundle,
             &rubric,
             git_head.clone(),
@@ -4461,6 +4765,7 @@ mod tests {
                 started_at: now_iso(),
                 completed_at: None,
                 error: None,
+                blocked_reason: None,
                 snapshot_id: None,
             },
             workspace.workspace_path.clone(),
@@ -4473,6 +4778,7 @@ mod tests {
             &workspace,
             &config,
             &executable,
+            None,
             &bundle,
             &rubric,
             git_head,

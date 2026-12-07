@@ -19,6 +19,7 @@ import {
   type BrainAnalysisSnapshot,
   type BrainAnalysisStatus,
 } from "../brainAnalysisApi.ts";
+import { brainPrivacyBlockedNotice } from "../labels.ts";
 import {
   formatImpact,
   formatPacketEvidence,
@@ -56,6 +57,7 @@ export interface RecommendationsPanelProps {
   focusRecommendationId?: string | null;
   onRecommendationFocusHandled?: (id: string) => void;
   onOpenSettings?: () => void;
+  onOpenPrivacySettings?: () => void;
 }
 
 type PanelTab = "analysis" | "observations" | "history";
@@ -937,6 +939,7 @@ function RecommendationsPanel({
   focusRecommendationId,
   onRecommendationFocusHandled,
   onOpenSettings,
+  onOpenPrivacySettings,
 }: RecommendationsPanelProps) {
   const ownSource = useActionsRecommendations(
     workspacePath ?? "",
@@ -1243,15 +1246,17 @@ function RecommendationsPanel({
     void refreshRecommendationsRef.current({ afterPending: false });
   }, [hasWorkspace, taskmasterReady, workspacePath, source.scope, source.revision, refreshBrainStatus]);
 
-  // Refresh Brain availability when Taskmaster recommendation settings are saved
+  // Refresh Brain availability when Taskmaster recommendation settings or privacy authority change
   useEffect(() => {
     if (!hasWorkspace || !taskmasterReady || !workspacePath) return;
-    const onSettingsSaved = () => {
+    const onRefresh = () => {
       void refreshBrainStatus(true);
     };
-    window.addEventListener?.("orkworks:taskmaster-settings-saved", onSettingsSaved);
+    window.addEventListener?.("orkworks:taskmaster-settings-saved", onRefresh);
+    window.addEventListener?.("orkworks:privacy-authority-changed", onRefresh);
     return () => {
-      window.removeEventListener?.("orkworks:taskmaster-settings-saved", onSettingsSaved);
+      window.removeEventListener?.("orkworks:taskmaster-settings-saved", onRefresh);
+      window.removeEventListener?.("orkworks:privacy-authority-changed", onRefresh);
     };
   }, [hasWorkspace, taskmasterReady, workspacePath, refreshBrainStatus]);
 
@@ -1333,15 +1338,22 @@ function RecommendationsPanel({
   const isUnavailable = Boolean(
     brainStatus && (!brainStatus.configured || Boolean(brainStatus.unavailableReason)),
   );
+  const isPrivacyBlocked = Boolean(brainStatus?.privacyBlockedReason);
+  const privacyNotice = useMemo(() => brainPrivacyBlockedNotice(brainStatus), [brainStatus]);
 
   async function handleAnalyze() {
-    if (!hasWorkspace || !taskmasterReady || !workspacePath || isRunning || isUnavailable) return;
+    if (!hasWorkspace || !taskmasterReady || !workspacePath || isRunning || isUnavailable || isPrivacyBlocked) return;
     const isCurrent = captureWorkspaceGuard();
     setStartingRun(true);
     setBrainActionError(undefined);
     try {
       const admission = await runBrainAnalysis(workspacePath);
       if (!isCurrent()) return;
+      if (admission.outcome === "blocked") {
+        setStartingRun(false);
+        await refreshBrainStatus(true);
+        return;
+      }
       if (admission.outcome === "unavailable") {
         setBrainActionError(admission.reason ?? "Brain analysis is unavailable.");
         setStartingRun(false);
@@ -1471,7 +1483,7 @@ function RecommendationsPanel({
           <button
             type="button"
             className="recommendation-primary"
-            disabled={!hasWorkspace || !taskmasterReady || isUnavailable || isRunning}
+            disabled={!hasWorkspace || !taskmasterReady || isUnavailable || isPrivacyBlocked || isRunning}
             onClick={() => void handleAnalyze()}
           >
             {isRunning ? "Analyzing…" : "Analyze repo"}
@@ -1514,6 +1526,19 @@ function RecommendationsPanel({
               {onOpenSettings && (
                 <button type="button" onClick={onOpenSettings}>
                   Open Recommendations settings
+                </button>
+              )}
+            </div>
+          )}
+
+          {!isUnavailable && privacyNotice && (
+            <div className="brain-unavailable-notice" role="status">
+              <p>
+                <strong>{privacyNotice.title}:</strong> {privacyNotice.message}
+              </p>
+              {(onOpenPrivacySettings ?? onOpenSettings) && (
+                <button type="button" onClick={onOpenPrivacySettings ?? onOpenSettings}>
+                  {privacyNotice.actionLabel}
                 </button>
               )}
             </div>

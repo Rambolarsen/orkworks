@@ -463,6 +463,161 @@ export function peonPrivacyBlockedNotice(session: SessionInfo): PeonPrivacyBlock
   }
 }
 
+export interface BrainPrivacyBlockedNotice {
+  reason: string;
+  scope: "manual" | "background" | "run_discarded";
+  title: string;
+  message: string;
+  actionLabel: string;
+}
+
+/** A non-error user-facing notice when Taskmaster Brain analysis is paused or discarded by privacy authority. */
+export function brainPrivacyBlockedNotice(
+  status: {
+    configured: boolean;
+    provider: string | null;
+    model: string | null;
+    backgroundEnabled: boolean;
+    unavailableReason: string | null;
+    privacyBlockedReason?: string | null;
+    backgroundPrivacyBlockedReason?: string | null;
+    run: { state: string; blockedReason?: string | null } | null;
+  } | null,
+): BrainPrivacyBlockedNotice | null {
+  if (!status || !status.configured || status.unavailableReason) {
+    return null;
+  }
+  const rawProviderId = status.provider?.trim();
+  const label = rawProviderId ? providerLabel(rawProviderId) : "the configured coding tool";
+  const model = status.model?.trim() || null;
+  const target = model ? `${label} / ${model}` : label;
+
+  const discardedReason = status.run?.state === "blocked" && status.run.blockedReason === "privacy_discarded_after_send"
+    ? status.run.blockedReason
+    : null;
+  if (discardedReason) {
+    return {
+      reason: discardedReason,
+      scope: "run_discarded",
+      title: "Brain analysis result discarded",
+      message: `Taskmaster discarded a Brain analysis result from ${target} because provider authorization, configuration, or workspace changed while analysis was running.`,
+      actionLabel: "Review authorization",
+    };
+  }
+
+  const manualReason = status.privacyBlockedReason?.trim() || null;
+  if (manualReason) {
+    switch (manualReason) {
+      case "privacy_awaiting_acknowledgement":
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Brain analysis awaiting authorization",
+          message: `Taskmaster didn't run ${target} because explicit analysis authorization hasn't been reviewed and approved for this workspace.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_changed_route_or_scope":
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Brain analysis authorization needs review",
+          message: `Taskmaster paused ${target} because the provider, model, reasoning effort, CLI executable, or workspace changed since approval.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_revoked":
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Brain analysis paused",
+          message: `Taskmaster isn't running ${target} because provider authorization was revoked for this workspace.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_recovery_unavailable":
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Provider authorization needs recovery",
+          message: `Taskmaster paused ${target} because the local provider authorization store needs recovery before running analysis.`,
+          actionLabel: "Open provider settings",
+        };
+      case "privacy_authority_unavailable":
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Provider authorization unavailable",
+          message: `Taskmaster paused ${target} because local provider authorization couldn't be verified.`,
+          actionLabel: "Open provider settings",
+        };
+      default:
+        return {
+          reason: manualReason,
+          scope: "manual",
+          title: "Brain analysis paused",
+          message: `Taskmaster paused ${target} until provider authorization is confirmed.`,
+          actionLabel: "Review authorization",
+        };
+    }
+  }
+
+  const bgReason = status.backgroundEnabled
+    ? status.backgroundPrivacyBlockedReason?.trim() || null
+    : null;
+  if (bgReason) {
+    switch (bgReason) {
+      case "privacy_awaiting_acknowledgement":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis awaiting authorization",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused until automatic analysis authorization is reviewed and approved for this workspace.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_changed_route_or_scope":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis authorization needs review",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused because the route, CLI executable, or background settings changed since approval.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_revoked":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis paused",
+          message: `Manual analysis is authorized, but automatic background Brain analysis with ${target} is paused because automatic analysis authorization was revoked.`,
+          actionLabel: "Review authorization",
+        };
+      case "privacy_recovery_unavailable":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Provider authorization needs recovery",
+          message: `Automatic background Brain analysis with ${target} is paused because the local provider authorization store needs recovery.`,
+          actionLabel: "Open provider settings",
+        };
+      case "privacy_authority_unavailable":
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Provider authorization unavailable",
+          message: `Automatic background Brain analysis with ${target} is paused because local provider authorization couldn't be verified.`,
+          actionLabel: "Open provider settings",
+        };
+      default:
+        return {
+          reason: bgReason,
+          scope: "background",
+          title: "Automatic Brain analysis paused",
+          message: `Automatic background Brain analysis with ${target} is paused until automatic analysis authorization is confirmed.`,
+          actionLabel: "Review authorization",
+        };
+    }
+  }
+
+  return null;
+}
+
 export interface ResumeChoice {
   strategy: ResumeStrategy;
   label: string;

@@ -416,8 +416,8 @@ session reads and ending finalization continue. The Desktop session inspector
 surfaces `PeonSchedulerState::Blocked` (`privacy_*` reasons) outside debug
 metadata via a non-error `role="status"` notice (`peonPrivacyBlockedNotice`)
 that opens Settings -> Model providers directly for review/approval or recovery.
-`dispatchIntegration` remains `"not-integrated"` until Taskmaster live
-`brain_analysis.rs` admission and packaged native qualification are complete.
+`dispatchIntegration` remains `"not-integrated"` until packaged native recovery
+qualification is complete.
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Peon route (direct Ollama
@@ -451,8 +451,55 @@ the Peon grant while preserving unrelated purpose and workspace grants. Store
 revocations/recoveries and local denial fences invalidate pending reviews. The
 desktop-main bridge and Settings UI expose this two-step review and explicit
 confirmation flow while preserving the separate read-only preview, and
-`dispatchIntegration` remains `"not-integrated"` until Taskmaster live
-`brain_analysis.rs` admission and packaged native qualification are complete.
+`dispatchIntegration` remains `"not-integrated"` until packaged native recovery
+qualification is complete.
+
+Source-level live Taskmaster Brain analysis CLI disclosure, reviewed-disclosure
+approval, process-start admission, and post-send result-publication
+revalidation are wired in `privacy_authority/taskmaster_route.rs`,
+`privacy_authority/taskmaster_dispatch.rs`, and `taskmaster/brain_analysis.rs`
+for read-only Codex (`codex`) and Claude Code (`claude-code`) routes across
+manual (`Purpose::TaskmasterManual`) and automatic background
+(`Purpose::TaskmasterBackground`, gated by `backgroundBrainAnalysis`) runs:
+- `PreparedTaskmasterRoute` qualifies both direct Ollama HTTP routes
+  (disclosure version 1, canonical origin endpoint) and Brain analysis CLI
+  routes (disclosure version 2, `endpoint: null`, `Execution::Unknown`,
+  `Context::SourceCode`, empty `exclusions`, and `"taskmaster-brain-cli-v1"`
+  SHA-256 fingerprint over provider, command, `invocation_path`,
+  `canonical_path`, model, optional reasoning effort, and Windows registered
+  Codex identity when present). Symlinked dispatchers (e.g. `mise`) and shebang
+  shims launch `invocation_path` (normalized for Windows) to preserve
+  `argv[0]`/`$0`, while re-verifying both paths on revalidation so symlink
+  retargeting or `PATH` shadowing invalidates stale grants.
+- CLI disclosures truthfully report direct read-only CLI workspace inspection
+  (`mode: "cli_read_only"`, `cliDirectReadOnlyRepositoryInspection: true`,
+  `sidecarFileCapsEnforced: false`), reasoning effort, up to 10 recent workflow
+  observations (240 chars description / 300 chars evidence each), verified
+  signed Brain reference pages (up to 153,600 bytes embedded, remainder
+  read-only), and background guardrails (4 runs/day, 60-minute workspace
+  cooldown when automatic).
+- In production builds (and tests with an attached authority `Store`), every
+  manual and background Brain analysis trigger checks
+  `prepare_brain_admission` before reserving background usage budget or
+  persisting a `Running` run, returning non-failure `outcome: "blocked"` with
+  typed `privacy_*` codes and zero spawns on denial. At spawn time,
+  `TaskmasterAdmissionReceipt::admit_process_spawn` re-verifies workspace and
+  CLI executable outside locks, then acquires `HarnessStore -> PersistenceGuard
+  -> TaskmasterRuntime.data -> innermost Store::with_admission` around
+  `command.spawn()`. Before publishing recommendations or saving a snapshot,
+  `revalidate_for_publication` re-verifies the workspace, route, executable,
+  and exact grant revision; any mid-flight revocation or drift discards output
+  and records `BrainAnalysisRunState::Blocked` (`blockedReason:
+  "privacy_discarded_after_send"`, `error: None`, excluded from background
+  cooldown).
+- The Desktop bridge (`electron/privacyAuthority.ts`, `src/privacyAuthority.ts`,
+  `src/brainAnalysisApi.ts`), `PrivacyAuthoritySettings.tsx`, and
+  `RecommendationsPanel.tsx` (`labels.ts::brainPrivacyBlockedNotice`) validate
+  and render CLI Taskmaster disclosures and non-error `role="status"` blocked
+  notices with direct navigation to Settings -> Model providers, refreshing
+  availability on `orkworks:privacy-authority-changed`.
+`dispatchIntegration` remains `"not-integrated"` until packaged macOS and
+Windows native recovery qualification is complete.
 
 
 ## Dispatch admission
@@ -476,8 +523,9 @@ in `providers.rs` (`invoke_taskmaster_definition`,
 `invoke_registered_codex_taskmaster_prompt`) are restricted to `#[cfg(test)]`
 (and dead `invoke_native_taskmaster_prompt_controlled` is removed) so no
 unguarded production Taskmaster inference path remains in `ProviderManager`.
-Live CLI privacy admission for `taskmaster/brain_analysis.rs` and packaged
-native recovery qualification remain separate gates before lifting
+Live CLI privacy admission for `taskmaster/brain_analysis.rs` is now wired
+through `privacy_authority::taskmaster_dispatch`; packaged macOS and Windows
+native recovery qualification remains the gate before lifting
 `dispatchIntegration: "not-integrated"`. Native/custom process
 and Ollama HTTP paths have existing dispatch-gate callbacks. Compose the privacy
 claim into those existing gates instead of replacing knowledge, adapter,

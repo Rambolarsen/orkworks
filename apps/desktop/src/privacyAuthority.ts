@@ -75,7 +75,7 @@ export interface PeonDisclosureReview {
 
 export type TaskmasterReviewPurpose = "taskmaster_manual" | "taskmaster_background";
 
-export interface TaskmasterContextLimits {
+export interface TaskmasterOllamaContextLimits {
   maxWorkflowObservations: number;
   maxProposedRecommendations: number;
   includesRollupSnapshots: true;
@@ -92,12 +92,27 @@ export interface TaskmasterContextLimits {
   maxCatalogBytes: number;
 }
 
+export interface TaskmasterCliContextLimits {
+  mode: "cli_read_only";
+  reasoningEffort: string | null;
+  maxWorkflowObservations: number;
+  maxObservationDescriptionChars: number;
+  maxObservationEvidenceChars: number;
+  embeddedBrainPageBudgetBytes: number;
+  maxBackgroundRunsPerDay: number;
+  backgroundCooldownMinutes: number;
+  cliDirectReadOnlyRepositoryInspection: true;
+  sidecarFileCapsEnforced: false;
+}
+
+export type TaskmasterContextLimits = TaskmasterOllamaContextLimits | TaskmasterCliContextLimits;
+
 export interface TaskmasterPurposeDisclosure {
   purpose: TaskmasterReviewPurpose;
   automatic: boolean;
-  provider: "ollama";
+  provider: string;
   model: string;
-  endpoint: string;
+  endpoint: string | null;
   execution: "local" | "external" | "unknown";
   context: "session_observations" | "workflow" | "source_code";
   exclusions: string[];

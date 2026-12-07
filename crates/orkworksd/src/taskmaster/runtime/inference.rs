@@ -153,10 +153,11 @@ impl TaskmasterRuntime {
             .map_err(|_| "native inference configuration unavailable".to_string())?
     }
 
-    /// Revalidate a captured native Ollama privacy route while holding
-    /// `HarnessStore -> PersistenceGuard -> RuntimeData`, then invoke `apply`
-    /// with those owners held so grant publication serializes against both
-    /// harness-catalog and Taskmaster settings mutations.
+    /// Revalidate a captured native privacy route (Ollama or CLI Brain analysis)
+    /// while holding `HarnessStore -> PersistenceGuard -> RuntimeData`, then
+    /// invoke `apply` with those owners held so grant publication and process
+    /// launch serialize against both harness-catalog and Taskmaster settings
+    /// mutations.
     pub(crate) fn with_current_native_privacy_route<R>(
         &self,
         harnesses: &HarnessStore,
@@ -166,9 +167,8 @@ impl TaskmasterRuntime {
         let Some(selection) = expected.settings.selection.as_ref() else {
             return Ok(None);
         };
-        if expected.native.profile != NativeProfile::Ollama
-            || expected.native.profile.id() != selection.provider
-        {
+        let expected_profile = expected.native.profile;
+        if expected_profile.id() != selection.provider {
             return Ok(None);
         }
         let Some(workspace_key) = canonical_workspace_key(expected.workspace) else {
@@ -178,7 +178,7 @@ impl TaskmasterRuntime {
             .with_locked_snapshot(|current| {
                 if current.document_revision != expected.native.document_revision
                     || NativeProfile::resolve(&current, &selection.provider)
-                        != Some(NativeProfile::Ollama)
+                        != Some(expected_profile)
                 {
                     return Ok(None);
                 }
@@ -194,11 +194,23 @@ impl TaskmasterRuntime {
                 {
                     return Ok(None);
                 }
-                let current_effective = effective_settings(&data.settings, &workspace_key);
-                if current_effective != *expected.settings
-                    || (!expected.allow_disabled && !current_effective.enabled)
-                {
-                    return Ok(None);
+                match expected_profile {
+                    NativeProfile::Ollama => {
+                        let current_effective = effective_settings(&data.settings, &workspace_key);
+                        if current_effective != *expected.settings
+                            || (!expected.allow_disabled && !current_effective.enabled)
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    NativeProfile::Codex | NativeProfile::Claude => {
+                        if data.settings.selection != expected.settings.selection
+                            || (!expected.allow_disabled
+                                && !data.settings.background_brain_analysis)
+                        {
+                            return Ok(None);
+                        }
+                    }
                 }
                 Ok(Some(apply()))
             })
