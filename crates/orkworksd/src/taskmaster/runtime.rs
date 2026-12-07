@@ -505,6 +505,7 @@ impl TaskmasterRuntime {
     }
 }
 
+#[cfg(not(test))]
 pub(crate) fn taskmaster_global_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".orkworks").join("taskmaster"))
 }

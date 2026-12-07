@@ -199,6 +199,7 @@ pub(crate) fn recommendation_delivery_in_flight(
         .contains(&(workspace_path.to_path_buf(), recommendation_id.to_string()))
 }
 
+#[cfg(test)]
 pub(crate) fn recommendation_delivery_in_flight_id(recommendation_id: &str) -> bool {
     pending_recommendation_deliveries()
         .lock()
