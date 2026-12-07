@@ -20,6 +20,7 @@ import {
   relativeTime,
   resumeActionLabel,
   resumeChoices,
+  peonPrivacyBlockedNotice,
   peonTimeoutNotice,
   situationHeadline,
   situationTail,
@@ -115,6 +116,183 @@ test("peonTimeoutNotice uses the built-in Codex display label", () => {
   }));
 
   assert.equal(notice?.message, "Peon couldn't analyze this session because Codex / gpt-5 timed out. Check the provider or choose another model in Settings.");
+});
+
+test("peonPrivacyBlockedNotice maps every typed privacy_* blocked reason without error framing", () => {
+  const cases: Array<[string | null, string, string, RegExp]> = [
+    [
+      "privacy_awaiting_acknowledgement",
+      "Peon model analysis paused",
+      "Review authorization",
+      /Ollama \/ qwen-peon.*hasn't been reviewed and approved.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_changed_route_or_scope",
+      "Peon authorization needs review",
+      "Review authorization",
+      /Ollama \/ qwen-peon.*model, endpoint, or workspace scope changed.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_revoked",
+      "Peon model analysis paused",
+      "Review authorization",
+      /Ollama \/ qwen-peon.*authorization was revoked.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_recovery_unavailable",
+      "Provider authorization needs recovery",
+      "Open provider settings",
+      /Ollama \/ qwen-peon.*needs recovery.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_proxy_unqualified",
+      "Peon blocked by proxy configuration",
+      "Open provider settings",
+      /Ollama \/ qwen-peon.*proxy environment variable.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_authority_unavailable",
+      "Provider authorization unavailable",
+      "Open provider settings",
+      /Ollama \/ qwen-peon.*couldn't be verified.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_discarded_after_send",
+      "Peon result discarded",
+      "Review authorization",
+      /Ollama \/ qwen-peon.*changed after the request was sent.*Deterministic session tracking continues/,
+    ],
+    [
+      null,
+      "Peon model analysis paused",
+      "Open provider settings",
+      /Ollama \/ qwen-peon.*until provider authorization is confirmed.*Deterministic session tracking continues/,
+    ],
+    [
+      "privacy_future_unknown_code",
+      "Peon model analysis paused",
+      "Open provider settings",
+      /Ollama \/ qwen-peon.*until provider authorization is confirmed.*Deterministic session tracking continues/,
+    ],
+  ];
+
+  for (const [reason, expectedTitle, expectedAction, expectedMessage] of cases) {
+    const session = baseSession({
+      peonDiagnostics: {
+        schedulerState: "blocked",
+        reason,
+        lastAttemptAt: "2026-12-07T12:00:00Z",
+        lastSuccessfulInferenceAt: null,
+        providerId: "ollama",
+        providerModel: "qwen-peon",
+        attemptCount: 1,
+        errorSummary: null,
+        observationCount: 0,
+      },
+    });
+    const notice = peonPrivacyBlockedNotice(session);
+    assert.ok(notice, `expected notice for blocked reason ${String(reason)}`);
+    assert.equal(notice.reason, reason ?? "blocked");
+    assert.equal(notice.providerLabel, "Ollama");
+    assert.equal(notice.model, "qwen-peon");
+    assert.equal(notice.title, expectedTitle);
+    assert.equal(notice.actionLabel, expectedAction);
+    assert.match(notice.message, expectedMessage);
+    // Privacy-blocked sessions must never be misclassified as provider timeout errors.
+    assert.equal(peonTimeoutNotice(session), null);
+  }
+});
+
+test("peonPrivacyBlockedNotice stays quiet for non-blocked scheduler states and formats missing provider/model cleanly", () => {
+  assert.equal(peonPrivacyBlockedNotice(baseSession()), null);
+  for (const state of ["idle", "candidate", "in_flight", "completed", "failed"] as const) {
+    assert.equal(peonPrivacyBlockedNotice(baseSession({
+      peonDiagnostics: {
+        schedulerState: state,
+        reason: "privacy_awaiting_acknowledgement",
+        lastAttemptAt: null,
+        lastSuccessfulInferenceAt: null,
+        providerId: "ollama",
+        providerModel: "qwen-peon",
+        attemptCount: 1,
+        errorSummary: null,
+        observationCount: 0,
+      },
+    })), null);
+  }
+
+  const noModel = peonPrivacyBlockedNotice(baseSession({
+    peonDiagnostics: {
+      schedulerState: "blocked",
+      reason: "privacy_awaiting_acknowledgement",
+      lastAttemptAt: null,
+      lastSuccessfulInferenceAt: null,
+      providerId: null,
+      providerModel: null,
+      attemptCount: 1,
+      errorSummary: null,
+      observationCount: 0,
+    },
+  }));
+  assert.ok(noModel);
+  assert.equal(noModel.providerLabel, "the configured model provider");
+  assert.equal(noModel.model, null);
+  assert.match(noModel.message, /the configured model provider/);
+
+  const blankFields = peonPrivacyBlockedNotice(baseSession({
+    peonDiagnostics: {
+      schedulerState: "blocked",
+      reason: "   ",
+      lastAttemptAt: null,
+      lastSuccessfulInferenceAt: null,
+      providerId: "  ",
+      providerModel: "   ",
+      attemptCount: 1,
+      errorSummary: null,
+      observationCount: 0,
+    },
+  }));
+  assert.ok(blankFields);
+  assert.equal(blankFields.reason, "blocked");
+  assert.equal(blankFields.providerLabel, "the configured model provider");
+  assert.equal(blankFields.model, null);
+  assert.doesNotMatch(blankFields.message, /\//);
+
+  const paddedReason = peonPrivacyBlockedNotice(baseSession({
+    peonDiagnostics: {
+      schedulerState: "blocked",
+      reason: "  privacy_revoked  ",
+      lastAttemptAt: null,
+      lastSuccessfulInferenceAt: null,
+      providerId: "ollama",
+      providerModel: "qwen-peon",
+      attemptCount: 1,
+      errorSummary: null,
+      observationCount: 0,
+    },
+  }));
+  assert.ok(paddedReason);
+  assert.equal(paddedReason.reason, "privacy_revoked");
+  assert.equal(paddedReason.actionLabel, "Review authorization");
+  assert.match(paddedReason.message, /authorization was revoked/);
+
+  // Dead/historical sessions must not show a live Peon privacy-blocked notice.
+  assert.equal(peonPrivacyBlockedNotice(baseSession({
+    status: "ended",
+    lifecycle: "dead",
+    memoryState: "remembered",
+    peonDiagnostics: {
+      schedulerState: "blocked",
+      reason: "privacy_awaiting_acknowledgement",
+      lastAttemptAt: null,
+      lastSuccessfulInferenceAt: null,
+      providerId: "ollama",
+      providerModel: "qwen-peon",
+      attemptCount: 1,
+      errorSummary: null,
+      observationCount: 0,
+    },
+  })), null);
 });
 
 test("VOCAB uses 'Workspace' consistently (no 'Folder' drift)", () => {

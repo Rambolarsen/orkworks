@@ -157,6 +157,32 @@ test("SessionDetailPanel surfaces provider timeout recovery outside debug metada
   assert.match(source, /onOpenSettings/);
 });
 
+test("SessionDetailPanel surfaces Peon privacy-blocked status outside debug metadata as non-error status", () => {
+  const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+
+  const noticeIndex = source.indexOf("peonPrivacyBlockedNotice");
+  const bannerIndex = source.indexOf('className="peon-privacy-blocked-notice"');
+  const debugIndex = source.indexOf("{showDebugMetadata && (");
+
+  assert.ok(noticeIndex >= 0, "expected the privacy-blocked notice helper");
+  assert.ok(bannerIndex >= 0, "expected the visible privacy-blocked status banner");
+  assert.ok(debugIndex >= 0, "expected the existing debug metadata gate");
+  assert.ok(bannerIndex < debugIndex, "the privacy-blocked banner must be visible without debug metadata");
+
+  const bannerSnippet = source.slice(bannerIndex, bannerIndex + 450);
+  assert.match(bannerSnippet, /role="status"/);
+  assert.doesNotMatch(bannerSnippet, /role="alert"/);
+  assert.match(bannerSnippet, /data-peon-privacy-blocked=\{blockedNotice\.reason\}/);
+  assert.match(bannerSnippet, /onClick=\{onOpenSettings\}/);
+  assert.match(bannerSnippet, /\{blockedNotice\.actionLabel\}/);
+  assert.match(css, /\.peon-privacy-blocked-notice\b/);
+  const buttonRuleMatch = css.match(/\.peon-privacy-blocked-notice button\s*\{[^}]+\}/);
+  assert.ok(buttonRuleMatch, "expected CSS rule for .peon-privacy-blocked-notice button");
+  assert.match(buttonRuleMatch[0], /background:\s*var\(--accent-bg\)/);
+  assert.match(buttonRuleMatch[0], /color:\s*var\(--text-on-accent\)/);
+});
+
 test("timeout recovery opens the provider settings section", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const settings = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");

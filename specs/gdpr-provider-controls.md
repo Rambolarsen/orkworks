@@ -402,9 +402,12 @@ codes (`privacy_awaiting_acknowledgement`, `privacy_changed_route_or_scope`,
 `privacy_revoked`, `privacy_recovery_unavailable`, `privacy_proxy_unqualified`,
 `privacy_authority_unavailable`, `privacy_discarded_after_send`) without
 labeling blocked work as a failed external request, while deterministic
-session reads and ending finalization continue. `dispatchIntegration` remains
-`"not-integrated"` until CLI Peon providers, Taskmaster live dispatch,
-blocked-status UI, and packaged native qualification are complete.
+session reads and ending finalization continue. The Desktop session inspector
+surfaces `PeonSchedulerState::Blocked` (`privacy_*` reasons) outside debug
+metadata via a non-error `role="status"` notice (`peonPrivacyBlockedNotice`)
+that opens Settings -> Model providers directly for review/approval or recovery.
+`dispatchIntegration` remains `"not-integrated"` until CLI Peon providers,
+Taskmaster live dispatch, and packaged native qualification are complete.
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Ollama route. Version 1
@@ -437,8 +440,7 @@ revocations/recoveries and local denial fences invalidate pending reviews. The
 desktop-main bridge and Settings UI expose this two-step review and explicit
 confirmation flow while preserving the separate read-only preview, and
 `dispatchIntegration` remains `"not-integrated"` until CLI Peon providers,
-Taskmaster live dispatch, blocked-status UI, and packaged native qualification
-are complete.
+Taskmaster live dispatch, and packaged native qualification are complete.
 
 
 ## Dispatch admission

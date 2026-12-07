@@ -22,6 +22,7 @@ import {
   memoryStateLabel,
   minDelay,
   nextRelativeTimeRefreshMs,
+  peonPrivacyBlockedNotice,
   peonTimeoutNotice,
   relativeTime,
   sourceWithConfidence,
@@ -217,6 +218,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const voice = nativeVoicePresentation(sessionCodingTool(active), harnesses);
   const folder = active.cwd.split("/").pop() || active.cwd;
   const timeoutNotice = peonTimeoutNotice(active);
+  const blockedNotice = peonPrivacyBlockedNotice(active);
   const actionZone = detailActionZone(active, tone);
   // A harness-wide projected Capped state must not read as this session's
   // own evidence (issue #1083): the badge says so explicitly.
@@ -497,6 +499,19 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
       {!showingActivity && <>
         {active.conflictWarning && (
           <div className="conflict-warning">&#x26A0; {active.conflictWarning}</div>
+        )}
+        {blockedNotice && (
+          <div
+            className="peon-privacy-blocked-notice"
+            role="status"
+            data-peon-privacy-blocked={blockedNotice.reason}
+          >
+            <div className="peon-privacy-blocked-copy">
+              <strong>{blockedNotice.title}</strong>
+              <span>{blockedNotice.message}</span>
+            </div>
+            <button type="button" onClick={onOpenSettings}>{blockedNotice.actionLabel}</button>
+          </div>
         )}
         {timeoutNotice && (
           <div className="peon-timeout-warning" role="alert">
