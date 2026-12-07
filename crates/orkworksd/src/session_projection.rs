@@ -528,30 +528,51 @@ impl LocationInputs {
         }) else {
             return expected.values().all(Option::is_none);
         };
-        let live_snapshot: HashMap<
-            String,
-            (
-                String,
-                Option<crate::session_location::WorktreeBinding>,
-                crate::runtime::session_runtime::RuntimeIdentity,
-            ),
-        > = {
+        let snapshot = CapturedLocationSnapshot::capture(state, expected);
+        let now = std::time::SystemTime::now();
+        let Some(remembered_misses) = ({
+            let dir_state = state.session_directory_state.lock().unwrap();
+            snapshot.collect_remembered_misses(&dir_state, &sessions_dir, now, expected)
+        }) else {
+            return false;
+        };
+        remembered_misses.into_iter().all(|(id, expected_value)| {
+            snapshot.read_remembered_location(&reader, id) == *expected_value
+        })
+    }
+}
+
+struct LiveLocationEntry {
+    cwd: String,
+    binding: Option<crate::session_location::WorktreeBinding>,
+    runtime: crate::runtime::session_runtime::RuntimeIdentity,
+}
+
+struct CapturedLocationSnapshot {
+    live_snapshot: HashMap<String, LiveLocationEntry>,
+    reported_cwds: HashMap<String, String>,
+    pids: HashMap<String, u32>,
+}
+
+impl CapturedLocationSnapshot {
+    fn capture(state: &AppState, expected: &HashMap<String, Option<LocationInputs>>) -> Self {
+        let live_snapshot = {
             let live = state.sessions.lock().unwrap();
             live.iter()
                 .filter(|(id, _)| expected.contains_key(id.as_str()))
                 .map(|(id, handle)| {
                     (
                         id.clone(),
-                        (
-                            handle.info.cwd.clone(),
-                            handle.info.worktree_binding.clone(),
-                            handle.runtime.identity(),
-                        ),
+                        LiveLocationEntry {
+                            cwd: handle.info.cwd.clone(),
+                            binding: handle.info.worktree_binding.clone(),
+                            runtime: handle.runtime.identity(),
+                        },
                     )
                 })
                 .collect()
         };
-        let reported_cwds: HashMap<String, String> = {
+        let reported_cwds = {
             let reported = state.peon.reported_cwd.read().unwrap();
             reported
                 .iter()
@@ -559,7 +580,7 @@ impl LocationInputs {
                 .map(|(id, cwd)| (id.clone(), cwd.clone()))
                 .collect()
         };
-        let pids: HashMap<String, u32> = {
+        let pids = {
             let session_pids = state.session_pids.lock().unwrap();
             session_pids
                 .iter()
@@ -567,62 +588,79 @@ impl LocationInputs {
                 .map(|(id, pid)| (id.clone(), *pid))
                 .collect()
         };
+        Self {
+            live_snapshot,
+            reported_cwds,
+            pids,
+        }
+    }
 
-        let now = std::time::SystemTime::now();
-        let mut remembered_misses: Vec<(&str, &Option<LocationInputs>)> = Vec::new();
-        {
-            let dir_state = state.session_directory_state.lock().unwrap();
-            for (id, expected_value) in expected {
-                if !Self::is_valid_session_id(id) {
-                    if expected_value.is_some() {
-                        return false;
-                    }
-                    continue;
+    fn collect_remembered_misses<'a>(
+        &self,
+        dir_state: &SessionDirectoryState,
+        sessions_dir: &Path,
+        now: std::time::SystemTime,
+        expected: &'a HashMap<String, Option<LocationInputs>>,
+    ) -> Option<Vec<(&'a str, &'a Option<LocationInputs>)>> {
+        let mut remembered_misses = Vec::new();
+        for (id, expected_value) in expected {
+            if !LocationInputs::is_valid_session_id(id) {
+                if expected_value.is_some() {
+                    return None;
                 }
-                let reported_cwd = reported_cwds.get(id).cloned();
-                let pid = pids.get(id).copied();
-                if let Some((cwd, binding, runtime)) = live_snapshot.get(id) {
-                    let current = Some(Self {
-                        cwd: cwd.clone(),
-                        binding: binding.clone(),
-                        reported_cwd,
-                        pid,
-                        runtime: Some(runtime.clone()),
-                    });
-                    if current != *expected_value {
-                        return false;
-                    }
-                    continue;
+                continue;
+            }
+            if let Some(current) = self.cached_or_live_location(dir_state, sessions_dir, now, id) {
+                if Some(current) != *expected_value {
+                    return None;
                 }
-                if let Some((cwd, binding)) = dir_state.cached_location(&sessions_dir, id, now) {
-                    let current = Some(Self {
-                        cwd,
-                        binding,
-                        reported_cwd,
-                        pid,
-                        runtime: None,
-                    });
-                    if current != *expected_value {
-                        return false;
-                    }
-                } else {
-                    remembered_misses.push((id.as_str(), expected_value));
-                }
+            } else {
+                remembered_misses.push((id.as_str(), expected_value));
             }
         }
-        for (id, expected_value) in remembered_misses {
-            let current = reader.read(id).map(|meta| Self {
-                cwd: meta.cwd,
-                binding: meta.worktree_binding,
-                reported_cwd: reported_cwds.get(id).cloned(),
-                pid: pids.get(id).copied(),
-                runtime: None,
+        Some(remembered_misses)
+    }
+
+    fn cached_or_live_location(
+        &self,
+        dir_state: &SessionDirectoryState,
+        sessions_dir: &Path,
+        now: std::time::SystemTime,
+        id: &str,
+    ) -> Option<LocationInputs> {
+        let reported_cwd = self.reported_cwds.get(id).cloned();
+        let pid = self.pids.get(id).copied();
+        if let Some(entry) = self.live_snapshot.get(id) {
+            return Some(LocationInputs {
+                cwd: entry.cwd.clone(),
+                binding: entry.binding.clone(),
+                reported_cwd,
+                pid,
+                runtime: Some(entry.runtime.clone()),
             });
-            if current != *expected_value {
-                return false;
-            }
         }
-        true
+        let (cwd, binding) = dir_state.cached_location(sessions_dir, id, now)?;
+        Some(LocationInputs {
+            cwd,
+            binding,
+            reported_cwd,
+            pid,
+            runtime: None,
+        })
+    }
+
+    fn read_remembered_location(
+        &self,
+        reader: &metadata::session_reader::SessionReader,
+        id: &str,
+    ) -> Option<LocationInputs> {
+        reader.read(id).map(|meta| LocationInputs {
+            cwd: meta.cwd,
+            binding: meta.worktree_binding,
+            reported_cwd: self.reported_cwds.get(id).cloned(),
+            pid: self.pids.get(id).copied(),
+            runtime: None,
+        })
     }
 }
 
@@ -942,14 +980,7 @@ impl SessionProjection {
         let metadata = workspace
             .as_ref()
             .map(|snapshot| metadata::MetadataStore::new(&snapshot.metadata_root));
-        let mut metadata_map = HashMap::new();
-        if let Some(store) = metadata.as_ref() {
-            for info in &live_sessions {
-                if let Some(record) = store.try_read_revisioned_session(&info.id)? {
-                    metadata_map.insert(info.id.clone(), record.metadata);
-                }
-            }
-        }
+        let metadata_map = read_live_metadata_map(metadata.as_ref(), &live_sessions)?;
         let remembered_sessions = metadata
             .as_ref()
             .map(|store| {
@@ -962,70 +993,27 @@ impl SessionProjection {
             .transpose()?
             .unwrap_or_default();
         let live_ids: HashSet<String> = live_sessions.iter().map(|info| info.id.clone()).collect();
-        let saved_codex_session_ids = if resolve_codex_saved {
-            let mut codex_native_session_ids = live_sessions
-                .iter()
-                .filter_map(|info| {
-                    let meta = metadata_map.get(&info.id);
-                    let harness_id = meta
-                        .and_then(|meta| {
-                            (!meta.harness.is_empty()).then_some(meta.harness.as_str())
-                        })
-                        .or(info.harness_id.as_deref());
-                    (harness_id == Some("codex"))
-                        .then(|| {
-                            meta.and_then(|meta| meta.resume.as_ref())
-                                .or(info.resume.as_ref())
-                        })
-                        .flatten()
-                        .and_then(|resume| resume.harness_session_id.clone())
-                })
-                .collect::<Vec<_>>();
-            codex_native_session_ids.extend(
-                remembered_sessions
-                    .iter()
-                    .filter(|meta| !live_ids.contains(&meta.id) && meta.harness == "codex")
-                    .filter_map(|meta| {
-                        meta.resume
-                            .as_ref()
-                            .and_then(|resume| resume.harness_session_id.clone())
-                    }),
-            );
-            codex_native_session_ids.sort_unstable();
-            codex_native_session_ids.dedup();
-            crate::codex_session_store::saved_sessions(&codex_native_session_ids)
+        let (saved_codex_session_ids, codex_resume_states) = if resolve_codex_saved {
+            (
+                collect_saved_codex_session_ids(
+                    &live_sessions,
+                    &metadata_map,
+                    &remembered_sessions,
+                    &live_ids,
+                ),
+                HashMap::new(),
+            )
         } else {
-            HashSet::new()
+            (
+                HashSet::new(),
+                collect_codex_resume_states(
+                    &live_sessions,
+                    &metadata_map,
+                    &remembered_sessions,
+                    &live_ids,
+                ),
+            )
         };
-        let mut codex_resume_states = HashMap::new();
-        if !resolve_codex_saved {
-            for info in &live_sessions {
-                let meta = metadata_map.get(&info.id);
-                let harness_id = meta
-                    .and_then(|meta| (!meta.harness.is_empty()).then_some(meta.harness.as_str()))
-                    .or(info.harness_id.as_deref());
-                if harness_id == Some("codex") {
-                    if let Some(resume) = meta
-                        .and_then(|meta| meta.resume.as_ref())
-                        .or(info.resume.as_ref())
-                    {
-                        codex_resume_states.insert(info.id.clone(), resume.state.clone());
-                    }
-                }
-            }
-            for meta in &remembered_sessions {
-                if live_ids.contains(&meta.id) {
-                    continue;
-                }
-                if meta.harness == "codex" {
-                    if let Some(resume) = meta.resume.as_ref() {
-                        codex_resume_states
-                            .entry(meta.id.clone())
-                            .or_insert_with(|| resume.state.clone());
-                    }
-                }
-            }
-        }
         // PTY output also writes this map. Capture only live-session values
         // and release its guard before any filesystem/Git plan validation.
         let peon_last_inference: HashMap<_, _> = {
@@ -1050,9 +1038,7 @@ impl SessionProjection {
             .map(|info| {
                 let id = info.id.clone();
                 let meta = metadata_map.get(&id);
-                let harness_id = meta
-                    .and_then(|meta| (!meta.harness.is_empty()).then_some(meta.harness.as_str()))
-                    .or(info.harness_id.as_deref());
+                let harness_id = live_session_harness_id(&info, meta);
                 let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
                 let mut info = merge_live_session_info(
                     info,
@@ -1071,16 +1057,15 @@ impl SessionProjection {
             .collect::<Vec<_>>();
 
         for meta in remembered_sessions {
-            if live_ids.contains(&meta.id) {
-                continue;
+            if !live_ids.contains(&meta.id) {
+                infos.push(remembered_session_info(
+                    &meta,
+                    &registry,
+                    workspace.as_ref(),
+                    &saved_codex_session_ids,
+                    resolve,
+                ));
             }
-            infos.push(remembered_session_info(
-                &meta,
-                &registry,
-                workspace.as_ref(),
-                &saved_codex_session_ids,
-                resolve,
-            ));
         }
 
         Ok(ProjectionSnapshot {
@@ -1099,33 +1084,7 @@ impl SessionProjection {
         if codex_resume_states.is_empty() {
             return;
         }
-        let mut native_ids = Vec::new();
-        for info in infos.iter_mut() {
-            let Some(original_state) = codex_resume_states.get(&info.id) else {
-                continue;
-            };
-            if info.organization.session_state
-                == Some(crate::session_archive::SessionState::Archived)
-            {
-                // Deferred snapshot projection passed an empty saved-session set,
-                // which marked Codex resume state Unavailable before organization
-                // marked the row archived; restore the persisted resume state.
-                if let Some(resume) = info.resume.as_mut() {
-                    resume.state = original_state.clone();
-                }
-                continue;
-            }
-            if info.memory_state == crate::session_types::MemoryState::Live {
-                continue;
-            }
-            if let Some(native_id) = crate::resume_diagnostics::valid_native_session_id(
-                info.resume
-                    .as_ref()
-                    .and_then(|resume| resume.harness_session_id.as_deref()),
-            ) {
-                native_ids.push(native_id.to_owned());
-            }
-        }
+        let mut native_ids = collect_deferred_codex_native_ids(infos, codex_resume_states);
         if native_ids.is_empty() {
             return;
         }
@@ -1148,31 +1107,12 @@ impl SessionProjection {
             let Some(original_state) = codex_resume_states.get(&info.id) else {
                 continue;
             };
-            if let Some(resume) = info.resume.as_mut() {
-                resume.state = original_state.clone();
-            }
-            let harness_id = info.harness_id.as_deref().or(info.harness.as_deref());
-            let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
-            let assessment = crate::resume_diagnostics::derive_assessment(
-                &crate::resume_diagnostics::ResumeContext::for_projection(
-                    false,
-                    false,
-                    resolved_harness,
-                    harness_id,
-                    info.resume.as_ref(),
-                    &saved_codex_session_ids,
-                ),
+            refresh_deferred_codex_session_resume(
+                info,
+                original_state,
+                &registry,
+                &saved_codex_session_ids,
             );
-            info.memory_state = assessment.memory_state;
-            info.resume_strategy = assessment.preferred_strategy;
-            info.resume_options = assessment.options;
-            if info.memory_state == crate::session_types::MemoryState::Unsupported
-                && resolved_harness.is_some_and(|harness| harness.definition.id == "codex")
-            {
-                if let Some(resume) = info.resume.as_mut() {
-                    resume.state = crate::harness::ResumeState::Unavailable;
-                }
-            }
         }
     }
 
@@ -2174,6 +2114,209 @@ impl SessionProjection {
     }
 }
 
+fn live_session_harness_id<'a>(
+    info: &'a SessionInfo,
+    meta: Option<&'a metadata::SessionMetadata>,
+) -> Option<&'a str> {
+    meta.and_then(|meta| (!meta.harness.is_empty()).then_some(meta.harness.as_str()))
+        .or(info.harness_id.as_deref())
+}
+
+fn read_live_metadata_map(
+    store: Option<&metadata::MetadataStore>,
+    live_sessions: &[SessionInfo],
+) -> io::Result<HashMap<String, metadata::SessionMetadata>> {
+    let mut metadata_map = HashMap::new();
+    let Some(store) = store else {
+        return Ok(metadata_map);
+    };
+    for info in live_sessions {
+        if let Some(record) = store.try_read_revisioned_session(&info.id)? {
+            metadata_map.insert(info.id.clone(), record.metadata);
+        }
+    }
+    Ok(metadata_map)
+}
+
+fn collect_saved_codex_session_ids(
+    live_sessions: &[SessionInfo],
+    metadata_map: &HashMap<String, metadata::SessionMetadata>,
+    remembered_sessions: &[metadata::SessionMetadata],
+    live_ids: &HashSet<String>,
+) -> HashSet<String> {
+    let mut codex_native_session_ids = live_sessions
+        .iter()
+        .filter_map(|info| {
+            let meta = metadata_map.get(&info.id);
+            (live_session_harness_id(info, meta) == Some("codex"))
+                .then(|| {
+                    meta.and_then(|meta| meta.resume.as_ref())
+                        .or(info.resume.as_ref())
+                })
+                .flatten()
+                .and_then(|resume| resume.harness_session_id.clone())
+        })
+        .collect::<Vec<_>>();
+    codex_native_session_ids.extend(
+        remembered_sessions
+            .iter()
+            .filter(|meta| !live_ids.contains(&meta.id) && meta.harness == "codex")
+            .filter_map(|meta| {
+                meta.resume
+                    .as_ref()
+                    .and_then(|resume| resume.harness_session_id.clone())
+            }),
+    );
+    codex_native_session_ids.sort_unstable();
+    codex_native_session_ids.dedup();
+    crate::codex_session_store::saved_sessions(&codex_native_session_ids)
+}
+
+fn collect_codex_resume_states(
+    live_sessions: &[SessionInfo],
+    metadata_map: &HashMap<String, metadata::SessionMetadata>,
+    remembered_sessions: &[metadata::SessionMetadata],
+    live_ids: &HashSet<String>,
+) -> HashMap<String, crate::harness::ResumeState> {
+    let mut codex_resume_states = HashMap::new();
+    for info in live_sessions {
+        let meta = metadata_map.get(&info.id);
+        if live_session_harness_id(info, meta) != Some("codex") {
+            continue;
+        }
+        if let Some(resume) = meta
+            .and_then(|meta| meta.resume.as_ref())
+            .or(info.resume.as_ref())
+        {
+            codex_resume_states.insert(info.id.clone(), resume.state.clone());
+        }
+    }
+    for meta in remembered_sessions {
+        if live_ids.contains(&meta.id) || meta.harness != "codex" {
+            continue;
+        }
+        if let Some(resume) = meta.resume.as_ref() {
+            codex_resume_states
+                .entry(meta.id.clone())
+                .or_insert_with(|| resume.state.clone());
+        }
+    }
+    codex_resume_states
+}
+
+fn collect_deferred_codex_native_ids(
+    infos: &mut [SessionInfo],
+    codex_resume_states: &HashMap<String, crate::harness::ResumeState>,
+) -> Vec<String> {
+    let mut native_ids = Vec::new();
+    for info in infos.iter_mut() {
+        let Some(original_state) = codex_resume_states.get(&info.id) else {
+            continue;
+        };
+        if info.organization.session_state == Some(crate::session_archive::SessionState::Archived) {
+            // Deferred snapshot projection passed an empty saved-session set,
+            // which marked Codex resume state Unavailable before organization
+            // marked the row archived; restore the persisted resume state.
+            if let Some(resume) = info.resume.as_mut() {
+                resume.state = original_state.clone();
+            }
+            continue;
+        }
+        if info.memory_state == crate::session_types::MemoryState::Live {
+            continue;
+        }
+        if let Some(native_id) = crate::resume_diagnostics::valid_native_session_id(
+            info.resume
+                .as_ref()
+                .and_then(|resume| resume.harness_session_id.as_deref()),
+        ) {
+            native_ids.push(native_id.to_owned());
+        }
+    }
+    native_ids
+}
+
+fn refresh_deferred_codex_session_resume(
+    info: &mut SessionInfo,
+    original_state: &crate::harness::ResumeState,
+    registry: &crate::harness::registry::ResolvedHarnessRegistry,
+    saved_codex_session_ids: &HashSet<String>,
+) {
+    if let Some(resume) = info.resume.as_mut() {
+        resume.state = original_state.clone();
+    }
+    let harness_id = info.harness_id.as_deref().or(info.harness.as_deref());
+    let resolved_harness = resolve_harness_or_generic_shell(registry, harness_id);
+    let assessment = crate::resume_diagnostics::derive_assessment(
+        &crate::resume_diagnostics::ResumeContext::for_projection(
+            false,
+            false,
+            resolved_harness,
+            harness_id,
+            info.resume.as_ref(),
+            saved_codex_session_ids,
+        ),
+    );
+    info.memory_state = assessment.memory_state;
+    info.resume_strategy = assessment.preferred_strategy;
+    info.resume_options = assessment.options;
+    if info.memory_state == crate::session_types::MemoryState::Unsupported
+        && resolved_harness.is_some_and(|harness| harness.definition.id == "codex")
+    {
+        if let Some(resume) = info.resume.as_mut() {
+            resume.state = crate::harness::ResumeState::Unavailable;
+        }
+    }
+}
+
+fn try_reuse_cached_session_file(
+    cache: &HashMap<String, CachedSessionFile>,
+    next_cache: &mut HashMap<String, CachedSessionFile>,
+    id: &str,
+    stat_before: Option<&std::fs::Metadata>,
+    now: std::time::SystemTime,
+) -> Option<metadata::SessionMetadata> {
+    let meta = stat_before.filter(|meta| SessionFileStamp::is_cache_eligible(meta, now))?;
+    let stamp = SessionFileStamp::from_metadata(meta);
+    let cached = cache.get(id).filter(|cached| cached.stamp == stamp)?;
+    next_cache.insert(
+        id.to_owned(),
+        CachedSessionFile {
+            stamp,
+            metadata: Arc::clone(&cached.metadata),
+        },
+    );
+    Some(cached.metadata.as_ref().clone())
+}
+
+fn cache_session_file_if_stable(
+    next_cache: &mut HashMap<String, CachedSessionFile>,
+    path: &Path,
+    id: &str,
+    stat_before: Option<std::fs::Metadata>,
+    now: std::time::SystemTime,
+    metadata: &metadata::SessionMetadata,
+) {
+    let (Some(before), Ok(after)) = (stat_before, std::fs::symlink_metadata(path)) else {
+        return;
+    };
+    if !SessionFileStamp::is_cache_eligible(&before, now)
+        || !SessionFileStamp::is_cache_eligible(&after, now)
+    {
+        return;
+    }
+    let stamp = SessionFileStamp::from_metadata(&before);
+    if stamp == SessionFileStamp::from_metadata(&after) {
+        next_cache.insert(
+            id.to_owned(),
+            CachedSessionFile {
+                stamp,
+                metadata: Arc::new(metadata.clone()),
+            },
+        );
+    }
+}
+
 /// Scan remembered records without the legacy read path's quarantine and
 /// skip-on-error behavior. A missing directory is a fresh workspace; a file
 /// listed by the directory must remain readable and valid for this response.
@@ -2206,22 +2349,11 @@ fn read_remembered_sessions(
                 io::Error::new(io::ErrorKind::InvalidData, "invalid session filename")
             })?;
         let stat_before = std::fs::symlink_metadata(&path).ok();
-        if let Some(meta) = stat_before
-            .as_ref()
-            .filter(|meta| SessionFileStamp::is_cache_eligible(meta, now))
+        if let Some(cached) =
+            try_reuse_cached_session_file(cache, &mut next_cache, id, stat_before.as_ref(), now)
         {
-            let stamp = SessionFileStamp::from_metadata(meta);
-            if let Some(cached) = cache.get(id).filter(|cached| cached.stamp == stamp) {
-                sessions.push(cached.metadata.as_ref().clone());
-                next_cache.insert(
-                    id.to_owned(),
-                    CachedSessionFile {
-                        stamp,
-                        metadata: Arc::clone(&cached.metadata),
-                    },
-                );
-                continue;
-            }
+            sessions.push(cached);
+            continue;
         }
         #[cfg(test)]
         REMEMBERED_SESSION_DISK_READS.with(|count| count.set(count.get() + 1));
@@ -2232,22 +2364,14 @@ fn read_remembered_sessions(
         let record = current?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "listed session record disappeared")
         })?;
-        if let (Some(before), Ok(after)) = (stat_before, std::fs::symlink_metadata(&path)) {
-            if SessionFileStamp::is_cache_eligible(&before, now)
-                && SessionFileStamp::is_cache_eligible(&after, now)
-            {
-                let stamp = SessionFileStamp::from_metadata(&before);
-                if stamp == SessionFileStamp::from_metadata(&after) {
-                    next_cache.insert(
-                        id.to_owned(),
-                        CachedSessionFile {
-                            stamp,
-                            metadata: Arc::new(record.metadata.clone()),
-                        },
-                    );
-                }
-            }
-        }
+        cache_session_file_if_stable(
+            &mut next_cache,
+            &path,
+            id,
+            stat_before,
+            now,
+            &record.metadata,
+        );
         sessions.push(record.metadata);
     }
     *cache = next_cache;
@@ -2272,6 +2396,58 @@ pub(crate) fn enrich_sessions_with_git_context<F>(
     );
 }
 
+fn clear_session_git_context(info: &mut SessionInfo, reason: String) {
+    info.repo_root = None;
+    info.branch = None;
+    info.dirty = None;
+    info.changed_files = None;
+    info.line_changes = None;
+    info.is_worktree = None;
+    info.recommendation = Some(reason);
+}
+
+fn apply_git_context_recommendations(
+    infos: &mut [SessionInfo],
+    effective_cwds: &HashMap<String, String>,
+    roots: &HashMap<String, String>,
+    contexts: &HashMap<String, git::GitContext>,
+) {
+    // Count only after enrichment: persisted repoRoot values can be stale, and
+    // unavailable bindings/status scans must not count as known participants.
+    let mut worktree_counts: HashMap<String, usize> = HashMap::new();
+    for info in infos.iter() {
+        let is_active = info.organization.session_state
+            != Some(crate::session_archive::SessionState::Archived)
+            && (info.status == "running" || info.status == "creating")
+            && info.dirty.is_some();
+        if is_active {
+            let key = crate::session_view::git_context_group_key(info, effective_cwds);
+            *worktree_counts.entry(key.to_owned()).or_default() += 1;
+        }
+    }
+    for info in infos.iter_mut() {
+        if info.dirty.is_none() {
+            continue;
+        }
+        let cwd = effective_cwds
+            .get(&info.id)
+            .map(String::as_str)
+            .unwrap_or(info.cwd.as_str());
+        let Some(ctx) = roots.get(cwd).and_then(|root| contexts.get(root)) else {
+            continue;
+        };
+        let key = crate::session_view::git_context_group_key(info, effective_cwds);
+        let count = worktree_counts.get(key).copied().unwrap_or(1);
+        info.recommendation = if info.organization.session_state
+            == Some(crate::session_archive::SessionState::Archived)
+        {
+            None
+        } else {
+            session_recommendation(ctx, count)
+        };
+    }
+}
+
 fn enrich_sessions_with_git_context_using(
     infos: &mut [SessionInfo],
     effective_cwds: &HashMap<String, String>,
@@ -2279,12 +2455,6 @@ fn enrich_sessions_with_git_context_using(
     mut worktree_root: impl FnMut(&Path) -> Option<PathBuf>,
     mut detect_git: impl FnMut(&Path) -> git::GitContext,
 ) {
-    let cwd_for = |info: &SessionInfo| {
-        effective_cwds
-            .get(&info.id)
-            .cloned()
-            .unwrap_or_else(|| info.cwd.clone())
-    };
     // A workspace can retain hundreds of sessions in the same directory.
     // Root discovery opens/parses Git configuration too, so deduplicate it
     // before consulting the root-keyed status cache. Keep this request-local
@@ -2301,16 +2471,13 @@ fn enrich_sessions_with_git_context_using(
                 .entry((binding.root.clone(), binding.common_dir.clone()))
                 .or_insert_with(|| valid_binding(binding))
         }) {
-            info.repo_root = None;
-            info.branch = None;
-            info.dirty = None;
-            info.changed_files = None;
-            info.line_changes = None;
-            info.is_worktree = None;
-            info.recommendation = Some("Reported task worktree unavailable.".into());
+            clear_session_git_context(info, "Reported task worktree unavailable.".into());
             continue;
         }
-        let cwd = cwd_for(info);
+        let cwd = effective_cwds
+            .get(&info.id)
+            .cloned()
+            .unwrap_or_else(|| info.cwd.clone());
         let git_cwd = roots.entry(cwd.clone()).or_insert_with(|| {
             worktree_root(Path::new(&cwd))
                 .map(|root| root.display().to_string())
@@ -2320,13 +2487,7 @@ fn enrich_sessions_with_git_context_using(
             .entry(git_cwd.clone())
             .or_insert_with(|| detect_git(std::path::Path::new(&git_cwd)));
         if let Some(reason) = &ctx.unavailable_reason {
-            info.repo_root = None;
-            info.branch = None;
-            info.dirty = None;
-            info.changed_files = None;
-            info.line_changes = None;
-            info.is_worktree = None;
-            info.recommendation = Some(reason.clone());
+            clear_session_git_context(info, reason.clone());
             continue;
         }
         info.repo_root = ctx.repo_root.clone();
@@ -2337,35 +2498,7 @@ fn enrich_sessions_with_git_context_using(
         info.is_worktree = Some(ctx.is_worktree);
     }
 
-    // Count only after enrichment: persisted repoRoot values can be stale, and
-    // unavailable bindings/status scans must not count as known participants.
-    let mut worktree_counts: HashMap<String, usize> = HashMap::new();
-    for info in infos.iter() {
-        if info.organization.session_state != Some(crate::session_archive::SessionState::Archived)
-            && (info.status == "running" || info.status == "creating")
-            && info.dirty.is_some()
-        {
-            let key = crate::session_view::git_context_group_key(info, effective_cwds);
-            *worktree_counts.entry(key.to_owned()).or_default() += 1;
-        }
-    }
-    for info in infos.iter_mut() {
-        if info.dirty.is_none() {
-            continue;
-        }
-        let cwd = cwd_for(info);
-        if let Some(ctx) = roots.get(&cwd).and_then(|root| contexts.get(root)) {
-            let key = crate::session_view::git_context_group_key(info, effective_cwds);
-            let count = worktree_counts.get(key).copied().unwrap_or(1);
-            info.recommendation = if info.organization.session_state
-                == Some(crate::session_archive::SessionState::Archived)
-            {
-                None
-            } else {
-                session_recommendation(ctx, count)
-            };
-        }
-    }
+    apply_git_context_recommendations(infos, effective_cwds, &roots, &contexts);
 }
 
 /// Projects a remembered (no live handle) session's persisted metadata into
