@@ -677,6 +677,50 @@ mod unix {
         assert!(owner.terminate());
         owner.child.wait().unwrap();
     }
+    #[derive(Debug, PartialEq, Eq)]
+    struct HeartbeatWaitTimeout {
+        before: u64,
+        after: u64,
+        elapsed_ms: u64,
+        pid_alive: bool,
+    }
+
+    fn pid_is_alive(pid: i32) -> bool {
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: pid > 0 and signal 0 probes process existence without delivering a signal.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    async fn wait_for_heartbeat_growth(
+        path: &std::path::Path,
+        pid: i32,
+        before: u64,
+        timeout: Duration,
+    ) -> Result<u64, HeartbeatWaitTimeout> {
+        let start = tokio::time::Instant::now();
+        let deadline = start + timeout;
+        loop {
+            let after = std::fs::metadata(path).unwrap().len();
+            if after > before {
+                return Ok(after);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(HeartbeatWaitTimeout {
+                    before,
+                    after,
+                    elapsed_ms: start.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                    pid_alive: pid_is_alive(pid),
+                });
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     #[tokio::test]
     async fn escaped_session_is_outside_owned_group() {
         let service = ProbeService::new().unwrap();
@@ -703,20 +747,56 @@ print('version', flush=True)
             .run(&mut command, policy(true, true), Duration::from_secs(3))
             .await
             .unwrap();
-        let _cleanup = fixture_child(dir.path());
+        let cleanup = fixture_child(dir.path());
         assert_eq!(result.stdout, b"version\n");
-        let before = std::fs::metadata(dir.path().join("heartbeat"))
-            .unwrap()
-            .len();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            std::fs::metadata(dir.path().join("heartbeat"))
-                .unwrap()
-                .len()
-                > before,
-            "fixture must demonstrate the documented setsid escape limit"
-        );
+        let heartbeat = dir.path().join("heartbeat");
+        let before = std::fs::metadata(&heartbeat).unwrap().len();
+        wait_for_heartbeat_growth(&heartbeat, cleanup.0, before, Duration::from_secs(2))
+            .await
+            .unwrap_or_else(|timeout| {
+                panic!("fixture must demonstrate the documented setsid escape limit: {timeout:?}")
+            });
         service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn heartbeat_growth_wait_accepts_delayed_progress_past_100ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let heartbeat = dir.path().join("heartbeat");
+        std::fs::write(&heartbeat, b"x").unwrap();
+        let writer_path = heartbeat.clone();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(140)).await;
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&writer_path)
+                .unwrap();
+            file.write_all(b"x").unwrap();
+        });
+        let pid = std::process::id() as i32;
+        let after = wait_for_heartbeat_growth(&heartbeat, pid, 1, Duration::from_secs(2))
+            .await
+            .expect("delayed heartbeat growth within budget must succeed");
+        writer.await.unwrap();
+        assert_eq!(after, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heartbeat_growth_wait_reports_bounded_timeout_and_liveness() {
+        let dir = tempfile::tempdir().unwrap();
+        let heartbeat = dir.path().join("heartbeat");
+        std::fs::write(&heartbeat, b"x").unwrap();
+        let pid = std::process::id() as i32;
+        let err = wait_for_heartbeat_growth(&heartbeat, pid, 1, Duration::from_millis(250))
+            .await
+            .expect_err("stalled heartbeat must time out");
+        assert_eq!(err.before, 1);
+        assert_eq!(err.after, 1);
+        assert!(err.elapsed_ms >= 250);
+        assert!(err.pid_alive);
+        assert!(!pid_is_alive(0));
+        assert!(!pid_is_alive(-1));
     }
 }
 
