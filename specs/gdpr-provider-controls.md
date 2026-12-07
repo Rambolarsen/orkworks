@@ -288,7 +288,7 @@ workspace from `PreparedTaskmasterRoute` and the code-owned Taskmaster prompt
 bounds: non-repository workspace observations (up to 16 recent for
 `session_observations` and background, or up to 128 for manual `workflow` /
 `source_code`), up to 16 proposed recommendations, rollup snapshots up to
-131,072 bytes (`rollup.rs`), signed reference knowledge, and bounded repository
+131,072 bytes (`privacy_authority/taskmaster_route.rs`), signed reference knowledge, and bounded repository
 context (zero repository files for `session_observations`; for `workflow` and
 `source_code`, up to 32 files, 65,536 total bytes, depth 5, 2,000 traversed
 paths, and effective exclusions, with background capped at 8,192 bytes per file
@@ -307,7 +307,7 @@ lock, with the authority store innermost), before assessment-access redaction
 or durable publication of `evaluations.json` and `settings.json`. Unchanged
 effective settings (including toggling only `automaticKnowledgeUpdates`) do not
 discard grants. Changing only background triggers or cadence (`enabled` globally
-or per workspace, `dailyEvaluationLimit`, or `minIntervalMinutes`) revokes only
+or per workspace, `backgroundBrainAnalysis`, `dailyEvaluationLimit`, or `minIntervalMinutes`) revokes only
 `TaskmasterBackground`, preserving `TaskmasterManual` and `Peon` grants.
 Changing effective `selection`, `contextLevel`, or `excludedPaths` (globally or
 for any workspace override), or replacing missing/unreadable `settings.json`,
@@ -446,14 +446,28 @@ Taskmaster live dispatch, and packaged native qualification are complete.
 ## Dispatch admission
 
 Reuse the existing sidecar provider and context boundaries; a UI toggle
-alone is not sufficient. At current source commit
+alone is not sufficient. In the original baseline at commit
 [c99cfda7](https://github.com/Rambolarsen/orkworks/commit/c99cfda7dc942cfa60a78fd7a3a05cc5d857f960),
-Peon uses `runtime/peon_runtime.rs` (title/output) and
-`runtime/terminal_runtime.rs` (ending scan), entering `providers.rs`.
-Taskmaster evaluation uses `taskmaster/evaluator.rs` and
-`taskmaster/runtime/inference.rs`; assessment and other investigation use
-the same inference preparation/transport owner. Native/custom process and
-Ollama HTTP paths have existing dispatch-gate callbacks. Compose the privacy
+Peon used `runtime/peon_runtime.rs` (title/output) and
+`runtime/terminal_runtime.rs` (ending scan), entering `providers.rs`, while
+Taskmaster evaluation used `taskmaster/evaluator.rs` and
+`taskmaster/runtime/inference.rs`. Following
+[ADR 0133](../docs/adr/0133-simplified-read-only-brain-analysis.md) (PR #3105),
+legacy Taskmaster model evaluation (`invoke_authorized_inference`, `rollup.rs`,
+and `assessment_context.rs`) was removed: `taskmaster/evaluator.rs` now runs
+only deterministic Peon observation refreshes and triggers optional background
+Brain analysis on git `HEAD` advance, making `taskmaster/brain_analysis.rs`
+(read-only Codex/Claude CLI; Ollama excluded) the sole live Taskmaster LLM
+engine. As defense in depth, legacy unreferenced Taskmaster invocation helpers
+in `providers.rs` (`invoke_taskmaster_definition`,
+`invoke_native_taskmaster_prompt_with_response_shape`, and
+`invoke_registered_codex_taskmaster_prompt`) are restricted to `#[cfg(test)]`
+(and dead `invoke_native_taskmaster_prompt_controlled` is removed) so no
+unguarded production Taskmaster inference path remains in `ProviderManager`.
+Live CLI privacy admission for `taskmaster/brain_analysis.rs` and CLI Peon
+providers, plus packaged native recovery qualification, remain separate gates
+before lifting `dispatchIntegration: "not-integrated"`. Native/custom process
+and Ollama HTTP paths have existing dispatch-gate callbacks. Compose the privacy
 claim into those existing gates instead of replacing knowledge, adapter,
 cancellation, workspace, provider or input-revision checks; avoid an alternate
 unchecked production entry point. Keep setup-only probes separate with a

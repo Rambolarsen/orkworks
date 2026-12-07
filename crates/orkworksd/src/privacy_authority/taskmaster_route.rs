@@ -723,6 +723,7 @@ fn manual_scope_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> 
 
 fn background_trigger_changed(old: &TaskmasterSettings, next: &TaskmasterSettings) -> bool {
     old.enabled != next.enabled
+        || old.background_brain_analysis != next.background_brain_analysis
         || old.daily_evaluation_limit != next.daily_evaluation_limit
         || old.min_interval_minutes != next.min_interval_minutes
 }
