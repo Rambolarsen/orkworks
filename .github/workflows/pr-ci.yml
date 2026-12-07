@@ -590,7 +590,15 @@ jobs:
             "workspace_updates::tests::established_directory_disappearance_is_unavailable_then_recreation_resynchronizes",
             "metadata::atomic_write::tests::durable_publication_windows_creates_and_replaces_a_record",
             "branch_documents_store::recovery::tests::reset_invalid_windows_preserved_copy_has_ordinary_attributes",
-            "http::branch_documents_handlers::recovery_tests::invalid_record_reset_preserves_bytes_and_restores_discovery"
+            "http::branch_documents_handlers::recovery_tests::invalid_record_reset_preserves_bytes_and_restores_discovery",
+            "image_context::tests::windows_executable_pin_blocks_replacement_through_startup",
+            "image_context::tests::windows_executable_pin_normalizes_verbatim_drive_program_while_pinning_handles",
+            "image_context::tests::windows_launch_program_path_normalizes_safe_drive_paths_and_falls_back_safely",
+            "image_context::tests::windows_image_bundle_rolls_back_then_preserves_accepted_files_until_cleanup",
+            "image_context::tests::windows_image_delivery_rejects_shims_missing_roots_and_unqualified_binaries",
+            "image_context::storage::windows::tests::refuses_an_inherited_acl_and_a_reparse_root",
+            "image_context::storage::windows::tests::recovery_removes_abandoned_bundles_and_keeps_persisted_owners",
+            "image_context::windows_qualification::tests::locked_image_is_rejected_by_preflight"
           )
           foreach ($test in $required) {
             if ($listed -notcontains "$($test): test") { throw "Missing required Windows test: $test" }
@@ -666,6 +674,8 @@ jobs:
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml taskmaster::runtime::selection_tests
       - name: Test PTY working directory for Windows command shims
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::session_runtime::windows_cwd::tests
+      - name: Test Windows image context delivery and storage
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd image_context
       - name: Test native PTY startup fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd

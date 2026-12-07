@@ -156,6 +156,9 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   before running them, preventing a platform gate from producing an empty pass.
   The same Windows job runs the workspace update socket/native watcher tests,
   with required discovery of atomic-update and directory-recovery regressions.
+  It also runs the `image_context` suite with required discovery of Windows
+  executable pinning/normalization, delivery rejection, and private
+  image-storage recovery regressions.
   The Windows documentation fixture job runs the OKF validator tests and
   `pnpm docs:check` when the validator, offline validation files, linked
   parent fixtures, or their CI and toolchain inputs change. It checks Git
