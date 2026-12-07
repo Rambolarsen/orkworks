@@ -71,8 +71,43 @@ async fn fixture() -> (
 fn path(state: &Arc<AppState>) -> std::path::PathBuf {
     root(state).join("session-images").join(IMAGE_ID)
 }
+async fn isolated_case(case: &str) -> bool {
+    // Unrelated parallel tests do not hold diagnostic_test_guard() and can fork
+    // while a session-images/.lock FD is open, retaining its flock until exec
+    // despite O_CLOEXEC. Create multi-lock fixtures' FDs only in an isolated
+    // child process so sibling forks cannot cause spurious WouldBlock.
+    const CHILD: &str = "ORKWORKS_SQL_DELETE_IMAGE_TEST_CASE";
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{case}");
+    let marker = format!("isolated sql delete image case: {test}");
+    if std::env::var(CHILD).as_deref() != Ok(test.as_str()) {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, &test)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("isolated sql delete image case timed out")
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(&marker),
+            "isolated sql delete image case did not pass\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return true;
+    }
+    println!("{marker}");
+    false
+}
 #[tokio::test]
 async fn sql_image_cleanup_removes_exact_bundle_and_keeps_durable_job() {
+    if isolated_case("sql_image_cleanup_removes_exact_bundle_and_keeps_durable_job").await {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
     let mut other = publish(&root(&state), OTHER_ID);
@@ -144,6 +179,9 @@ async fn progress(store: &Arc<SessionStore>) -> u8 {
 }
 #[tokio::test]
 async fn sql_image_cleanup_busy_publisher_is_retryable_without_losing_files() {
+    if isolated_case("sql_image_cleanup_busy_publisher_is_retryable_without_losing_files").await {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
     let publisher = publish(&root(&state), OTHER_ID);
@@ -174,6 +212,9 @@ async fn sql_image_cleanup_busy_publisher_is_retryable_without_losing_files() {
 }
 #[tokio::test]
 async fn sql_image_cleanup_retains_lock_through_progress_failure_then_retries() {
+    if isolated_case("sql_image_cleanup_retains_lock_through_progress_failure_then_retries").await {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
     let view = writes
@@ -209,6 +250,11 @@ async fn sql_image_cleanup_retains_lock_through_progress_failure_then_retries() 
 }
 #[tokio::test]
 async fn sql_image_cleanup_partial_error_preserves_marker_and_other_progress_bits() {
+    if isolated_case("sql_image_cleanup_partial_error_preserves_marker_and_other_progress_bits")
+        .await
+    {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
     store
@@ -284,6 +330,10 @@ async fn sql_image_cleanup_cancellation_before_admission_never_creates_lock_or_r
 }
 #[tokio::test]
 async fn sql_image_cleanup_admitted_caller_loss_retains_original_lease_and_lock() {
+    if isolated_case("sql_image_cleanup_admitted_caller_loss_retains_original_lease_and_lock").await
+    {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     for cancel in [true, false] {
         let (_dir, state, store, writes) = fixture().await;
@@ -339,6 +389,9 @@ async fn sql_image_cleanup_admitted_caller_loss_retains_original_lease_and_lock(
 }
 #[tokio::test(flavor = "current_thread")]
 async fn sql_image_cleanup_stall_leaves_guards_and_acknowledged_input_free() {
+    if isolated_case("sql_image_cleanup_stall_leaves_guards_and_acknowledged_input_free").await {
+        return;
+    }
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (dir, state, store, writes) = fixture().await;
     let (input_id, mut commands) = super::organization_tests::input_runtime(&state, dir.path());
@@ -405,6 +458,9 @@ async fn sql_image_cleanup_non_uuid_identity_never_touches_unowned_paths() {
 
 #[tokio::test]
 async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
+    if isolated_case("sql_image_cleanup_binding_failure_does_not_block_other_stages").await {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
@@ -450,6 +506,16 @@ async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
 }
 #[test]
 fn sql_image_cleanup_finishes_with_one_blocking_worker() {
+    if tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(isolated_case(
+            "sql_image_cleanup_finishes_with_one_blocking_worker",
+        ))
+    {
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
