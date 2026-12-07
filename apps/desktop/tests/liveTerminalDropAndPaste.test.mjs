@@ -149,6 +149,48 @@ if (process.versions.electron) {
       await wait("!document.querySelector('.terminal-attachment-notice')");
       assert.equal(await evaluate("fixture.hasTerminalFocus()"), true, "dismissing notice must restore terminal focus");
 
+      // 5b. Header Attach image button: local file pick, input reset + focus return, repeated selection, shared busy lock, and corrupt file error.
+      assert.equal(await evaluate("document.querySelector('[data-attach-terminal-image]')?.getAttribute('aria-label')"), "Attach image");
+      await evaluate("document.querySelector('[data-attach-terminal-image]')?.focus()");
+      assert.equal(await evaluate("fixture.hasTerminalFocus()"), false, "focus moves to header button before file pick");
+      await evaluate("fixture.pickHeaderFiles([fixture.makeLocalFile('Diagram café.png', '/Users/alice/Desktop/Diagram café.png')])");
+      await wait("fixture.inputs.length === 1");
+      assert.deepEqual(await evaluate("fixture.inputs.shift()"), {
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        data: "\x1b[200~'/Users/alice/Desktop/Diagram café.png' \x1b[201~",
+      });
+      assert.equal(await evaluate("fixture.attachCalls.length"), 1, "local file pick pastes path without sidecar upload");
+      assert.equal(
+        await evaluate("document.querySelector('[data-attach-terminal-image] + input[type=file]')?.value"),
+        "",
+        "file input value must reset synchronously on change so re-picking the same file fires change",
+      );
+      assert.equal(await evaluate("fixture.hasTerminalFocus()"), true, "attaching from header button must return focus to terminal");
+      // Picking the exact same file again works after input reset.
+      await evaluate("fixture.pickHeaderFiles([fixture.makeLocalFile('Diagram café.png', '/Users/alice/Desktop/Diagram café.png')])");
+      await wait("fixture.inputs.length === 1");
+      assert.deepEqual(await evaluate("fixture.inputs.shift()"), {
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        data: "\x1b[200~'/Users/alice/Desktop/Diagram café.png' \x1b[201~",
+      });
+      // Non-local picker upload holds the shared per-session lock so concurrent CenterPanel paste sees busy notice.
+      await evaluate("fixture.holdNextAttach = true");
+      await evaluate("fixture.pickHeaderFiles([fixture.makePngFile('picked.png')])");
+      await wait("typeof fixture.resolveHeldAttach === 'function' && document.querySelector('[data-attach-terminal-image]')?.disabled === true");
+      await evaluate("fixture.pasteClipboard([fixture.makePngFile('concurrent.png')], '')");
+      await wait("document.querySelector('.terminal-attachment-notice[role=status]')?.textContent.includes('Still saving')");
+      await evaluate("(() => { const r = fixture.resolveHeldAttach; fixture.resolveHeldAttach = null; r({ paths: ['/Users/alice/.orkworks/session-images/11111111-1111-4111-8111-111111111111/live-picked.png'] }); })()");
+      await wait("fixture.inputs.length === 1 && document.querySelector('[data-attach-terminal-image]')?.disabled === false");
+      assert.deepEqual(await evaluate("fixture.inputs.shift()"), {
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        data: "\x1b[200~/Users/alice/.orkworks/session-images/11111111-1111-4111-8111-111111111111/live-picked.png \x1b[201~",
+      });
+      // Corrupt in-memory pick surfaces error through onError callback without sticking busy state.
+      await evaluate("fixture.pickHeaderFiles([new File([new Uint8Array([9, 8, 7])], 'corrupt.png', { type: 'image/png' })])");
+      await wait("fixture.headerErrors.length === 1");
+      assert.match(await evaluate("fixture.headerErrors.shift()"), /PNG, JPEG, or WebP/);
+      assert.equal(await evaluate("document.querySelector('[data-attach-terminal-image]')?.disabled"), false);
+
       // 6a. Mounted live session-switch fence (CenterPanel stays mounted, matching TerminalPanel):
       //     switching from Session A to Session B while Session A's attach is pending drops the late paste.
       await evaluate("fixture.holdNextAttach = true");
@@ -239,6 +281,7 @@ if (process.versions.electron) {
             import React, { useState } from 'react';
             import { createRoot } from 'react-dom/client';
             import CenterPanel from './src/components/CenterPanel';
+            import AttachTerminalImageButton from './src/components/AttachTerminalImageButton';
             import { getTerminal } from './src/terminalStore';
             import './src/styles/tokens.css';
             import './src/App.css';
@@ -250,6 +293,7 @@ if (process.versions.electron) {
               ready: false,
               inputs: [],
               attachCalls: [],
+              headerErrors: [],
               activeSockets: [],
               errors: [],
               holdNextAttach: false,
@@ -284,6 +328,14 @@ if (process.versions.electron) {
                 const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data });
                 target.dispatchEvent(event);
                 return event.defaultPrevented;
+              },
+              pickHeaderFiles(files) {
+                const input = document.querySelector('[data-attach-terminal-image] + input[type="file"]');
+                if (!input) throw new Error('missing header attach file input');
+                const dt = new DataTransfer();
+                for (const file of files) dt.items.add(file);
+                input.files = dt.files;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
               },
             };
             window.fixture = fixture;
@@ -366,17 +418,29 @@ if (process.versions.electron) {
               fixture.setStarting = (nextStarting) => setStarting(nextStarting);
               fixture.setMounted = (nextMounted) => setMounted(nextMounted);
               return (
-                <div style={{ width: '100vw', height: '100vh', display: 'flex' }}>
-                  {mounted && (
-                    <CenterPanel
-                      backendStatus="connected"
-                      sessionId={sessionId}
-                      workspaceIdentity="/Users/alice/workspace"
-                      starting={starting}
-                      onBackendUnavailable={() => {}}
-                      onRetryBackend={() => {}}
-                    />
+                <div style={{ width: '100vw', height: '100vh', display: 'flex', flexDirection: 'column' }}>
+                  {mounted && !starting && (
+                    <div className="shell-session-controls">
+                      <AttachTerminalImageButton
+                        key={sessionId}
+                        sessionId={sessionId}
+                        workspaceIdentity="/Users/alice/workspace"
+                        onError={(message) => fixture.headerErrors.push(message)}
+                      />
+                    </div>
                   )}
+                  <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+                    {mounted && (
+                      <CenterPanel
+                        backendStatus="connected"
+                        sessionId={sessionId}
+                        workspaceIdentity="/Users/alice/workspace"
+                        starting={starting}
+                        onBackendUnavailable={() => {}}
+                        onRetryBackend={() => {}}
+                      />
+                    )}
+                  </div>
                 </div>
               );
             }

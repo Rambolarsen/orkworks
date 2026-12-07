@@ -6,7 +6,10 @@ import {
   classifyTerminalDrop,
   classifyTerminalPaste,
   encodeLiveImages,
+  endLiveImageAttach,
   formatTerminalPaths,
+  isLiveImageAttachBusy,
+  tryBeginLiveImageAttach,
 } from "../src/terminalDropAndPaste.ts";
 
 // Valid 2x2 PNG bytes (PNG signature + IHDR).
@@ -178,4 +181,17 @@ test("canDeliverLivePaste fences out unmounted, hidden, switched, and non-intera
   assert.equal(canDeliverLivePaste({ ...base, ended: true }), false);
   assert.equal(canDeliverLivePaste({ ...base, disableStdin: true }), false);
   assert.equal(canDeliverLivePaste({ ...base, sameHandle: false }), false);
+});
+
+test("tryBeginLiveImageAttach serializes per session without blocking other sessions", () => {
+  assert.equal(tryBeginLiveImageAttach(""), false);
+  assert.equal(tryBeginLiveImageAttach("session-a"), true);
+  assert.equal(isLiveImageAttachBusy("session-a"), true);
+  assert.equal(tryBeginLiveImageAttach("session-a"), false);
+  assert.equal(tryBeginLiveImageAttach("session-b"), true);
+  endLiveImageAttach("session-a");
+  assert.equal(isLiveImageAttachBusy("session-a"), false);
+  assert.equal(tryBeginLiveImageAttach("session-a"), true);
+  endLiveImageAttach("session-a");
+  endLiveImageAttach("session-b");
 });

@@ -10,7 +10,9 @@ import {
   classifyTerminalDrop,
   classifyTerminalPaste,
   encodeLiveImages,
+  endLiveImageAttach,
   formatTerminalPaths,
+  tryBeginLiveImageAttach,
 } from "../terminalDropAndPaste";
 import EmptyState from "./EmptyState";
 import TerminalContextMenu, { type TerminalMenuAnchor } from "./TerminalContextMenu";
@@ -35,7 +37,6 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
   const onSelectPlanRef = useRef(onSelectPlan);
   onSelectPlanRef.current = onSelectPlan;
   const mountedRef = useRef(true);
-  const imageAttachBusyRef = useRef(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [contextMenu, setContextMenu] = useState<TerminalMenuAnchor | null>(null);
   const [fileDragDepth, setFileDragDepth] = useState(0);
@@ -117,13 +118,12 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
       showAttachmentNotice("Live terminal image attachments are unavailable.");
       return;
     }
-    if (imageAttachBusyRef.current) {
+    if (!tryBeginLiveImageAttach(capturedSessionId)) {
       showAttachmentNotice("Still saving the previous image. Paste again when it finishes.");
       return;
     }
-    imageAttachBusyRef.current = true;
-    clearAttachmentNotice();
     try {
+      clearAttachmentNotice();
       const encoded = await encodeLiveImages(files);
       const backendUrl = await window.orkworks.getBackendUrl();
       const result = await window.orkworks.attachLiveSessionImages(backendUrl, {
@@ -163,7 +163,7 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
         showAttachmentNotice(error instanceof Error ? error.message : "Could not attach image.");
       }
     } finally {
-      imageAttachBusyRef.current = false;
+      endLiveImageAttach(capturedSessionId);
     }
   }, [clearAttachmentNotice, getInteractiveHandle, showAttachmentNotice]);
 
