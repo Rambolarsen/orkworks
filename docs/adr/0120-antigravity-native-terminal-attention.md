@@ -7,7 +7,7 @@ tags: [orkworks, architecture, antigravity, attention]
 
 # Antigravity native terminal attention
 
-- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27; >= 1.5.16 stable release profile and built-in `--continue` (`latest_cwd`) resume approved 2026-12-06
+- Status: accepted; limited 1.5.16/1.5.17 macOS arm64 source activation approved 2026-11-26; 1.5.18 added 2026-11-27; >= 1.5.16 stable release profile and built-in `--continue` (`latest_cwd`) resume approved 2026-12-06; Windows x64 >= 1.5.16 profile approved 2026-12-07
 - Deciders: Lars-Erik, Codex
 - Date: 2026-11-24
 - Extends: ADR 0093's terminal-status approach; Codex behavior remains unchanged.
@@ -186,3 +186,30 @@ Continue-resume question answering/command rejection in the desktop UI,
 human-operated confirmation, published installers, non-macOS-arm64 platforms,
 and complete descendant cleanup remain unqualified. No runtime behavior or
 source eligibility changed.
+
+
+## Amendment: Windows x64 >= 1.5.16 profile, 2026-12-07
+
+Following [#3121](https://github.com/Rambolarsen/orkworks/issues/3121), the owner
+directed admitting stable Windows x64 (`windows` / `x86_64`) Antigravity CLI
+releases `>= 1.5.16` into the native OSC 7501 terminal-status launch path
+(fresh launches, exact resumes, and built-in `--continue` resumes) alongside
+macOS arm64. Previously, `terminal_status_launch::prepare` hardcoded
+`macos`/`aarch64`, leaving Windows Antigravity sessions without
+`AGY_CLI_OSC7501=on` emission or live OSC 7501 parsing (so structured questions
+and permission prompts could never surface `Needs You`).
+
+Direct Windows 11 (`10.0.26300`) `CreatePseudoConsole` / `portable-pty` ConPTY
+checks confirmed that both BEL- and ST-terminated OSC 7501 frames pass through
+ConPTY intact and parse cleanly through `terminal_status::Reader`, and the
+installed Windows `agy.exe` (`1.5.25`) contains `AGY_CLI_OSC7501` / `7501;`
+support and satisfies the bounded `--version` probe. On Windows, canonicalized
+local-drive executable paths (`\\?\C:\...`) are normalized back to ordinary
+`C:\...` launch paths only after verifying identical non-reparse file identity
+(matching [#3074](https://github.com/Rambolarsen/orkworks/issues/3074)).
+
+Versions below `1.5.16`, prereleases, build metadata, noisy version banners,
+custom definitions, modified argv, other platforms (such as Linux, macOS x64,
+and Windows arm64), prose questions, per-release live qualification for
+`1.5.19+`, rendered Windows desktop UI confirmation, published installers,
+human-operated confirmation, and complete descendant cleanup remain unqualified.
