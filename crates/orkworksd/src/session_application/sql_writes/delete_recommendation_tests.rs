@@ -118,7 +118,7 @@ async fn sql_recommendation_cleanup_removes_full_graph_and_reopens_progress_with
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = deleted().await;
     let files = recommendations(&state);
-    let parent_id = crate::taskmaster::rollup::stable_rollup_id(&["a".into(), "b".into()]);
+    let parent_id = crate::taskmaster::stable_rollup_id(&["a".into(), "b".into()]);
     let mut a = recommendation("a", ID);
     a.status = RecommendationStatus::RolledUp;
     a.rolled_up_by = Some(parent_id.clone());

@@ -31,7 +31,6 @@ mod role_instructions_tests;
 mod role_retirement;
 #[cfg(test)]
 mod role_retirement_tests;
-pub(crate) mod rollup;
 mod root_bootstrap;
 #[cfg(test)]
 mod root_bootstrap_tests;
@@ -373,11 +372,85 @@ pub(crate) struct WorkflowImprovement {
 }
 
 /// Maximum embedded evidence snapshots retained on an exact-family
-/// `improve_workflow` card, matching the rollup parent projection cap.
-pub(crate) const MAX_CARD_EVIDENCE_ENTRIES: usize = rollup::MAX_PARENT_EVIDENCE_ENTRIES;
+/// `improve_workflow` card.
+pub(crate) const MAX_CARD_EVIDENCE_ENTRIES: usize = 64;
 /// Maximum compact serialized JSON size (bytes) for an exact-family card's
-/// embedded `evidence` array, matching the rollup parent projection cap.
-pub(crate) const MAX_CARD_EVIDENCE_BYTES: usize = rollup::MAX_PARENT_EVIDENCE_BYTES;
+/// embedded `evidence` array.
+pub(crate) const MAX_CARD_EVIDENCE_BYTES: usize = 128 * 1024;
+
+pub(crate) fn stable_rollup_id(member_recommendation_ids: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted = member_recommendation_ids.to_vec();
+    sorted.sort();
+    let mut hasher = Sha256::new();
+    for member_id in sorted {
+        hasher.update(member_id.as_bytes());
+        hasher.update([0]);
+    }
+    format!("rollup:{:x}", hasher.finalize())
+}
+
+pub(crate) fn serialized_size<T: Serialize + ?Sized>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+}
+
+pub(crate) fn project_parent_evidence(
+    evidence: &[WorkflowObservationEvidence],
+) -> Vec<WorkflowObservationEvidence> {
+    fn truncate_chars(value: &str, max_chars: usize) -> String {
+        value.chars().take(max_chars).collect()
+    }
+    fn bounded(item: &WorkflowObservationEvidence) -> WorkflowObservationEvidence {
+        let mut bounded = item.clone();
+        bounded.observation_id = truncate_chars(&bounded.observation_id, 256);
+        bounded.session_id = truncate_chars(&bounded.session_id, 256);
+        bounded.description = truncate_chars(&bounded.description, 500);
+        bounded.evidence = truncate_chars(&bounded.evidence, 2_000);
+        bounded.problem_area = bounded
+            .problem_area
+            .as_deref()
+            .map(|value| truncate_chars(value, 120));
+        bounded.observed_at = truncate_chars(&bounded.observed_at, 64);
+        bounded
+    }
+    fn order(
+        left: &WorkflowObservationEvidence,
+        right: &WorkflowObservationEvidence,
+    ) -> std::cmp::Ordering {
+        right
+            .reported_impact
+            .cmp(&left.reported_impact)
+            .then(right.sequence.cmp(&left.sequence))
+            .then(left.observation_id.cmp(&right.observation_id))
+    }
+
+    let mut unique = std::collections::BTreeMap::new();
+    for item in evidence {
+        let item = bounded(item);
+        unique
+            .entry(item.observation_id.clone())
+            .and_modify(|existing| {
+                if order(&item, existing).is_lt() {
+                    *existing = item.clone();
+                }
+            })
+            .or_insert(item);
+    }
+    let mut candidates = unique.into_values().collect::<Vec<_>>();
+    candidates.sort_by(order);
+
+    let mut projection = Vec::new();
+    for candidate in candidates {
+        if projection.len() == MAX_CARD_EVIDENCE_ENTRIES {
+            break;
+        }
+        projection.push(candidate);
+        if serialized_size(&projection) > MAX_CARD_EVIDENCE_BYTES {
+            projection.pop();
+        }
+    }
+    projection
+}
 
 /// Deterministically turns retained workflow evidence into passive proposals.
 /// Persistence is deliberately left to `RecommendationStore` so an evaluator
@@ -1240,13 +1313,13 @@ fn cap_card_evidence(
     evidence: Vec<WorkflowObservationEvidence>,
 ) -> (Vec<WorkflowObservationEvidence>, bool) {
     if evidence.len() <= MAX_CARD_EVIDENCE_ENTRIES
-        && rollup::serialized_size(&evidence) <= MAX_CARD_EVIDENCE_BYTES
+        && serialized_size(&evidence) <= MAX_CARD_EVIDENCE_BYTES
     {
         return (evidence, false);
     }
 
     let original_len = evidence.len();
-    let item_sizes: Vec<usize> = evidence.iter().map(rollup::serialized_size).collect();
+    let item_sizes: Vec<usize> = evidence.iter().map(serialized_size).collect();
     let earliest = 0;
     let latest = original_len - 1;
     let highest_impact = evidence
@@ -3143,7 +3216,7 @@ pub(crate) mod tests {
             .windows(2)
             .all(|pair| pair[0].sequence < pair[1].sequence));
         assert!(
-            rollup::serialized_size(&card.evidence) <= MAX_CARD_EVIDENCE_BYTES,
+            serialized_size(&card.evidence) <= MAX_CARD_EVIDENCE_BYTES,
             "capped evidence must stay within byte budget"
         );
         assert!(card.reason[0]
@@ -3227,7 +3300,7 @@ pub(crate) mod tests {
         let card = &cards[0];
         assert!(card.evidence.len() < 60);
         assert!(card.evidence.len() >= 3);
-        assert!(rollup::serialized_size(&card.evidence) <= MAX_CARD_EVIDENCE_BYTES);
+        assert!(serialized_size(&card.evidence) <= MAX_CARD_EVIDENCE_BYTES);
         assert_eq!(card.evidence[0].sequence, 1);
         assert_eq!(card.evidence[1].sequence, 3);
         assert_eq!(card.evidence.last().unwrap().sequence, 60);

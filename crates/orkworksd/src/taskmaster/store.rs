@@ -12,7 +12,7 @@ mod sql_codec;
 pub(crate) use deletion_journal::{BoundCleanup, JournalReceipt, SqlCleanup};
 mod operation;
 use super::completion::CompletionMutationRequest;
-use super::rollup::stable_rollup_id;
+use super::stable_rollup_id;
 use super::{DismissalWatermark, Recommendation, RecommendationStatus, RecommendationType};
 use crate::session_projection::SessionFileStamp;
 use serde::{Deserialize, Serialize};

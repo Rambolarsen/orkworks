@@ -223,10 +223,26 @@ It should still involve the user immediately for:
 
 ## Scope for v1
 
-Taskmaster v1 ships passive workflow-improvement recommendations
-(`improve_workflow`), audit-derived bulk dismissal (`cleanup`), and
-Brain-backed workflow analysis and assessment on the fixed desktop
-Recommendations surface.
+Taskmaster v1 ships passive deterministic workflow-improvement recommendations
+(`improve_workflow`, from recurring Peon/agent observations) and simplified
+read-only CLI Brain analysis (see
+[ADR 0133](../docs/adr/0133-simplified-read-only-brain-analysis.md) and
+[#3045](https://github.com/Rambolarsen/orkworks/issues/3045)) on the fixed
+desktop Recommendations surface.
+
+**Owner decision (2026-12-06, ADR 0133 / #3045):** The legacy multi-engine
+Brain analysis pipelines — background/manual proactive discovery
+(`/taskmaster/analyze`), manual workflow assessment (`/taskmaster/assess-workflow`),
+legacy run-status polling (`/taskmaster/run-status`), multi-call readiness and
+improvement engines (`/taskmaster/readiness`, `/taskmaster/assess-readiness`,
+`/taskmaster/assess-and-suggest`, `/taskmaster/improvement`,
+`/taskmaster/improvement/cancel`), recommendation audit generation
+(`/taskmaster/audit/recommendations`), and LLM rollup clustering — are **retired**
+and removed in favor of the single read-only CLI Brain analysis engine
+(`/taskmaster/brain-analysis`, `/taskmaster/brain-analysis/cancel`). Historical
+persisted `cleanup`, rollup, and legacy assessment records remain deserializable
+for backward compatibility (with fail-closed access-narrowing redaction in
+`assessment_access.rs`), but no new legacy records are generated.
 
 **Owner decision (2026-12-06):** The automatic ordinary-session transition and
 session-launch recommendation chain — [#66](https://github.com/Rambolarsen/orkworks/issues/66)
@@ -1956,18 +1972,21 @@ assessment or workspace cleanup.
 
 ## API
 
-Proposed HTTP endpoints:
+Active HTTP endpoints:
 
-- `GET /taskmaster/recommendations` — list recommendations for the active workspace
+- `GET /taskmaster/brain-analysis` — read the latest Brain analysis snapshot, current run status, and availability for the active workspace (ADR 0133 / #3045)
+- `POST /taskmaster/brain-analysis` — start a read-only CLI Brain analysis run for the active workspace (ADR 0133 / #3045)
+- `POST /taskmaster/brain-analysis/cancel` — cancel an active Brain analysis run for the active workspace
+- `GET /taskmaster/recommendations` — list actionable recommendations for the active workspace
+- `GET /taskmaster/recommendation-inbox/:view` — list recommendations partitioned by inbox view (`to-review`, `in-progress`, `needs-attention`, `history`)
 - `GET /taskmaster/recommendations/:id` — get one recommendation
-- `POST /taskmaster/recommendations/:id/accept` — perform the type-specific approved action; the proposed ordinary new-session Start contract remains separately gated
-- `POST /taskmaster/audit/recommendations` — run one recommendation-audit pass and return the proposed `cleanup` card, or `null` when every proposed card is healthy (see "Recommendation audit" below)
+- `POST /taskmaster/recommendations/:id/accept` — perform the type-specific approved action (submits the fix prompt into the user's selected session; historical `cleanup` cards remain executable with an empty body)
 - `POST /taskmaster/recommendations/:id/complete` — authenticated target-agent completion report
+- `POST /taskmaster/recommendations/:id/completion-packet` — authenticated completion-packet report
 - `POST /taskmaster/recommendations/:id/dismiss` — dismiss with an optional reason
-- `POST /taskmaster/recommendations/:id/refresh` — reevaluate against current state
-- `POST /taskmaster/analyze` — request an immediate Brain-backed evaluation for the selected workspace, subject to the daily allowance and the active-improvement gate
-- `POST /taskmaster/assess-workflow` — request a manual Brain-guided workflow assessment for the currently selected workspace; the request has no caller-supplied workspace, provider, context override, knowledge page, or report body
-- `GET /taskmaster/run-status` — return the existing run status plus a distinct read-only assessment status projection (`idle`, `queued`, `running`, or the latest `succeeded`, `failed`, or `interrupted` outcome)
+- `GET/POST /settings/taskmaster`, `POST /settings/taskmaster/models`, `POST /settings/taskmaster/knowledge`, `GET/POST /settings/taskmaster/inference` — Taskmaster settings, model discovery, verified Brain knowledge activation, and inference trust
+
+Retired legacy routes (removed in #3045 Track C): `POST /taskmaster/analyze`, `POST /taskmaster/assess-workflow`, `GET /taskmaster/run-status`, `POST /taskmaster/audit/recommendations`, `GET /taskmaster/readiness`, `POST /taskmaster/assess-readiness`, `POST /taskmaster/assess-and-suggest`, `GET/POST /taskmaster/improvement`, and `POST /taskmaster/improvement/cancel`. Historical details below are retained for reference on persisted-record compatibility only.
 
 `assess-workflow` is authenticated through the sidecar's existing local API boundary. Its response distinguishes `scheduled`, `unavailable`, `already_running`, and `active_recommendation`; it never returns repository excerpts in the scheduling response. The `active_recommendation` response contains only a stable recommendation ID and status, not the recommendation object or its evidence. Assessment status and report details are scoped to the selected workspace. The status projection identifies the assessment and outcome, and may return the bounded latest report only while its workspace, effective context settings, exclusions, provider/harness identity, bundle version, complete input identity, cited fact hashes, and cited knowledge page IDs still match current state; identity revalidation excludes only that report's own derived recommendation. A mismatch logically invalidates the report and any proposed recommendation derived from it before either can be returned or used. Apply this validation before every recommendation list/get, active-recommendation response, acceptance, or Fix with AI handoff, even when no status poll occurred. This read-only status request never deletes or rewrites state: context/access settings mutations redact newly disallowed evidence before replying, and other stale reports are removed by the next state-changing assessment or workspace cleanup. A global context/exclusion reduction redacts every affected workspace-local snapshot before replying; unopened workspaces are reconciled before their data can next be exposed or used.
 
@@ -2153,32 +2172,21 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 
 ## Acceptance criteria
 
-### Active v1 criteria (workflow improvements, cleanup, Brain analysis, and assessments)
+### Active v1 criteria (deterministic workflow improvements and simplified read-only CLI Brain analysis — ADR 0133 / #3045)
 
-- [ ] The recommendation explains which session evidence triggered it.
+- [ ] The recommendation explains which session evidence or Brain analysis snapshot triggered it.
 - [ ] The same unchanged evidence does not create duplicate recommendations.
 - [ ] Dismissing a recommendation suppresses it until material evidence changes.
 - [ ] Product decisions, credentials, destructive actions and merge approval remain user-owned; preserve direct live Needs you attention and separately scoped review/plan escalation.
 - [ ] Taskmaster never writes terminal input, modifies source files, or performs Git workflow actions directly, except through the user-confirmed `improve_workflow` `accept` action, which submits a generated prompt into the user's own active session (never a session Taskmaster chose or started) and never edits files itself.
 - [ ] Two sessions that each produce a matching workflow observation (same fingerprint, confidence ≥ `0.6`) can produce one evidence-backed `improve_workflow` recommendation citing both.
-- [ ] `improve_workflow` recommendations expose exactly one explicit `accept` action (no automatic/background execution, and it never starts a new session) and reach only `proposed`, `dismissed`, `executing`, `accepted`, or `completed` status, except an assessment-derived recommendation may transition from `proposed` to terminal `superseded` when its input identity changes or access narrows; a superseded recommendation cannot be accepted or executed.
-- [ ] A manual Brain analysis bypasses the per-workspace cooldown and the daily allowance (manual analyses are unlimited; the allowance governs automatic background discovery only), and is refused while a Brain-derived `improve_workflow` recommendation is proposed, accepted, or executing; deterministic observation-only recommendations do not block it, and the user is directed to the existing Fix with AI handoff for a Brain recommendation.
-- [ ] **Assess workflow** is a distinct manual run and result from **Analyze now**, uses the selected workspace's existing Taskmaster provider/context/evidence and shared single-analysis lease, returns at most one grounded improvement or a clear no-proposal result, and is unavailable until an eligible verified bundle carries matching signed `privacyPolicyVersion: 1` and `taskmaster-assessment-v1` capability fields and the reviewed assessment guidance required by #529.
-- [ ] Assessment proposals cite at least one current repository fact hash and at least one relevant Brain page ID, validate every citation and captured identity before every list/get/active-response/acceptance/Fix with AI use path, and reuse the existing `proactive:v1:` `improve_workflow` recommendation lifecycle without adding execution authority. A valid assessment may create a linked successor only for a matching assessment-derived recommendation terminally superseded by input invalidation, with an idempotent ID bound to that assessment and predecessor.
-- [ ] An assessment proposal superseded after input invalidation can later receive one linked generation-aware successor; dismissed, accepted, completed, and other non-invalidated records continue to suppress duplicate proposals.
-- [ ] Effective-access narrowing redacts cited snapshots and model-generated assessment text that may copy or paraphrase repository evidence from reports and recommendations in every lifecycle state, while preserving identity, transitions, dismissal decisions, and outcomes.
-- [ ] A pending assessment recommendation from a failed report commit is hidden and non-actionable across status, list/get, active-recommendation, accept, and Fix with AI paths until reconciliation succeeds; it does not count as an active recommendation, and new provider work waits for reconciliation.
-- [ ] One bounded local assessment report per workspace records its evidence/configuration/provider/knowledge identity and outcome, is removed with that workspace's local data, never stores the full prompt or uncited files, and cannot be populated from an **Analyze now** result.
-- [ ] Assessment progress, provenance, outcome, and failures are shown inline in Recommendations; workspace/configuration changes discard stale results, and no background popup or focus change is introduced.
-- [ ] A Fix with AI prompt contains the stable recommendation ID and directs the target agent to use the `working-on-recommendation` skill to read the recommendation and its source-session evidence.
+- [ ] `improve_workflow` recommendations expose explicit `accept` (Fix with AI) and `dismiss` actions (never starting a new session automatically) and follow the defined lifecycle transitions (`proposed`, `executing`, `accepted`, `completed`, `dismissed`, `superseded`, `expired`, `failed`).
+- [ ] Read-only CLI Brain analysis (`POST /taskmaster/brain-analysis`) inspects the workspace via the selected read-only harness CLI, stores bounded readiness snapshot history per workspace (`brain-analysis.json`), and emits grounded Brain recommendations citing the snapshot and Brain concept IDs.
+- [ ] Effective-access narrowing redacts cited snapshots and model-generated text on historical assessment records in every lifecycle state, while failing closed on active historical assessment/improvement records and preserving identity, transitions, dismissal decisions, and outcomes.
+- [ ] Existing persisted active rollup parents continue refreshing their derived evidence projection when deterministic Peon evaluation updates their `RolledUp` members.
+- [ ] A Fix with AI prompt contains the stable recommendation ID and directs the target agent to use the `working-on-recommendation` skill to read the recommendation and its source evidence.
 - [ ] An authenticated target agent can transition an accepted `improve_workflow` recommendation to `completed`; the callback cannot name a different target session or lifecycle state, and retries are idempotent.
 - [ ] Dismissing an `improve_workflow` recommendation persists an evidence watermark and does not resurface it from unchanged evidence.
-- [ ] A rollup parent stores a validated `proposedChange` (summary, one to three `edit`/`create` targets, verification) of at most 1.5 KiB; a missing or invalid one, a model-supplied `sensitive`, an escaping, `.git`, Windows-reserved, out-of-scope, or duplicate (lexical or canonical) path, a missing or non-regular `edit` target, or an existing or dangling-symlink `create` target degrades the rollups section while enrichments, proposals, and exact recommendations are still applied.
-- [ ] A degraded rollups section leaves every existing rollup parent and member untouched (it is not treated as an authoritative empty clustering result, and enrichments targeting a rollup parent or member are dropped; proposals always apply), is recorded as a succeeded run with a classified rollup-degraded reason and no model text, and is cached for identical inputs except when caused by the apply-time filesystem check, which is not cached; a response that is invalid JSON or over the cap still fails as a whole.
-- [ ] `proposedChange` never alters rollup identity, recurrence, affected sessions, impact, or confidence; a same-member-set `v2` result backfills a still-`proposed` parent, and `executing`, `accepted`, and terminal parents keep the value they had.
-- [ ] The sidecar, never the model, sets `sensitive` on targets under `.claude/`, `.codex/`, `.opencode/`, `.github/workflows/`, `opencode.json`, or `apm.yml`; the card badges them and the Fix prompt tells the session to tell the user before editing them.
-- [ ] A target whose canonical destination lands under `.git/`, out of scope, or in a sensitive path (for example a `docs/` symlink into `.git/` or product source) is rejected or flagged using the canonical path, and a Markdown file under a skills subtree is never flagged sensitive even beneath `.claude/`.
-- [ ] A rollup Fix with AI prompt places `proposedChange` whole inside the delimited untrusted reference data (or omits it whole) and tells the session to recheck each target first; a rollup without one produces the unchanged prompt, and the Rust and desktop prompt builders pass the same shared fixture.
 
 ## Non-goals reaffirmed
 

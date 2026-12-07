@@ -714,7 +714,7 @@ mod tests {
 
     fn persist_rollup_fixture(state: &std::sync::Arc<crate::AppState>) -> (String, String) {
         let member_id = "rollup-member".to_string();
-        let parent_id = crate::taskmaster::rollup::stable_rollup_id(&[member_id.clone()]);
+        let parent_id = crate::taskmaster::stable_rollup_id(&[member_id.clone()]);
         let mut parent =
             recommendation_fixture(&parent_id, RecommendationStatus::Proposed, "session-parent");
         parent.rollup_member_ids = vec![member_id.clone()];

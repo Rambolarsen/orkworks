@@ -1,12 +1,4 @@
-//! Runtime access and legacy assessment-recommendation redaction fences.
-//!
-//! Legacy assessment, readiness, and improvement pipelines were removed in
-//! Phase 2 of #3045 (ADR 0133). This module retains:
-//! - `runtime_for` for resolving the global/test `TaskmasterRuntime`,
-//! - redaction and mutability guards for any historical on-disk recommendations
-//!   carrying legacy `assessment` provenance when context settings narrow, and
-//! - `with_recommendations` to project workspace recommendations safely.
-
+//! Access fences and redaction for persisted recommendation records.
 use super::runtime::{ContextLevel, TaskmasterSettings};
 use super::{Recommendation, RecommendationStatus};
 
@@ -94,6 +86,8 @@ pub(crate) fn redact_recommendation(
         {
             issue.detail = REDACTED_SUMMARY.into();
         }
+        // Approval, fingerprints and lineage are immutable audit identities, not
+        // authority for the sanitized action. Every mutation rejects the marker.
     }
 }
 
@@ -145,6 +139,8 @@ pub(crate) fn validate_redacted_packet(
     {
         return Err("Redacted assessment packet history is invalid".into());
     }
+    // The clone verifies remaining structural invariants only. Never persist its
+    // synthetic hashes or return it as an approvable/actionable packet.
     let mut structural = packet.clone();
     structural.evidence_fingerprint = structural.computed_evidence_fingerprint();
     let action_fingerprint = structural.action_fingerprint();
@@ -168,8 +164,7 @@ pub(crate) fn ensure_mutable(
     Ok(())
 }
 
-#[cfg(not(test))]
-fn reconcile_known_workspaces(
+pub(crate) fn reconcile_known_workspaces(
     metadata_root: &std::path::Path,
     settings: &TaskmasterSettings,
     active_metadata_root: Option<&std::path::Path>,
@@ -190,9 +185,21 @@ fn reconcile_known_workspaces(
         }
         let root = entry.path();
         if active_metadata_root == Some(root.as_path()) {
+            // The active workspace is reconciled separately under its lock.
             continue;
         }
         let Some(origin) = crate::workspace_runtime::read_origin_file(&root) else {
+            if root.join("recommendations").exists() {
+                let has_assessment_or_unreadable =
+                    super::store::RecommendationStore::open(root.clone())
+                        .and_then(|store| store.list())
+                        .map_or(true, |items| {
+                            items.iter().any(|item| item.assessment.is_some())
+                        });
+                if has_assessment_or_unreadable {
+                    return Err("Assessment workspace identity is unavailable".into());
+                }
+            }
             continue;
         };
         let key = origin
@@ -252,69 +259,398 @@ pub(crate) fn runtime_for(state: &crate::AppState) -> super::runtime::Taskmaster
     super::runtime::TaskmasterRuntime::open(root)
 }
 
-fn project_workspace(
-    workspace: &crate::WorkspaceState,
-    recommendations: Vec<Recommendation>,
-    settings: &TaskmasterSettings,
-    mutating: bool,
-) -> Result<Vec<Recommendation>, super::store::StoreError> {
-    let mut visible = Vec::with_capacity(recommendations.len());
-    for mut recommendation in recommendations {
-        let original = recommendation.clone();
-        redact_recommendation(&mut recommendation, settings);
-        let allowed = match recommendation.assessment.as_ref() {
-            None => true,
-            Some(provenance) => {
-                if provenance.improvement_reference.is_some() {
-                    false
-                } else {
-                    let active = matches!(
-                        recommendation.status,
-                        RecommendationStatus::Proposed
-                            | RecommendationStatus::Accepted
-                            | RecommendationStatus::Executing
-                    );
-                    if active {
-                        if mutating && recommendation.status == RecommendationStatus::Proposed {
-                            recommendation.status = RecommendationStatus::Superseded;
-                            recommendation.updated_at = chrono::Utc::now().to_rfc3339();
-                        }
-                        false
-                    } else {
-                        true
-                    }
-                }
-            }
-        };
-        if mutating && recommendation != original {
-            workspace.recommendation_store.put(&recommendation)?;
-        }
-        if allowed {
-            visible.push(recommendation);
-        }
-    }
-    Ok(visible)
-}
-
-/// Projects workspace recommendations, applying redaction and legacy-assessment
-/// fencing while keeping ordinary Peon Observations and `brain:v2:` cards usable.
 pub(crate) fn with_recommendations<T, E>(
     state: &std::sync::Arc<crate::AppState>,
     mutating: bool,
     store_error: fn(super::store::StoreError) -> E,
     action: impl FnOnce(&crate::WorkspaceState, Vec<Recommendation>) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    let runtime = runtime_for(state);
-    let workspace = state.workspace.lock().expect("workspace lock poisoned");
-    let Some(workspace) = workspace.as_ref() else {
-        return Ok(None);
+    let (path, instance) = {
+        let workspace = state.workspace.lock().expect("workspace lock poisoned");
+        let Some(workspace) = workspace.as_ref() else {
+            return Ok(None);
+        };
+        let recommendations = workspace.recommendation_store.list().map_err(store_error)?;
+        if recommendations.iter().all(|item| item.assessment.is_none()) {
+            return action(workspace, recommendations).map(Some);
+        }
+        (
+            workspace.path.clone(),
+            workspace.workflow_observations.instance_id(),
+        )
     };
-    let recommendations = workspace.recommendation_store.list().map_err(store_error)?;
-    if recommendations.iter().all(|item| item.assessment.is_none()) {
-        return action(workspace, recommendations).map(Some);
+    let runtime = runtime_for(state);
+    let mut action = Some(action);
+    let guarded = runtime.with_workspace_settings(&path, |settings| {
+        let workspace = state.workspace.lock().expect("workspace lock poisoned");
+        let Some(workspace) = workspace.as_ref().filter(|workspace| {
+            workspace.path == path && workspace.workflow_observations.instance_id() == instance
+        }) else {
+            return None;
+        };
+        let projected = (|| {
+            let mut visible = Vec::new();
+            for mut recommendation in workspace.recommendation_store.list()? {
+                let original = recommendation.clone();
+                redact_recommendation(&mut recommendation, settings);
+                let allowed = match recommendation.assessment.as_ref() {
+                    None => true,
+                    Some(provenance) if provenance.improvement_reference.is_some() => false,
+                    Some(_) => {
+                        let active = matches!(
+                            recommendation.status,
+                            RecommendationStatus::Proposed
+                                | RecommendationStatus::Accepted
+                                | RecommendationStatus::Executing
+                        );
+                        if active {
+                            if mutating && recommendation.status == RecommendationStatus::Proposed {
+                                recommendation.status = RecommendationStatus::Superseded;
+                                recommendation.updated_at = chrono::Utc::now().to_rfc3339();
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                };
+                if mutating && recommendation != original {
+                    workspace.recommendation_store.put(&recommendation)?;
+                }
+                if allowed {
+                    visible.push(recommendation);
+                }
+            }
+            Ok(visible)
+        })();
+        Some(projected.map_err(store_error).and_then(|recommendations| {
+            action.take().expect("single consumer action")(workspace, recommendations)
+        }))
+    });
+    match guarded {
+        Ok(Some(result)) => result.map(Some),
+        Ok(None) => Ok(None),
+        Err(_) => {
+            let workspace = state.workspace.lock().map_err(|_| {
+                store_error(super::store::StoreError::Recovery(
+                    "Workspace state is unavailable".into(),
+                ))
+            })?;
+            let Some(workspace) = workspace.as_ref().filter(|workspace| {
+                workspace.path == path && workspace.workflow_observations.instance_id() == instance
+            }) else {
+                return Ok(None);
+            };
+            let ordinary = workspace
+                .recommendation_store
+                .list()
+                .map_err(store_error)?
+                .into_iter()
+                .filter(|item| item.assessment.is_none())
+                .collect();
+            action.take().expect("single consumer action")(workspace, ordinary).map(Some)
+        }
     }
-    let effective = runtime.status(Some(&workspace.path)).effective_settings;
-    let projected =
-        project_workspace(workspace, recommendations, &effective, mutating).map_err(store_error)?;
-    action(workspace, projected).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taskmaster::completion::{
+        CompletionApproval, CompletionEvidenceIssue, CompletionEvidenceIssueKind,
+    };
+    use crate::taskmaster::{
+        AssessmentProvenance, ImprovementIntent, ImprovementReference, KnowledgeEvidence,
+        RecommendationConfidence, RecommendationType, RepositoryEvidence, TargetSurface,
+        WorkflowImprovement,
+    };
+    use crate::workflow_observations::Impact;
+
+    fn assessment_recommendation_fixture(
+        id: &str,
+        status: RecommendationStatus,
+        context_level: ContextLevel,
+    ) -> Recommendation {
+        Recommendation {
+            assessment: Some(AssessmentProvenance {
+                improvement_reference: None,
+                sql_sources: None,
+                readiness_reference: None,
+                access_redacted: false,
+                id: format!("assessment-{id}"),
+                input_fingerprint: "f".repeat(64),
+                context_level,
+                excluded_paths: Vec::new(),
+            }),
+            brain_analysis: None,
+            id: id.into(),
+            workspace_id: "workspace-1".into(),
+            chain_id: format!("chain-{id}"),
+            chain_depth: 0,
+            recommendation_type: RecommendationType::ImproveWorkflow,
+            status,
+            priority: Impact::Medium,
+            title: "Original assessment title".into(),
+            summary: "Original assessment summary".into(),
+            reason: vec!["Original assessment reason".into()],
+            evidence: Vec::new(),
+            repository_evidence: vec![
+                RepositoryEvidence {
+                    path: "AGENTS.md".into(),
+                    sha256: "a".repeat(64),
+                    excerpt: "Workflow guide".into(),
+                    observed_at: "2026-10-17T10:00:00Z".into(),
+                },
+                RepositoryEvidence {
+                    path: "src/private.rs".into(),
+                    sha256: "b".repeat(64),
+                    excerpt: "Private source".into(),
+                    observed_at: "2026-10-17T10:00:00Z".into(),
+                },
+            ],
+            knowledge_evidence: vec![KnowledgeEvidence {
+                page_id: "concepts/verification.md".into(),
+                title: "Verification".into(),
+                status: "published".into(),
+                bundle_version: "v1".into(),
+                sha256: "c".repeat(64),
+                excerpt: "Verify before completion.".into(),
+            }],
+            source_session_ids: Vec::new(),
+            target_session_id: None,
+            suggested_harness_id: None,
+            suggested_model: None,
+            suggested_working_directory: None,
+            suggested_prompt: Some("Original prompt".into()),
+            confidence: RecommendationConfidence::Medium,
+            requires_approval: false,
+            dedupe_key: format!("assessment:v1:documentation:{id}"),
+            created_at: "2026-10-17T10:00:00Z".into(),
+            updated_at: "2026-10-17T10:00:00Z".into(),
+            expires_at: None,
+            workflow_improvement: WorkflowImprovement {
+                proposed_improvement: "Original improvement".into(),
+                target_surface: TargetSurface::Documentation,
+                observation_ids: Vec::new(),
+                recurrence_count: 1,
+                affected_session_ids: Vec::new(),
+                impact: Impact::Medium,
+                expected_benefit: "Original benefit".into(),
+                supersedes_recommendation_id: None,
+                dismissal_watermark: None,
+            },
+            completion_packet: None,
+            audit: None,
+            rollup_member_ids: Vec::new(),
+            rollup_member_dedupe_keys: Vec::new(),
+            rollup_generation: None,
+            rolled_up_by: None,
+            proposed_change: None,
+        }
+    }
+
+    #[test]
+    fn narrowing_detects_levels_and_new_prefixes_without_treating_expansion_as_narrowing() {
+        let mut settings = TaskmasterSettings::default();
+        assert!(access_narrowed(ContextLevel::SourceCode, &[], &settings));
+        assert!(!access_narrowed(
+            ContextLevel::SessionObservations,
+            &[],
+            &settings
+        ));
+        settings.excluded_paths = vec!["private/docs".into()];
+        assert!(access_narrowed(
+            ContextLevel::WorkflowContext,
+            &[],
+            &settings
+        ));
+        assert!(!access_narrowed(
+            ContextLevel::WorkflowContext,
+            &["private".into()],
+            &settings
+        ));
+        assert!(access_narrowed(
+            ContextLevel::WorkflowContext,
+            &["private/docs".into()],
+            &TaskmasterSettings {
+                excluded_paths: vec!["private".into()],
+                ..settings
+            }
+        ));
+    }
+
+    #[test]
+    fn redact_recommendation_strips_prose_and_preserves_valid_redacted_packet_and_immutability() {
+        let mut recommendation = assessment_recommendation_fixture(
+            "rec-redact",
+            RecommendationStatus::Completed,
+            ContextLevel::SourceCode,
+        );
+        let mut packet = super::super::completion_tests::test_packet();
+        packet.subject.changed_paths = vec!["AGENTS.md".into(), "src/private.rs".into()];
+        packet.missing_evidence = vec![CompletionEvidenceIssue {
+            kind: CompletionEvidenceIssueKind::Missing,
+            detail: "Sensitive missing detail".into(),
+        }];
+        packet.readiness = packet.derived_readiness();
+        packet.evidence_fingerprint = packet.computed_evidence_fingerprint();
+        packet.approval = Some(CompletionApproval {
+            approver: "user".into(),
+            approved_at: "2026-10-17T10:01:00Z".into(),
+            revision: packet.revision,
+            evidence_fingerprint: packet.evidence_fingerprint.clone(),
+            action_fingerprint: packet.action_fingerprint(),
+            idempotency_key: "approve-1".into(),
+        });
+        recommendation.completion_packet = Some(packet);
+
+        assert!(ensure_mutable(&recommendation).is_ok());
+
+        let narrowed = TaskmasterSettings {
+            context_level: ContextLevel::WorkflowContext,
+            ..TaskmasterSettings::default()
+        };
+        redact_recommendation(&mut recommendation, &narrowed);
+
+        assert!(recommendation.assessment.as_ref().unwrap().access_redacted);
+        assert_eq!(recommendation.summary, REDACTED_SUMMARY);
+        assert!(recommendation.reason.is_empty());
+        assert!(recommendation.suggested_prompt.is_none());
+        assert_eq!(recommendation.repository_evidence.len(), 1);
+        assert_eq!(recommendation.repository_evidence[0].path, "AGENTS.md");
+        assert!(matches!(
+            ensure_mutable(&recommendation),
+            Err(super::super::store::StoreError::InvalidTransition)
+        ));
+        let redacted_packet = recommendation.completion_packet.as_ref().unwrap();
+        assert_eq!(redacted_packet.subject.changed_paths, vec!["AGENTS.md"]);
+        validate_redacted_packet(redacted_packet, &recommendation.workspace_id).unwrap();
+    }
+
+    #[test]
+    fn with_recommendations_fails_closed_on_active_legacy_assessments_and_improvement_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let workspace_id = dir.path().display().to_string();
+
+        let mut active_proposed = assessment_recommendation_fixture(
+            "legacy-proposed",
+            RecommendationStatus::Proposed,
+            ContextLevel::WorkflowContext,
+        );
+        active_proposed.workspace_id = workspace_id.clone();
+
+        let mut active_executing = assessment_recommendation_fixture(
+            "legacy-executing",
+            RecommendationStatus::Executing,
+            ContextLevel::WorkflowContext,
+        );
+        active_executing.workspace_id = workspace_id.clone();
+
+        let mut completed_legacy = assessment_recommendation_fixture(
+            "legacy-completed",
+            RecommendationStatus::Completed,
+            ContextLevel::SourceCode,
+        );
+        completed_legacy.workspace_id = workspace_id.clone();
+
+        let mut completed_improvement = assessment_recommendation_fixture(
+            "legacy-improvement-completed",
+            RecommendationStatus::Completed,
+            ContextLevel::WorkflowContext,
+        );
+        completed_improvement.workspace_id = workspace_id.clone();
+        completed_improvement
+            .assessment
+            .as_mut()
+            .unwrap()
+            .improvement_reference = Some(ImprovementReference {
+            version: 3,
+            intent: ImprovementIntent::Implementation,
+        });
+
+        {
+            let lock = state.workspace.lock().unwrap();
+            let store = &lock.as_ref().unwrap().recommendation_store;
+            store.put(&active_proposed).unwrap();
+            store.put(&active_executing).unwrap();
+            store.put(&completed_legacy).unwrap();
+            store.put(&completed_improvement).unwrap();
+        }
+
+        // Read-only projection hides active legacy assessments and all improvement records,
+        // while keeping terminal non-improvement legacy history (redacted for narrowed access).
+        let read_visible = with_recommendations(&state, false, |e| e, |_, items| Ok(items))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_visible.len(), 1);
+        assert_eq!(read_visible[0].id, "legacy-completed");
+        assert!(read_visible[0].assessment.as_ref().unwrap().access_redacted);
+        assert_eq!(read_visible[0].summary, REDACTED_SUMMARY);
+
+        // Read-only projection must not rewrite stored status.
+        {
+            let lock = state.workspace.lock().unwrap();
+            let store = &lock.as_ref().unwrap().recommendation_store;
+            assert_eq!(
+                store.get("legacy-proposed").unwrap().unwrap().status,
+                RecommendationStatus::Proposed
+            );
+        }
+
+        // Mutating projection supersedes active legacy Proposed assessments on disk
+        // and still hides active legacy Executing records and improvement history.
+        let write_visible = with_recommendations(&state, true, |e| e, |_, items| Ok(items))
+            .unwrap()
+            .unwrap();
+        assert_eq!(write_visible.len(), 1);
+        assert_eq!(write_visible[0].id, "legacy-completed");
+
+        let lock = state.workspace.lock().unwrap();
+        let store = &lock.as_ref().unwrap().recommendation_store;
+        assert_eq!(
+            store.get("legacy-proposed").unwrap().unwrap().status,
+            RecommendationStatus::Superseded
+        );
+        assert_eq!(
+            store.get("legacy-executing").unwrap().unwrap().status,
+            RecommendationStatus::Executing
+        );
+    }
+
+    #[test]
+    fn reconcile_known_workspaces_redacts_other_workspaces_and_rejects_originless_assessment_dirs()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata_root = dir.path().join("workspaces");
+        let known_dir = metadata_root.join("ws-known");
+        std::fs::create_dir_all(&known_dir).unwrap();
+        let target_workspace = dir.path().join("repo");
+        std::fs::create_dir_all(&target_workspace).unwrap();
+        crate::workspace_runtime::write_origin_file_if_absent(&known_dir, &target_workspace);
+
+        let store = super::super::store::RecommendationStore::open(known_dir.clone()).unwrap();
+        let card = assessment_recommendation_fixture(
+            "rec-other-ws",
+            RecommendationStatus::Completed,
+            ContextLevel::SourceCode,
+        );
+        store.put(&card).unwrap();
+
+        let narrowed = TaskmasterSettings {
+            context_level: ContextLevel::WorkflowContext,
+            ..TaskmasterSettings::default()
+        };
+        reconcile_known_workspaces(&metadata_root, &narrowed, None).unwrap();
+        let saved = store.get("rec-other-ws").unwrap().unwrap();
+        assert!(saved.assessment.as_ref().unwrap().access_redacted);
+        assert_eq!(saved.summary, REDACTED_SUMMARY);
+
+        // An origin-less directory containing an assessment record fails closed.
+        let orphan_dir = metadata_root.join("ws-orphan");
+        let orphan_store =
+            super::super::store::RecommendationStore::open(orphan_dir.clone()).unwrap();
+        orphan_store.put(&card).unwrap();
+        assert!(reconcile_known_workspaces(&metadata_root, &narrowed, None).is_err());
+    }
 }
