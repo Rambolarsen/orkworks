@@ -8,7 +8,7 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsRawHandle, RawHandle},
     },
     path::{Component, Path, PathBuf, Prefix},
     process::Child,
@@ -91,12 +91,21 @@ impl ExecutablePin {
     }
 
     pub(super) fn verify_child(&self, child: &Child) -> io::Result<()> {
+        // SAFETY: `Child` owns a live process handle with query access.
+        unsafe { self.verify_child_handle(child.as_raw_handle()) }
+    }
+
+    /// Verify a live owned Windows child process handle matches this pinned executable.
+    ///
+    /// # Safety
+    /// `process_handle` must be a valid, live Windows process handle with
+    /// `PROCESS_QUERY_LIMITED_INFORMATION` (or fuller) access for the duration of the call.
+    pub(super) unsafe fn verify_child_handle(&self, process_handle: RawHandle) -> io::Result<()> {
         let mut buf = vec![0u16; MAX_PATH_UNITS];
         let mut len = buf.len() as u32;
-        // SAFETY: owned child handle, writable initialized path buffer and length.
-        if unsafe {
-            QueryFullProcessImageNameW(child.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
-        } == 0
+        // SAFETY: caller guarantees `process_handle` is a live process handle with query access;
+        // `buf` is writable and initialized with length `len`.
+        if unsafe { QueryFullProcessImageNameW(process_handle, 0, buf.as_mut_ptr(), &mut len) } == 0
             || len == 0
             || len as usize >= buf.len()
         {
@@ -380,7 +389,19 @@ impl RegisteredCodexBinding {
     }
 
     pub(crate) fn verify_child(&self, child: &Child) -> io::Result<()> {
-        self.pin.target.verify_child(child)?;
+        // SAFETY: `Child` owns a live process handle with query access.
+        unsafe { self.verify_child_handle(child.as_raw_handle()) }
+    }
+
+    /// Verify a live owned Windows child process handle matches this bound
+    /// executable and confirm the registered selection is still current.
+    ///
+    /// # Safety
+    /// `process_handle` must be a valid, live Windows process handle with
+    /// `PROCESS_QUERY_LIMITED_INFORMATION` (or fuller) access for the duration of the call.
+    pub(crate) unsafe fn verify_child_handle(&self, process_handle: RawHandle) -> io::Result<()> {
+        // SAFETY: caller upholds `process_handle` validity and access requirements.
+        unsafe { self.pin.target.verify_child_handle(process_handle) }?;
         // The pinned file may still be valid after PATH precedence changes.
         // Recheck at the final suspended-child gate, after image verification.
         if !self.is_current() {
