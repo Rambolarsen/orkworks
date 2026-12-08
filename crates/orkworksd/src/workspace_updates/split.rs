@@ -526,7 +526,8 @@ async fn publish(
                 let validate_owner = owner.clone();
                 let (valid, prepared) = match tokio::task::spawn_blocking(move || {
                     let valid = {
-                        let _fence = validate_state.projection_lock.lock().unwrap();
+                        let _fence = validate_state
+                            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::WorkspaceUpdates);
                         validate_owner.current(&validate_state)
                             && LocationInputs::matches_captured(&validate_state, &prepared.locations)
                             && status_generation == validate_state.updates.revisions.borrow().inspection_generation()
@@ -556,7 +557,9 @@ async fn publish(
                         let validate_owner = owner.clone();
                         let (valid, prepared) = match tokio::task::spawn_blocking(move || {
                             let valid = {
-                                let _fence = validate_state.projection_lock.lock().unwrap();
+                                let _fence = validate_state.lock_projection_fence(
+                                    crate::input_fence_metrics::FenceHolder::WorkspaceUpdates,
+                                );
                                 validate_owner.current(&validate_state)
                                     && LocationInputs::matches_captured(
                                         &validate_state,

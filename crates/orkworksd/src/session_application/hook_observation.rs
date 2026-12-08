@@ -167,7 +167,9 @@ impl SessionApplication {
         // This is the existing synchronous validation cutoff. Only short memory
         // claims escape it; no external observation-file wait occurs here.
         let (claim, lease) = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
             let workspace = self.state.workspace.lock().unwrap();
             let ws = workspace
                 .as_ref()

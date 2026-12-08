@@ -134,10 +134,8 @@ pub(crate) async fn create_harness(
     let profile_target_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let projection = mutation_state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+        let projection =
+            mutation_state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         let outcome = store.mutate_at_with_before_publish(
             &catalog,
             request.expected_revision,
@@ -225,10 +223,8 @@ pub(crate) async fn update_harness(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let projection = mutation_state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+        let projection =
+            mutation_state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         let outcome = store.mutate_at_with_before_publish(
             &catalog,
             request.expected_revision,
@@ -367,10 +363,8 @@ async fn delete_harness_at(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let projection = mutation_state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+        let projection =
+            mutation_state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         let active_harness_ids = mutation_state
             .workspace
             .lock()
@@ -515,10 +509,8 @@ pub(crate) async fn remove_harness_profile(
     let requested_id = id.clone();
     let mutation_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let projection = mutation_state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+        let projection =
+            mutation_state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         let outcome = store.mutate_at_with_before_publish(
             &catalog,
             expected_revision,

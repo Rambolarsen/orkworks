@@ -5746,6 +5746,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),

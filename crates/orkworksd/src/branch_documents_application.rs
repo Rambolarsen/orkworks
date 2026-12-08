@@ -210,8 +210,7 @@ impl SessionApplication {
         let inputs = {
             let _fence = self
                 .state
-                .projection_lock
-                .lock()
+                .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
                 .map_err(|_| "Workspace unavailable.")?;
             LocationInputs::capture(&self.state, id).ok_or("Session unavailable.")?
         };
@@ -254,8 +253,7 @@ impl SessionApplication {
             }
             let fence = self
                 .state
-                .projection_lock
-                .try_lock()
+                .try_lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other)
                 .map_err(|_| "Workspace busy; refresh and try again.")?;
             let workspace = self
                 .state
@@ -348,8 +346,7 @@ impl SessionApplication {
         let key = branch_documents::identity(&context.root)?;
         let _fence = self
             .state
-            .projection_lock
-            .lock()
+            .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
             .map_err(|_| "Workspace unavailable.")?;
         if !current(&self.state, id, &context) {
             return Err("Session workspace changed; refresh.".into());

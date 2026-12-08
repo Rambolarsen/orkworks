@@ -101,7 +101,9 @@ impl SessionApplication {
     ) -> Result<OrganizationProjection, SessionError> {
         let (store, workspace_path, created_at, expected_revision, wt_record, _reservation) =
             {
-                let _projection = self.state.projection_lock.lock().unwrap();
+                let _projection = self
+                    .state
+                    .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
                 let workspace = self.state.workspace.lock().unwrap();
                 let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
                 let meta = ws
@@ -177,7 +179,9 @@ impl SessionApplication {
         let outcome = inspect_and_remove_managed_worktree(&workspace_path, &wt_record).await;
 
         let projection = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
             let workspace = self.state.workspace.lock().unwrap();
             let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
             if !Arc::ptr_eq(&store, &ws.metadata.organization) {
@@ -243,7 +247,9 @@ impl SessionApplication {
         }
 
         let (captured, _reservation, kill) = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
             let (captured, reservation, kill) = {
                 let workspace = self.state.workspace.lock().unwrap();
                 let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
@@ -375,7 +381,9 @@ impl SessionApplication {
         request: SessionActionRequest,
     ) -> Result<OrganizationProjection, SessionError> {
         let target_favorited = request.action == SessionAction::Favorite;
-        let _projection = self.state.projection_lock.lock().unwrap();
+        let _projection = self
+            .state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
         let workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
         let meta = ws
@@ -450,7 +458,9 @@ impl SessionApplication {
         }
 
         let worktree_step = if matches!(action, SessionAction::Archive | SessionAction::Delete) {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
             let workspace = self.state.workspace.lock().unwrap();
             let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
             if !Arc::ptr_eq(&captured.store, &ws.metadata.organization) {
@@ -565,7 +575,9 @@ impl SessionApplication {
         deadline: Option<tokio::time::Instant>,
         managed_worktree_cleanup: Option<(ManagedWorktreeCleanupStatus, Option<String>)>,
     ) -> Result<bool, SessionError> {
-        let _projection = self.state.projection_lock.lock().unwrap();
+        let _projection = self
+            .state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
         let workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
         if !Arc::ptr_eq(&captured.store, &ws.metadata.organization) {

@@ -419,9 +419,7 @@ impl HarnessIntegrationApplication {
         }
         let _projection = self
             .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         {
             let registry = self
                 .state
@@ -590,9 +588,7 @@ impl HarnessIntegrationApplication {
         }
         let _projection = self
             .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::Other);
         let current_document_revision = self.document_revision_snapshot()?;
         let (current_active_ids, current_active_revision) = self.active_workspace_snapshot()?;
         if current_document_revision != initial_document_revision

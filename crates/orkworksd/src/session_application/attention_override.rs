@@ -78,7 +78,9 @@ impl SessionApplication {
         };
 
         let result = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionAction);
             let _transition = self.state.prompt_transition_lock.lock().unwrap();
             let ws_guard = self.state.workspace.lock().unwrap();
             let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;

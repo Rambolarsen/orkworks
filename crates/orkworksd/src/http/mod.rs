@@ -46,6 +46,7 @@ pub(crate) mod branch_documents_handlers;
 pub(crate) mod session_metadata_handlers;
 
 pub(crate) mod git_changes_handlers;
+pub(crate) mod input_fence_diagnostics_handlers;
 pub(crate) mod session_attention_override_handlers;
 pub(crate) mod session_title_handlers;
 pub(crate) mod startup_diagnostics_handlers;

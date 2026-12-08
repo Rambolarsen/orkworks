@@ -2774,8 +2774,12 @@ impl SessionApplication {
                 let worker_id = session_id.clone();
                 let worker_identity = identity.clone();
                 let attempt = tokio::task::spawn_blocking(move || {
-                    crate::runtime::terminal_runtime::with_current_runtime_input(
-                        &worker_state, &worker_id, &worker_identity, || {
+                    crate::runtime::terminal_runtime::with_current_runtime_input_as(
+                        &worker_state,
+                        &worker_id,
+                        &worker_identity,
+                        crate::input_fence_metrics::FenceHolder::BackgroundRuntime,
+                        || {
                             let authority = crate::runtime::prompt_authority::registry();
                             if authority.reset_commit_pending(&worker_id) {
                                 SessionApplication::new(worker_state.clone())
@@ -3411,10 +3415,15 @@ impl SessionApplication {
         };
         // Harness snapshot publication and all preparation share the same fence
         // as catalog mutations. The HTTP boundary delegates this single owner.
-        let projection = self.state.projection_lock.lock().map_err(|error| {
-            tracing::error!(%error, "workspace update blocked by poisoned projection lock");
-            SessionError::Internal("application operation failed")
-        })?;
+        let projection = self
+            .state
+            .lock_projection_fence_result(
+                crate::input_fence_metrics::FenceHolder::SessionApplication,
+            )
+            .map_err(|error| {
+                tracing::error!(%error, "workspace update blocked by poisoned projection lock");
+                SessionError::Internal("application operation failed")
+            })?;
         let path = identity.canonical_path().to_path_buf();
         let global_dir =
             orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
@@ -3858,8 +3867,10 @@ impl SessionApplication {
     ) -> Result<metadata::AttentionMergeResult, SessionError> {
         // Serialize plan-reference writes with projection admission. Ordinary
         // attention reports keep the existing workspace/session lock path.
-        let _projection = (signal.plan_path != metadata::PlanPathUpdate::Unchanged)
-            .then(|| self.state.projection_lock.lock().unwrap());
+        let _projection = (signal.plan_path != metadata::PlanPathUpdate::Unchanged).then(|| {
+            self.state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication)
+        });
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
@@ -5005,9 +5016,7 @@ impl SessionApplication {
     ) -> Result<metadata::WorkspaceMemory, SessionError> {
         let projection = self
             .state
-            .projection_lock
-            .lock()
-            .expect("projection lock poisoned");
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
         // Terminal-input effect callbacks hold `projection_lock` while they
         // update prompt authority. Keep this order consistent so harness
         // selection cannot hold the transition lock while waiting for input.
@@ -5089,7 +5098,9 @@ impl SessionApplication {
 
     pub(crate) async fn delete_session(&self, id: &str) -> Result<(), SessionError> {
         let (_reservation, generation) = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
             let (reservation, captured) = {
                 let workspace = self.state.workspace.lock().unwrap();
                 let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
@@ -5122,7 +5133,9 @@ impl SessionApplication {
     }
 
     pub(crate) async fn forget_session(&self, id: &str) -> Result<(), SessionError> {
-        let _projection = self.state.projection_lock.lock().unwrap();
+        let _projection = self
+            .state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -6288,7 +6301,9 @@ impl Drop for ResumeAdmission {
 
         let mut retired = None;
         let restored_generation = {
-            let _projection = self.state.projection_lock.lock().unwrap();
+            let _projection = self
+                .state
+                .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
             let revocation = {
                 let sessions = self.state.sessions.lock().unwrap();
                 sessions
@@ -6405,7 +6420,8 @@ pub(crate) fn try_install_claimed_resume_handle(
     metadata_ended: bool,
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
 ) -> Result<ResumeAdmission, ()> {
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(())?;
     let record = ws
@@ -7265,10 +7281,8 @@ fn prepare_prompt_authority_generation(
         crate::runtime::prompt_authority::registry().remove(session_id);
         return Ok(());
     };
-    let _projection = state
-        .projection_lock
-        .lock()
-        .expect("projection lock poisoned");
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
     // Match terminal-input callbacks' projection-then-transition ordering.
     let _transition = state.prompt_transition_lock.lock().unwrap();
     let app =
@@ -8335,7 +8349,8 @@ async fn rollback_managed_worktree_after_startup_failure(
         return;
     };
     let peer_in_use = {
-        let _projection = startup_state.projection_lock.lock().unwrap();
+        let _projection = startup_state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
         let sessions = startup_state.sessions.lock().unwrap();
         let session_pids = startup_state.session_pids.lock().unwrap();
         let reported_cwds = startup_state.peon.reported_cwd.read().unwrap();
@@ -8356,7 +8371,8 @@ async fn rollback_managed_worktree_after_startup_failure(
         &rollback.base_oid,
     )
     .await;
-    let _projection = startup_state.projection_lock.lock().unwrap();
+    let _projection = startup_state
+        .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
     let still_owned = {
         let ws_guard = startup_state.workspace.lock().unwrap();
         ws_guard.as_ref().is_some_and(|ws| {
