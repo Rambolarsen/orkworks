@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, toNamespacedPath } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { createReleaseArtifactExpectation } from "./verifyReleaseArtifact.mjs";
@@ -179,7 +179,7 @@ export function verifyNativeCustodyPermissions(privacyDir, {
       "$results = @()",
       "foreach ($p in @($env:ORKWORKS_CUSTODY_DIR, $env:ORKWORKS_CUSTODY_DOC, $env:ORKWORKS_CUSTODY_LOCK)) {",
       "  $item = Get-Item -LiteralPath $p -Force",
-      "  if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw \"Reparse point detected: $p\" }",
+      "  if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw ('Reparse point detected: ' + $p) }",
       "  $acl = Get-Acl -LiteralPath $p",
       "  $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
       "  $rules = @($acl.Access | ForEach-Object {",
@@ -614,13 +614,15 @@ export async function runPackagedPrivacyQualification({
     assert.equal(freshAuthority.json.locallyDenied, false);
     assert.deepEqual(freshAuthority.json.grants, []);
 
-    // Adopt disposable workspace on the live packaged sidecar.
-    const workspaceIdentity = fs.realpathSync.native(workspaceDir);
+    // Adopt disposable workspace on the live packaged sidecar using the same
+    // namespaced canonical identity Electron main sends (`workspaceRestore.ts`).
+    const canonicalWorkspace = fs.realpathSync.native(workspaceDir);
+    const workspaceIdentity = toNamespacedPath(canonicalWorkspace);
     const adopted = await sidecarJson(sidecar.port, "/workspace", {
       method: "POST",
       tokenHeader: "x-orkworks-renderer-token",
       token: rendererToken,
-      body: { path: workspaceIdentity, workspaceIdentity },
+      body: { path: canonicalWorkspace, workspaceIdentity },
     });
     assert.equal(adopted.status, 200, `POST /workspace failed: ${adopted.text}`);
 
