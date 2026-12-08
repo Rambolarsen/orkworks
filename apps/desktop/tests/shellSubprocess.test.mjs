@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -300,11 +300,16 @@ test('classifyShellSubprocessTimeout distinguishes startup, renderer work, post-
 test('runShellSubprocess classifies post-quit stall with pre-kill owned process snapshot and cleans up descendants', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-post-quit-'));
   const pidFile = join(dir, 'post-quit-descendant.pid');
+  const sampleDirPrefix = `orkworks-shell-sample-${process.pid}-`;
+  const beforeTmpSamples =
+    process.platform === 'darwin'
+      ? new Set(readdirSync('/tmp').filter(name => name.endsWith('.sample.txt')))
+      : new Set();
   try {
     const result = await runShellSubprocess(process.execPath, ['-e', `
       const { spawn } = require('node:child_process');
       const { writeFileSync } = require('node:fs');
-      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
+      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
       writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
       writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 12, stage: 'exiting app: 0' }) + '\\n');
       writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 14, stage: 'app quit: 0' }) + '\\n');
@@ -333,6 +338,20 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
       const serialized = JSON.stringify(stack);
       assert.ok(!serialized.includes('/Users/'));
       assert.ok(!/0x[0-9a-f]+/i.test(serialized));
+      assert.deepEqual(
+        readdirSync(tmpdir()).filter(name => name.startsWith(sampleDirPrefix)),
+        [],
+      );
+      const leakedTmpSamples = readdirSync('/tmp')
+        .filter(name => name.endsWith('.sample.txt') && !beforeTmpSamples.has(name))
+        .filter(name => {
+          try {
+            return readFileSync(join('/tmp', name), 'utf8').includes(`(pid ${result.pid})`);
+          } catch {
+            return false;
+          }
+        });
+      assert.deepEqual(leakedTmpSamples, []);
     } else {
       assert.equal(stack.status, 'unsupported');
     }
@@ -343,6 +362,55 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
       return true;
     });
     await waitForDescendantExit(pidFile, 'post-quit descendant survived timeout cleanup');
+  } finally {
+    cleanupDescendant(pidFile);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('runShellSubprocess degrades cleanly on sample timeout without leaking temp files or descendants', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-sample-timeout-'));
+  const pidFile = join(dir, 'sample-timeout-descendant.pid');
+  const sampleDirPrefix = `orkworks-shell-sample-${process.pid}-`;
+  const beforeTmpSamples =
+    process.platform === 'darwin'
+      ? new Set(readdirSync('/tmp').filter(name => name.endsWith('.sample.txt')))
+      : new Set();
+  try {
+    const result = await runShellSubprocess(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process');
+      const { writeFileSync } = require('node:fs');
+      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
+      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'sample-timeout', elapsedMs: 10, stage: 'exiting app: 0' }) + '\\n');
+      setInterval(() => {}, 1000);
+    `], { timeout: 1200, sampleTimeoutMs: 1, logDir: dir });
+
+    assert.equal(result.error?.code, 'ETIMEDOUT');
+    assert.equal(result.lifecycle.timeout.classification.boundary, 'post-quit-marker-watchdog');
+    const stack = result.lifecycle.timeout.preKillStackSummary;
+    if (process.platform === 'darwin') {
+      assert.equal(stack.status, 'unavailable');
+      assert.ok(stack.processes.length >= 1);
+      assert.ok(stack.processes.every(proc => proc.status === 'unavailable'));
+      assert.deepEqual(
+        readdirSync(tmpdir()).filter(name => name.startsWith(sampleDirPrefix)),
+        [],
+      );
+      const leakedTmpSamples = readdirSync('/tmp')
+        .filter(name => name.endsWith('.sample.txt') && !beforeTmpSamples.has(name))
+        .filter(name => {
+          try {
+            return readFileSync(join('/tmp', name), 'utf8').includes(`(pid ${result.pid})`);
+          } catch {
+            return false;
+          }
+        });
+      assert.deepEqual(leakedTmpSamples, []);
+    } else {
+      assert.equal(stack.status, 'unsupported');
+    }
+    await waitForDescendantExit(pidFile, 'descendant survived sample-timeout cleanup');
   } finally {
     cleanupDescendant(pidFile);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

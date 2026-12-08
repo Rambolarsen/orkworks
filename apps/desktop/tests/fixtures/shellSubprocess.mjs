@@ -11,6 +11,7 @@ const MAX_SAMPLE_THREADS = 4;
 const MAX_SAMPLE_FRAMES = 8;
 const MAX_THREAD_NAME_LENGTH = 80;
 const MAX_FRAME_LENGTH = 120;
+const DEFAULT_SAMPLE_TIMEOUT_MS = 10_000;
 const FIXTURE_PREFIXES = ['[shell-fixture] ', '[color-reports] ', '[webgl-font] '];
 
 const emptyProcessSnapshot = status => ({
@@ -162,51 +163,73 @@ export function parseMacOsSampleSummary(
   };
 }
 
-function sampleOneProcess(member) {
+const unavailableSampleProcess = member => ({
+  pid: member.pid,
+  comm: member.comm,
+  stat: member.stat,
+  status: 'unavailable',
+  threadCount: 0,
+  truncated: false,
+  threads: [],
+});
+
+function sampleOneProcess(
+  member,
+  { sampleTimeoutMs = DEFAULT_SAMPLE_TIMEOUT_MS, sampleDir = null } = {},
+) {
+  const timeout =
+    Number.isFinite(sampleTimeoutMs) && sampleTimeoutMs > 0
+      ? sampleTimeoutMs
+      : DEFAULT_SAMPLE_TIMEOUT_MS;
+  const samplePath = sampleDir ? join(sampleDir, `sample-${member.pid}.txt`) : null;
+  const args = [String(member.pid), '1', '10', '-mayDie'];
+  if (samplePath) {
+    args.push('-file', samplePath);
+  }
   return new Promise(resolve => {
     try {
       execFile(
         '/usr/bin/sample',
-        [String(member.pid), '1', '10', '-mayDie'],
-        { encoding: 'utf8', timeout: 2500, maxBuffer: 2 * 1024 * 1024 },
+        args,
+        { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 },
         (error, stdout) => {
-          if (!error && typeof stdout === 'string') {
-            resolve({
-              pid: member.pid,
-              comm: member.comm,
-              stat: member.stat,
-              ...parseMacOsSampleSummary(stdout),
-            });
-          } else {
-            resolve({
-              pid: member.pid,
-              comm: member.comm,
-              stat: member.stat,
-              status: 'unavailable',
-              threadCount: 0,
-              truncated: false,
-              threads: [],
-            });
+          if (!error) {
+            let report = null;
+            if (samplePath) {
+              try {
+                report = readFileSync(samplePath, 'utf8');
+              } catch {
+                report = null;
+              }
+            } else if (typeof stdout === 'string') {
+              report = stdout;
+            }
+            if (typeof report === 'string') {
+              resolve({
+                pid: member.pid,
+                comm: member.comm,
+                stat: member.stat,
+                ...parseMacOsSampleSummary(report),
+              });
+              return;
+            }
           }
+          resolve(unavailableSampleProcess(member));
         },
       );
     } catch {
-      resolve({
-        pid: member.pid,
-        comm: member.comm,
-        stat: member.stat,
-        status: 'unavailable',
-        threadCount: 0,
-        truncated: false,
-        threads: [],
-      });
+      resolve(unavailableSampleProcess(member));
     }
   });
 }
 
 async function captureOwnedPreKillStackSummary(
   preKillProcessGroup,
-  { shouldSample = false, platform = process.platform } = {},
+  {
+    shouldSample = false,
+    platform = process.platform,
+    sampleTimeoutMs = DEFAULT_SAMPLE_TIMEOUT_MS,
+  } = {},
 ) {
   if (!shouldSample) {
     return { status: 'skipped', reason: 'not-post-quit', processes: [] };
@@ -223,11 +246,27 @@ async function captureOwnedPreKillStackSummary(
   if (liveMembers.length === 0) {
     return { status: 'unavailable', reason: 'no-live-owned-members', processes: [] };
   }
-  const processes = await Promise.all(liveMembers.map(sampleOneProcess));
-  return {
-    status: processes.some(proc => proc.status === 'captured') ? 'captured' : 'unavailable',
-    processes,
-  };
+  let sampleDir = null;
+  try {
+    sampleDir = mkdtempSync(join(tmpdir(), `orkworks-shell-sample-${process.pid}-`));
+  } catch {
+    return { status: 'unavailable', reason: 'sample-tempdir-failed', processes: [] };
+  }
+  try {
+    const processes = await Promise.all(
+      liveMembers.map(member => sampleOneProcess(member, { sampleTimeoutMs, sampleDir })),
+    );
+    return {
+      status: processes.some(proc => proc.status === 'captured') ? 'captured' : 'unavailable',
+      processes,
+    };
+  } finally {
+    try {
+      rmSync(sampleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Best-effort temp cleanup; never block pre-kill teardown.
+    }
+  }
 }
 
 function extractFixtureStage(line) {
@@ -336,7 +375,14 @@ const readLog = path => {
  * timeouts, and parent interrupts clean up descendant helpers too.
  */
 export async function runShellSubprocess(command, args, options = {}) {
-  const { env = process.env, timeout = 30000, logDir, windowsHide = true, sampleOnTimeout = false } = options;
+  const {
+    env = process.env,
+    timeout = 30000,
+    logDir,
+    windowsHide = true,
+    sampleOnTimeout = false,
+    sampleTimeoutMs = DEFAULT_SAMPLE_TIMEOUT_MS,
+  } = options;
   const ownDir = logDir ? null : mkdtempSync(join(tmpdir(), 'orkworks-shell-io-'));
   const dir = logDir ?? ownDir;
   const stdoutPath = join(dir, 'shell-subprocess-stdout.log');
@@ -458,10 +504,12 @@ export async function runShellSubprocess(command, args, options = {}) {
           classification: null,
         };
         if (shouldSample) {
-          lifecycle.timeout.preKillStackSummary = await captureOwnedPreKillStackSummary(
+          const summary = await captureOwnedPreKillStackSummary(
             preKillProcessGroup,
-            { shouldSample },
+            { shouldSample, sampleTimeoutMs },
           );
+          if (settled) return;
+          lifecycle.timeout.preKillStackSummary = summary;
         }
         if (settled) return;
         killTree('SIGKILL');
