@@ -45,18 +45,21 @@ make a request.
 ## In-scope OrkWorks-owned local stores
 
 Every workspace gets an isolated storage root under `~/.orkworks/workspaces/<workspace-hash>/`
-(mapped back to its canonical workspace path by `origin.txt`). Search only the
-authorized workspace hash rather than sweeping unrelated workspaces.
+(mapped back to its canonical workspace path by the `canonical_path` field in
+`origin.json`). Search only the authorized workspace hash rather than sweeping
+unrelated workspaces.
 
 | Store / path | Contents | Machine-readable format & existing reader |
 | --- | --- | --- |
-| `~/.orkworks/workspaces/<hash>/sessions/<session-id>.json` | Session metadata, lifecycle/archive/favorite state, attention/summary metadata, worktree binding, and native session-ID references | JSON; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions` |
+| `~/.orkworks/workspaces/<hash>/sessions/<session-id>.json` | Session metadata, lifecycle status, attention/summary metadata, worktree binding, and native session-ID references | JSON; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions` |
+| `~/.orkworks/workspaces/<hash>/session-state/<session-id>.json` | Archive and Favorite state, archive/restore timestamps, and managed-worktree paths and cleanup notes | JSON; in-app **Sessions** and **Details** views; authenticated sidecar `GET /sessions` |
 | `~/.orkworks/workspaces/<hash>/events/<session-id>.ndjson` | Session event log and summary checkpoints | NDJSON; authenticated sidecar `GET /sessions/:id/summary-log` |
 | `~/.orkworks/workspaces/<hash>/events/<session-id>.terminal` and `.terminal-size` | Saved terminal replay buffer and terminal dimensions | Length-bounded replay file; in-app saved replay view; authenticated sidecar `GET /sessions/:id/terminal-output` |
 | `~/.orkworks/workspaces/<hash>/workflow-observations/<session-id>.ndjson` | Deterministic Peon and agent workflow observations linked to the session | NDJSON; authenticated sidecar `GET /sessions/:id/workflow-observations` |
 | `~/.orkworks/workspaces/<hash>/recommendations/` | Workspace-scoped Taskmaster recommendations and lifecycle history | JSON; in-app **Recommendations** view; authenticated sidecar `GET /taskmaster/recommendations`, `GET /taskmaster/recommendations/:id`, `GET /taskmaster/recommendation-inbox/:view` |
 | `~/.orkworks/workspaces/<hash>/brain-analysis.json` (and `brain-analysis-usage.json`) | Workspace-scoped Brain readiness snapshots and background usage counters | JSON; in-app **Recommendations → Analysis** view; authenticated sidecar `GET /taskmaster/brain-analysis` |
-| `~/.orkworks/workspaces/<hash>/session-images/<session-id>/` | Accepted image attachments and `owner.json` ownership manifest for the session | Image files + JSON manifest; removed with the owning session on Delete/Forget |
+| `~/.orkworks/workspaces/<hash>/branch-documents/` | Branch-scoped selected plan/spec review document records | JSON; in-app **Review** view; authenticated sidecar `GET /sessions/:id/plan-content` |
+| `~/.orkworks/workspaces/<hash>/session-images/<session-id>/` | Accepted image attachments and `owner.json` ownership manifest for the session | Image files + JSON manifest; removed with the owning session on Forget |
 | `~/.orkworks/workspaces/<hash>/workspace.json` | Workspace-level metadata and settings | JSON |
 | `~/.orkworks/worktrees/<hash>/<worktree-id>/` | Opt-in managed Git worktrees created by OrkWorks | Filesystem directory; clean worktrees are removed on Archive/Delete, while dirty/failed worktrees and Git branches remain preserved |
 | `~/.orkworks/taskmaster/` | Global Taskmaster settings, verified signed-knowledge activation metadata, and inference-trust records | JSON; in-app **Settings → Recommendations** |
@@ -69,19 +72,20 @@ in-scope records for the authorized workspace and subject—never export an
 entire workspace or home directory unreviewed.
 
 1. **Identify the exact workspace and session scope.** Open the target
-   workspace in OrkWorks (or verify `~/.orkworks/workspaces/<hash>/origin.txt`
-   matches the authorized workspace path) and locate the relevant session IDs
-   in **Sessions** (check **All unarchived**, **Closed**, and **Archived**
-   filters as needed).
+   workspace in OrkWorks (or verify the `canonical_path` field in
+   `~/.orkworks/workspaces/<hash>/origin.json` matches the authorized workspace
+   path) and locate the relevant session IDs in **Sessions** (check **All
+   unarchived**, **Closed**, and **Archived** filters as needed).
 2. **Inspect and collect in-scope records.**
    - Use **Sessions**, **Details**, saved replay, and **Recommendations** for
      interactive review.
    - For a machine-readable response, collect only the exact in-scope files
      from the workspace root above (`sessions/<id>.json`,
-     `events/<id>.ndjson`, `events/<id>.terminal`,
+     `session-state/<id>.json`, `events/<id>.ndjson`, `events/<id>.terminal`,
      `workflow-observations/<id>.ndjson`, and any matching workspace-scoped
-     entries in `recommendations/` or `brain-analysis.json`) or read them via
-     the authenticated local loopback sidecar API while the workspace is open.
+     entries in `recommendations/`, `brain-analysis.json`, or
+     `branch-documents/`) or read them via the authenticated local loopback
+     sidecar API while the workspace is open.
    - Record which stores and workspace hashes were searched and which were out
      of scope.
 3. **Review and redact before handoff.** Before delivering any copy, review
@@ -104,26 +108,31 @@ entire workspace or home directory unreviewed.
 
 For an eligible whole local session:
 
-1. **Close the session first** if it is still running (see
+1. **Close the session first** if it is still running (backed by
+   `DELETE /sessions/:id`, which stops the live runtime and marks the session
+   `killed` while keeping saved metadata and replay on disk; see
    [Follow your sessions](sessions.md#close-archive-favorite-or-delete-a-session)).
-2. **Run Delete / Forget** from the session menu (backed by `DELETE /sessions/:id`
-   / `DELETE /sessions/:id/forget`). Delete removes the session metadata,
-   events, saved replay, and owned `session-images/<id>/` bundle, and attempts
-   removal of a clean managed worktree.
+2. **Run Delete / Forget for permanent erasure** from the session menu (backed
+   by `DELETE /sessions/:id/forget`). Unlike Close (`DELETE /sessions/:id`),
+   Forget permanently removes the closed session's metadata, `session-state/`
+   organization record, events, saved replay, and owned `session-images/<id>/`
+   bundle, and attempts removal of a clean managed worktree.
 3. **Handle exceptions explicitly.**
    - Dirty or failed managed worktrees and all Git branches remain preserved;
      inspect the preserved-path notice and remove them explicitly if within the
      authorized scope.
-   - Workspace-scoped `recommendations/` and `brain-analysis.json` records have
-     independent workspace ownership—deleting a single session does not
-     automatically erase unrelated workspace Brain snapshots.
+   - Workspace-scoped `recommendations/`, `brain-analysis.json`, and
+     `branch-documents/` records have independent workspace/branch ownership—
+     forgetting a single session does not automatically erase unrelated
+     workspace Brain snapshots or branch selections.
    - Any conflict, unreadable record, or reported cleanup failure must be
      recorded as a **pending or partial action** rather than reported as
      complete erasure.
 4. **Verify after reopening the store.** Reopen the workspace (or re-read the
    on-disk workspace root) and verify individually that the target
-   `sessions/<id>.json`, `events/<id>.*`, and `session-images/<id>/` records
-   are absent while unrelated sessions remain intact.
+   `sessions/<id>.json`, `session-state/<id>.json`, `events/<id>.*`, and
+   `session-images/<id>/` records are absent while unrelated sessions remain
+   intact.
 
 If a requester is a third party mentioned inside a shared or mixed session
 record where whole-session deletion is not appropriate, assess a targeted
