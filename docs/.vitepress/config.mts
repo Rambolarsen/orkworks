@@ -110,6 +110,7 @@ export default defineConfig({
           { text: 'Sessions', link: '/docs/user/sessions' },
           { text: 'Taskmaster', link: '/docs/user/taskmaster' },
           { text: 'Taskmaster knowledge', link: '/docs/user/taskmaster-knowledge' },
+          { text: 'Privacy and data requests', link: '/docs/user/privacy-requests' },
         ],
       },
       {
