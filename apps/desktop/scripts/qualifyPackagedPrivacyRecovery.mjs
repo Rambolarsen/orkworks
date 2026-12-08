@@ -115,7 +115,17 @@ export function prepareSidecarProfileRoot({
       );
     }
     const orkworksDir = join(userHome, ".orkworks");
-    if (fsModule.existsSync(orkworksDir)) {
+    let preExisting = true;
+    try {
+      fsModule.lstatSync(orkworksDir);
+    } catch (error) {
+      if (error && typeof error === "object" && error.code === "ENOENT") {
+        preExisting = false;
+      } else {
+        throw error;
+      }
+    }
+    if (preExisting) {
       throw new Error(
         `Refusing to run Windows packaged qualification: ${orkworksDir} already exists`,
       );
@@ -294,6 +304,7 @@ async function spawnPackagedSidecar(sidecarBinary, { cwd, env, openPlanToken, re
   let stderr = "";
   const port = await new Promise((resolvePort, rejectPort) => {
     const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
       rejectPort(new Error(`Timed out waiting for packaged sidecar port. stderr: ${stderr}`));
     }, 20_000);
     child.stdout.on("data", (chunk) => {
@@ -816,9 +827,9 @@ export async function runPackagedPrivacyQualification({
     if (sidecar) await sidecar.stop();
     await mockOllama.close();
     if (profile.cleanupOrkworksDir) {
-      fs.rmSync(profile.orkworksDir, { recursive: true, force: true });
+      fs.rmSync(profile.orkworksDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

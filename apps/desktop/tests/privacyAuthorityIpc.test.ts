@@ -85,6 +85,7 @@ test("trusted response projection preserves stored or recovery state without fin
     {...grant, context: "source_code"},
     {...grant, exclusions: ["private.md"]},
   ]) await assert.rejects(fixture({...view, grants: [invalid]}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
+  await assert.rejects(fixture({...view, dispatchIntegration: "not-integrated"}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
   await assert.rejects(fixture({...view, grants: [grant, grant]}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
   for (const recovery of [{ dispatchIntegration: "active", state:"recovery-required", pendingId }, {dispatchIntegration:"active",state:"corrupt",recoveryToken }]) {
     assert.deepEqual(await fixture({...recovery,rawFile:"private"}).invoke("get-privacy-authority"), recovery);
@@ -664,6 +665,7 @@ test("prepare-taskmaster-disclosure-review validates purpose strictly, queues be
   for (const invalid of [
     null,
     { ...taskmasterManualReview, state: "preview-only" },
+    { ...taskmasterManualReview, dispatchIntegration: "not-integrated" },
     { ...taskmasterManualReview, purpose: "taskmaster_background", automatic: true },
     { ...taskmasterManualReview, expectedRevision: [1, 2, 3] },
     { ...taskmasterManualReview, reviewToken: Array(31).fill(1) },

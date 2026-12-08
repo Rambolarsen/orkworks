@@ -1,7 +1,7 @@
 //! Provider authorization store (GDPR provider controls, #2174).
-//! Desktop-main reviewed Peon and Taskmaster approval can persist grants, but
-//! no live dispatch route relies on stored grants until admission wiring has
-//! been independently qualified. The document is not provider preferences.
+//! Desktop-main reviewed Peon and Taskmaster approval persists grants enforced
+//! at live Peon (Ollama + CLI) and Taskmaster Brain CLI dispatch boundaries.
+//! The document is not provider preferences.
 #![allow(dead_code)]
 
 mod catalog_revocation;

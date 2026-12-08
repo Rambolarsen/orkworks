@@ -60,7 +60,7 @@ test("prepareSidecarProfileRoot isolates macOS HOME and guards Windows user prof
     assert.equal(winProfile.orkworksDir, join(fakeWinHome, ".orkworks"));
     assert.equal(winProfile.cleanupOrkworksDir, true);
 
-    // Windows MUST refuse if .orkworks already exists even in CI.
+    // Windows MUST refuse if .orkworks already exists (including dangling symlinks) even in CI.
     fs.mkdirSync(join(fakeWinHome, ".orkworks"));
     assert.throws(
       () => prepareSidecarProfileRoot({
@@ -72,6 +72,20 @@ test("prepareSidecarProfileRoot isolates macOS HOME and guards Windows user prof
       }),
       /already exists/,
     );
+    if (process.platform !== "win32") {
+      fs.rmdirSync(join(fakeWinHome, ".orkworks"));
+      fs.symlinkSync(join(temp, "does-not-exist"), join(fakeWinHome, ".orkworks"));
+      assert.throws(
+        () => prepareSidecarProfileRoot({
+          platform: "win32",
+          tempRoot: temp,
+          userHome: fakeWinHome,
+          env: { CI: "true" },
+          allowWindowsProfile: true,
+        }),
+        /already exists/,
+      );
+    }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
