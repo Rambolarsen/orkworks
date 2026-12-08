@@ -386,6 +386,85 @@ impl PtyWriteOutcome {
     }
 }
 
+fn flush_pty_after_full_write(
+    writer: &mut dyn Write,
+    data_empty: bool,
+    reporter: Option<&Reporter>,
+) -> (InputFact, Option<ReportError>) {
+    if data_empty {
+        if let Some(error) = reporter.and_then(|reporter| reporter.checkpoint(0).err()) {
+            return (
+                InputFact::FullWrite {
+                    flush: Flush::Unknown,
+                },
+                Some(error),
+            );
+        }
+    }
+    // Final bytes can already be executing; stop/flush cannot undo them.
+    let flush = match writer.flush() {
+        Ok(()) => Flush::Succeeded,
+        Err(error) => {
+            tracing::warn!(%error, "PTY flush failed after all input bytes were written");
+            Flush::Failed
+        }
+    };
+    (InputFact::FullWrite { flush }, None)
+}
+
+enum PtyWriteStep {
+    Continue,
+    Finish(InputFact, Option<ReportError>),
+}
+
+fn check_pty_write_checkpoint(
+    reporter: Option<&Reporter>,
+    reported: usize,
+    total: usize,
+) -> PtyWriteStep {
+    let Some(error) = reporter.and_then(|reporter| reporter.checkpoint(reported).err()) else {
+        return PtyWriteStep::Continue;
+    };
+    let fact = if reported == total {
+        InputFact::FullWrite {
+            flush: Flush::Unknown,
+        }
+    } else {
+        InputFact::PartialOrUnknown { reported }
+    };
+    PtyWriteStep::Finish(fact, Some(error))
+}
+
+fn step_pty_write_result(
+    result: std::io::Result<usize>,
+    remaining_len: usize,
+    total: usize,
+    reported: &mut usize,
+    reporter: Option<&Reporter>,
+) -> PtyWriteStep {
+    match result {
+        Ok(n) if n > 0 && n <= remaining_len => {
+            let Some(next) = reported.checked_add(n) else {
+                return PtyWriteStep::Finish(
+                    InputFact::PartialOrUnknown {
+                        reported: *reported,
+                    },
+                    None,
+                );
+            };
+            *reported = next;
+            check_pty_write_checkpoint(reporter, *reported, total)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => PtyWriteStep::Continue,
+        _ => PtyWriteStep::Finish(
+            InputFact::PartialOrUnknown {
+                reported: *reported,
+            },
+            None,
+        ),
+    }
+}
+
 fn write_pty_input(
     writer: &mut dyn Write,
     data: &[u8],
@@ -394,59 +473,28 @@ fn write_pty_input(
 ) -> PtyWriteOutcome {
     let mut reported = 0usize;
     let mut invoked = false;
-    let mut reporting_error = None;
-    let fact = loop {
+    let (fact, reporting_error) = loop {
         let remaining = &data[reported..];
         if remaining.is_empty() {
-            if data.is_empty() {
-                if let Some(reporter) = reporter {
-                    if let Err(error) = reporter.checkpoint(0) {
-                        reporting_error = Some(error);
-                        break InputFact::FullWrite {
-                            flush: Flush::Unknown,
-                        };
-                    }
-                }
-            }
-            // Final bytes can already be executing; stop/flush cannot undo them.
-            let flush = match writer.flush() {
-                Ok(()) => Flush::Succeeded,
-                Err(error) => {
-                    tracing::warn!(%error, "PTY flush failed after all input bytes were written");
-                    Flush::Failed
-                }
-            };
-            break InputFact::FullWrite { flush };
+            break flush_pty_after_full_write(writer, data.is_empty(), reporter);
         }
         if stopped() {
-            break if invoked {
+            let fact = if invoked {
                 InputFact::PartialOrUnknown { reported }
             } else {
                 InputFact::NoInputEffect
             };
+            break (fact, None);
         }
         invoked = true;
-        match writer.write(remaining) {
-            Ok(n) if n > 0 && n <= remaining.len() => {
-                let Some(next) = reported.checked_add(n) else {
-                    break InputFact::PartialOrUnknown { reported };
-                };
-                reported = next;
-                if let Some(reporter) = reporter {
-                    if let Err(error) = reporter.checkpoint(reported) {
-                        reporting_error = Some(error);
-                        break if reported == data.len() {
-                            InputFact::FullWrite {
-                                flush: Flush::Unknown,
-                            }
-                        } else {
-                            InputFact::PartialOrUnknown { reported }
-                        };
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            _ => break InputFact::PartialOrUnknown { reported },
+        if let PtyWriteStep::Finish(fact, error) = step_pty_write_result(
+            writer.write(remaining),
+            remaining.len(),
+            data.len(),
+            &mut reported,
+            reporter,
+        ) {
+            break (fact, error);
         }
     };
     PtyWriteOutcome {
@@ -480,6 +528,31 @@ struct PendingPtyWrite {
     task: tokio::task::JoinHandle<(Box<dyn Write + Send>, PtyWriteOutcome)>,
     cancelled: Arc<AtomicBool>,
     returned: Option<Reporter>,
+}
+
+fn pty_write_phase_result(outcome: &PtyWriteOutcome) -> PhaseResult {
+    if outcome.reporting_error.is_some() {
+        return PhaseResult::Failed;
+    }
+    match outcome.fact {
+        InputFact::NoInputEffect => PhaseResult::NoEffect,
+        InputFact::FullWrite {
+            flush: Flush::Succeeded,
+        } => PhaseResult::Completed,
+        _ => PhaseResult::Failed,
+    }
+}
+
+fn finalize_pty_write_reporter(reporter: Option<&Reporter>, outcome: &mut PtyWriteOutcome) {
+    let Some(reporter) = reporter else {
+        return;
+    };
+    if let Err(error) = reporter.record_input(outcome.fact) {
+        outcome.reporting_error.get_or_insert(error);
+    }
+    if let Err(error) = reporter.finish(pty_write_phase_result(outcome)) {
+        outcome.reporting_error.get_or_insert(error);
+    }
 }
 
 impl PendingPtyWrite {
@@ -553,25 +626,7 @@ impl PendingPtyWrite {
                 },
                 writer_reporter.as_ref(),
             );
-            if let Some(reporter) = writer_reporter.as_ref() {
-                if let Err(error) = reporter.record_input(outcome.fact) {
-                    outcome.reporting_error.get_or_insert(error);
-                }
-                let phase = if outcome.reporting_error.is_some() {
-                    PhaseResult::Failed
-                } else {
-                    match outcome.fact {
-                        InputFact::NoInputEffect => PhaseResult::NoEffect,
-                        InputFact::FullWrite {
-                            flush: Flush::Succeeded,
-                        } => PhaseResult::Completed,
-                        _ => PhaseResult::Failed,
-                    }
-                };
-                if let Err(error) = reporter.finish(phase) {
-                    outcome.reporting_error.get_or_insert(error);
-                }
-            }
+            finalize_pty_write_reporter(writer_reporter.as_ref(), &mut outcome);
             if let Some(accepted) = accepted {
                 let _ = accepted.send(outcome.legacy_result());
             }
@@ -1109,71 +1164,7 @@ impl SessionRuntime {
 
     #[cfg(test)]
     pub(crate) fn detached(rows: u16, cols: u16) -> Self {
-        let (control_tx, _control_rx) = mpsc::channel(CONTROL_CHANNEL_CAPACITY);
-        let (output_tx, _) = broadcast::channel(256);
-        Self {
-            evaluation_driver_abort: None,
-            evaluation_writer_fault: None,
-            #[cfg(test)]
-            startup_fault: None,
-            evaluation_revocation: None,
-            runtime_instance_id: uuid::Uuid::new_v4().to_string(),
-            run_generation: next_runtime_generation(),
-            startup_spawned: false,
-            #[cfg(all(test, unix))]
-            instruction_fixture: None,
-            worktree_instruction_request: None,
-            managed_worktree_root: None,
-            attention_owner: super::observed_status::AttentionOwner::default(),
-            terminal_status_active: false,
-            terminal_color: None,
-            terminal_status_profile: None,
-            terminal_status_request: None,
-            #[cfg(test)]
-            terminal_status_fixture: false,
-            native_approval: None,
-            #[cfg(test)]
-            native_diagnostic: None,
-            #[cfg(test)]
-            native_observer_pause: None,
-            #[cfg(test)]
-            diagnostic_cleanup: None,
-            control_tx,
-            input_gate: Arc::new(tokio::sync::Mutex::new(())),
-            input_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-            input_owner_diagnostics: Arc::new(InputOwnerDiagnostics::default()),
-            output_tx,
-            replay: ReplayBuffer::new(DEFAULT_REPLAY_CAPACITY),
-            attachment_generation: 0,
-            attached_generation: None,
-            last_rows: rows,
-            last_cols: cols,
-            resize_closed: false,
-            terminal_size_persist: Arc::new(Mutex::new(TerminalSizePersistQueue::default())),
-            pending_wrap_prefix: None,
-            input_generation: 0,
-            accepted_input_at: None,
-            committed_input_at: None,
-            committed_input_sequence: 0,
-            active_prompt_kind: None,
-            last_hook_attention_at: None,
-            hook_receipt_sequence: 0,
-            last_hook_attention_sequence: None,
-            prompt_tuple_clear_pending: false,
-            prompt_tuple_clear_retry_scheduled: false,
-            usage_limit_latched_at: None,
-            usage_limit_evidence: None,
-            peon_output_revision: 0,
-            min_peon_output_revision: 0,
-            peon_output_capture: None,
-            output_recency_reader: None,
-            last_output_persisted_at: None,
-            pending_output_at: None,
-            output_flush_scheduled: false,
-            last_interactive_at: Utc::now(),
-            auto_archive_warned_at: None,
-            auto_archive_scheduled_at: None,
-        }
+        Self::live(rows, cols).0
     }
 
     pub(crate) fn record_interactive_activity(&mut self, at: DateTime<Utc>) -> bool {
@@ -1755,6 +1746,72 @@ fn completed_terminal_size_persist() -> TerminalSizePersistCompletion {
     }
 }
 
+fn enqueue_terminal_size_persist(
+    queue: &Arc<Mutex<TerminalSizePersistQueue>>,
+    size: (u16, u16),
+) -> Option<(
+    u64,
+    tokio::sync::watch::Receiver<TerminalSizePersistState>,
+    bool,
+)> {
+    let mut queue = queue.lock().unwrap();
+    if queue.durable_size == Some(size) && (!queue.running || queue.target_size == Some(size)) {
+        return None;
+    }
+    if queue.running && queue.target_size == Some(size) {
+        return Some((queue.generation, queue.completion.subscribe(), false));
+    }
+    queue.generation = queue
+        .generation
+        .checked_add(1)
+        .expect("terminal-size persistence generation exhausted");
+    queue.target_size = Some(size);
+    let start_worker = !queue.running;
+    queue.running = true;
+    Some((queue.generation, queue.completion.subscribe(), start_worker))
+}
+
+fn spawn_terminal_size_persist_worker(
+    state: Arc<AppState>,
+    id: String,
+    queue: Arc<Mutex<TerminalSizePersistQueue>>,
+) {
+    tokio::spawn(async move {
+        loop {
+            let generation = queue.lock().unwrap().generation;
+            let persist_state = state.clone();
+            let persist_id = id.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(persist_state)
+                    .persist_terminal_size_with_snapshot(&persist_id, false)
+            })
+            .await;
+            let (persistence_result, persisted_size) = match result {
+                Ok(Some(size)) => (Ok(()), Some(size)),
+                Ok(None) => (Ok(()), None),
+                Err(error) => {
+                    tracing::warn!(session_id = %id, %error, "terminal-size persistence task failed");
+                    (Err(()), None)
+                }
+            };
+
+            let mut queue = queue.lock().unwrap();
+            if queue.generation != generation {
+                continue;
+            }
+            queue.running = false;
+            if let Some(size) = persisted_size {
+                queue.durable_size = Some(size);
+            }
+            queue.completion.send_replace(TerminalSizePersistState {
+                generation,
+                result: Some(persistence_result),
+            });
+            break;
+        }
+    });
+}
+
 fn schedule_terminal_size_persist(
     state: &Arc<AppState>,
     id: &str,
@@ -1770,65 +1827,13 @@ fn schedule_terminal_size_persist(
     let Some(queue) = queue else {
         return completed_terminal_size_persist();
     };
-
-    let (generation, completion_receiver, start_worker) = {
-        let mut queue = queue.lock().unwrap();
-        let size = (cols, rows);
-        if queue.durable_size == Some(size) && (!queue.running || queue.target_size == Some(size)) {
-            return completed_terminal_size_persist();
-        }
-
-        if queue.running && queue.target_size == Some(size) {
-            (queue.generation, queue.completion.subscribe(), false)
-        } else {
-            queue.generation = queue
-                .generation
-                .checked_add(1)
-                .expect("terminal-size persistence generation exhausted");
-            queue.target_size = Some(size);
-            let start_worker = !queue.running;
-            queue.running = true;
-            (queue.generation, queue.completion.subscribe(), start_worker)
-        }
+    let Some((generation, completion_receiver, start_worker)) =
+        enqueue_terminal_size_persist(&queue, (cols, rows))
+    else {
+        return completed_terminal_size_persist();
     };
-
     if start_worker {
-        let state = state.clone();
-        let id = id.to_string();
-        tokio::spawn(async move {
-            loop {
-                let generation = queue.lock().unwrap().generation;
-                let persist_state = state.clone();
-                let persist_id = id.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::session_application::SessionApplication::new(persist_state)
-                        .persist_terminal_size_with_snapshot(&persist_id, false)
-                })
-                .await;
-                let (persistence_result, persisted_size) = match result {
-                    Ok(Some(size)) => (Ok(()), Some(size)),
-                    Ok(None) => (Ok(()), None),
-                    Err(error) => {
-                        tracing::warn!(session_id = %id, %error, "terminal-size persistence task failed");
-                        (Err(()), None)
-                    }
-                };
-
-                let mut queue = queue.lock().unwrap();
-                if queue.generation != generation {
-                    continue;
-                }
-                queue.running = false;
-                if let Some(size) = persisted_size {
-                    queue.durable_size = Some(size);
-                }
-                queue.completion.send_replace(TerminalSizePersistState {
-                    generation,
-                    result: Some(persistence_result),
-                });
-                break;
-            }
-        });
+        spawn_terminal_size_persist_worker(state.clone(), id.to_string(), queue);
     }
     TerminalSizePersistCompletion {
         target_generation: generation,
@@ -1896,6 +1901,56 @@ pub(crate) async fn apply_runtime_size_without_waiting_for_persistence(
     Ok(())
 }
 
+fn reject_startup_command(command: RuntimeCommand) {
+    if let RuntimeCommand::Input {
+        accepted: Some(accepted),
+        ..
+    } = command
+    {
+        let _ = accepted.send(Err(()));
+    }
+}
+
+fn buffer_startup_command(
+    pending_commands: &mut Vec<RuntimeCommand>,
+    pending_input_bytes: &mut usize,
+    command: RuntimeCommand,
+) {
+    if pending_commands.len() >= CONTROL_CHANNEL_CAPACITY {
+        reject_startup_command(command);
+        return;
+    }
+    if let RuntimeCommand::Input { data, .. } = &command {
+        let Some(next_input_bytes) = pending_input_bytes.checked_add(data.len()) else {
+            reject_startup_command(command);
+            return;
+        };
+        if next_input_bytes > STARTUP_PENDING_INPUT_BYTES {
+            reject_startup_command(command);
+            return;
+        }
+        *pending_input_bytes = next_input_bytes;
+    }
+    pending_commands.push(command);
+}
+
+fn apply_startup_resize(
+    state: &Arc<AppState>,
+    session_id: &str,
+    initial_size: &mut PtySize,
+    rows: u16,
+    cols: u16,
+    accepted: Option<tokio::sync::oneshot::Sender<Result<TerminalSizePersistCompletion, ()>>>,
+) {
+    initial_size.rows = rows;
+    initial_size.cols = cols;
+    apply_runtime_size_to_state(state, session_id, rows, cols);
+    let persistence = schedule_terminal_size_persist(state, session_id, rows, cols);
+    if let Some(accepted) = accepted {
+        let _ = accepted.send(Ok(persistence));
+    }
+}
+
 async fn capture_startup_runtime_state(
     state: &Arc<AppState>,
     session_id: &str,
@@ -1918,50 +1973,11 @@ async fn capture_startup_runtime_state(
                 cols,
                 accepted,
             })) => {
-                initial_size.rows = rows;
-                initial_size.cols = cols;
-                apply_runtime_size_to_state(state, session_id, rows, cols);
-                let persistence = schedule_terminal_size_persist(state, session_id, rows, cols);
-                if let Some(accepted) = accepted {
-                    let _ = accepted.send(Ok(persistence));
-                }
+                apply_startup_resize(state, session_id, &mut initial_size, rows, cols, accepted);
                 break;
             }
             Ok(Some(command)) => {
-                if pending_commands.len() >= CONTROL_CHANNEL_CAPACITY {
-                    if let RuntimeCommand::Input {
-                        accepted: Some(accepted),
-                        ..
-                    } = command
-                    {
-                        let _ = accepted.send(Err(()));
-                    }
-                    continue;
-                }
-                if let RuntimeCommand::Input { data, .. } = &command {
-                    let Some(next_input_bytes) = pending_input_bytes.checked_add(data.len()) else {
-                        if let RuntimeCommand::Input {
-                            accepted: Some(accepted),
-                            ..
-                        } = command
-                        {
-                            let _ = accepted.send(Err(()));
-                        }
-                        continue;
-                    };
-                    if next_input_bytes > STARTUP_PENDING_INPUT_BYTES {
-                        if let RuntimeCommand::Input {
-                            accepted: Some(accepted),
-                            ..
-                        } = command
-                        {
-                            let _ = accepted.send(Err(()));
-                        }
-                        continue;
-                    }
-                    pending_input_bytes = next_input_bytes;
-                }
-                pending_commands.push(command);
+                buffer_startup_command(&mut pending_commands, &mut pending_input_bytes, command);
             }
             Ok(None) | Err(_) => break,
         }
@@ -2234,6 +2250,248 @@ struct NativeObserverControl {
     cancelled: Arc<AtomicBool>,
 }
 
+enum NativeObserverIteration {
+    Continue,
+    Stop,
+    Failed(NativeObserverFailure),
+}
+
+struct NativeObserverLoopContext {
+    state: Arc<AppState>,
+    id: String,
+    generation: u64,
+    sql: Option<Arc<crate::session_application::sql_writes::SessionWrites>>,
+    cancellation: Arc<AtomicBool>,
+    storage_errors: tokio::sync::watch::Sender<Option<Arc<crate::session_store::StoreError>>>,
+}
+
+impl NativeObserverLoopContext {
+    #[cfg(test)]
+    fn register_test_pause_control(&self) -> tokio::sync::watch::Receiver<bool> {
+        let (pause_tx, pause_rx) = tokio::sync::watch::channel(false);
+        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(&self.id) {
+            handle.runtime.native_observer_pause = Some(pause_tx);
+        }
+        pause_rx
+    }
+
+    #[cfg(test)]
+    fn sync_test_pause(
+        &self,
+        native: &mut super::codex_native::OwnedNativeRuntime,
+        pause_rx: &mut tokio::sync::watch::Receiver<bool>,
+        was_paused: &mut bool,
+    ) -> bool {
+        let paused = *pause_rx.borrow_and_update();
+        let entered_pause = paused && !*was_paused;
+        let disconnected = entered_pause && native.disconnect_observer();
+        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(&self.id) {
+            if entered_pause {
+                if let Some(tracker) = handle.runtime.native_approval.as_mut() {
+                    tracker.diagnostic_disconnect();
+                }
+            }
+            if let Some(sink) = &handle.runtime.native_diagnostic {
+                let mut metrics = sink.lock().unwrap();
+                metrics.observer_paused = paused;
+                metrics.observer_disconnects += u64::from(disconnected);
+            }
+        }
+        *was_paused = paused;
+        paused
+    }
+
+    async fn capture_sql_snapshot(
+        &self,
+        sql: &Arc<crate::session_application::sql_writes::SessionWrites>,
+    ) -> Result<Option<NativeObserverSnapshot>, ()> {
+        let capture_state = self.state.clone();
+        let capture_id = self.id.clone();
+        let generation = self.generation;
+        let available = tokio::task::spawn_blocking(move || {
+            capture_state.workspace.lock().unwrap().is_some()
+                && !startup_generation_is_ending(&capture_state, &capture_id, generation)
+        })
+        .await
+        .map_err(|_| ())?;
+        if !available {
+            return Err(());
+        }
+        match sql
+            .begin_native_observation(self.id.clone(), self.generation, self.cancellation.clone())
+            .await
+        {
+            Ok(Some(snapshot)) => {
+                self.storage_errors
+                    .send_if_modified(|error| error.take().is_some());
+                Ok(Some(NativeObserverSnapshot::Sql(sql.clone(), snapshot)))
+            }
+            Ok(None) | Err(crate::session_store::StoreError::Conflict) => Ok(None),
+            Err(error) => {
+                let _ = self.storage_errors.send(Some(Arc::new(error)));
+                Ok(None)
+            }
+        }
+    }
+
+    async fn capture_json_snapshot(&self) -> Result<Option<NativeObserverSnapshot>, ()> {
+        let capture_state = self.state.clone();
+        let capture_id = self.id.clone();
+        let generation = self.generation;
+        let capture_cancelled = self.cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            if capture_state.workspace.lock().unwrap().is_none()
+                || startup_generation_is_ending(&capture_state, &capture_id, generation)
+            {
+                return Err(());
+            }
+            Ok(super::codex_approval_application::begin_observation(
+                &capture_state,
+                &capture_id,
+                generation,
+                &capture_cancelled,
+            )
+            .map(NativeObserverSnapshot::Json))
+        })
+        .await
+        .unwrap_or(Err(()))
+    }
+
+    async fn capture_snapshot(&self) -> Result<Option<NativeObserverSnapshot>, ()> {
+        match &self.sql {
+            Some(sql) => self.capture_sql_snapshot(sql).await,
+            None => self.capture_json_snapshot().await,
+        }
+    }
+
+    async fn apply_observation(
+        &self,
+        snapshot: NativeObserverSnapshot,
+        result: Result<super::codex_native::NativeObservation, super::codex_native::NativeError>,
+    ) {
+        match snapshot {
+            NativeObserverSnapshot::Json(snapshot) => {
+                let apply_state = self.state.clone();
+                let apply_id = self.id.clone();
+                let apply_cancelled = self.cancellation.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::codex_approval_application::finish_observation(
+                        &apply_state,
+                        &apply_id,
+                        snapshot,
+                        result,
+                        &apply_cancelled,
+                    )
+                })
+                .await;
+            }
+            NativeObserverSnapshot::Sql(sql, snapshot) => {
+                match sql.finish_native_observation(snapshot, result).await {
+                    Ok(_) => {
+                        self.storage_errors
+                            .send_if_modified(|error| error.take().is_some());
+                    }
+                    Err(crate::session_store::StoreError::Conflict) => {}
+                    Err(error) => {
+                        let _ = self.storage_errors.send(Some(Arc::new(error)));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_iteration(
+        &self,
+        native: &mut super::codex_native::OwnedNativeRuntime,
+        stop_rx: &mut tokio::sync::watch::Receiver<bool>,
+        #[cfg(test)] pause_rx: &mut tokio::sync::watch::Receiver<bool>,
+        #[cfg(test)] was_paused: &mut bool,
+    ) -> NativeObserverIteration {
+        #[cfg(test)]
+        let paused = self.sync_test_pause(native, pause_rx, was_paused);
+        let snapshot = tokio::select! { biased;
+            _ = stop_rx.changed() => return NativeObserverIteration::Stop,
+            snapshot = self.capture_snapshot() => snapshot,
+        };
+        let snapshot = match snapshot {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return NativeObserverIteration::Continue,
+            Err(()) => {
+                return NativeObserverIteration::Failed(NativeObserverFailure::RuntimeUnavailable);
+            }
+        };
+        #[cfg(test)]
+        if paused {
+            return NativeObserverIteration::Continue;
+        }
+        // Fence and independent hook revision were captured BEFORE
+        // the first awaited RPC; PTY input/output never awaits it.
+        let result = tokio::select! { biased;
+            _ = stop_rx.changed() => return NativeObserverIteration::Stop,
+            result = native.observe(snapshot.root()) => result,
+        };
+        if *stop_rx.borrow() {
+            return NativeObserverIteration::Stop;
+        }
+        tokio::select! { biased;
+            _ = stop_rx.changed() => return NativeObserverIteration::Stop,
+            _ = self.apply_observation(snapshot, result) => {}
+        }
+        NativeObserverIteration::Continue
+    }
+}
+
+async fn run_native_observer_loop(
+    context: NativeObserverLoopContext,
+    mut native: super::codex_native::OwnedNativeRuntime,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+    failed_tx: tokio::sync::watch::Sender<Option<NativeObserverFailure>>,
+    #[cfg(test)] mut pause_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    #[cfg(test)]
+    let mut was_paused = false;
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! { biased;
+            _ = stop_rx.changed() => break,
+            _ = interval.tick() => {}
+        }
+        if *stop_rx.borrow() {
+            break;
+        }
+        if !native.is_alive() {
+            let _ = failed_tx.send(Some(NativeObserverFailure::ServerExited));
+            break;
+        }
+        match context
+            .run_iteration(
+                &mut native,
+                &mut stop_rx,
+                #[cfg(test)]
+                &mut pause_rx,
+                #[cfg(test)]
+                &mut was_paused,
+            )
+            .await
+        {
+            NativeObserverIteration::Continue => {}
+            NativeObserverIteration::Stop => break,
+            NativeObserverIteration::Failed(failure) => {
+                let _ = failed_tx.send(Some(failure));
+                break;
+            }
+        }
+    }
+    // TUI and app-server exits can race. Observe liveness after the
+    // loop stops but before owner shutdown can turn an unexpected
+    // server exit into an ordinary, intentional cleanup.
+    if !native.is_alive() {
+        let _ = failed_tx.send(Some(NativeObserverFailure::ServerExited));
+    }
+    native.shutdown().await;
+}
+
 impl NativeObserverControl {
     /// Source-only SQL scheduling. Production startup still calls start().
     fn start_sql(
@@ -2266,137 +2524,31 @@ impl NativeObserverControl {
         state: Arc<AppState>,
         id: String,
         generation: u64,
-        mut native: super::codex_native::OwnedNativeRuntime,
+        native: super::codex_native::OwnedNativeRuntime,
         sql: Option<Arc<crate::session_application::sql_writes::SessionWrites>>,
     ) -> Self {
-        let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
         let (failed_tx, failed) = tokio::sync::watch::channel(None);
         let (storage_errors, storage_error) = tokio::sync::watch::channel(None);
         let cancelled = Arc::new(AtomicBool::new(false));
-        let cancellation = cancelled.clone();
-        #[cfg(test)]
-        let mut pause_rx = {
-            let (pause_tx, pause_rx) = tokio::sync::watch::channel(false);
-            if let Some(handle) = state.sessions.lock().unwrap().get_mut(&id) {
-                handle.runtime.native_observer_pause = Some(pause_tx);
-            }
-            pause_rx
+        let context = NativeObserverLoopContext {
+            state,
+            id,
+            generation,
+            sql,
+            cancellation: cancelled.clone(),
+            storage_errors,
         };
-        let task = tokio::spawn(async move {
+        #[cfg(test)]
+        let pause_rx = context.register_test_pause_control();
+        let task = tokio::spawn(run_native_observer_loop(
+            context,
+            native,
+            stop_rx,
+            failed_tx,
             #[cfg(test)]
-            let mut was_paused = false;
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tokio::select! { biased;
-                    _ = stop_rx.changed() => break,
-                    _ = interval.tick() => {}
-                }
-                if *stop_rx.borrow() {
-                    break;
-                }
-                if !native.is_alive() {
-                    let _ = failed_tx.send(Some(NativeObserverFailure::ServerExited));
-                    break;
-                }
-                #[cfg(test)]
-                let paused = *pause_rx.borrow_and_update();
-                #[cfg(test)]
-                {
-                    let disconnected = paused && !was_paused && native.disconnect_observer();
-                    if let Some(handle) = state.sessions.lock().unwrap().get_mut(&id) {
-                        if paused && !was_paused {
-                            if let Some(tracker) = handle.runtime.native_approval.as_mut() {
-                                tracker.diagnostic_disconnect();
-                            }
-                        }
-                        if let Some(sink) = &handle.runtime.native_diagnostic {
-                            let mut metrics = sink.lock().unwrap();
-                            metrics.observer_paused = paused;
-                            metrics.observer_disconnects += u64::from(disconnected);
-                        }
-                    }
-                    was_paused = paused;
-                }
-                let capture_state = state.clone();
-                let capture_id = id.clone();
-                let capture_cancelled = cancellation.clone();
-                let snapshot = tokio::select! { biased;
-                    _ = stop_rx.changed() => break,
-                    snapshot = async {
-                        if let Some(sql) = &sql {
-                            let available = tokio::task::spawn_blocking(move || {
-                                capture_state.workspace.lock().unwrap().is_some()
-                                    && !startup_generation_is_ending(&capture_state, &capture_id, generation)
-                            }).await.map_err(|_| ())?;
-                            if !available { return Err(()); }
-                            match sql.begin_native_observation(id.clone(), generation, capture_cancelled).await {
-                                Ok(Some(snapshot)) => {
-                                    storage_errors.send_if_modified(|error| error.take().is_some());
-                                    Ok(Some(NativeObserverSnapshot::Sql(sql.clone(), snapshot)))
-                                }
-                                Ok(None) | Err(crate::session_store::StoreError::Conflict) => Ok(None),
-                                Err(error) => { let _ = storage_errors.send(Some(Arc::new(error))); Ok(None) }
-                            }
-                        } else {
-                            tokio::task::spawn_blocking(move || {
-                                if capture_state.workspace.lock().unwrap().is_none()
-                                    || startup_generation_is_ending(&capture_state, &capture_id, generation) { return Err(()); }
-                                Ok(super::codex_approval_application::begin_observation(&capture_state, &capture_id, generation, &capture_cancelled).map(NativeObserverSnapshot::Json))
-                            }).await.unwrap_or(Err(()))
-                        }
-                    } => snapshot,
-                };
-                let snapshot = match snapshot {
-                    Ok(Some(snapshot)) => snapshot,
-                    Ok(None) => continue,
-                    Err(()) => {
-                        let _ = failed_tx.send(Some(NativeObserverFailure::RuntimeUnavailable));
-                        break;
-                    }
-                };
-                #[cfg(test)]
-                if paused {
-                    continue;
-                }
-                // Fence and independent hook revision were captured BEFORE
-                // the first awaited RPC; PTY input/output never awaits it.
-                let result = tokio::select! { biased;
-                    _ = stop_rx.changed() => break,
-                    result = native.observe(snapshot.root()) => result,
-                };
-                if *stop_rx.borrow() {
-                    break;
-                }
-                let apply_state = state.clone();
-                let apply_id = id.clone();
-                let apply_cancelled = cancellation.clone();
-                let _ = tokio::select! { biased;
-                    _ = stop_rx.changed() => break,
-                    result = async {
-                        match snapshot {
-                            NativeObserverSnapshot::Json(snapshot) => {
-                                let _ = tokio::task::spawn_blocking(move || super::codex_approval_application::finish_observation(&apply_state, &apply_id, snapshot, result, &apply_cancelled)).await;
-                            }
-                            NativeObserverSnapshot::Sql(sql, snapshot) => {
-                                match sql.finish_native_observation(snapshot, result).await {
-                                    Ok(_) => { storage_errors.send_if_modified(|error| error.take().is_some()); }
-                                    Err(crate::session_store::StoreError::Conflict) => {}
-                                    Err(error) => { let _ = storage_errors.send(Some(Arc::new(error))); }
-                                }
-                            }
-                        }
-                    } => result,
-                };
-            }
-            // TUI and app-server exits can race. Observe liveness after the
-            // loop stops but before owner shutdown can turn an unexpected
-            // server exit into an ordinary, intentional cleanup.
-            if !native.is_alive() {
-                let _ = failed_tx.send(Some(NativeObserverFailure::ServerExited));
-            }
-            native.shutdown().await;
-        });
+            pause_rx,
+        ));
         Self {
             storage_error,
             stop,
@@ -2469,29 +2621,37 @@ const INITIAL_EDITOR_CLAUDE_PASTE_SETTLE: std::time::Duration =
 // movement replaces its spaces, so compare with whitespace removed).
 const CLAUDE_TRUST_PROMPT_MARKER: &str = "itrustthisfolder";
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for n in chars.by_ref() {
+        if ('@'..='~').contains(&n) {
+            break;
+        }
+    }
+}
+
+fn skip_osc_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(n) = chars.next() {
+        if n == '\x07' || (n == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+            break;
+        }
+    }
+}
+
+fn skip_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => skip_csi_sequence(chars),
+        Some(']') => skip_osc_sequence(chars),
+        _ => {}
+    }
+}
+
 fn strip_terminal_escapes(data: &[u8]) -> String {
     let text = String::from_utf8_lossy(data);
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\x1b' => match chars.next() {
-                Some('[') => {
-                    for n in chars.by_ref() {
-                        if ('@'..='~').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    while let Some(n) = chars.next() {
-                        if n == '\x07' || (n == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
+            '\x1b' => skip_escape_sequence(&mut chars),
             c if c.is_whitespace() || c.is_control() => {}
             c => out.extend(c.to_lowercase()),
         }
@@ -5468,194 +5628,240 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn wait_until_path_exists(path: &std::path::Path, deadline: tokio::time::Instant) {
+        while !path.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_pid_exits(pid: i32, deadline: tokio::time::Instant, message: &str) {
+        while unsafe { libc::kill(pid, 0) } == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "{message}");
+    }
+
+    #[cfg(unix)]
+    async fn trigger_owned_native_lifecycle_scenario(
+        scenario: usize,
+        state: &Arc<AppState>,
+        id: &str,
+        server_pid: i32,
+        tui_pid: i32,
+    ) {
+        if scenario == 4 {
+            state.sessions.lock().unwrap()[id]
+                .runtime
+                .native_observer_pause
+                .as_ref()
+                .expect("native observer pause control")
+                .send_replace(true);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        match scenario {
+            1 => {
+                let claim = claim_attachment(state, id).unwrap();
+                release_attachment(state, id, &claim.runtime_identity, claim.generation);
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                assert_eq!(unsafe { libc::kill(tui_pid, 0) }, 0, "detach killed TUI");
+                assert_eq!(
+                    unsafe { libc::kill(server_pid, 0) },
+                    0,
+                    "detach killed server"
+                );
+                send_runtime_command(state, id, RuntimeCommand::Kill)
+                    .await
+                    .unwrap();
+            }
+            2 | 4 => unsafe {
+                libc::kill(server_pid, libc::SIGTERM);
+            },
+            3 => {
+                state.workspace.lock().unwrap().take();
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(unix)]
+    async fn recv_terminal_runtime_event(
+        events: &mut broadcast::Receiver<RuntimeEvent>,
+    ) -> RuntimeEvent {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Ok(event @ RuntimeEvent::Ended { .. })
+                    | Ok(event @ RuntimeEvent::Error { .. }) => break event,
+                    Ok(RuntimeEvent::Output { .. })
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(error) => {
+                        panic!("runtime event stream ended before server failure: {error}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("native server failure should finalize promptly")
+    }
+
+    #[cfg(unix)]
+    async fn assert_owned_native_server_failure(
+        scenario: usize,
+        state: &Arc<AppState>,
+        id: &str,
+        dir: &std::path::Path,
+        pids: (i32, i32),
+        events: &mut broadcast::Receiver<RuntimeEvent>,
+        deadline: tokio::time::Instant,
+    ) {
+        let (server_pid, tui_pid) = pids;
+        let terminal_event = recv_terminal_runtime_event(events).await;
+        assert!(
+            matches!(
+                terminal_event,
+                RuntimeEvent::Error {
+                    ref code,
+                    message: _
+                } if code == "codex_native_server_exited"
+            ),
+            "unexpected native server exit should reach the terminal as an error, got {terminal_event:?}; scenario={scenario}; server_marker={}; server_pid={server_pid}; tui_pid={tui_pid}; elapsed={:?}; status={}",
+            dir.join("server-exited").exists(),
+            std::time::Duration::from_secs(5)
+                .saturating_sub(deadline.saturating_duration_since(tokio::time::Instant::now())),
+            state.sessions.lock().unwrap()[id].info.status,
+        );
+        while state.sessions.lock().unwrap()[id].info.status != "error"
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(state.sessions.lock().unwrap()[id].info.status, "error");
+    }
+
+    #[cfg(unix)]
+    async fn run_owned_native_lifecycle_scenario(scenario: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = format!("native-lifecycle-{}", uuid::Uuid::new_v4());
+        let state = test_state_with_runtime_session(&id);
+        *state.workspace.lock().unwrap() =
+            crate::test_support::test_app_state_with_workspace(dir.path())
+                .workspace
+                .lock()
+                .unwrap()
+                .take();
+        let authority = crate::taskmaster::publication_lifecycle::testing::Fixture::new();
+        let (mut runtime, control_rx) = SessionRuntime::live(24, 80);
+        runtime.evaluation_revocation = Some(authority.runtime.clone());
+        let output = runtime.output_tx.clone();
+        let mut events = output.subscribe();
+        let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(&id).unwrap();
+            handle.info.harness = Some("codex".into());
+            handle.runtime = runtime;
+            handle.kill_tx = kill_tx;
+        }
+        let (plan, mut environment) = super::super::codex_native::fixture_plan_and_env(
+            dir.path(),
+            &state.integration_probe_cache,
+            true,
+        );
+        if scenario == 4 {
+            environment.push(("FIXTURE_TUI_EXIT_ON_SERVER".into(), "yes".into()));
+        }
+        if scenario == 0 {
+            environment.push(("FIXTURE_TUI_EXIT".into(), "yes".into()));
+        }
+        start_session_runtime_inner(
+            state.clone(),
+            id.clone(),
+            crate::harness::CommandSpec {
+                program: "/bin/echo".into(),
+                args: vec!["direct-fallback".into()],
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            None,
+            control_rx,
+            output,
+            kill_rx,
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            None,
+            Some((plan, environment)),
+        )
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        wait_until_path_exists(&dir.path().join("tui-auth-presence"), deadline).await;
+        assert!(
+            dir.path().join("tui-auth-presence").exists(),
+            "native TUI was not launched"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("tui-auth-presence")).unwrap(),
+            "present\n"
+        );
+        let args = std::fs::read_to_string(dir.path().join("tui-args")).unwrap();
+        assert!(args.contains("resume\nsaved-id\n"));
+        assert!(!args.contains("--no-daemon"));
+        let server_pid: i32 = std::fs::read_to_string(dir.path().join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let tui_pid: i32 = std::fs::read_to_string(dir.path().join("tui-pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        trigger_owned_native_lifecycle_scenario(scenario, &state, &id, server_pid, tui_pid).await;
+        assert_pid_exits(
+            server_pid,
+            deadline,
+            &format!("server survived scenario {scenario}"),
+        )
+        .await;
+        assert_pid_exits(
+            tui_pid,
+            deadline,
+            &format!("TUI survived scenario {scenario}"),
+        )
+        .await;
+        if scenario == 2 || scenario == 4 {
+            assert_owned_native_server_failure(
+                scenario,
+                &state,
+                &id,
+                dir.path(),
+                (server_pid, tui_pid),
+                &mut events,
+                deadline,
+            )
+            .await;
+        }
+        while super::super::terminal_runtime::has_workflow_report_capability(&id)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!super::super::terminal_runtime::has_workflow_report_capability(&id));
+        assert!(
+            !authority.can_respond(),
+            "synthetic native exit/failure must close its exact binding"
+        );
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn owned_native_lifecycle_exit_detach_server_failure_and_workspace_shutdown() {
         for scenario in 0..5 {
-            let dir = tempfile::tempdir().unwrap();
-            let id = format!("native-lifecycle-{}", uuid::Uuid::new_v4());
-            let state = test_state_with_runtime_session(&id);
-            *state.workspace.lock().unwrap() =
-                crate::test_support::test_app_state_with_workspace(dir.path())
-                    .workspace
-                    .lock()
-                    .unwrap()
-                    .take();
-            let authority = crate::taskmaster::publication_lifecycle::testing::Fixture::new();
-            let (mut runtime, control_rx) = SessionRuntime::live(24, 80);
-            runtime.evaluation_revocation = Some(authority.runtime.clone());
-            let output = runtime.output_tx.clone();
-            let mut events = output.subscribe();
-            let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-            {
-                let mut sessions = state.sessions.lock().unwrap();
-                let handle = sessions.get_mut(&id).unwrap();
-                handle.info.harness = Some("codex".into());
-                handle.runtime = runtime;
-                handle.kill_tx = kill_tx;
-            }
-            let (plan, mut environment) = super::super::codex_native::fixture_plan_and_env(
-                dir.path(),
-                &state.integration_probe_cache,
-                true,
-            );
-            if scenario == 4 {
-                environment.push(("FIXTURE_TUI_EXIT_ON_SERVER".into(), "yes".into()));
-            }
-            if scenario == 0 {
-                environment.push(("FIXTURE_TUI_EXIT".into(), "yes".into()));
-            }
-            start_session_runtime_inner(
-                state.clone(),
-                id.clone(),
-                crate::harness::CommandSpec {
-                    program: "/bin/echo".into(),
-                    args: vec!["direct-fallback".into()],
-                    cwd: dir.path().to_string_lossy().into_owned(),
-                },
-                None,
-                control_rx,
-                output,
-                kill_rx,
-                PtySize {
-                    rows: 24,
-                    cols: 80,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                },
-                None,
-                Some((plan, environment)),
-            )
-            .await
-            .unwrap();
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !dir.path().join("tui-auth-presence").exists()
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            assert!(
-                dir.path().join("tui-auth-presence").exists(),
-                "native TUI was not launched"
-            );
-            assert_eq!(
-                std::fs::read_to_string(dir.path().join("tui-auth-presence")).unwrap(),
-                "present\n"
-            );
-            let args = std::fs::read_to_string(dir.path().join("tui-args")).unwrap();
-            assert!(args.contains("resume\nsaved-id\n"));
-            assert!(!args.contains("--no-daemon"));
-            let server_pid: i32 = std::fs::read_to_string(dir.path().join("pid"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let tui_pid: i32 = std::fs::read_to_string(dir.path().join("tui-pid"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            if scenario == 4 {
-                state.sessions.lock().unwrap()[&id]
-                    .runtime
-                    .native_observer_pause
-                    .as_ref()
-                    .expect("native observer pause control")
-                    .send_replace(true);
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            }
-            match scenario {
-                1 => {
-                    let claim = claim_attachment(&state, &id).unwrap();
-                    release_attachment(&state, &id, &claim.runtime_identity, claim.generation);
-                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-                    assert_eq!(unsafe { libc::kill(tui_pid, 0) }, 0, "detach killed TUI");
-                    assert_eq!(
-                        unsafe { libc::kill(server_pid, 0) },
-                        0,
-                        "detach killed server"
-                    );
-                    send_runtime_command(&state, &id, RuntimeCommand::Kill)
-                        .await
-                        .unwrap();
-                }
-                2 => unsafe {
-                    libc::kill(server_pid, libc::SIGTERM);
-                },
-                3 => {
-                    state.workspace.lock().unwrap().take();
-                }
-                4 => unsafe {
-                    libc::kill(server_pid, libc::SIGTERM);
-                },
-                _ => {}
-            }
-            while unsafe { libc::kill(server_pid, 0) } == 0
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            assert_ne!(
-                unsafe { libc::kill(server_pid, 0) },
-                0,
-                "server survived scenario {scenario}"
-            );
-            while unsafe { libc::kill(tui_pid, 0) } == 0 && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            assert_ne!(
-                unsafe { libc::kill(tui_pid, 0) },
-                0,
-                "TUI survived scenario {scenario}"
-            );
-            if scenario == 2 || scenario == 4 {
-                let terminal_event =
-                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                        loop {
-                            match events.recv().await {
-                                Ok(event @ RuntimeEvent::Ended { .. })
-                                | Ok(event @ RuntimeEvent::Error { .. }) => break event,
-                                Ok(RuntimeEvent::Output { .. })
-                                | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                    continue
-                                }
-                                Err(error) => panic!(
-                                    "runtime event stream ended before server failure: {error}"
-                                ),
-                            }
-                        }
-                    })
-                    .await
-                    .expect("native server failure should finalize promptly");
-                assert!(
-                    matches!(
-                        terminal_event,
-                        RuntimeEvent::Error {
-                            ref code,
-                            message: _
-                        } if code == "codex_native_server_exited"
-                    ),
-                    "unexpected native server exit should reach the terminal as an error, got {terminal_event:?}; scenario={scenario}; server_marker={}; server_pid={server_pid}; tui_pid={tui_pid}; elapsed={:?}; status={}",
-                    dir.path().join("server-exited").exists(),
-                    std::time::Duration::from_secs(5).saturating_sub(deadline.saturating_duration_since(tokio::time::Instant::now())),
-                    state.sessions.lock().unwrap()[&id].info.status,
-                );
-                while state.sessions.lock().unwrap()[&id].info.status != "error"
-                    && tokio::time::Instant::now() < deadline
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                assert_eq!(state.sessions.lock().unwrap()[&id].info.status, "error");
-            }
-            while super::super::terminal_runtime::has_workflow_report_capability(&id)
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            assert!(!super::super::terminal_runtime::has_workflow_report_capability(&id));
-            assert!(
-                !authority.can_respond(),
-                "synthetic native exit/failure must close its exact binding"
-            );
+            run_owned_native_lifecycle_scenario(scenario).await;
         }
     }
 
